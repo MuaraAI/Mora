@@ -120,7 +120,8 @@ jobs:
       - name: Smoke-test binary on native runners
         if: matrix.cross == 'false'
         shell: bash
-        run: "./target/${{ matrix.target }}/release/mora${{ matrix.ext }}" --version
+        run: |
+          "./target/${{ matrix.target }}/release/mora${{ matrix.ext }}" --version
 
       - name: Package Unix archive (.tar.gz)
         if: matrix.archive == 'tar.gz'
