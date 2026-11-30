@@ -19,7 +19,7 @@ Jika perintah `antigravity` belum ada di `PATH`, skrip akan menghasilkan `editor
 2. Klik `...` (More Actions) di pojok kanan atas panel Extensions.
 3. Pilih **Install from VSIX...** lalu pilih `editors/mora-lang-0.1.0.vsix`.
 
-*(Alternatif offline: salin folder `editors/vscode/` ke `~/.antigravity-ide/extensions/muaraai.mora-lang-0.1.0`.)*
+*(Alternatif offline: salin folder `editors/vscode/` ke `~/.antigravity-ide/extensions/MuaraAI.mora-lang-0.1.0`.)*
 
 ## 2. Pengaturan yang Disarankan (`settings.json`)
 

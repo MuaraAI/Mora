@@ -30,7 +30,7 @@ cp editors/fluxcode/extension.json ~/.fluxcode/extensions/mora/extension.json
 python3 editors/package-vsix.py --out editors/mora-lang-0.1.0.vsix
 ```
 
-Lalu pasang `editors/mora-lang-0.1.0.vsix` melalui installer VSIX lokal FluxCode (atau salin `editors/vscode/` ke `~/.fluxcode/vscode-extensions/muaraai.mora-lang-0.1.0`).
+Lalu pasang `editors/mora-lang-0.1.0.vsix` melalui installer VSIX lokal FluxCode (atau salin `editors/vscode/` ke `~/.fluxcode/vscode-extensions/MuaraAI.mora-lang-0.1.0`).
 
 ## Catatan Cakupan Saat Ini
 

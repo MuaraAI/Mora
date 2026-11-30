@@ -3,8 +3,31 @@
   "displayName": "Mora Language",
   "description": "Graphite & Vermilion theme, syntax highlighting, and LSP 3.17 support for the Mora (.mr) programming language",
   "version": "0.1.0",
-  "publisher": "muaraai",
+  "publisher": "MuaraAI",
   "license": "Apache-2.0",
+  "keywords": [
+    "mora",
+    "mr",
+    "ai",
+    "tensor",
+    "llm",
+    "gguf",
+    "lsp",
+    "theme"
+  ],
+  "homepage": "https://github.com/MuaraAI/Mora#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MuaraAI/Mora.git",
+    "directory": "editors/vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/MuaraAI/Mora/issues"
+  },
+  "galleryBanner": {
+    "color": "#0E1012",
+    "theme": "dark"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },

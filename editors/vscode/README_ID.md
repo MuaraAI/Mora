@@ -1,34 +1,39 @@
-# Ekstensi Bahasa Mora (VS Code & Editor Kompatibel)
+# Ekstensi Bahasa Mora (VS Code & Open VSX)
 
-> Bahasa: [English](README.md) | **Bahasa Indonesia**
+> Bahasa: [English](https://github.com/MuaraAI/Mora/blob/main/editors/vscode/README.md) | **Bahasa Indonesia**
 
-Syntax highlighting, tema warna Graphite & Vermilion (`Mora Graphite Dark`), tema ikon file `.mr`, serta kecerdasan bahasa LSP 3.17 berbasis `mora lsp` lewat stdio.
+Syntax highlighting, tema warna Graphite & Vermilion (`Mora Graphite Dark`), tema ikon file `.mr`, serta dukungan bahasa LSP 3.17 berbasis `mora lsp` lewat stdio untuk [bahasa pemrograman Mora](https://github.com/MuaraAI/Mora).
 
-Kompatibel dengan **VS Code**, **Cursor**, **Windsurf**, **VSCodium**, **Antigravity**, dan **FluxCode** (tema, tema ikon, dan registrasi bahasa `.mr`).
+Kompatibel dengan **Antigravity IDE**, **Cursor**, **Windsurf**, **VSCodium**, **VS Code**, dan **FluxCode**.
 
 ## Fitur
 
-- Diagnostik real-time (`E01xx` sampai `E05xx`, ketidakcocokan shape, anotasi hilang, dan error modul `import` multi-file)
+- Diagnostik real-time (`E01xx` sampai `E05xx`, ketidakcocokan shape tensor saat kompilasi, anotasi `?N` hilang, dan error modul `import` multi-file)
 - Informasi hover untuk shape tensor terinferensi (`f32[Batch, D]`, `f32[?N, 1536]`), fungsi, schema, primitif Transformer, dan assertion
 - Go to Definition lintas binding lokal, schema, fungsi, dan modul `import "./path.mr"`
 - Pemformatan dokumen melalui `mora fmt` kanonik
 - Simbol outline dokumen (`fn`, `extern fn`, `schema`, `test "..."`) serta dot-completion namespace (`llm.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`)
-- Tema Graphite & Vermilion minimalis (`Mora Graphite Dark`) dan ikon file `.mr` selaras [`DESIGN_ID.md`](../../DESIGN_ID.md)
+- Tema Graphite & Vermilion (`Mora Graphite Dark`) dan ikon file `.mr` selaras [`DESIGN_ID.md`](https://github.com/MuaraAI/Mora/blob/main/DESIGN_ID.md)
 
-## Paket Lokal & Pemasangan
+## Prasyarat
 
-1. Build binary kompiler di root repository:
+Pasang binary CLI `mora` dan pastikan tersedia di `PATH` (atau atur `mora.executablePath` di pengaturan editor):
 
-```bash
-cargo build --release
-```
+- Linux / macOS: `curl -fsSL https://raw.githubusercontent.com/MuaraAI/Mora/main/install.sh | sh`
+- Windows PowerShell: `irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex`
+- Installer (`.exe`, `.deb`, `.pkg.tar.zst`) dan panduan source: [Mora Releases](https://github.com/MuaraAI/Mora/releases)
 
-2. Pastikan `mora` ada di `PATH` (atau atur `mora.executablePath` di pengaturan editor).
-3. Buat paket installer `.vsix` tanpa dependensi luar:
+## Pemasangan
+
+### Dari Open VSX Registry
+
+Di **Antigravity**, **Cursor**, **Windsurf**, **VSCodium**, atau editor berbasis Open VSX lainnya, cari **`MuaraAI.mora-lang`** (`Mora Language`) di panel Extensions lalu klik pasang.
+
+### Dari Paket `.vsix` Lokal
 
 ```bash
 python3 ../package-vsix.py
 code --install-extension ../mora-lang-0.1.0.vsix
 ```
 
-(File `.vsix` yang sama juga bisa dipasang di Cursor, Windsurf, VSCodium, maupun FluxCode lewat impor VSIX lokal, atau salin/symlink direktori ini ke `~/.vscode/extensions/muaraai.mora-lang-0.1.0`.)
+(File `.vsix` yang sama juga bisa dipasang di Cursor, Windsurf, VSCodium, Antigravity, maupun FluxCode lewat impor VSIX lokal, atau salin direktori ini ke `~/.vscode/extensions/MuaraAI.mora-lang-0.1.0`.)

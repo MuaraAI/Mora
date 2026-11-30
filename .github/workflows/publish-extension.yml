@@ -1,0 +1,111 @@
+name: Publish Editor Extension
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_openvsx:
+        description: 'Publish .vsix to Open VSX Registry (requires OVSX_PAT secret)'
+        required: true
+        default: true
+        type: boolean
+      publish_vscode:
+        description: 'Publish .vsix to Visual Studio Marketplace (requires VSCE_PAT secret)'
+        required: true
+        default: false
+        type: boolean
+      dry_run:
+        description: 'Build and upload .vsix artifact without publishing'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Package & Publish Extension
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Read extension package metadata
+        id: pkg
+        shell: bash
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          with open("editors/vscode/package.json", encoding="utf-8") as f:
+              pkg = json.load(f)
+          name = pkg["name"]
+          ver = pkg["version"]
+          print(f"name={name}")
+          print(f"version={ver}")
+          print(f"vsix={name}-{ver}.vsix")
+          PY
+
+      - name: Package .vsix with vsce
+        shell: bash
+        run: |
+          cd editors/vscode
+          npx --yes @vscode/vsce package --no-dependencies --out "../../${{ steps.pkg.outputs.vsix }}"
+
+      - name: Upload .vsix workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mora-vscode-extension
+          path: ${{ steps.pkg.outputs.vsix }}
+          if-no-files-found: error
+
+      - name: Publish to Open VSX Registry
+        if: inputs.dry_run != true && (github.event_name == 'push' || inputs.publish_openvsx == true)
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        shell: bash
+        run: |
+          if [ -z "${OVSX_PAT:-}" ]; then
+            if [ "${{ github.event_name }}" = "push" ]; then
+              echo "::warning::OVSX_PAT secret is not configured; skipping Open VSX publish."
+              exit 0
+            fi
+            echo "::error::OVSX_PAT repository secret is required to publish to Open VSX."
+            exit 1
+          fi
+          npx --yes ovsx publish "${{ steps.pkg.outputs.vsix }}" -p "$OVSX_PAT"
+
+      - name: Publish to Visual Studio Marketplace
+        if: inputs.dry_run != true && (github.event_name == 'push' || inputs.publish_vscode == true)
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        shell: bash
+        run: |
+          if [ -z "${VSCE_PAT:-}" ]; then
+            if [ "${{ github.event_name }}" = "push" ]; then
+              echo "VSCE_PAT secret is not configured; skipping Visual Studio Marketplace publish."
+              exit 0
+            fi
+            echo "::error::VSCE_PAT repository secret is required to publish to Visual Studio Marketplace."
+            exit 1
+          fi
+          npx --yes @vscode/vsce publish --packagePath "${{ steps.pkg.outputs.vsix }}" -p "$VSCE_PAT"
+
+      - name: Attach .vsix to matching GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${{ steps.pkg.outputs.vsix }}" --clobber --repo "$GH_REPO"
+          fi
