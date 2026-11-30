@@ -71,9 +71,23 @@ Structured LLM schema validation can also be built in Python (Pydantic/Instructo
 
 ---
 
-## Quick Start & CLI Showcase
+## Quick Start & Installation
 
-Build the `mora` CLI from source (requires Rust; optional `cc`/`gcc`/`clang` for `--native`/`--shared`, `python3` for `py.*`):
+### 1-Click / 1-Command Install (Prebuilt Binaries)
+
+- **Linux & macOS (`x86_64` & `ARM64`):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/MuaraAI/Mora/main/install.sh | sh
+  ```
+- **Windows (`x86_64` PowerShell, adds to User `PATH`):**
+  ```powershell
+  irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
+  ```
+  Or download the 1-click GUI installer (`mora-0.1.0-setup-x86_64.exe`), `.deb` (`amd64` / `arm64`), Arch/CachyOS `pacman` package (`.pkg.tar.zst`), or macOS/Linux `.tar.gz` directly from [GitHub Releases](https://github.com/MuaraAI/Mora/releases) (see [`packaging/README.md`](packaging/README.md)).
+
+### Build from Source
+
+Requires Rust; optional `cc`/`gcc`/`clang` for `--native`/`--shared`, `python3` for `py.*` (note: on Windows, `mora.exe` works natively while `--native` C99 compilation currently requires MinGW-w64 / MSYS2 / WSL):
 
 ```bash
 cargo build --release

@@ -1,0 +1,225 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build & publish (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            deb_arch: amd64
+            pkg_arch: x86_64
+            ext: ""
+            cross: "false"
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+            deb_arch: arm64
+            pkg_arch: aarch64
+            ext: ""
+            cross: "false"
+          - os: macos-14
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            deb_arch: ""
+            pkg_arch: ""
+            ext: ""
+            cross: "false"
+          - os: macos-14
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            deb_arch: ""
+            pkg_arch: ""
+            ext: ""
+            cross: "true"
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            deb_arch: ""
+            pkg_arch: ""
+            ext: ".exe"
+            cross: "false"
+
+    steps:
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          case "$TAG" in
+            v*) VER="${TAG#v}" ;;
+            *)
+              VER="$TAG"
+              TAG="v${TAG}"
+              ;;
+          esac
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+
+      - name: Ensure packaging scripts exist on dispatched historical tags
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          sparse-checkout: |
+            packaging
+          path: .packaging-fallback
+
+      - name: Sync fallback packaging scripts if needed
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          if [ ! -f packaging/build-deb.sh ] && [ -d .packaging-fallback/packaging ]; then
+            rm -rf packaging
+            cp -R .packaging-fallback/packaging packaging
+          fi
+          rm -rf .packaging-fallback
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}-${{ matrix.target }}
+
+      - name: Build release binary
+        shell: bash
+        run: cargo build --release --locked --target "${{ matrix.target }}"
+
+      - name: Smoke-test binary on native runners
+        if: matrix.cross == 'false'
+        shell: bash
+        run: "./target/${{ matrix.target }}/release/mora${{ matrix.ext }}" --version
+
+      - name: Package Unix archive (.tar.gz)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p artifacts stage
+          cp "target/${{ matrix.target }}/release/mora" stage/mora
+          chmod 755 stage/mora
+          cp LICENSE NOTICE stage/
+          tar -C stage -czf "artifacts/mora-${{ steps.tag.outputs.ver }}-${{ matrix.target }}.tar.gz" mora LICENSE NOTICE
+
+      - name: Package Debian (.deb) and Arch pacman (.pkg.tar.zst)
+        if: matrix.deb_arch != ''
+        shell: bash
+        run: |
+          if ! command -v zstd >/dev/null 2>&1 || ! command -v dpkg-deb >/dev/null 2>&1 || ! command -v bsdtar >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq dpkg-dev zstd libarchive-tools
+          fi
+          chmod +x packaging/build-deb.sh packaging/build-pacman-pkg.sh
+          ./packaging/build-deb.sh "target/${{ matrix.target }}/release/mora" "${{ steps.tag.outputs.ver }}" "${{ matrix.deb_arch }}" artifacts
+          ./packaging/build-pacman-pkg.sh "target/${{ matrix.target }}/release/mora" "${{ steps.tag.outputs.ver }}" "${{ matrix.pkg_arch }}" artifacts
+
+      - name: Package Windows archive (.zip)
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts, stage | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\mora.exe" "stage\mora.exe"
+          Copy-Item "LICENSE", "NOTICE" "stage\"
+          Compress-Archive -Path "stage\mora.exe", "stage\LICENSE", "stage\NOTICE" -DestinationPath "artifacts\mora-${{ steps.tag.outputs.ver }}-${{ matrix.target }}.zip" -Force
+
+      - name: Build Windows GUI Installer (Inno Setup 6)
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $defaultPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultPath) { $iscc = $defaultPath }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          $exeAbs = (Resolve-Path "target\${{ matrix.target }}\release\mora.exe").Path
+          $outAbs = (Resolve-Path "artifacts").Path
+          & $iscc "/DMyAppVersion=${{ steps.tag.outputs.ver }}" "/DMoraExePath=$exeAbs" "/DOutputDir=$outAbs" "packaging\windows\mora.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload target artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: assets-${{ matrix.target }}
+          path: artifacts/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v${TAG}" ;;
+          esac
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Download all release assets
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd dist
+          rm -f SHA256SUMS.txt
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+      - name: Create or update GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "Mora $TAG" --generate-notes
+          fi

@@ -2,19 +2,39 @@
 
 > Language: **English** | [Bahasa Indonesia](getting-started_ID.md)
 
-This guide covers building the Mora compiler from source, verifying your toolchain, running your first shape-checked programs, configuring `.env` safely, and compiling both standalone agent bundles and native SIMD binaries.
+This guide covers installing Mora via 1-command/OS packages or building from source, verifying your toolchain, running your first shape-checked programs, configuring `.env` safely, and compiling standalone bundles or native SIMD binaries.
 
 ---
 
-## 1. Prerequisites
+## 1. One-Command & Native OS Installers
+
+- **Linux & macOS (`x86_64` & `ARM64`):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/MuaraAI/Mora/main/install.sh | sh
+  ```
+- **Windows (`x86_64` PowerShell):**
+  ```powershell
+  irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
+  ```
+  Or double-click `mora-0.1.0-setup-x86_64.exe` from [GitHub Releases](https://github.com/MuaraAI/Mora/releases).
+- **Debian / Ubuntu (`.deb` for `amd64` & `arm64`):**
+  ```bash
+  sudo apt install ./mora_0.1.0_amd64.deb
+  ```
+- **Arch / CachyOS / Manjaro (`pacman` for `x86_64` & `aarch64`):**
+  ```bash
+  sudo pacman -U mora-0.1.0-1-x86_64.pkg.tar.zst
+  ```
+
+See [`packaging/README.md`](../packaging/README.md) for Homebrew tap and AUR `PKGBUILD` templates.
+
+---
+
+## 2. Prerequisites & Building from Source
 
 - **Rust toolchain (`cargo` / `rustc`):** Required to build the `mora` compiler and runtime (`Cargo.toml` uses Rust edition `2021` with 5 crates: `clap`, `serde`, `serde_json`, `tokio`, `reqwest`).
-- **C99 compiler (`cc`, `gcc`, or `clang`) + `pthread` + `libm`:** Optional, only needed when compiling ahead-of-time native binaries or C shared libraries via `mora build --native` or `mora build --shared`.
+- **C99 compiler (`cc`, `gcc`, or `clang`) + `pthread` + `libm`:** Optional, only needed when compiling ahead-of-time native binaries or C shared libraries via `mora build --native` or `mora build --shared`. *(On Windows, `mora.exe` runs natively, whereas `--native` C99 compilation currently requires MinGW-w64 / MSYS2 / WSL for `<pthread.h>`.)*
 - **Python 3 (`python3` or `MORA_PYTHON_BIN`):** Optional, only needed when running programs that invoke `py.eval` or `py.call`.
-
----
-
-## 2. Build & Install the CLI Binary
 
 Clone or enter the Mora workspace and compile the optimized release binary:
 

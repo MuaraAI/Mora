@@ -71,9 +71,23 @@ Validasi output LLM bertipe via JSON schema juga bisa dibuat di Python (Pydantic
 
 ---
 
-## Memulai & Contoh CLI
+## Memulai, Pemasangan & Contoh CLI
 
-Build CLI `mora` dari source (butuh Rust; opsional kompiler C `cc`/`gcc`/`clang` untuk `--native`/`--shared`, `python3` untuk `py.*`):
+### Instalasi 1-Klik / 1-Perintah (Binary Siap Pakai)
+
+- **Linux & macOS (`x86_64` & `ARM64`):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/MuaraAI/Mora/main/install.sh | sh
+  ```
+- **Windows (`x86_64` PowerShell, otomatis atur User `PATH`):**
+  ```powershell
+  irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
+  ```
+  Atau unduh installer GUI 1-klik (`mora-0.1.0-setup-x86_64.exe`), paket `.deb` (`amd64` / `arm64`), paket `pacman` Arch/CachyOS (`.pkg.tar.zst`), maupun `.tar.gz` langsung dari [GitHub Releases](https://github.com/MuaraAI/Mora/releases) (lihat [`packaging/README_ID.md`](packaging/README_ID.md)).
+
+### Build dari Source
+
+Membutuhkan Rust; opsional kompiler C `cc`/`gcc`/`clang` untuk `--native`/`--shared`, `python3` untuk `py.*` (catatan: di Windows, `mora.exe` berjalan native penuh sedangkan mode `--native` C99 saat ini membutuhkan MinGW-w64 / MSYS2 / WSL):
 
 ```bash
 cargo build --release

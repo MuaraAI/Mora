@@ -2,19 +2,39 @@
 
 > Bahasa: [English](getting-started.md) | **Bahasa Indonesia**
 
-Panduan ini membahas cara mem-build kompiler Mora dari source, mengecek prasyarat toolchain, menjalankan program shape-checked pertama Anda, mengatur `.env` secara aman, serta membundel aplikasi agent maupun mengkompilasi binary native SIMD.
+Panduan ini membahas instalasi Mora via 1-perintah/paket OS maupun build dari source, verifikasi toolchain, menjalankan program shape-checked pertama Anda, mengatur `.env` secara aman, serta membundel agent dan mengkompilasi binary native SIMD.
 
 ---
 
-## 1. Prasyarat Sistem
+## 1. Installer 1-Perintah & Paket OS Native
+
+- **Linux & macOS (`x86_64` & `ARM64`):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/MuaraAI/Mora/main/install.sh | sh
+  ```
+- **Windows (`x86_64` PowerShell):**
+  ```powershell
+  irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
+  ```
+  Atau klik 2x `mora-0.1.0-setup-x86_64.exe` dari [GitHub Releases](https://github.com/MuaraAI/Mora/releases).
+- **Debian / Ubuntu (`.deb` untuk `amd64` & `arm64`):**
+  ```bash
+  sudo apt install ./mora_0.1.0_amd64.deb
+  ```
+- **Arch / CachyOS / Manjaro (`pacman` untuk `x86_64` & `aarch64`):**
+  ```bash
+  sudo pacman -U mora-0.1.0-1-x86_64.pkg.tar.zst
+  ```
+
+Lihat [`packaging/README_ID.md`](../packaging/README_ID.md) untuk templat Homebrew tap dan AUR `PKGBUILD`.
+
+---
+
+## 2. Prasyarat & Build dari Source
 
 - **Rust toolchain (`cargo` / `rustc`):** Wajib untuk mem-build kompiler dan runtime `mora` (`Cargo.toml` memakai Rust edition `2021` dengan 5 crate: `clap`, `serde`, `serde_json`, `tokio`, `reqwest`).
-- **Kompiler C99 (`cc`, `gcc`, atau `clang`) + `pthread` + `libm`:** Opsional, hanya dibutuhkan saat memakai `mora build --native` atau `mora build --shared`.
+- **Kompiler C99 (`cc`, `gcc`, atau `clang`) + `pthread` + `libm`:** Opsional, hanya dibutuhkan saat memakai `mora build --native` atau `mora build --shared`. *(Di Windows, `mora.exe` berjalan native penuh, sementara mode `--native` C99 saat ini membutuhkan MinGW-w64 / MSYS2 / WSL untuk `<pthread.h>`.)*
 - **Python 3 (`python3` atau `MORA_PYTHON_BIN`):** Opsional, hanya dibutuhkan jika program memanggil `py.eval` atau `py.call`.
-
----
-
-## 2. Build & Pasang Binary CLI
 
 Masuk ke direktori repository Mora dan build binary rilis yang teroptimasi:
 
