@@ -1,0 +1,251 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 960" width="1200" height="960" fill="none">
+  <title>Mora Native vs Mojo, Julia, C99, NumPy &amp; PyTorch Compute Benchmark</title>
+
+  <!-- Matte Graphite Carbon Canvas -->
+  <rect width="1200" height="960" rx="8" fill="#0E1012"/>
+  <rect x="0.5" y="0.5" width="1199" height="959" rx="7.5" stroke="#2A2F37" stroke-width="1"/>
+
+  <!-- Header -->
+  <g transform="translate(40 30) scale(0.625)">
+    <path d="M 5.00 55.00 L 5.00 19.30 A 10.30 10.30 0 0 1 24.71 15.11 L 30.25 27.55 L 25.60 38.00 L 16.94 18.57 A 1.80 1.80 0 0 0 13.50 19.30 L 13.50 55.00 Z" fill="#F2F0EC"/>
+    <path d="M 59.00 55.00 L 59.00 19.30 A 10.30 10.30 0 0 0 39.29 15.11 L 27.35 41.93 L 32.00 52.38 L 47.06 18.57 A 1.80 1.80 0 0 1 50.50 19.30 L 50.50 55.00 Z" fill="#E5481F"/>
+  </g>
+  <text x="96" y="47" fill="#F2F0EC" font-family="'Space Grotesk', 'Inter', 'DejaVu Sans', sans-serif" font-size="21.5" font-weight="700" letter-spacing="-0.5">Mora Native vs Mojo, Julia, C99, NumPy &amp; PyTorch</text>
+  <text x="96" y="72" fill="#A1A7B0" font-family="'Inter', 'Fira Sans', 'DejaVu Sans', sans-serif" font-size="13.5">2-Layer MLP (64x512 -&gt; 512x512 SiLU -&gt; 512x256 ReLU, 80 steps, ~4.03 GFLOPs)</text>
+
+  <!-- 2-Row 4x2 Legend -->
+  <g transform="translate(716 32)" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="11.5" font-weight="500">
+    <rect x="0" y="0" width="10" height="10" rx="2" fill="#E5481F"/>
+    <text x="15" y="9" fill="#F2F0EC">Mora --native</text>
+    <rect x="116" y="0" width="10" height="10" rx="2" fill="#10B981"/>
+    <text x="131" y="9" fill="#F2F0EC">Mojo 1.2</text>
+    <rect x="206" y="0" width="10" height="10" rx="2" fill="#F2643D"/>
+    <text x="221" y="9" fill="#F2F0EC">Mora 1T</text>
+    <rect x="294" y="0" width="10" height="10" rx="2" fill="#38BDF8"/>
+    <text x="309" y="9" fill="#F2F0EC">C99 (-O3)</text>
+
+    <rect x="0" y="24" width="10" height="10" rx="2" fill="#E2B97F"/>
+    <text x="15" y="33" fill="#F2F0EC">NumPy BLAS</text>
+    <rect x="116" y="24" width="10" height="10" rx="2" fill="#C084FC"/>
+    <text x="131" y="33" fill="#F2F0EC">Julia 1.13</text>
+    <rect x="206" y="24" width="10" height="10" rx="2" fill="#A78BFA"/>
+    <text x="221" y="33" fill="#F2F0EC">PyTorch</text>
+    <rect x="294" y="24" width="10" height="10" rx="2" fill="#64748B"/>
+    <text x="309" y="33" fill="#A1A7B0">Mora --vm</text>
+  </g>
+
+  <line x1="40" y1="100" x2="1160" y2="100" stroke="#2A2F37" stroke-width="1"/>
+
+  <!-- KPI Row -->
+  <g transform="translate(40 116)">
+    <rect width="265" height="80" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="18" y="34" fill="#E5481F" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="25" font-weight="700">356.6 ms</text>
+    <text x="18" y="54" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600">#1 Fastest Compute Target</text>
+    <text x="18" y="70" fill="#848B96" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">Beats Mojo (416.8), NumPy &amp; C99</text>
+  </g>
+
+  <g transform="translate(325 116)">
+    <rect width="265" height="80" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="18" y="34" fill="#F2F0EC" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="25" font-weight="700">9.0x / 10.5x</text>
+    <text x="18" y="54" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600">Faster vs Julia &amp; PyTorch</text>
+    <text x="18" y="70" fill="#848B96" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10.5">356.6 ms vs 3,218 Julia · 3,731 Torch</text>
+  </g>
+
+  <g transform="translate(610 116)">
+    <rect width="265" height="80" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="18" y="34" fill="#F2F0EC" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="25" font-weight="700">49.2 KiB</text>
+    <text x="18" y="54" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600">Standalone Native ELF</text>
+    <text x="18" y="70" fill="#848B96" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">Zero .so runtime (vs Mojo 3 libs)</text>
+  </g>
+
+  <g transform="translate(895 116)">
+    <rect width="265" height="80" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="18" y="34" fill="#4ADE80" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="25" font-weight="700">37.1x</text>
+    <text x="18" y="54" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600">Leaner Peak RSS vs Julia</text>
+    <text x="18" y="70" fill="#848B96" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10.5">8.5 MiB vs 314 MiB Julia · 18.3 Mojo</text>
+  </g>
+
+  <!-- Panel 1: Native/SIMD & BLAS Zoom -->
+  <g transform="translate(40 214)">
+    <rect width="550" height="318" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="20" y="30" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="15" font-weight="600">Compiled &amp; BLAS Latency (Zoom)</text>
+    <text x="530" y="30" fill="#848B96" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">5 runs avg · lower is better</text>
+    <line x1="20" y1="44" x2="530" y2="44" stroke="#2A2F37" stroke-width="1"/>
+
+    <text x="20" y="84" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">Mora --native</text>
+    <rect x="148" y="71" width="268" height="16" rx="3" fill="#1F2329"/>
+    <rect x="148" y="71" width="88" height="16" rx="3" fill="#E5481F"/>
+    <text x="530" y="84" fill="#E5481F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="700">356.56 ms</text>
+
+    <text x="20" y="128" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">Mojo 1.2 (1T)</text>
+    <rect x="148" y="115" width="268" height="16" rx="3" fill="#1F2329"/>
+    <rect x="148" y="115" width="103" height="16" rx="3" fill="#10B981"/>
+    <text x="530" y="128" fill="#10B981" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="600">416.81 ms</text>
+
+    <text x="20" y="172" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">Mora --native 1T</text>
+    <rect x="148" y="159" width="268" height="16" rx="3" fill="#1F2329"/>
+    <rect x="148" y="159" width="104" height="16" rx="3" fill="#F2643D"/>
+    <text x="530" y="172" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="600">422.65 ms</text>
+
+    <text x="20" y="216" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">NumPy (BLAS)</text>
+    <rect x="148" y="203" width="268" height="16" rx="3" fill="#1F2329"/>
+    <rect x="148" y="203" width="193" height="16" rx="3" fill="#E2B97F"/>
+    <text x="530" y="216" fill="#E2B97F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="600">785.05 ms</text>
+
+    <text x="20" y="260" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">C99 (-O3 native)</text>
+    <rect x="148" y="247" width="268" height="16" rx="3" fill="#1F2329"/>
+    <rect x="148" y="247" width="268" height="16" rx="3" fill="#38BDF8"/>
+    <text x="530" y="260" fill="#38BDF8" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="600">1,089.77 ms</text>
+
+    <text x="20" y="301" fill="#848B96" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="11.5">Multi-core pthread + AVX2 beats standalone Mojo 1.2 SIMD, NumPy &amp; C99</text>
+  </g>
+
+  <!-- Panel 2: Full Scale Latency all 8 targets -->
+  <g transform="translate(610 214)">
+    <rect width="550" height="318" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="20" y="30" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="15" font-weight="600">Full Latency incl. Julia, PyTorch &amp; VM</text>
+    <text x="530" y="30" fill="#848B96" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">end-to-end wall ms</text>
+    <line x1="20" y1="44" x2="530" y2="44" stroke="#2A2F37" stroke-width="1"/>
+
+    <text x="20" y="70" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora --native</text>
+    <rect x="140" y="59" width="268" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="59" width="8" height="13" rx="2" fill="#E5481F"/>
+    <text x="530" y="70" fill="#E5481F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">356.56 ms</text>
+
+    <text x="20" y="100" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mojo 1.2 (1T)</text>
+    <rect x="140" y="89" width="268" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="89" width="10" height="13" rx="2" fill="#10B981"/>
+    <text x="530" y="100" fill="#10B981" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">416.81 ms</text>
+
+    <text x="20" y="130" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora 1T</text>
+    <rect x="140" y="119" width="268" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="119" width="10" height="13" rx="2" fill="#F2643D"/>
+    <text x="530" y="130" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">422.65 ms</text>
+
+    <text x="20" y="160" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">NumPy (BLAS)</text>
+    <rect x="140" y="149" width="268" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="149" width="18" height="13" rx="2" fill="#E2B97F"/>
+    <text x="530" y="160" fill="#E2B97F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">785.05 ms</text>
+
+    <text x="20" y="190" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">C99 (-O3)</text>
+    <rect x="140" y="179" width="268" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="179" width="25" height="13" rx="3" fill="#38BDF8"/>
+    <text x="530" y="190" fill="#38BDF8" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">1,089.77 ms</text>
+
+    <text x="20" y="220" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Julia 1.13</text>
+    <rect x="140" y="209" width="268" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="209" width="75" height="13" rx="3" fill="#C084FC"/>
+    <text x="530" y="220" fill="#C084FC" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="600">3,218.25 ms</text>
+
+    <text x="20" y="250" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">PyTorch CPU</text>
+    <rect x="140" y="239" width="268" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="239" width="86" height="13" rx="3" fill="#A78BFA"/>
+    <text x="530" y="250" fill="#A78BFA" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="600">3,731.35 ms</text>
+
+    <text x="20" y="280" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora --vm</text>
+    <rect x="140" y="269" width="268" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="269" width="268" height="13" rx="3" fill="#64748B"/>
+    <text x="530" y="280" fill="#A1A7B0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">11,571.36 ms</text>
+
+    <text x="20" y="305" fill="#848B96" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="11.5">AOT native eliminates Julia TTFP (9.0x) and Python runtime overhead (10.5x)</text>
+  </g>
+
+  <!-- Panel 3: Peak RSS Memory all 8 targets -->
+  <g transform="translate(40 550)">
+    <rect width="550" height="318" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="20" y="30" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="15" font-weight="600">Peak Memory — RSS Max</text>
+    <text x="530" y="30" fill="#848B96" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">lower is better</text>
+    <line x1="20" y1="44" x2="530" y2="44" stroke="#2A2F37" stroke-width="1"/>
+
+    <text x="20" y="70" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">C99 (-O3)</text>
+    <rect x="140" y="59" width="262" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="59" width="4" height="13" rx="2" fill="#38BDF8"/>
+    <text x="530" y="70" fill="#38BDF8" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">4,160 KiB</text>
+
+    <text x="20" y="100" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora 1T</text>
+    <rect x="140" y="89" width="262" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="89" width="7" height="13" rx="2" fill="#F2643D"/>
+    <text x="530" y="100" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="600">8,564 KiB</text>
+
+    <text x="20" y="130" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora --vm</text>
+    <rect x="140" y="119" width="262" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="119" width="7" height="13" rx="2" fill="#64748B"/>
+    <text x="530" y="130" fill="#A1A7B0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">8,596 KiB</text>
+
+    <text x="20" y="160" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora --native</text>
+    <rect x="140" y="149" width="262" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="149" width="7" height="13" rx="2" fill="#E5481F"/>
+    <text x="530" y="160" fill="#E5481F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">8,668 KiB</text>
+
+    <text x="20" y="190" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mojo 1.2</text>
+    <rect x="140" y="179" width="262" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="179" width="15" height="13" rx="3" fill="#10B981"/>
+    <text x="530" y="190" fill="#10B981" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="600">18,772 KiB</text>
+
+    <text x="20" y="220" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">NumPy</text>
+    <rect x="140" y="209" width="262" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="209" width="33" height="13" rx="3" fill="#E2B97F"/>
+    <text x="530" y="220" fill="#E2B97F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">40,084 KiB</text>
+
+    <text x="20" y="250" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">PyTorch CPU</text>
+    <rect x="140" y="239" width="262" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="239" width="208" height="13" rx="3" fill="#A78BFA"/>
+    <text x="530" y="250" fill="#A78BFA" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">254,612 KiB</text>
+
+    <text x="20" y="280" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Julia 1.13</text>
+    <rect x="140" y="269" width="262" height="13" rx="3" fill="#1F2329"/>
+    <rect x="140" y="269" width="262" height="13" rx="3" fill="#C084FC"/>
+    <text x="530" y="280" fill="#C084FC" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">321,308 KiB</text>
+
+    <text x="20" y="305" fill="#848B96" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="11.5">Mora arena uses 2.2x less RAM vs Mojo, 4.6x vs NumPy, 29.4x vs Torch, 37.1x vs Julia</text>
+  </g>
+
+  <!-- Panel 4: Code Size, Binary & Parity Verification -->
+  <g transform="translate(610 550)">
+    <rect width="550" height="318" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="20" y="30" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="15" font-weight="600">Code Size, Footprint &amp; Verification</text>
+    <text x="530" y="30" fill="#848B96" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">non-comment LOC</text>
+    <line x1="20" y1="44" x2="530" y2="44" stroke="#2A2F37" stroke-width="1"/>
+
+    <text x="20" y="72" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora (.mr)</text>
+    <rect x="114" y="61" width="192" height="13" rx="3" fill="#1F2329"/>
+    <rect x="114" y="61" width="50" height="13" rx="3" fill="#E5481F"/>
+    <text x="530" y="72" fill="#E5481F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" font-weight="700">26 LOC · 49.2 KiB ELF</text>
+
+    <text x="20" y="104" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">NumPy</text>
+    <rect x="114" y="93" width="192" height="13" rx="3" fill="#1F2329"/>
+    <rect x="114" y="93" width="50" height="13" rx="3" fill="#E2B97F"/>
+    <text x="530" y="104" fill="#E2B97F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12">26 LOC · OpenBLAS</text>
+
+    <text x="20" y="136" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">PyTorch</text>
+    <rect x="114" y="125" width="192" height="13" rx="3" fill="#1F2329"/>
+    <rect x="114" y="125" width="52" height="13" rx="3" fill="#A78BFA"/>
+    <text x="530" y="136" fill="#A78BFA" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12">27 LOC · Torch CPU</text>
+
+    <text x="20" y="168" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Julia 1.13</text>
+    <rect x="114" y="157" width="192" height="13" rx="3" fill="#1F2329"/>
+    <rect x="114" y="157" width="60" height="13" rx="3" fill="#C084FC"/>
+    <text x="530" y="168" fill="#C084FC" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12">31 LOC · JIT + BLAS</text>
+
+    <text x="20" y="200" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mojo 1.2</text>
+    <rect x="114" y="189" width="192" height="13" rx="3" fill="#1F2329"/>
+    <rect x="114" y="189" width="192" height="13" rx="3" fill="#10B981"/>
+    <text x="530" y="200" fill="#10B981" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12">99 LOC · 61.7 KiB + 3 .so</text>
+
+    <text x="20" y="232" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">C99 (-O3)</text>
+    <rect x="114" y="221" width="192" height="13" rx="3" fill="#1F2329"/>
+    <rect x="114" y="221" width="192" height="13" rx="3" fill="#38BDF8"/>
+    <text x="530" y="232" fill="#38BDF8" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12">99 LOC · 15.9 KiB ELF</text>
+
+    <line x1="20" y1="252" x2="530" y2="252" stroke="#2A2F37" stroke-width="1"/>
+    <text x="20" y="276" fill="#848B96" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5">Numerical parity (all 8 targets):</text>
+    <text x="530" y="276" fill="#4ADE80" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700">PASS (&lt; 1e-3, ~22.657)</text>
+    <text x="20" y="298" fill="#848B96" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5">[64,512] @ [256,256] check (2.56 ms):</text>
+    <text x="530" y="298" fill="#4ADE80" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700">Mora E0301 caught at compile</text>
+  </g>
+
+  <!-- Footer -->
+  <line x1="40" y1="886" x2="1160" y2="886" stroke="#2A2F37" stroke-width="1"/>
+  <text x="40" y="911" fill="#848B96" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12">Harness: examples/compare/compute/bench_compute.py (Intel i5-6300U AVX2/FMA · Mojo 1.2.0 · Julia 1.13.4 · GCC 16.2.1 · NumPy 2.5.4 · PyTorch 2.15.0+cpu)</text>
+  <text x="40" y="935" fill="#A1A7B0" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5">Checksums: Mora 22.656700 · Mojo 22.656755 · Julia 22.657144 · C99 22.657182 · NumPy 22.657161 · PyTorch 22.657185 · VM 22.656294</text>
+</svg>

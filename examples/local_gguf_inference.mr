@@ -1,0 +1,19 @@
+fn forward_layer(x: f32[Batch, 32], w: f32[32, 16], b: f32[16]) -> f32[Batch, 16] {
+    return relu(x @ w + b)
+}
+
+fn main() {
+    let model_path = env.get("MORA_GGUF_PATH")
+    let arch = gguf.meta(model_path, "general.architecture")
+    let names = gguf.tensors(model_path)
+
+    let w: f32[32, 16] = gguf.load(model_path, "layer0.weight")
+    let b: f32[16] = gguf.load(model_path, "layer0.bias")
+    let x = zeros(2, 32) + 1.0
+
+    let out = forward_layer(x, w, b)
+    print("arch=" + arch)
+    print("tensors=" + str(len(names)))
+    print(out.shape)
+    print("argmax=" + str(argmax(out)))
+}

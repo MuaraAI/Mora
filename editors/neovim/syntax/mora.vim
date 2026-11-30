@@ -1,0 +1,44 @@
+" Vim / Neovim syntax file for Mora (.mr)
+if exists("b:current_syntax")
+  finish
+endif
+
+syntax case match
+
+syntax region moraCommentLine start="//" end="$" keepend
+syntax region moraCommentBlock start="/\*" end="\*/"
+
+syntax region moraString start=+"+ skip=+\\\\\|\\"+ end=+"+
+
+syntax keyword moraKeyword if else while for in break continue return try catch spawn
+syntax keyword moraDecl fn extern schema import test let var
+
+syntax keyword moraType f32 i64 bool str list Task Request Response error
+
+syntax match moraNamespace "\v<(llm|http|json|fs|env|gguf|autograd|py)>\ze\s*\."
+syntax match moraBuiltin "\v<(rmsnorm|silu|rope|embed|cache_write|kv_attention|causal_attention|zeros|ones|rand|relu|transpose|exp|log|sigmoid|tanh|softmax|argmax|sum|mean|mse_loss|cross_entropy|assert|assert_eq|assert_near|print|len|str|int|float|append|join)>\ze\s*\("
+
+syntax keyword moraBoolean true false
+syntax match moraNumber "\v<\d+(\.\d+)?>"
+
+syntax region moraTensorDims matchgroup=Delimiter start="\<f32\[" end="\]" contains=moraRuntimeDim,moraSymDim,moraNumber
+syntax match moraRuntimeDim "\v\?[A-Za-z_][A-Za-z0-9_]*" contained
+syntax match moraSymDim "\v<[A-Za-z_][A-Za-z0-9_]*>" contained
+
+syntax match moraMatmul "@"
+
+highlight default link moraCommentLine Comment
+highlight default link moraCommentBlock Comment
+highlight default link moraString String
+highlight default link moraKeyword Keyword
+highlight default link moraDecl Keyword
+highlight default link moraType Type
+highlight default link moraNamespace Identifier
+highlight default link moraBuiltin Function
+highlight default link moraBoolean Boolean
+highlight default link moraNumber Number
+highlight default link moraRuntimeDim Special
+highlight default link moraSymDim Constant
+highlight default link moraMatmul Operator
+
+let b:current_syntax = "mora"

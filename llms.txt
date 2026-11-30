@@ -1,0 +1,93 @@
+# Mora (.mr) Documentation Index
+
+Mora is an AI-first language from MuaraAI with compile-time tensor shape checking and native agent primitives. All public documentation pages are bilingual (`<NAME>.md` in English and `<NAME>_ID.md` in Indonesian), while AI agent skill files (`SKILL.md` and `skills/*/SKILL.md`) are English-only.
+
+## Core Files
+- SKILL.md: Complete English MVP language reference for AI coding agents (syntax, shape rules, builtins, examples, common mistakes; `<= 400` lines).
+- DESIGN.md / DESIGN_ID.md: Brand & visual design system (Graphite & Vermilion palette, 64x64 G1-tangent flowing ribbon M, typography, anti-slop rules).
+- README.md / README_ID.md: Project overview, 3 execution modes, installation, CLI showcase, honest v0.1 positioning, and verified 8-target benchmarks.
+- LICENSE: Apache License 2.0.
+- NOTICE: MuaraAI copyright notice.
+- TRADEMARK.md: MuaraAI & Mora trademark policy.
+- CONTRIBUTING.md: Contribution and coding guidelines.
+- CODE_OF_CONDUCT.md / CODE_OF_CONDUCT_ID.md: Contributor Covenant v2.1 community standards.
+- SECURITY.md / SECURITY_ID.md: Private vulnerability reporting via GitHub Security Advisories and secret hygiene.
+- CHANGELOG.md / CHANGELOG_ID.md: Keep a Changelog release notes (`v0.1.0` & `[Unreleased]` roadmap).
+
+## Documentation Hub (`docs/` — EN + `*_ID.md` Indonesian mirrors)
+- docs/README.md / docs/README_ID.md: Documentation hub and role-based reading paths.
+- docs/getting-started.md / docs/getting-started_ID.md: Building `mora` from source, 5-minute check/run/test/build/native tour, and `.env` setup.
+- docs/language-guide.md / docs/language-guide_ID.md: `{ }` syntax, multi-file `import`, types, Copy-on-Write `let`/`var`, control flow, `try/catch`, `mora test`, and `mora fmt`.
+- docs/tensors-and-autograd.md / docs/tensors-and-autograd_ID.md: Static/symbolic/`?N` shape rules, `@` & broadcasting, activations/losses, 7 Transformer primitives, reverse-mode `autograd.*`, and local GGUF v2/v3 codecs.
+- docs/agents-and-stdlib.md / docs/agents-and-stdlib_ID.md: Structured `llm.ask`, `llm.embed*`, `spawn`/`join` Tokio `LocalSet`, `http.serve`, direct HTTP/1.1 fast path, `json`, `env`, `fs`, `py.*`, and `--trace` secret redaction.
+- docs/native-aot-and-vm.md / docs/native-aot-and-vm_ID.md: Backend support matrix (`E0501`), Mora IR, O(1) Arena Memory Planner, Bytecode VM (`--vm`), C99 multi-core AVX2/NEON `pthread` AOT (`--native`/`--portable`), `extern fn`, `--shared`, and conditional GGUF C99 runtime.
+- docs/cli-and-diagnostics.md / docs/cli-and-diagnostics_ID.md: Complete CLI command/flag reference, env vars, `--json` format, `E0101`–`E0501` diagnostic reference, and LSP 3.17 capabilities.
+- docs/benchmarks.md / docs/benchmarks_ID.md: Methodology and full verified numbers for 8-target AI Agent & 8-target Native Compute benchmark suites.
+- docs/roadmap.md / docs/roadmap_ID.md: Honest v0.1 boundaries, ideal workloads, and roadmap (first-class `mcp.*` stdio/HTTP server, Top-K/cosine vector retrieval, SQLite + text/dir/time stdlib & AI Second Brain benchmark, GPU backend, SSE streaming + HTTP keep-alive pool, `< 1 MB` `mora-rt` split, package ecosystem).
+
+## Agent Skills (`skills/` — English-only)
+- skills/mora/SKILL.md: Skill router & selective installer (`npx skills add MuaraAI/Mora`) for AI agents and developers.
+- skills/mora-lang/SKILL.md: Core `.mr` syntax, multi-file `import` (`E0204`), shape rules, 7 Transformer ops, and reverse-mode `autograd.*`.
+- skills/mora-agents/SKILL.md: `llm.ask`/`embed`, `spawn`/`join`, `http.serve`, `json`, `fs.*`, `env.*`, and Python interop (`py.*`).
+- skills/mora-native/SKILL.md: Bytecode VM (`--vm`), C99 multi-core AOT (`--native`/`--shared`, `MORA_NUM_THREADS`), `extern fn`, Arena IR, and GGUF.
+- skills/mora-compiler/SKILL.md: Core Team Rust compiler playbook (`src/` architecture, vertical feature checklist, diagnostics `E01xx`–`E05xx`).
+
+## Brand Assets (`assets/brand/`)
+- assets/brand/mora-mark.svg: Primary 64x64 Vermilion (`#E5481F`) flowing-ribbon `M` mark (high contrast on dark & light).
+- assets/brand/mora-mark-mono-light.svg: Monochrome Chalk (`#F2F0EC`) flowing-ribbon `M` mark for dark surfaces.
+- assets/brand/mora-mark-mono-dark.svg: Monochrome Graphite Ink (`#121417`) flowing-ribbon `M` mark for light surfaces.
+- assets/brand/mora-file-icon.svg: Crisp `.mr` file icon (`#16191D` badge, `#F2F0EC` + `#E5481F` ribbons).
+- assets/brand/mora-wordmark-dark.svg: Two-tone horizontal lockup (`#F2F0EC` + `#E5481F` + `mora`) for dark backgrounds.
+- assets/brand/mora-wordmark-light.svg: Two-tone horizontal lockup (`#121417` + `#BD3510` + `mora`) for light backgrounds.
+- assets/brand/mora-banner.svg: 1280x320 Swiss-industrial matte `#0E1012` header banner for `README.md`.
+
+## Examples, Benchmarks & Evaluations
+- examples/linear_relu.mr: Compile-time checked neural network layer (`f32[Batch, 512] @ f32[512, 256] + f32[256]`).
+- examples/shape_error_demo.mr: Compile-time shape mismatch rejected by `mora check` before execution.
+- examples/mini_rag.mr: Mini-RAG demo combining `llm.embed`, compile-time checked `top_doc`, and typed `llm.ask(..., Answer)`.
+- examples/parallel_agents.mr: 50 concurrent `llm.ask` tasks using `spawn` and `join`.
+- examples/agent_api.mr: Concurrent HTTP Agent API server (`http.serve`, `Request`/`Response`, `while`, `spawn`/`join`, `llm.ask`).
+- examples/mlp_bench.mr: 50-step 2-layer MLP loop showcasing Mora IR, Arena Memory Planner (`ARENA_MARK`/`ARENA_RESET`), and C99 native AOT (`--native`).
+- examples/local_gguf_inference.mr: 100% offline local inference loading quantized GGUF v2/v3 tensors (`F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`).
+- examples/train_xor.mr: 2-layer MLP trained on XOR from scratch via `autograd.reset/track/backward/grad/detach`, `tanh`, `sigmoid`, and `mse_loss`.
+- examples/interop_python.mr: Mora <-> Python bridge (`py.call` / `py.eval`) with schema and `?N` tensor shape validation.
+- examples/native_kernel.mr: C ABI shared-library kernel exports (`mora build --shared --emit-header`) and native execution.
+- examples/checkpoint_gguf.mr: Quantized GGUF checkpoint export (`gguf.save` f32/q8_0/q4_0, `gguf.set_meta`), `fs.write`/`fs.exists`/`fs.read`, and reload roundtrip.
+- examples/tiny_llm/layers.mr: Reusable Transformer layer blocks (`rmsnorm`, `silu`, `causal_attention`, `swiglu_ffn`) imported by `main.mr`.
+- examples/tiny_llm/main.mr: Multi-file Tiny LLM (`import "./layers.mr"`) combining `causal_attention` prefill, KV-cached autoregressive decode (`embed`, `rope`, `cache_write`, `kv_attention`), and optional multi-quant native GGUF weight loading (`--vm` & `--native`).
+- examples/tests_demo.mr: Built-in `test "..." { ... }` suite exercising `assert`, `assert_eq`, and `assert_near` across `./tiny_llm/layers.mr`.
+- examples/compare/README.md / README_ID.md: Head-to-head 5-language / 8-target Hybrid Tensor-RAG & concurrent structured AI agent comparison (`Mora vs Bun vs Go vs Rust vs Node vs Python`, `bench.py` offline & live, `benchmark.svg`).
+- examples/compare/compute/README.md / README_ID.md: 8-target local tensor compute benchmark (`mora --native` vs Mojo 1.2, Julia 1.13, C99 `-O3`, NumPy, PyTorch CPU, `mora --vm`, `bench_compute.py`, `compute_benchmark.svg`).
+- evals/tasks.md / evals/tasks_ID.md: 5-task blind AI coding agent evaluation suite using `SKILL.md`.
+- editors/README.md / editors/README_ID.md: Multi-editor integration hub (all 8 editor guides bilingual: `vscode`, `antigravity`, `zed`, `fluxcode`, `neovim`, `helix`, `sublime`, `emacs`).
+- editors/vscode/: Zero-dependency VS Code extension (syntax grammar, `Mora Graphite Dark` palette theme, `.mr` icon theme, and `mora lsp` LSP 3.17 client).
+- editors/antigravity/: Antigravity IDE installer script, `settings.json` preset, VSIX setup, and `.agents/skills/` sync.
+- editors/zed/: Native Zed extension (`extension.toml`, language config, Zed `v0.2.0` Graphite Dark theme, `zed_extension_api` `mora lsp` launcher).
+- editors/fluxcode/: FluxCode extension manifest (`extension.json`) and local install guide.
+
+## CLI Summary
+- `mora check <file.mr> [--json]`
+- `mora run <file.mr> [--trace] [--vm] [--json]`
+- `mora build <file.mr> -o <output> [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>] [--json]`
+- `mora ir <file.mr> [--json]`
+- `mora fmt <files...> [--check] [--stdout] [--json]`
+- `mora test [paths...] [--filter <substr>] [--json]`
+- `mora lsp`
+
+## Diagnostic Error Codes
+- E0101..E0104: Lexer errors (unexpected char, unterminated string/escape, invalid number, unterminated comment).
+- E0201..E0203: Parser syntax errors (unexpected token, expected element, invalid assignment target).
+- E0204: Module import error (missing module path, cyclic import dependency, or unresolved `import`).
+- E0301: Matmul (`@`) dimension mismatch.
+- E0302: Elementwise/broadcasting/loss dimension mismatch.
+- E0303: Symbolic dimension conflict (at call site or between distinct symbols in body).
+- E0304: Unannotated boundary tensor (`llm.embed`, `llm.embed_one`, `gguf.load`, or non-literal `zeros`/`ones`/`rand`).
+- E0305: Unbound dimension or invalid `?N` usage.
+- E0306: Static type mismatch (including invalid `extern fn` C ABI types).
+- E0307: Undefined symbol, field, schema, or function.
+- E0308: Immutability violation (`let` vs `var`).
+- E0309: Duplicate declaration or field.
+- E0310: Control flow error (`break`/`continue` outside loop, missing return path).
+- E0311: Invalid call arity or builtin arguments.
+- E0401..E0408: Runtime & assertion errors (`runtime`, `shape`, `json`, `http`, `llm`, `python`, `autograd`, `assertion`).
+- E0501: Feature not yet supported by native AOT / Bytecode VM (`--native` / `--emit-c` / `--shared` / `--vm`); use `mora run`.

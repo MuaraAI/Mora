@@ -1,0 +1,42 @@
+name: Feature Request
+description: Propose a new language feature, stdlib primitive, backend capability, or tooling improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Note from `CONTRIBUTING.md`: official code commits are authored by MuaraAI Core Team members, while community feature proposals are reviewed in Issues and Discussions.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem & Use Case
+      description: What workflow or problem in AI engineering, tensor compute, or agent orchestration does this unlock?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed_api
+    attributes:
+      label: Proposed `.mr` Syntax or Stdlib API
+      description: Show how a `.mr` developer would write and type-check this feature.
+      render: text
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: backends
+    attributes:
+      label: Affected Execution Modes
+      options:
+        - label: Interpreter / Bundler (`mora run` / `mora build`)
+        - label: Bytecode VM (`--vm`)
+        - label: Native C99 AOT (`--native` / `--shared`)
+        - label: CLI / LSP / Documentation
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any existing workarounds, tradeoffs, or compatibility constraints (e.g. `E0501` boundaries).

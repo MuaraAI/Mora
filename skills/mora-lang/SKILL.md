@@ -1,0 +1,94 @@
+---
+name: mora-lang
+description: Use when writing, formatting, type-checking, or debugging Mora (.mr) programs, multi-file imports, tensor shape errors (E0301-E0305), Transformer primitives, or reverse-mode autograd.
+license: Apache-2.0
+---
+
+# Mora Core Language (`.mr`)
+
+Guide for writing valid **Mora** code that passes `mora check` on the first run without syntax or tensor shape errors.
+
+- For LLM agents, HTTP servers, JSON, `fs.*`, or Python bridge: use `mora-agents`.
+- For Bytecode VM (`--vm`), `--native`/`--shared`, C FFI, and quantized GGUF: use `mora-native`.
+
+## Core CLI
+
+```bash
+mora check file.mr [--json]         # Parse, resolve imports, and verify types + tensor shapes
+mora run file.mr [--trace] [--vm]   # Execute via Interpreter or Bytecode VM
+mora build file.mr -o app           # Bundle project + runtime into a standalone executable
+mora fmt file.mr... [--check]       # Canonical formatting (preserves comments)
+mora test [paths...] [--filter sub] # Run isolated `test "..." { ... }` blocks (`--json` supported)
+mora lsp                            # LSP 3.17 server over stdio (used by `editors/`)
+```
+
+## Syntax, Modules & Value Semantics (Copy-on-Write)
+
+- Use `{ }` **without semicolons (`;`)**. Top-level items may ONLY be: `import "..."`, `schema`, `fn`, `extern fn`, or `test "name" { ... }` (`fn main()` is required for `run`/`build`, optional for `mora test`).
+- **Test assertions:** `assert(cond[, msg])`, `assert_eq(left, right)` (matching type), and `assert_near(a: f32, b: f32, tol: f32)` (failures raise `E0408` / `e.kind == "assertion"`).
+- **Multi-file `import "./rel/path.mr"`:** resolves relative to the importing file. Diamond imports are deduplicated automatically; missing paths or import cycles fail with `E0204`. Errors map cleanly back to the original `file:line`.
+- **Functions:** MUST declare `-> ReturnType` when returning a value (omitting `->` means `void`).
+- **Primitive types:** `i64`, `f32`, `bool`, `str`, `error` (`.kind`, `.message`), `Request`, `Response`.
+- **Compound types:** `list[T]`, `Task[T]`, `schema`, `f32[d1, d2, ...]`.
+- **Mutability & Copy-on-Write:**
+  - `let x = 1` is immutable; `var x = 1` is mutable (`x = 2`, `xs.push(v)`, `xs[0] = v`, `s.field = v`).
+  - Empty lists MUST declare an element type: `var items: list[str] = []`.
+  - Function parameters are always immutable; copy to `var tmp = param` if local mutation is needed.
+- **Control flow:** `if / else if / else`, `while cond { ... }`, `for x in xs { ... }`, `for i in 0..n { ... }`, `break`, `continue`, `return`, `try { ... } catch e { ... }` (no parens around `e`).
+
+## Tensor Shape & Dimension Rules (Mandatory)
+
+1. **Literal dims** (`zeros(4, 32)`, `ones(2, 8)`, `rand(32, 16)`): known at compile time.
+2. **Boundary / non-literal tensors MUST carry explicit declaration annotations (`E0304`):**
+   - `llm.embed(...)`, `llm.embed_one(...)`, `gguf.load(...)`, `json.parse(..., f32[...])`, and non-literal `zeros(n, 32)` MUST be assigned as `let w: f32[4, 32] = ...` or use `?N`.
+3. **Signature symbols vs runtime `?N` dims:**
+   - In function params/returns, use bare symbols: `fn block(x: f32[Batch, D], w: f32[D, H]) -> f32[Batch, H]`. **Never** put `?N` in an `fn` signature.
+   - Distinct symbols in one function (`A` vs `B`) never unify automatically (`E0303`).
+   - Inside a function body for runtime-sized dimensions, prefix with `?`: `let vecs: f32[?N, 1536] = llm.embed(docs)`. The first `?N` binds `N`; subsequent `?N` occurrences assert exact runtime equality (`kind == "shape"` if violated).
+4. **Matmul `@`:** `[M, K] @ [K, N] -> [M, N]`, `[M, K] @ [K] -> [M]`, `[K] @ [K] -> f32`, `[K] @ [K, N] -> [N]` (`E0301`/`E0303`).
+5. **Broadcasting `+ - * /`:** NumPy right-aligned broadcasting (`[Batch, 32] + [32] -> [Batch, 32]`) or scalar `f32` (`E0302`).
+
+## Tensor, Transformer & Autograd Primitives
+
+- **Core & Activations:** `zeros(...)`, `ones(...)`, `rand(...)`, `transpose(t2d)`, `relu(t)`, `exp(t)`, `log(t)`, `sigmoid(t)`, `silu(t)`, `tanh(t)`, `softmax(t)` (1D/2D), `argmax(t) -> i64`, `sum(t) -> f32`, `mean(t) -> f32`, `mse_loss(p, t) -> f32`, `cross_entropy(logits2d, targets2d) -> f32`, `t.shape -> list[i64]`.
+- **Transformer (runs on Interpreter, `--vm`, & `--native`):**
+  - `rmsnorm(x, weight, eps)`: 1D `[D]` or 2D `[S, D]` `x`, 1D `[D]` `weight`, `eps: f32`.
+  - `embed(table, token_id) -> f32[D]`: fetches row `token_id: i64` from `table: f32[Vocab, D]`.
+  - `rope(x, pos, theta_base)`: applies split-half RoPE rotation on 1D `[D]` or 2D `[N, D]` (`D` must be even and `> 0`, `pos: i64`, `theta_base: f32`).
+  - `cache_write(cache, pos, row) -> f32[MaxSeq, D]`: returns updated cache with row `pos: i64` set to `row: f32[D]`.
+  - `kv_attention(q, k_cache, v_cache, kv_len)`: attention over `0..kv_len` (`q` `[D]`/`[M, D]`, `kv_len: i64`).
+  - `causal_attention(q, k, v)`: masked prefill self-attention for `q, k, v: f32[S, D]`.
+- **Autograd (reverse-mode, Interpreter):** `autograd.reset()`, `autograd.track(w) -> w`, `autograd.detach(w) -> w`, `autograd.backward(loss: f32)`, `autograd.grad(w) -> dw`. Update rule: `w = autograd.detach(w) - lr * autograd.grad(w)`. Supports `relu`, `exp`, `log`, `sigmoid`, `silu`, `tanh`, `softmax`, `transpose`, `@`, `+ - * /`, `sum`, `mean`, `mse_loss`, `cross_entropy`.
+
+## Compact Example
+
+```text
+fn step_block(
+    x: f32[D],
+    w_rms: f32[D],
+    k_cache: f32[MaxS, D],
+    v_cache: f32[MaxS, D],
+    pos: i64
+) -> f32[D] {
+    let n = rmsnorm(x, w_rms, 0.00001)
+    let r = rope(silu(n), pos, 10000.0)
+    let kc = cache_write(k_cache, pos, r)
+    let vc = cache_write(v_cache, pos, n)
+    return kv_attention(r, kc, vc, pos + 1)
+}
+
+fn main() {
+    var kc = zeros(8, 16)
+    var vc = zeros(8, 16)
+    let out = step_block(ones(16), ones(16), kc, vc, 0)
+    print(out.shape)
+}
+```
+
+## Most Common Mistakes
+
+- Writing `;`, `async`/`await`, or parentheses in `catch (e)` (correct: `catch e { ... }`).
+- Writing `let x: f32[?N, 4] = ones(2, 4)` in function parameters (`?N` is only for local bodies/boundaries).
+- Calling `cache_write(kc, pos, k)` without capturing its return value (`kc = cache_write(kc, pos, k)`).
+- Passing an odd `D` dimension to `rope(...)`, or leaving circular `import` paths (`E0204`).
+- Mutating a `let xs` binding instead of `var xs`, or writing `int` instead of `i64`.

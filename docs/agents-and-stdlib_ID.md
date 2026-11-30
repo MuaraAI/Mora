@@ -1,0 +1,133 @@
+# AI Agent, Konkurensi, HTTP & Stdlib
+
+> Bahasa: [English](agents-and-stdlib.md) | **Bahasa Indonesia**
+
+Interpreter dan bundler mandiri Mora (`mora run` / `mora build`) menyediakan primitif bawaan untuk inferensi LLM terstruktur, embedding, orkestrasi task konkurensi, server dan client HTTP, parsing JSON, sistem file, konfigurasi env, serta bridge Python terisolasi tanpa dependensi eksternal.
+
+*(Catatan: primitif agent dan I/O pada halaman ini berjalan di Interpreter dan Bundler; memakainya dengan `--vm` atau `--native` akan ditolak saat compile dengan `E0501`.)*
+
+---
+
+## 1. Konfigurasi Environment & Keamanan Secret
+
+Jangan pernah menulis API token atau kredensial di dalam kode `.mr`. Atur endpoint dan key lewat environment variable:
+
+| Environment Variable | Default | Fungsi |
+| --- | --- | --- |
+| `MORA_LLM_API_KEY` | *(wajib untuk `llm.*`)* | Bearer token ke API OpenAI-compatible |
+| `MORA_LLM_BASE_URL` | `https://api.openai.com/v1` | Base URL chat completions & embeddings |
+| `MORA_LLM_MODEL` | `gpt-4o-mini` | Identifier model chat untuk `llm.ask` |
+| `MORA_EMBED_MODEL` | `text-embedding-3-small` | Identifier model embedding untuk `llm.embed*` |
+| `MORA_LLM_MAX_RETRIES` | `2` (maks `5`) | Jumlah retry otomatis saat validasi `Schema` gagal |
+| `MORA_PYTHON_BIN` | `python3` | Path interpreter Python untuk `py.eval` / `py.call` |
+
+- **Auto-load `.env`:** `mora run` dan `mora test` otomatis memuat `<file_dir>/.env` lalu `./.env` tanpa menimpa variable yang sudah diekspor di shell.
+- **Tracing aman (`--trace`):** Opsi `--trace` mencetak traffic HTTP/LLM ke `stderr` dengan menyensor `MORA_LLM_API_KEY` menjadi `***` (termasuk pesan error `fast_http_request` via `RuntimeClient::redact_secret`).
+
+---
+
+## 2. LLM Terstruktur & Embedding (`llm.*`)
+
+### `llm.ask`
+
+- **Teks bebas:** `llm.ask(prompt: str) -> str`
+- **Tervalidasi Skema:** `llm.ask(prompt: str, SchemaName) -> SchemaName`
+  - Mengirim kontrak `schema` ke model, mem-parse output JSON, memeriksa seluruh nama & tipe field secara ketat, dan mencoba ulang hingga `MORA_LLM_MAX_RETRIES` kali sebelum melempar `E0405` (`e.kind == "llm"`).
+
+### `llm.embed` & `llm.embed_one`
+
+- `llm.embed(texts: list[str])` mengembalikan tensor 2D berjumlah baris `len(texts)` sesuai dimensi embedding model (`?N, 1536` atau `?N, ?D`).
+- `llm.embed_one(text: str)` mengembalikan vektor 1D.
+- Keduanya **wajib** ditampung ke `let`/`var` dengan anotasi shape eksplisit (`E0304`), dan array embedding dideserialisasi langsung menjadi `Vec<f32>` pada fast path.
+
+```text
+schema Answer {
+    text: str
+    confidence: f32
+}
+
+fn top_doc(docs: list[str], vecs: f32[N, D], q: f32[D]) -> str {
+    return docs[argmax(vecs @ q)]
+}
+
+fn main() {
+    let docs = ["Buka 08:00-17:00", "Garansi retur 7 hari"]
+    let vecs: f32[?N, ?D] = llm.embed(docs)
+    let q: f32[?D] = llm.embed_one("retur?")
+    let ctx = top_doc(docs, vecs, q)
+    let ans: Answer = llm.ask("Jawab hanya dari konteks: " + ctx, Answer)
+    print(ans.text)
+}
+```
+
+*(Perhatikan `?D` di `vecs` mengikat dimensi embedding secara dinamis, lalu `?D` kedua di `q` memverifikasi saat runtime bahwa dimensi query sama persis dengan dimensi dokumen!)*
+
+---
+
+## 3. Konkurensi Kooperatif (`spawn` / `join`)
+
+Mora berjalan di atas Tokio `LocalSet` single-thread sehingga panggilan I/O `llm.*`, `http.*`, dan fungsi user berjalan konkurensi tanpa kata kunci `async`/`await`:
+
+- `let handle = spawn worker(arg)` segera memulai task `Task[T]`.
+- `let result = join(handle)` menunggu selesai dan mengembalikan `T`.
+- Error dari dalam task muncul saat `join(handle)` dan dapat diisolasi per task lewat `try { ... } catch e { ... }`:
+
+```text
+var tasks: list[Task[Tag]] = []
+for item in inputs {
+    tasks.push(spawn classify(item))
+}
+
+for t in tasks {
+    try {
+        let tag = join(t)
+        print(tag.label)
+    } catch e {
+        print(e.kind + ": " + e.message)
+    }
+}
+```
+
+---
+
+## 4. Client & Server HTTP serta Arsitektur Performa Runtime
+
+### Server HTTP (`http.serve`)
+
+`http.serve(addr, handler)` mengikat TCP listener pada `addr` (misal `"127.0.0.1:8080"`) dan meneruskan setiap request ke `handler(req: Request) -> Response` (lihat [`examples/agent_api.mr`](../examples/agent_api.mr)).
+
+- **Properti/metode `Request`:** `.method: str`, `.path: str`, `.query: str`, `.body: str`, `.header(name: str) -> str`
+- **Konstruktor & field `Response`:**
+  - `http.text(status: i64, body: str) -> Response`
+  - `http.json(status: i64, val: SchemaOrPrimitive) -> Response`
+  - `http.response(status: i64, content_type: str, body: str) -> Response`
+  - Field: `.status: i64`, `.body: str`, `.content_type: str`
+
+### Client HTTP (`http.*`)
+
+- `http.get(url: str) -> str`
+- `http.post(url: str, body_str: str) -> str`
+- `http.get_json(url: str, TargetType) -> TargetType`
+
+Kegagalan jaringan, DNS, TLS, atau status HTTP melempar `E0404` (`e.kind == "http"`).
+
+### Mengapa Agent Mora Ber-Startup & Berjalan Cepat (`src/runtime.rs` & `src/cli.rs`)
+
+Mora menghindari beban inisialisasi stack HTTP yang tidak perlu:
+1. **Inisialisasi TLS / `reqwest` secara lazy:** `RuntimeClient` menyimpan `http: RefCell<Option<reqwest::Client>>` dan menempatkan `reqwest_client` / `reqwest_send_boxed` sebagai `#[cold] #[inline(never)]`. Eksekusi offline maupun endpoint `http://` polos tidak membayar biaya pembangunan TLS client.
+2. **Fast path HTTP/1.1 langsung (`fast_http_request`):** Request `http://` memakai `tokio::net::TcpStream` dengan `set_nodelay(true)`, menulis seluruh request dalam satu `write_all`, lalu membaca response dengan zero-copy `read_buf` (mendukung `Content-Length`, *chunked transfer encoding*, dan EOF).
+3. **Response server terkoalesensi:** `http.serve` menulis status line, header, dan body dalam buffer gabungan.
+4. **Dispatch CLI tanpa `clap` (`src/cli.rs`):** `try_parse_fast_bundled_args` dan `try_parse_fast_run_args` mem-parse invocation umum `mora run` serta bundle sebelum menyentuh tabel argumen `clap`.
+
+---
+
+## 5. JSON, Environment, Filesystem & Python Bridge
+
+| Namespace | Fungsi | Perilaku & Error |
+| --- | --- | --- |
+| **`json`** | `json.parse(raw: str, TargetType) -> TargetType`, `json.stringify(val) -> str` | `TargetType` mendukung `Schema`, `list[Schema]`, `f32[?N, D]`, `i64`, `f32`, `bool`, `str`. JSON tidak valid atau gagal skema memicu `E0403` (`e.kind == "json"`). |
+| **`env`** | `env.get(key) -> str`, `env(key) -> str`, `env.get_or(key, default) -> str` | `env.get` / `env` melempar `E0401` bila kosong. Juga didukung `--vm` & `--native`. |
+| **`fs`** | `fs.read(path) -> str`, `fs.write(path, content)` (`void`), `fs.exists(path) -> bool` | File I/O pada Interpreter; error OS melempar `E0401` (`e.kind == "runtime"`). |
+| **`py`** | `py.eval(expr: str, TargetType) -> TargetType`, `py.call(mod: str, func: str, arg_or_list, TargetType) -> TargetType` | Dijalankan lewat worker `MORA_PYTHON_BIN` (`python3`) terisolasi dan divalidasi ketat terhadap tipe `Schema` atau `f32[...]` (`E0406` / `e.kind == "python"`). |
+
+Lihat [`examples/interop_python.mr`](../examples/interop_python.mr) untuk penggunaan Python bridge dan [`examples/agent_api.mr`](../examples/agent_api.mr) untuk microservice `/health` + `/ask` + `/batch`.

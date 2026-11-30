@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::rc::Rc;
+
+use tokio::task::JoinHandle;
+
+use crate::autograd::GradRef;
+use crate::diagnostic::RuntimeError;
+use crate::tensor::Tensor;
+
+pub type TaskHandle = Rc<RefCell<Option<JoinHandle<Result<Value, RuntimeError>>>>>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpRequest {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub body: String,
+    pub headers: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status: i64,
+    pub content_type: String,
+    pub body: String,
+}
+
+#[derive(Clone)]
+pub enum Value {
+    Int(i64),
+    Float(f32, Option<GradRef>),
+    Bool(bool),
+    Str(Rc<String>),
+    List(Rc<Vec<Value>>),
+    Tensor(Rc<Tensor>),
+    Schema {
+        name: String,
+        fields: Rc<BTreeMap<String, Value>>,
+    },
+    Error {
+        kind: String,
+        message: String,
+    },
+    Request(Rc<HttpRequest>),
+    Response(Rc<HttpResponse>),
+    Task(TaskHandle),
+    Void,
+}
+
+impl Value {
+    pub fn float(v: f32) -> Self {
+        Value::Float(v, None)
+    }
+}
+
+impl fmt::Debug for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::Int(v) => write!(f, "Int({})", v),
+            Value::Float(v, _) => write!(f, "Float({})", v),
+            Value::Bool(v) => write!(f, "Bool({})", v),
+            Value::Str(s) => write!(f, "Str({:?})", s),
+            Value::List(xs) => write!(f, "List({:?})", xs),
+            Value::Tensor(t) => write!(f, "Tensor({:?})", t.shape),
+            Value::Schema { name, fields } => write!(f, "{}({:?})", name, fields),
+            Value::Error { kind, message } => write!(f, "Error({}: {})", kind, message),
+            Value::Request(r) => write!(f, "Request({} {})", r.method, r.path),
+            Value::Response(r) => write!(f, "Response({} {})", r.status, r.content_type),
+            Value::Task(_) => write!(f, "<Task>"),
+            Value::Void => write!(f, "Void"),
+        }
+    }
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::Int(v) => write!(f, "{}", v),
+            Value::Float(v, _) => write!(f, "{}", v),
+            Value::Bool(v) => write!(f, "{}", v),
+            Value::Str(s) => write!(f, "{}", s),
+            Value::List(xs) => {
+                write!(f, "[")?;
+                for (i, item) in xs.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    match item {
+                        Value::Str(s) => write!(f, "{:?}", s.as_str())?,
+                        other => write!(f, "{}", other)?,
+                    }
+                }
+                write!(f, "]")
+            }
+            Value::Tensor(t) => {
+                let dims: Vec<String> = t.shape.iter().map(|d| d.to_string()).collect();
+                let preview_len = t.data.len().min(6);
+                let preview: Vec<String> = t.data[..preview_len]
+                    .iter()
+                    .map(|v| format!("{:.4}", v))
+                    .collect();
+                let ellipsis = if t.data.len() > preview_len { ", ..." } else { "" };
+                write!(
+                    f,
+                    "f32[{}]([{}{}])",
+                    dims.join(", "),
+                    preview.join(", "),
+                    ellipsis
+                )
+            }
+            Value::Schema { name, fields } => {
+                write!(f, "{} {{ ", name)?;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    match v {
+                        Value::Str(s) => write!(f, "{}: {:?}", k, s.as_str())?,
+                        other => write!(f, "{}: {}", k, other)?,
+                    }
+                }
+                write!(f, " }}")
+            }
+            Value::Error { kind, message } => write!(f, "error[{}]: {}", kind, message),
+            Value::Request(r) => write!(f, "Request({} {})", r.method, r.path),
+            Value::Response(r) => write!(f, "Response({}: {})", r.status, r.body),
+            Value::Task(_) => write!(f, "<Task>"),
+            Value::Void => write!(f, "()"),
+        }
+    }
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Float(a, _), Value::Float(b, _)) => a == b,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::List(a), Value::List(b)) => a == b,
+            (Value::Tensor(a), Value::Tensor(b)) => a == b,
+            (
+                Value::Schema {
+                    name: na,
+                    fields: fa,
+                },
+                Value::Schema {
+                    name: nb,
+                    fields: fb,
+                },
+            ) => na == nb && fa == fb,
+            (
+                Value::Error {
+                    kind: ka,
+                    message: ma,
+                },
+                Value::Error {
+                    kind: kb,
+                    message: mb,
+                },
+            ) => ka == kb && ma == mb,
+            (Value::Request(a), Value::Request(b)) => a == b,
+            (Value::Response(a), Value::Response(b)) => a == b,
+            (Value::Void, Value::Void) => true,
+            _ => false,
+        }
+    }
+}

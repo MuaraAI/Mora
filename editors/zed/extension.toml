@@ -1,0 +1,11 @@
+id = "mora"
+name = "Mora"
+version = "0.1.0"
+schema_version = 1
+authors = ["MuaraAI"]
+description = "Mora (.mr) language support, Mora Graphite Dark theme, and mora lsp integration for Zed"
+repository = "https://github.com/MuaraAI/Mora"
+
+[language_servers.mora-lsp]
+name = "Mora LSP"
+languages = ["Mora"]

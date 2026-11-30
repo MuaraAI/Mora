@@ -1,0 +1,61 @@
+import "./layers.mr"
+fn run_tiny_llm(tok_emb: f32[16, 32], rms_w: f32[32], wq: f32[32, 32], wk: f32[32, 32], wv: f32[32, 32], w_gate: f32[32, 64], w_up: f32[32, 64], w_down: f32[64, 32], lm_head: f32[32, 16]) {
+    // Prefill causal attention check over 3 prompt tokens
+    let prompt_q = ones(3, 32)
+    let prompt_k = ones(3, 32) * 0.5
+    let prompt_v = ones(3, 32) * 0.25
+    let pre = prefill_attn(prompt_q, prompt_k, prompt_v)
+    print(pre.shape)
+
+    // Autoregressive KV-cached decode loop (4 steps)
+    var k_cache = zeros(16, 32)
+    var v_cache = zeros(16, 32)
+    var cur_tok = 1
+    var pos = 0
+    while pos < 4 {
+        let x0 = embed(tok_emb, cur_tok)
+        let h_norm = rms_block(x0, rms_w)
+        let q = rope(h_norm @ wq, pos, 10000.0)
+        let k = rope(h_norm @ wk, pos, 10000.0)
+        let v = h_norm @ wv
+        k_cache = cache_write(k_cache, pos, k)
+        v_cache = cache_write(v_cache, pos, v)
+        let attn = kv_attention(q, k_cache, v_cache, pos + 1)
+        let hidden = ffn_residual(x0, attn, rms_w, w_gate, w_up, w_down)
+        let logits = hidden @ lm_head
+        cur_tok = argmax(logits)
+        print("step=" + str(pos) + " next=" + str(cur_tok))
+        pos = pos + 1
+    }
+    print("sum_pre=" + str(sum(pre)))
+}
+
+fn main() {
+    let gguf_path = env.get_or("MORA_TINY_LLM_GGUF", "")
+    if len(gguf_path) > 0 {
+        let arch = gguf.meta(gguf_path, "general.architecture")
+        print("arch=" + arch)
+        let tok_emb: f32[16, 32] = gguf.load(gguf_path, "tok_emb")
+        let rms_w: f32[32] = gguf.load(gguf_path, "rms_w")
+        let wq: f32[32, 32] = gguf.load(gguf_path, "wq")
+        let wk: f32[32, 32] = gguf.load(gguf_path, "wk")
+        let wv: f32[32, 32] = gguf.load(gguf_path, "wv")
+        let w_gate: f32[32, 64] = gguf.load(gguf_path, "w_gate")
+        let w_up: f32[32, 64] = gguf.load(gguf_path, "w_up")
+        let w_down: f32[64, 32] = gguf.load(gguf_path, "w_down")
+        let lm_head: f32[32, 16] = gguf.load(gguf_path, "lm_head")
+        run_tiny_llm(tok_emb, rms_w, wq, wk, wv, w_gate, w_up, w_down, lm_head)
+    } else {
+        print("arch=synthetic")
+        let tok_emb = ones(16, 32) * 0.25
+        let rms_w = ones(32)
+        let wq = ones(32, 32) * 0.05
+        let wk = ones(32, 32) * 0.05
+        let wv = ones(32, 32) * 0.05
+        let w_gate = ones(32, 64) * 0.05
+        let w_up = ones(32, 64) * 0.05
+        let w_down = ones(64, 32) * 0.05
+        let lm_head = ones(32, 16) * 0.1
+        run_tiny_llm(tok_emb, rms_w, wq, wk, wv, w_gate, w_up, w_down, lm_head)
+    }
+}

@@ -1,0 +1,6 @@
+fn main() {
+    let a = zeros(4, 512)
+    let b = zeros(256, 128)
+    let c = a @ b
+    print(c.shape)
+}

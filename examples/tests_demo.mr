@@ -1,0 +1,32 @@
+// Unit tests for Transformer building blocks using Mora's built-in `mora test` runner
+import "./tiny_llm/layers.mr"
+test "rms_block and swiglu_ffn preserve shape and values" {
+    let x = ones(4)
+    let w = ones(4)
+    let normed = rms_block(x, w)
+    assert_eq(normed.shape, [4])
+    assert_near(sum(normed), 4.0, 0.001)
+
+    let gate_w = ones(4, 8) * 0.25
+    let up_w = ones(4, 8) * 0.25
+    let down_w = ones(8, 4) * 0.25
+    let ffn_out = swiglu_ffn(normed, gate_w, up_w, down_w)
+    assert_eq(ffn_out.shape, [4])
+    assert(sum(ffn_out) > 0.0, "swiglu_ffn should produce positive sum on positive weights")
+}
+
+test "prefill causal_attention computes valid self-attention" {
+    let q = ones(3, 4)
+    let k = ones(3, 4)
+    let v = ones(3, 4) * 2.0
+    let out = prefill_attn(q, k, v)
+    assert_eq(out.shape, [3, 4])
+    assert_near(mean(out), 2.0, 0.001)
+}
+
+test "scalar and list equality assertions" {
+    let xs = [10, 20, 30]
+    assert_eq(xs.len(), 3)
+    assert_eq(xs, [10, 20, 30])
+    assert(xs[0] + xs[1] == xs[2])
+}

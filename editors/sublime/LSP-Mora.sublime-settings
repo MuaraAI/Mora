@@ -1,0 +1,9 @@
+{
+  "clients": {
+    "mora": {
+      "enabled": true,
+      "command": ["mora", "lsp"],
+      "selector": "source.mora"
+    }
+  }
+}

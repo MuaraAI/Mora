@@ -1,0 +1,839 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use crate::diagnostic::Diagnostic;
+use crate::lexer::lex;
+use crate::parser::parse;
+use crate::span::SourceFile;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FmtKind {
+    Word(String),
+    Number(String),
+    StrLit(String),
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    At,
+    Eq,
+    EqEq,
+    BangEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    AndAnd,
+    OrOr,
+    Bang,
+    Arrow,
+    DotDot,
+    Dot,
+    Comma,
+    Colon,
+    Question,
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Semicolon,
+    Newline,
+    LineComment(String),
+    BlockComment(String),
+}
+
+impl FmtKind {
+    fn text(&self) -> &str {
+        match self {
+            FmtKind::Word(s) | FmtKind::Number(s) | FmtKind::StrLit(s) => s.as_str(),
+            FmtKind::Plus => "+",
+            FmtKind::Minus => "-",
+            FmtKind::Star => "*",
+            FmtKind::Slash => "/",
+            FmtKind::Percent => "%",
+            FmtKind::At => "@",
+            FmtKind::Eq => "=",
+            FmtKind::EqEq => "==",
+            FmtKind::BangEq => "!=",
+            FmtKind::Lt => "<",
+            FmtKind::LtEq => "<=",
+            FmtKind::Gt => ">",
+            FmtKind::GtEq => ">=",
+            FmtKind::AndAnd => "&&",
+            FmtKind::OrOr => "||",
+            FmtKind::Bang => "!",
+            FmtKind::Arrow => "->",
+            FmtKind::DotDot => "..",
+            FmtKind::Dot => ".",
+            FmtKind::Comma => ",",
+            FmtKind::Colon => ":",
+            FmtKind::Question => "?",
+            FmtKind::LParen => "(",
+            FmtKind::RParen => ")",
+            FmtKind::LBrace => "{",
+            FmtKind::RBrace => "}",
+            FmtKind::LBracket => "[",
+            FmtKind::RBracket => "]",
+            FmtKind::Semicolon => ";",
+            FmtKind::Newline => "\n",
+            FmtKind::LineComment(s) | FmtKind::BlockComment(s) => s.as_str(),
+        }
+    }
+
+    fn is_comment(&self) -> bool {
+        matches!(self, FmtKind::LineComment(_) | FmtKind::BlockComment(_))
+    }
+
+    fn is_binary_op(&self) -> bool {
+        matches!(
+            self,
+            FmtKind::Plus
+                | FmtKind::Minus
+                | FmtKind::Star
+                | FmtKind::Slash
+                | FmtKind::Percent
+                | FmtKind::At
+                | FmtKind::Eq
+                | FmtKind::EqEq
+                | FmtKind::BangEq
+                | FmtKind::Lt
+                | FmtKind::LtEq
+                | FmtKind::Gt
+                | FmtKind::GtEq
+                | FmtKind::AndAnd
+                | FmtKind::OrOr
+                | FmtKind::Arrow
+        )
+    }
+
+    fn is_unary_prefix_ctx(&self) -> bool {
+        matches!(
+            self,
+            FmtKind::Eq
+                | FmtKind::LParen
+                | FmtKind::LBracket
+                | FmtKind::LBrace
+                | FmtKind::Comma
+                | FmtKind::Colon
+                | FmtKind::DotDot
+                | FmtKind::Plus
+                | FmtKind::Minus
+                | FmtKind::Star
+                | FmtKind::Slash
+                | FmtKind::Percent
+                | FmtKind::At
+                | FmtKind::EqEq
+                | FmtKind::BangEq
+                | FmtKind::Lt
+                | FmtKind::LtEq
+                | FmtKind::Gt
+                | FmtKind::GtEq
+                | FmtKind::AndAnd
+                | FmtKind::OrOr
+                | FmtKind::Bang
+                | FmtKind::Arrow
+        ) || matches!(
+            self,
+            FmtKind::Word(w) if matches!(w.as_str(), "return" | "if" | "while" | "in")
+        )
+    }
+}
+
+fn scan_fmt_items(content: &str) -> Vec<FmtKind> {
+    let bytes = content.as_bytes();
+    let mut items = Vec::new();
+    let mut pos = 0usize;
+
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        match b {
+            b' ' | b'\t' | b'\r' => {
+                pos += 1;
+            }
+            b'\n' => {
+                pos += 1;
+                items.push(FmtKind::Newline);
+            }
+            b'/' if bytes.get(pos + 1) == Some(&b'/') => {
+                let start = pos;
+                pos += 2;
+                while pos < bytes.len() && bytes[pos] != b'\n' {
+                    pos += 1;
+                }
+                let text = content[start..pos].trim_end().to_string();
+                items.push(FmtKind::LineComment(text));
+            }
+            b'/' if bytes.get(pos + 1) == Some(&b'*') => {
+                let start = pos;
+                pos += 2;
+                let mut depth = 1usize;
+                while pos < bytes.len() && depth > 0 {
+                    if bytes[pos] == b'/' && bytes.get(pos + 1) == Some(&b'*') {
+                        pos += 2;
+                        depth += 1;
+                    } else if bytes[pos] == b'*' && bytes.get(pos + 1) == Some(&b'/') {
+                        pos += 2;
+                        depth -= 1;
+                    } else {
+                        pos += 1;
+                    }
+                }
+                items.push(FmtKind::BlockComment(content[start..pos].to_string()));
+            }
+            b'"' => {
+                let start = pos;
+                pos += 1;
+                while pos < bytes.len() {
+                    if bytes[pos] == b'\\' {
+                        pos += 2;
+                    } else if bytes[pos] == b'"' {
+                        pos += 1;
+                        break;
+                    } else {
+                        pos += 1;
+                    }
+                }
+                items.push(FmtKind::StrLit(content[start..pos].to_string()));
+            }
+            b'0'..=b'9' => {
+                let start = pos;
+                while pos < bytes.len() && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_') {
+                    pos += 1;
+                }
+                if bytes.get(pos) == Some(&b'.')
+                    && bytes.get(pos + 1).is_some_and(|d| d.is_ascii_digit())
+                {
+                    pos += 1;
+                    while pos < bytes.len()
+                        && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_')
+                    {
+                        pos += 1;
+                    }
+                }
+                if matches!(bytes.get(pos), Some(b'e' | b'E')) {
+                    let valid = match bytes.get(pos + 1) {
+                        Some(b'0'..=b'9') => true,
+                        Some(b'+' | b'-') => {
+                            bytes.get(pos + 2).is_some_and(|d| d.is_ascii_digit())
+                        }
+                        _ => false,
+                    };
+                    if valid {
+                        pos += 1;
+                        if matches!(bytes.get(pos), Some(b'+' | b'-')) {
+                            pos += 1;
+                        }
+                        while pos < bytes.len()
+                            && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_')
+                        {
+                            pos += 1;
+                        }
+                    }
+                }
+                items.push(FmtKind::Number(content[start..pos].to_string()));
+            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                let start = pos;
+                while pos < bytes.len() && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_')
+                {
+                    pos += 1;
+                }
+                items.push(FmtKind::Word(content[start..pos].to_string()));
+            }
+            b'+' => {
+                pos += 1;
+                items.push(FmtKind::Plus);
+            }
+            b'-' => {
+                if bytes.get(pos + 1) == Some(&b'>') {
+                    pos += 2;
+                    items.push(FmtKind::Arrow);
+                } else {
+                    pos += 1;
+                    items.push(FmtKind::Minus);
+                }
+            }
+            b'*' => {
+                pos += 1;
+                items.push(FmtKind::Star);
+            }
+            b'/' => {
+                pos += 1;
+                items.push(FmtKind::Slash);
+            }
+            b'%' => {
+                pos += 1;
+                items.push(FmtKind::Percent);
+            }
+            b'@' => {
+                pos += 1;
+                items.push(FmtKind::At);
+            }
+            b'=' => {
+                if bytes.get(pos + 1) == Some(&b'=') {
+                    pos += 2;
+                    items.push(FmtKind::EqEq);
+                } else {
+                    pos += 1;
+                    items.push(FmtKind::Eq);
+                }
+            }
+            b'!' => {
+                if bytes.get(pos + 1) == Some(&b'=') {
+                    pos += 2;
+                    items.push(FmtKind::BangEq);
+                } else {
+                    pos += 1;
+                    items.push(FmtKind::Bang);
+                }
+            }
+            b'<' => {
+                if bytes.get(pos + 1) == Some(&b'=') {
+                    pos += 2;
+                    items.push(FmtKind::LtEq);
+                } else {
+                    pos += 1;
+                    items.push(FmtKind::Lt);
+                }
+            }
+            b'>' => {
+                if bytes.get(pos + 1) == Some(&b'=') {
+                    pos += 2;
+                    items.push(FmtKind::GtEq);
+                } else {
+                    pos += 1;
+                    items.push(FmtKind::Gt);
+                }
+            }
+            b'&' if bytes.get(pos + 1) == Some(&b'&') => {
+                pos += 2;
+                items.push(FmtKind::AndAnd);
+            }
+            b'|' if bytes.get(pos + 1) == Some(&b'|') => {
+                pos += 2;
+                items.push(FmtKind::OrOr);
+            }
+            b'.' => {
+                if bytes.get(pos + 1) == Some(&b'.') {
+                    pos += 2;
+                    items.push(FmtKind::DotDot);
+                } else {
+                    pos += 1;
+                    items.push(FmtKind::Dot);
+                }
+            }
+            b',' => {
+                pos += 1;
+                items.push(FmtKind::Comma);
+            }
+            b':' => {
+                pos += 1;
+                items.push(FmtKind::Colon);
+            }
+            b'?' => {
+                pos += 1;
+                items.push(FmtKind::Question);
+            }
+            b'(' => {
+                pos += 1;
+                items.push(FmtKind::LParen);
+            }
+            b')' => {
+                pos += 1;
+                items.push(FmtKind::RParen);
+            }
+            b'{' => {
+                pos += 1;
+                items.push(FmtKind::LBrace);
+            }
+            b'}' => {
+                pos += 1;
+                items.push(FmtKind::RBrace);
+            }
+            b'[' => {
+                pos += 1;
+                items.push(FmtKind::LBracket);
+            }
+            b']' => {
+                pos += 1;
+                items.push(FmtKind::RBracket);
+            }
+            b';' => {
+                pos += 1;
+                items.push(FmtKind::Semicolon);
+            }
+            _ => {
+                let ch_len = content[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+                pos += ch_len;
+            }
+        }
+    }
+    items
+}
+
+pub fn format_source(filename: &str, content: &str) -> Result<String, Vec<Diagnostic>> {
+    let src = SourceFile::new(filename, content);
+    let tokens = lex(&src)?;
+    let _program = parse(&src, &tokens)?;
+
+    let items = scan_fmt_items(content);
+    let mut formatter = Formatter::new(&items);
+    let formatted = formatter.format();
+
+    // Verify formatted output still parses cleanly
+    let formatted_src = SourceFile::new(filename, &formatted);
+    let formatted_tokens = lex(&formatted_src)?;
+    let _ = parse(&formatted_src, &formatted_tokens)?;
+
+    Ok(formatted)
+}
+
+struct Formatter<'a> {
+    items: &'a [FmtKind],
+    out: String,
+    brace_depth: usize,
+    paren_depth: usize,
+    line_buf: Vec<(FmtKind, bool)>, // (item, is_unary)
+    inline_brace_depth: usize,
+    pending_blank: bool,
+    need_top_level_sep: bool,
+    at_start_of_file: bool,
+    just_flushed_structural: bool,
+}
+
+impl<'a> Formatter<'a> {
+    fn new(items: &'a [FmtKind]) -> Self {
+        Self {
+            items,
+            out: String::new(),
+            brace_depth: 0,
+            paren_depth: 0,
+            line_buf: Vec::new(),
+            inline_brace_depth: 0,
+            pending_blank: false,
+            need_top_level_sep: false,
+            at_start_of_file: true,
+            just_flushed_structural: false,
+        }
+    }
+
+    fn next_non_nl(&self, from: usize) -> Option<&FmtKind> {
+        let mut idx = from;
+        while let Some(it) = self.items.get(idx) {
+            if matches!(it, FmtKind::Newline | FmtKind::Semicolon) {
+                idx += 1;
+            } else {
+                return Some(it);
+            }
+        }
+        None
+    }
+
+    fn is_single_line_struct_lit(&self, open_idx: usize) -> bool {
+        // Must follow an identifier (like `Answer { ... }`) and not be preceded by `schema` on same line
+        let prev_is_ident = self
+            .line_buf
+            .iter()
+            .rev()
+            .find(|(k, _)| !k.is_comment())
+            .is_some_and(|(k, _)| matches!(k, FmtKind::Word(w) if !matches!(w.as_str(), "else" | "try" | "catch")));
+        let line_has_schema = self
+            .line_buf
+            .iter()
+            .any(|(k, _)| matches!(k, FmtKind::Word(w) if w == "schema"));
+        if !prev_is_ident || line_has_schema {
+            return false;
+        }
+
+        // Check inside `{ ... }` up to matching `}`: no Newline/Semicolon, and either empty or `ident :`
+        let mut j = open_idx + 1;
+        let first_inner = self.items.get(j);
+        let second_inner = self.items.get(j + 1);
+        let looks_like_struct_or_empty = match (first_inner, second_inner) {
+            (Some(FmtKind::RBrace), _) => true,
+            (Some(FmtKind::Word(_)), Some(FmtKind::Colon)) => true,
+            _ => false,
+        };
+        if !looks_like_struct_or_empty {
+            return false;
+        }
+
+        let mut depth = 1usize;
+        while j < self.items.len() {
+            match &self.items[j] {
+                FmtKind::Newline | FmtKind::Semicolon => return false,
+                FmtKind::LBrace => depth += 1,
+                FmtKind::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        false
+    }
+
+    fn flush_line(&mut self) {
+        if self.line_buf.is_empty() {
+            return;
+        }
+
+        if self.brace_depth == 0 && self.need_top_level_sep && !self.at_start_of_file {
+            self.out.push('\n');
+            self.need_top_level_sep = false;
+            self.pending_blank = false;
+        } else if self.pending_blank && !self.at_start_of_file {
+            self.out.push('\n');
+            self.pending_blank = false;
+        } else {
+            self.pending_blank = false;
+        }
+
+        // Compute leading dedent for closing '}' / ')' / ']' at start of line
+        let mut leading_close_braces = 0usize;
+        let mut leading_close_parens = 0usize;
+        for (k, _) in &self.line_buf {
+            match k {
+                FmtKind::RBrace => leading_close_braces += 1,
+                FmtKind::RParen | FmtKind::RBracket => leading_close_parens += 1,
+                _ => break,
+            }
+        }
+        let eff_brace = self.brace_depth.saturating_sub(leading_close_braces);
+        let eff_paren = self.paren_depth.saturating_sub(leading_close_parens);
+        let indent = eff_brace + eff_paren;
+        for _ in 0..indent {
+            self.out.push_str("    ");
+        }
+
+        for idx in 0..self.line_buf.len() {
+            let (ref curr, curr_unary) = self.line_buf[idx];
+            if idx > 0 {
+                let (ref prev, prev_unary) = self.line_buf[idx - 1];
+                if Self::needs_space(prev, prev_unary, curr, curr_unary) {
+                    self.out.push(' ');
+                }
+            }
+            self.out.push_str(curr.text());
+        }
+        self.out.push('\n');
+        self.at_start_of_file = false;
+
+        // Update persistent brace/paren depth after rendering this line
+        let mut closed_top = false;
+        for (k, _) in self.line_buf.drain(..) {
+            match k {
+                FmtKind::LBrace => self.brace_depth += 1,
+                FmtKind::RBrace => {
+                    self.brace_depth = self.brace_depth.saturating_sub(1);
+                    if self.brace_depth == 0 {
+                        closed_top = true;
+                    }
+                }
+                FmtKind::LParen | FmtKind::LBracket => self.paren_depth += 1,
+                FmtKind::RParen | FmtKind::RBracket => {
+                    self.paren_depth = self.paren_depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+        }
+        if closed_top {
+            self.need_top_level_sep = true;
+        }
+    }
+
+    fn needs_space(prev: &FmtKind, prev_unary: bool, curr: &FmtKind, curr_unary: bool) -> bool {
+        if curr.is_comment() {
+            return true;
+        }
+        if prev.is_comment() {
+            return true;
+        }
+        if prev_unary {
+            return false;
+        }
+
+        // Tight punctuation after prev
+        if matches!(
+            prev,
+            FmtKind::LParen | FmtKind::LBracket | FmtKind::Dot | FmtKind::DotDot | FmtKind::Question
+        ) {
+            return false;
+        }
+
+        // Tight punctuation before curr
+        if matches!(
+            curr,
+            FmtKind::Comma
+                | FmtKind::Colon
+                | FmtKind::RParen
+                | FmtKind::RBracket
+                | FmtKind::Dot
+                | FmtKind::DotDot
+        ) {
+            return false;
+        }
+
+        // Inside single-line `{ a: 1 }`
+        if matches!(prev, FmtKind::LBrace) {
+            return !matches!(curr, FmtKind::RBrace);
+        }
+        if matches!(curr, FmtKind::RBrace) {
+            return !matches!(prev, FmtKind::LBrace);
+        }
+
+        if matches!(curr, FmtKind::LBrace) {
+            return true;
+        }
+
+        if matches!(curr, FmtKind::LParen) {
+            return match prev {
+                FmtKind::Word(w) => {
+                    matches!(w.as_str(), "if" | "while" | "for" | "return" | "catch" | "spawn" | "in")
+                }
+                FmtKind::RParen | FmtKind::RBracket => false,
+                _ => true,
+            };
+        }
+
+        if matches!(curr, FmtKind::LBracket) {
+            return match prev {
+                FmtKind::Word(w) => {
+                    matches!(w.as_str(), "return" | "in" | "if" | "while")
+                }
+                FmtKind::RParen | FmtKind::RBracket => false,
+                _ => true,
+            };
+        }
+
+        if matches!(prev, FmtKind::Comma | FmtKind::Colon) {
+            return true;
+        }
+
+        if curr_unary {
+            return true;
+        }
+
+        if prev.is_binary_op() || curr.is_binary_op() {
+            return true;
+        }
+
+        if matches!(prev, FmtKind::RParen | FmtKind::RBracket) {
+            return true;
+        }
+
+        true
+    }
+
+    fn push_token_to_line(&mut self, kind: FmtKind) {
+        let is_unary = matches!(kind, FmtKind::Minus | FmtKind::Bang)
+            && self
+                .line_buf
+                .iter()
+                .rev()
+                .find(|(k, _)| !k.is_comment())
+                .is_none_or(|(prev, _)| prev.is_unary_prefix_ctx());
+        self.line_buf.push((kind, is_unary));
+    }
+
+    fn format(&mut self) -> String {
+        let mut i = 0usize;
+        while i < self.items.len() {
+            let item = self.items[i].clone();
+            match item {
+                FmtKind::Newline => {
+                    if self.just_flushed_structural {
+                        self.just_flushed_structural = false;
+                    } else if self.line_buf.is_empty() {
+                        if self.brace_depth > 0 && !self.need_top_level_sep {
+                            self.pending_blank = true;
+                        }
+                    } else {
+                        self.flush_line();
+                    }
+                    i += 1;
+                }
+                FmtKind::Semicolon => {
+                    if !self.line_buf.is_empty() {
+                        // Consume trailing comment on the same line before breaking
+                        if let Some(next) = self.items.get(i + 1) {
+                            if next.is_comment() {
+                                self.push_token_to_line(next.clone());
+                                i += 1;
+                            }
+                        }
+                        self.flush_line();
+                        self.just_flushed_structural = true;
+                    }
+                    i += 1;
+                }
+                FmtKind::LBrace => {
+                    self.just_flushed_structural = false;
+                    if self.inline_brace_depth > 0 || self.is_single_line_struct_lit(i) {
+                        self.inline_brace_depth += 1;
+                        self.push_token_to_line(FmtKind::LBrace);
+                        i += 1;
+                        continue;
+                    }
+                    // Empty block `{}` stays `{}` if next non-nl token is `}` and no comment/newline between
+                    if self.items.get(i + 1) == Some(&FmtKind::RBrace) {
+                        self.push_token_to_line(FmtKind::LBrace);
+                        self.push_token_to_line(FmtKind::RBrace);
+                        i += 2;
+                        continue;
+                    }
+                    self.push_token_to_line(FmtKind::LBrace);
+                    // Preserve same-line trailing comment after `{`
+                    if let Some(next) = self.items.get(i + 1) {
+                        if next.is_comment() {
+                            self.push_token_to_line(next.clone());
+                            i += 1;
+                        }
+                    }
+                    self.flush_line();
+                    self.just_flushed_structural = true;
+                    i += 1;
+                }
+                FmtKind::RBrace => {
+                    self.just_flushed_structural = false;
+                    if self.inline_brace_depth > 0 {
+                        self.inline_brace_depth -= 1;
+                        self.push_token_to_line(FmtKind::RBrace);
+                        i += 1;
+                        continue;
+                    }
+                    if !self.line_buf.is_empty() {
+                        self.flush_line();
+                    }
+                    self.pending_blank = false;
+                    self.push_token_to_line(FmtKind::RBrace);
+                    let keep_same_line_else = matches!(
+                        self.next_non_nl(i + 1),
+                        Some(FmtKind::Word(w)) if w == "else" || w == "catch"
+                    );
+                    if keep_same_line_else {
+                        // Skip newlines between `}` and `else`/`catch`
+                        let mut j = i + 1;
+                        while matches!(self.items.get(j), Some(FmtKind::Newline)) {
+                            j += 1;
+                        }
+                        i = j;
+                        continue;
+                    }
+                    // Preserve same-line trailing comment after `}`
+                    if let Some(next) = self.items.get(i + 1) {
+                        if next.is_comment() {
+                            self.push_token_to_line(next.clone());
+                            i += 1;
+                        }
+                    }
+                    self.flush_line();
+                    self.just_flushed_structural = true;
+                    i += 1;
+                }
+                other => {
+                    self.just_flushed_structural = false;
+                    self.push_token_to_line(other);
+                    i += 1;
+                }
+            }
+        }
+
+        if !self.line_buf.is_empty() {
+            self.flush_line();
+        }
+        while self.out.ends_with("\n\n") {
+            self.out.pop();
+        }
+        if !self.out.is_empty() && !self.out.ends_with('\n') {
+            self.out.push('\n');
+        }
+        std::mem::take(&mut self.out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_messy_code_preserves_comments_and_is_idempotent() {
+        let messy = r#"// top comment
+schema   Answer{text:str,confidence:f32}
+fn   calc(x:f32[Batch,4],w:f32[4,2])->f32[Batch,2]{
+let neg=-1;
+let ok=!false;
+var i=0; // loop counter
+while i<3{
+i=i+1;
+}
+/* block comment */
+for k in 0..5{
+print(k);
+}
+try{let t:f32[?N,2]=json.parse("[[1.0,2.0]]",f32[?N,2]);}
+catch e{
+print(e.kind);
+}
+return x@w;
+}
+"#;
+        let expected = r#"// top comment
+schema Answer {
+    text: str, confidence: f32
+}
+
+fn calc(x: f32[Batch, 4], w: f32[4, 2]) -> f32[Batch, 2] {
+    let neg = -1
+    let ok = !false
+    var i = 0 // loop counter
+    while i < 3 {
+        i = i + 1
+    }
+    /* block comment */
+    for k in 0..5 {
+        print(k)
+    }
+    try {
+        let t: f32[?N, 2] = json.parse("[[1.0,2.0]]", f32[?N, 2])
+    } catch e {
+        print(e.kind)
+    }
+    return x @ w
+}
+"#;
+        let formatted = format_source("messy.mr", messy).expect("format ok");
+        assert_eq!(formatted, expected);
+        // Idempotent
+        let second = format_source("messy.mr", &formatted).expect("re-format ok");
+        assert_eq!(second, formatted);
+    }
+
+    #[test]
+    fn format_preserves_inline_struct_literals_and_rejects_syntax_errors() {
+        let code = r#"
+schema Ping { ok: bool }
+fn handle(req: Request) -> Response {
+return http.json(200,Ping{ok:true})
+}
+"#;
+        let formatted = format_source("srv.mr", code).expect("format ok");
+        assert!(formatted.contains("http.json(200, Ping { ok: true })"));
+        assert!(format_source("bad.mr", "fn { broken").is_err());
+    }
+
+    #[test]
+    fn format_preserves_test_blocks() {
+        let code = "test \"alpha\"{\nlet x=1+2;\nassert_eq(x,3)\n}\ntest \"beta\"{\nassert(true,\"ok\")\n}\n";
+        let expected = "test \"alpha\" {\n    let x = 1 + 2\n    assert_eq(x, 3)\n}\n\ntest \"beta\" {\n    assert(true, \"ok\")\n}\n";
+        let formatted = format_source("tests.mr", code).expect("format ok");
+        assert_eq!(formatted, expected);
+        assert_eq!(format_source("tests.mr", &formatted).unwrap(), expected);
+    }
+}

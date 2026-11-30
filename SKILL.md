@@ -1,0 +1,234 @@
+# Mora (`.mr`) Language Skill Reference (MVP)
+
+Mora is an AI-first language with compile-time tensor shape checking and native structured LLM/agent primitives. Syntax uses braces `{ }` without semicolons (`;`). Programs can be single-file or multi-file (`import "./mod.mr"`) with entry point `fn main()`. Full documentation hub: `docs/README.md` (English & Indonesian `*_ID.md`).
+
+## 1. CLI Commands
+- `mora check file.mr [--json]` — Parse (resolving transitive `import`s) + static type/shape check only. Exit 0 on success (`OK: file.mr`), exit 1 on errors (diagnostics mapped to original `file:line` on `stderr`; `--json` emits one JSON object per line on `stderr`).
+- `mora run file.mr [--trace] [--vm] [--json]` — Type/shape check and run in the interpreter (default) or Mora Bytecode VM (`--vm`, computes pure tensor/transformer/GGUF/`env` IR with arena tracking). `--trace` prints HTTP/LLM requests and responses to `stderr` with `MORA_LLM_API_KEY` redacted as `***`.
+- `mora build file.mr -o app [--native] [--emit-c] [--shared] [--portable] [--emit-header path.h] [--link item] [--json]` — Bundle interpreter+source (default), or compile compute/transformer/GGUF code via Mora IR + Arena Planner + C99 AOT (`--native` uses `-march=native` AVX2/NEON auto-SIMD + `-pthread` multi-core GEMM; `--portable` omits `-march=native`; `--shared` emits `-shared -fPIC` C ABI library; `--emit-header` generates C `.h`; `--link` links extra `.c`/`.o`/`.a`/`.so`/`lib`; `--emit-c` writes C99 source).
+- `mora ir file.mr [--json]` — Lower to Mora IR and print Arena Memory Planner output (`ARENA_MARK`, `PROMOTE_TO_CALLER`, `ARENA_RESET`).
+- `mora fmt file.mr... [--check] [--stdout] [--json]` — Format `.mr` files canonically (preserving comments); `--check` exits `1` if formatting differs.
+- `mora test [paths...] [--filter substr] [--json]` — Discover and run `test "name" { ... }` blocks (isolated per test; files with only `test` blocks do not require `fn main()`).
+- `mora lsp` — Start the pure-Rust LSP 3.17 server over stdio (`publishDiagnostics`, `hover`, `definition`, `formatting`, `documentSymbol`, `completion`; see `editors/README.md`).
+
+Env vars (never hardcode keys; `mora run`/`test` auto-loads `<file_dir>/.env` then `./.env` without overwriting shell env): `MORA_LLM_API_KEY`, `MORA_LLM_BASE_URL` (default `https://api.openai.com/v1`), `MORA_LLM_MODEL` (`gpt-4o-mini`), `MORA_EMBED_MODEL` (`text-embedding-3-small`), `MORA_LLM_MAX_RETRIES` (`2`, max `5`), `MORA_PYTHON_BIN` (default `python3`), `MORA_NUM_THREADS` (1..=32, native `pthread` GEMM thread cap; defaults to online CPUs).
+
+## 2. Syntax & Core Types
+Top-level items may ONLY be `import "..."`, `schema`, `fn`, `extern fn`, or `test "name" { ... }` (no top-level statements). Comments: `// line` and `/* block */`.
+- `import "./rel/path.mr"` resolves relative to the importing file (diamond imports are deduplicated; missing files or cycles fail with `E0204`).
+- `extern fn name(p: Type) -> RetType` declares an external C ABI function (supports `i64`, `f32`, `bool`, `str`, `void`, `f32[...]`; runnable via `mora build --native`/`--shared`).
+Functions returning a value MUST declare `-> ReturnType` (omitting `->` means `void`).
+Primitive types: `i64`, `f32`, `bool`, `str`, `error` (fields: `.kind: str`, `.message: str`), `Request`, `Response`.
+Compound types: `list[T]`, `Task[T]`, named `schema`, tensor `f32[d1, d2, ...]`.
+
+Variables and mutability (value semantics / copy-on-write):
+- `let x = 10` — immutable.
+- `var x = 10` — mutable (`x = 20`, `xs[0] = "a"`, `xs.push("b")`, `s.field = val`).
+- Empty lists MUST have an explicit element type: `var items: list[str] = []`.
+- Function parameters are immutable; copy to `var copy = param` to mutate inside a function.
+- Struct literals: `Answer { text: "ok", confidence: 0.9 }`.
+
+Control flow:
+- `if cond { ... } else if other { ... } else { ... }`
+- `while cond { ... }`
+- `for item in list_val { ... }`
+- `for i in 0..50 { ... }` (half-open range `0` to `49`)
+- `break`, `continue`, `return expr`
+- `try { ... } catch e { ... }` (`e.kind`: `"llm"`, `"http"`, `"json"`, `"shape"`, `"python"`, `"autograd"`, `"assertion"`, `"runtime"`)
+
+## 3. Tensor Types & Shape Checking Rules (CRITICAL)
+1. **Literal dims** (`f32[4, 512]`): `zeros(4, 512)` and `rand(512, 256)` produce compile-time known shapes.
+2. **Boundary & non-literal tensors REQUIRE explicit annotation on `let`/`var`**:
+   - `llm.embed(docs)` (rank 2), `llm.embed_one(text)` (rank 1), `gguf.load(path, name)` (any rank), and non-literal `zeros(n, 128)` / `rand(n, 128)` MUST be assigned to an annotated `let`/`var`, otherwise compile fails (`E0304`).
+3. **Signature symbols (`N`, `D`, `Batch`) vs Runtime dims (`?N`)**:
+   - In `fn f(x: f32[N, D], q: f32[D]) -> f32[N]`: bare `N`, `D` are compile-time symbolic dimensions unified per call site. Two different symbols (`A` vs `B`) in the same function cannot match in `@` or elementwise ops unless one is literal `1`.
+   - NEVER put `?N` inside `fn` parameters or return types.
+   - Inside a function body (`let`/`var` or `json.parse`), bare `N` is ONLY valid if `N` is a symbol in that function's own signature. Any dimension determined at runtime MUST be prefixed with `?`, e.g. `let vecs: f32[?N, 1536] = llm.embed(docs)`.
+   - First `?N` binds `N` at runtime; subsequent `?N` in the same function asserts the dimension matches the bound value (error `kind == "shape"` if not).
+4. **Matmul `@`**: `[M, K] @ [K, N] -> [M, N]`, `[M, K] @ [K] -> [M]`, `[K] @ [K] -> f32`, `[K] @ [K, N] -> [N]`. Mismatched `K` fails at compile time (`E0301` / `E0303`).
+5. **Elementwise `+ - * /` & broadcasting**: NumPy right-aligned broadcasting (`[Batch, 256] + [256] -> [Batch, 256]`) or scalar `f32`.
+6. **Tensor helpers & losses**: `zeros(d1, ...)`, `ones(d1, ...)`, `rand(d1, ...)`, `relu(t)`, `transpose(t2d)`, `exp(t)`, `log(t)`, `sigmoid(t)`, `silu(t)`, `tanh(t)`, `softmax(t)` (1D/2D), `argmax(t) -> i64`, `sum(t) -> f32`, `mean(t) -> f32`, `mse_loss(pred, target) -> f32` (exact same shape), `cross_entropy(logits, targets) -> f32` (exact same 2D `[B, C]` shape), `t.shape -> list[i64]`. `argmax`/`mean` on empty tensors raise runtime errors.
+7. **Transformer primitives (Interpreter, `--vm`, `--native`)**:
+   - `rmsnorm(x, weight, eps)`: 1D `[D]` or 2D `[S, D]` `x`, 1D `[D]` `weight`, `eps: f32`.
+   - `embed(table, token_id) -> f32[D]`: looks up row `token_id: i64` from 2D `table: f32[V, D]`.
+   - `rope(x, pos, theta_base)`: applies split-half RoPE rotation to 1D `[D]` or 2D `[N, D]` (`D` must be even and `> 0`; `pos: i64`; `theta_base: f32`).
+   - `cache_write(cache, pos, row) -> f32[MaxSeq, D]`: returns updated cache with `row: f32[D]` written at row `pos: i64`.
+   - `kv_attention(q, k_cache, v_cache, kv_len)`: scaled dot-product attention (`q` 1D `[D]` or 2D `[M, D]`, caches `[MaxSeq, D]`, `1 <= kv_len <= MaxSeq`).
+   - `causal_attention(q, k, v)`: 2D `[S, D]` prefill masked self-attention across matching `q, k, v`.
+8. **Autograd (reverse-mode, interpreter)**: `autograd.reset()`, `autograd.track(w) -> w`, `autograd.detach(w) -> w`, `autograd.backward(loss: f32)`, `autograd.grad(w) -> dw` (update with `w = autograd.detach(w) - lr * autograd.grad(w)`; supports `relu`, `exp`, `log`, `sigmoid`, `silu`, `tanh`, `softmax`, `transpose`, `@`, `+ - * /`, `sum`, `mean`, `mse_loss`, `cross_entropy`).
+
+## 4. Builtins, Agent & Concurrency Primitives
+- General: `print(v)`, `len(xs_or_s)` or `.len()`, `str(v)`, `int(v)`, `float(v)`, `append(xs, v)` -> new list, `xs.push(v)` (requires `var xs`).
+- Testing assertions (`mora test`, raise `E0408` / `kind == "assertion"`): `assert(cond[, msg])`, `assert_eq(left, right)`, `assert_near(a, b, tol)`.
+- Editor integration: `editors/` (`vscode`/Cursor/Windsurf + `package-vsix.py`, `antigravity`, `zed`, `fluxcode`, `neovim`, `helix`, `sublime`, `emacs`; powered by `mora lsp`).
+- Env (`--vm` & `--native` supported): `env.get(key) -> str`, `env(key) -> str` (errors if missing), `env.get_or(key, default) -> str`.
+- Filesystem (interpreter): `fs.read(path) -> str`, `fs.write(path, content)` (`void`), `fs.exists(path) -> bool`.
+- JSON: `json.parse(raw_str, TargetType) -> TargetType` (`TargetType` = `Schema`, `list[Schema]`, `f32[?N, 2]`, `i64`, `f32`, `bool`, `str`), `json.stringify(val) -> str`.
+- HTTP client & server:
+  - Client: `http.get(url) -> str`, `http.post(url, body_str) -> str`, `http.get_json(url, TargetType) -> TargetType`.
+  - Server: `http.serve(addr, handler_fn)` (`handler_fn` MUST have signature `fn handle(req: Request) -> Response`).
+  - `Request` fields/methods: `.method`, `.path`, `.query`, `.body` (`str`), `.header(name) -> str`.
+  - `Response` builders & fields: `http.text(status, body)`, `http.json(status, val)`, `http.response(status, content_type, body)` (fields `.status: i64`, `.body: str`, `.content_type: str`).
+- GGUF (offline local quantized weights `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`, no API key needed):
+  - Reading (`interpreter`, `--vm`, & `--native`): `gguf.meta(path: str, key: str) -> str`, `gguf.load(path: str, tensor_name: str)` -> MUST annotate `let w: f32[32, 16] = gguf.load(path, "layer0.weight")` (or `?N`; runtime `E0402` on shape mismatch). `gguf.tensors(path: str) -> list[str]` (interpreter).
+  - Checkpointing (interpreter): `gguf.save(path, name, tensor, [quant])` (upserts tensor while preserving existing metadata/tensors; optional `quant` in `"f32"|"f16"|"bf16"|"q8_0"|"q4_0"`, default `"f32"`), `gguf.set_meta(path, key, value_str)` (upserts metadata string).
+- Python Bridge (persistent `python3` worker, JSON boundary validated, interpreter):
+  - `py.eval(expr: str, TargetType) -> TargetType`, `py.call(module: str, func: str, [arg_val], TargetType) -> TargetType`.
+- LLM:
+  - `llm.ask(prompt) -> str`
+  - `llm.ask(prompt, SchemaName) -> SchemaName` (strictly validated; retries up to `MORA_LLM_MAX_RETRIES`, default 2, on validation failure then raises `kind == "llm"`).
+  - `llm.embed(texts: list[str])` -> annotate `let m: f32[?N, 1536] = llm.embed(texts)`.
+  - `llm.embed_one(text: str)` -> annotate `let v: f32[1536] = llm.embed_one(text)`.
+- Concurrency (single-threaded async `LocalSet`, no `async/await` keywords):
+  - `let h = spawn worker(i)` returns `Task[T]` (`worker` can be any user `fn` or `llm.*`/`http.*` call).
+  - `let res = join(h)` returns `T`; errors inside spawned tasks surface at `join` (catchable via `try/catch`).
+
+## 5. Short Examples
+
+### Example 1: Compile-time Linear + ReLU
+```text
+fn linear_relu(x: f32[Batch, 512], w: f32[512, 256], b: f32[256]) -> f32[Batch, 256] {
+    return relu(x @ w + b)
+}
+
+fn main() {
+    let out = linear_relu(zeros(4, 512), rand(512, 256), zeros(256))
+    print(out.shape)
+}
+```
+
+### Example 2: Mini-RAG with Embeddings & Structured Answer
+```text
+schema Answer {
+    text: str
+    confidence: f32
+}
+
+fn top_doc(docs: list[str], vecs: f32[N, D], q: f32[D]) -> str {
+    let scores = vecs @ q
+    return docs[argmax(scores)]
+}
+
+fn main() {
+    let docs = ["Open 8-17", "7 day returns"]
+    let vecs: f32[?N, 1536] = llm.embed(docs)
+    let q: f32[1536] = llm.embed_one("returns?")
+    let ctx = top_doc(docs, vecs, q)
+    let ans: Answer = llm.ask("Answer using: " + ctx, Answer)
+    print(ans.text)
+}
+```
+
+### Example 3: Parallel `spawn` / `join` with `try/catch`
+```text
+schema Tag {
+    label: str
+}
+
+fn classify(item: str) -> Tag {
+    return llm.ask("Classify: " + item, Tag)
+}
+
+fn main() {
+    let inputs = ["bug", "feature", "docs"]
+    var tasks: list[Task[Tag]] = []
+    for item in inputs {
+        tasks.push(spawn classify(item))
+    }
+    for t in tasks {
+        try {
+            let tag = join(t)
+            print(tag.label)
+        } catch e {
+            print(e.kind + ": " + e.message)
+        }
+    }
+}
+```
+
+### Example 4: JSON & HTTP Boundary
+```text
+schema User {
+    name: str
+    age: i64
+}
+
+fn main() {
+    let u = json.parse("{\"name\":\"Adi\",\"age\":20}", User)
+    print(u.name)
+    let mat = json.parse("[[1.0, 2.0], [3.0, 4.0]]", f32[?N, 2])
+    let same = json.parse("[[5.0, 6.0], [7.0, 8.0]]", f32[?N, 2])
+    print((mat + same).shape)
+}
+```
+
+### Example 5: Mutable Lists & Loops
+```text
+fn main() {
+    var nums: list[i64] = []
+    for i in 0..5 {
+        if i == 2 {
+            continue
+        }
+        nums.push(i * 10)
+    }
+    nums[0] = 99
+    print(nums)
+}
+```
+
+### Example 6: HTTP Agent API Server with `while` & `http.serve`
+```text
+schema Pong {
+    ok: bool
+}
+
+fn handle(req: Request) -> Response {
+    if req.method == "GET" && req.path == "/health" {
+        return http.json(200, Pong { ok: true })
+    }
+    return http.text(404, "not found")
+}
+
+fn main() {
+    http.serve("127.0.0.1:8080", handle)
+}
+```
+
+### Example 7: Autograd Training Step & Python Bridge
+```text
+fn main() {
+    var w = autograd.track(ones(2, 2))
+    let loss = mse_loss(tanh(ones(2, 2) @ w), zeros(2, 2))
+    autograd.backward(loss)
+    w = autograd.detach(w) - 0.1 * autograd.grad(w)
+    let r = py.call("math", "sqrt", 16.0, f32)
+    print(str(r) + " " + str(sum(w)))
+}
+```
+
+### Example 8: Multi-file Tiny Transformer & GGUF Checkpoint
+```text
+import "./layers.mr"
+fn main() {
+    var kc = zeros(16, 32)
+    var vc = zeros(16, 32)
+    let x = embed(ones(8, 32), 0)
+    let r = rope(rmsnorm(x, ones(32), 0.00001), 0, 10000.0)
+    kc = cache_write(kc, 0, r)
+    vc = cache_write(vc, 0, x)
+    let out = kv_attention(r, kc, vc, 1) + swiglu_ffn(x, ones(32, 64), ones(32, 64), ones(64, 32))
+    gguf.save("out.gguf", "hidden", ones(2, 16), "q8_0")
+    fs.write("done.txt", str(sum(out)))
+}
+```
+
+## 6. Common Mistakes
+- Writing semicolons or `async`/`await` or `catch (e)` with parens (use `catch e { ... }`).
+- Writing `let vecs = llm.embed(docs)` without `: f32[?N, D]`.
+- Writing `let vecs: f32[N, 1536] = llm.embed(docs)` without `?` before `N`.
+- Mutating a `let` binding (`let xs = [1]; xs.push(2)`) instead of `var xs = [1]`.
+- Ignoring the return value of `cache_write(kc, pos, k)` instead of `kc = cache_write(kc, pos, k)`.
+- Passing an odd feature dimension `D` to `rope(...)`, or leaving circular imports (`E0204`).
+- Creating an empty list without type annotation (`var xs = []` instead of `var xs: list[str] = []`).
+- Passing different `K` dimensions to `@` (`f32[4, 512] @ f32[256, 128]`).

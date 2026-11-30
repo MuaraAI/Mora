@@ -1,0 +1,28 @@
+fn mlp_step(
+    x: f32[Batch, 512],
+    w1: f32[512, 512],
+    b1: f32[512],
+    w2: f32[512, 256],
+    b2: f32[256]
+) -> f32[Batch, 256] {
+    let h = silu(x @ w1 + b1)
+    return relu(h @ w2 + b2)
+}
+
+fn main() {
+    let x = ones(64, 512) * 0.01
+    let w1 = ones(512, 512) * 0.015
+    let b1 = ones(512) * 0.01
+    let w2 = ones(512, 256) * 0.012
+    let b2 = ones(256) * 0.005
+
+    var acc = 0.0
+    var steps = 0
+    for step in 0..80 {
+        let out = mlp_step(x, w1, b1, w2, b2)
+        acc = acc + mean(out)
+        steps = steps + 1
+    }
+    print("steps=" + str(steps))
+    print("checksum=" + str(acc))
+}

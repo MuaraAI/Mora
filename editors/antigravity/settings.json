@@ -1,0 +1,12 @@
+{
+  "mora.executablePath": "mora",
+  "mora.lsp.enabled": true,
+  "workbench.colorTheme": "Mora Graphite Dark",
+  "workbench.iconTheme": "mora-icons",
+  "[mora]": {
+    "editor.defaultFormatter": "muaraai.mora-lang",
+    "editor.formatOnSave": true,
+    "editor.tabSize": 4,
+    "editor.insertSpaces": true
+  }
+}

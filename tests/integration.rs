@@ -1,0 +1,2089 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use std::fs;
+use std::io::{BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Self {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("mora_test_{}_{}_{}", prefix, ts, id));
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MockMode {
+    Normal,
+    DelayedParallel,
+    RetryThenSucceed,
+    AlwaysInvalidSchema,
+    AgentApi,
+}
+
+struct MockServer {
+    base_url: String,
+    origin: String,
+    chat_calls: Arc<AtomicUsize>,
+    _thread: Option<std::thread::JoinHandle<()>>,
+    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl MockServer {
+    fn start(mode: MockMode, expected_key: &str) -> Self {
+        let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
+        let chat_calls = Arc::new(AtomicUsize::new(0));
+        let chat_calls_srv = chat_calls.clone();
+        let expected_key = expected_key.to_string();
+
+        let handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("mock server runtime");
+
+            rt.block_on(async move {
+                let listener = TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind mock listener");
+                let addr = listener.local_addr().unwrap();
+                addr_tx.send(addr).unwrap();
+
+                loop {
+                    tokio::select! {
+                        _ = &mut shutdown_rx => {
+                            break;
+                        }
+                        accepted = listener.accept() => {
+                            if let Ok((stream, _)) = accepted {
+                                let calls = chat_calls_srv.clone();
+                                let key = expected_key.clone();
+                                tokio::spawn(async move {
+                                    handle_conn(stream, mode, calls, key).await;
+                                });
+                            }
+                        }
+                    }
+                }
+            });
+        });
+
+        let addr = addr_rx.recv().expect("receive mock addr");
+        Self {
+            base_url: format!("http://{}/v1", addr),
+            origin: format!("http://{}", addr),
+            chat_calls,
+            _thread: Some(handle),
+            shutdown_tx: Some(shutdown_tx),
+        }
+    }
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String, String)> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 2048];
+    let header_end;
+    loop {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+    }
+
+    let headers_raw = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = headers_raw.lines();
+    let req_line = lines.next()?;
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
+
+    let mut content_length = 0usize;
+    let mut auth_header = String::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse().unwrap_or(0);
+            } else if k.eq_ignore_ascii_case("authorization") {
+                auth_header = v.trim().to_string();
+            }
+        }
+    }
+
+    while buf.len() < header_end + content_length {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+
+    let body = String::from_utf8_lossy(
+        &buf[header_end..(header_end + content_length).min(buf.len())],
+    )
+    .to_string();
+    Some((method, path, auth_header, body))
+}
+
+async fn send_http_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        status,
+        content_type,
+        body.len(),
+        body
+    );
+    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+async fn handle_conn(
+    mut stream: TcpStream,
+    mode: MockMode,
+    chat_calls: Arc<AtomicUsize>,
+    expected_key: String,
+) {
+    let Some((method, path, auth, body)) = read_http_request(&mut stream).await else {
+        return;
+    };
+
+    if path.starts_with("/v1/") && auth != format!("Bearer {}", expected_key) {
+        send_http_response(
+            &mut stream,
+            "401 Unauthorized",
+            "application/json",
+            &json!({ "error": { "message": "invalid api key" } }).to_string(),
+        )
+        .await;
+        return;
+    }
+
+    match (method.as_str(), path.as_str()) {
+        ("POST", "/v1/embeddings") => {
+            let parsed: Value = serde_json::from_str(&body).unwrap_or(json!({}));
+            let inputs = parsed["input"].as_array().cloned().unwrap_or_default();
+            let mut data = Vec::with_capacity(inputs.len());
+            for (idx, item) in inputs.iter().enumerate() {
+                let text = item.as_str().unwrap_or("");
+                let mut vec = vec![0.0f32; 1536];
+                if text.contains("retur") || text.contains("Retur") {
+                    vec[1] = 1.0;
+                } else if text.contains("Toko") {
+                    vec[0] = 1.0;
+                } else {
+                    vec[2] = 1.0;
+                }
+                data.push(json!({
+                    "object": "embedding",
+                    "index": idx,
+                    "embedding": vec
+                }));
+            }
+            let out = json!({
+                "object": "list",
+                "data": data,
+                "model": "text-embedding-3-small"
+            });
+            send_http_response(&mut stream, "200 OK", "application/json", &out.to_string()).await;
+        }
+        ("POST", "/v1/chat/completions") => {
+            let call_idx = chat_calls.fetch_add(1, Ordering::SeqCst);
+            let parsed: Value = serde_json::from_str(&body).unwrap_or(json!({}));
+            let content = match mode {
+                MockMode::Normal => {
+                    let user_msg = parsed["messages"][0]["content"].as_str().unwrap_or("");
+                    if parsed.get("response_format").is_some() {
+                        if user_msg.contains("Retur maksimal 7 hari") {
+                            json!({
+                                "text": "Ya, retur maksimal 7 hari sesuai kebijakan toko.",
+                                "confidence": 0.96
+                            })
+                            .to_string()
+                        } else {
+                            json!({
+                                "text": "Informasi tidak ditemukan di konteks.",
+                                "confidence": 0.2
+                            })
+                            .to_string()
+                        }
+                    } else {
+                        format!("echo: {}", user_msg)
+                    }
+                }
+                MockMode::DelayedParallel => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    json!({
+                        "id": call_idx as i64,
+                        "summary": format!("Ringkasan selesai #{}", call_idx)
+                    })
+                    .to_string()
+                }
+                MockMode::RetryThenSucceed => match call_idx {
+                    0 => "bukan json".to_string(),
+                    1 => json!({ "text": "kurang field confidence" }).to_string(),
+                    _ => {
+                        let last_msg = parsed["messages"]
+                            .as_array()
+                            .and_then(|a| a.last())
+                            .and_then(|m| m["content"].as_str())
+                            .unwrap_or("");
+                        assert!(
+                            last_msg.contains("Validasi gagal"),
+                            "expected validation retry feedback in messages, got: {}",
+                            last_msg
+                        );
+                        json!({
+                            "text": "Berhasil setelah retry!",
+                            "confidence": 0.91
+                        })
+                        .to_string()
+                    }
+                },
+                MockMode::AlwaysInvalidSchema => json!({ "salah_field": 123 }).to_string(),
+                MockMode::AgentApi => {
+                    let user_msg = parsed["messages"][0]["content"].as_str().unwrap_or("");
+                    if user_msg.contains("Klasifikasikan") {
+                        json!({ "label": "Tech" }).to_string()
+                    } else if user_msg.contains("SLEEP_TEST") {
+                        tokio::time::sleep(Duration::from_millis(180)).await;
+                        json!({ "text": "Selesai lambat", "confidence": 0.9 }).to_string()
+                    } else {
+                        json!({ "text": "Pontianak", "confidence": 0.99 }).to_string()
+                    }
+                }
+            };
+
+            let out = json!({
+                "id": "chatcmpl-mock",
+                "object": "chat.completion",
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": content },
+                    "finish_reason": "stop"
+                }]
+            });
+            send_http_response(&mut stream, "200 OK", "application/json", &out.to_string()).await;
+        }
+        ("GET", "/api/text") => {
+            send_http_response(&mut stream, "200 OK", "text/plain", "halo dari mora mock").await;
+        }
+        ("POST", "/api/echo") => {
+            send_http_response(
+                &mut stream,
+                "200 OK",
+                "text/plain",
+                &format!("posted:{}", body),
+            )
+            .await;
+        }
+        ("GET", "/api/schema") => {
+            send_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                &json!({ "text": "dari http", "confidence": 0.75 }).to_string(),
+            )
+            .await;
+        }
+        ("GET", "/api/fail") => {
+            send_http_response(&mut stream, "500 Internal Server Error", "text/plain", "boom").await;
+        }
+        _ => {
+            send_http_response(&mut stream, "404 Not Found", "text/plain", "not found").await;
+        }
+    }
+}
+
+fn mora_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_mora")
+}
+
+fn repo_path(rel: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
+}
+
+#[test]
+fn demo2_linear_relu_check_run_build_and_shape_error_demo() {
+    let dir = TempDirGuard::new("demo2");
+    let ok_file = repo_path("examples/linear_relu.mr");
+    let bad_file = repo_path("examples/shape_error_demo.mr");
+
+    // 1. Check linear_relu.mr passes
+    let chk_ok = Command::new(mora_bin())
+        .arg("check")
+        .arg(&ok_file)
+        .output()
+        .unwrap();
+    assert!(chk_ok.status.success(), "linear_relu check should pass");
+
+    // 2. Run linear_relu.mr prints [4, 256]
+    let run_ok = Command::new(mora_bin())
+        .arg("run")
+        .arg(&ok_file)
+        .output()
+        .unwrap();
+    assert!(run_ok.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_ok.stdout).trim(), "[4, 256]");
+
+    // 3. Build standalone binary and run it directly
+    let out_bin = dir.file("linear_relu_app");
+    let bld = Command::new(mora_bin())
+        .arg("build")
+        .arg(&ok_file)
+        .arg("-o")
+        .arg(&out_bin)
+        .output()
+        .unwrap();
+    assert!(bld.status.success(), "mora build should succeed");
+
+    let standalone = Command::new(&out_bin).output().unwrap();
+    assert!(standalone.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&standalone.stdout).trim(),
+        "[4, 256]"
+    );
+
+    // 4. shape_error_demo.mr fails check with clear human + json output
+    let chk_bad = Command::new(mora_bin())
+        .arg("check")
+        .arg(&bad_file)
+        .output()
+        .unwrap();
+    assert!(!chk_bad.status.success());
+    let stderr_h = String::from_utf8_lossy(&chk_bad.stderr);
+    assert!(stderr_h.contains("E0301"));
+    assert!(stderr_h.contains(":15:39"));
+    assert!(stderr_h.contains("help:"));
+
+    let chk_bad_json = Command::new(mora_bin())
+        .arg("check")
+        .arg(&bad_file)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(!chk_bad_json.status.success());
+    let json_line = String::from_utf8_lossy(&chk_bad_json.stderr);
+    let parsed: Value = serde_json::from_str(json_line.trim()).expect("valid diagnostic json");
+    assert_eq!(parsed["code"], "E0301");
+    assert_eq!(parsed["line"], 15);
+    assert_eq!(parsed["col"], 39);
+    assert!(parsed["help"].as_str().is_some());
+}
+
+#[test]
+fn demo1_mini_rag_run_trace_redaction_and_standalone_binary() {
+    let secret_key = "sk-super-secret-do-not-leak-999";
+    let srv = MockServer::start(MockMode::Normal, secret_key);
+    let dir = TempDirGuard::new("demo1");
+    let rag_file = repo_path("examples/mini_rag.mr");
+
+    // 1. Run with --trace and verify answer + redacted secret
+    let run_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&rag_file)
+        .arg("--trace")
+        .env("MORA_LLM_BASE_URL", &srv.base_url)
+        .env("MORA_LLM_API_KEY", secret_key)
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "mini_rag failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run_out.stdout);
+    let stderr = String::from_utf8_lossy(&run_out.stderr);
+    assert!(
+        stdout.contains("retur maksimal 7 hari"),
+        "expected answer from matched doc, got stdout: {}",
+        stdout
+    );
+    assert!(stderr.contains("[trace]"), "expected --trace logs on stderr");
+    assert!(
+        stderr.contains("Authorization: Bearer ***"),
+        "expected redacted Bearer header"
+    );
+    assert!(
+        !stderr.contains(secret_key) && !stdout.contains(secret_key),
+        "secret API key must NEVER appear in trace or stdout!"
+    );
+
+    // 2. Build standalone binary and execute it directly
+    let rag_bin = dir.file("mini_rag_app");
+    let bld = Command::new(mora_bin())
+        .arg("build")
+        .arg(&rag_file)
+        .arg("-o")
+        .arg(&rag_bin)
+        .output()
+        .unwrap();
+    assert!(bld.status.success());
+
+    let bin_out = Command::new(&rag_bin)
+        .env("MORA_LLM_BASE_URL", &srv.base_url)
+        .env("MORA_LLM_API_KEY", secret_key)
+        .output()
+        .unwrap();
+    assert!(bin_out.status.success());
+    assert!(String::from_utf8_lossy(&bin_out.stdout).contains("retur maksimal 7 hari"));
+}
+
+#[test]
+fn demo3_parallel_agents_50_spawn_concurrency_and_build() {
+    let secret_key = "sk-parallel-test";
+    let srv = MockServer::start(MockMode::DelayedParallel, secret_key);
+    let dir = TempDirGuard::new("demo3");
+    let par_file = repo_path("examples/parallel_agents.mr");
+
+    let start = Instant::now();
+    let run_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&par_file)
+        .env("MORA_LLM_BASE_URL", &srv.base_url)
+        .env("MORA_LLM_API_KEY", secret_key)
+        .output()
+        .unwrap();
+    let elapsed = start.elapsed();
+
+    assert!(
+        run_out.status.success(),
+        "parallel_agents failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "completed=50"
+    );
+    assert_eq!(srv.chat_calls.load(Ordering::SeqCst), 50);
+    // 50 requests each sleeping 50ms would take >= 2500ms sequentially; concurrent LocalSet must finish far faster.
+    assert!(
+        elapsed < Duration::from_millis(1800),
+        "50 spawned requests took {:?}, expected concurrent execution < 1.8s",
+        elapsed
+    );
+
+    let par_bin = dir.file("parallel_agents_app");
+    let bld = Command::new(mora_bin())
+        .arg("build")
+        .arg(&par_file)
+        .arg("-o")
+        .arg(&par_bin)
+        .output()
+        .unwrap();
+    assert!(bld.status.success());
+
+    let bin_out = Command::new(&par_bin)
+        .env("MORA_LLM_BASE_URL", &srv.base_url)
+        .env("MORA_LLM_API_KEY", secret_key)
+        .output()
+        .unwrap();
+    assert!(bin_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&bin_out.stdout).trim(),
+        "completed=50"
+    );
+}
+
+#[test]
+fn llm_retry_and_exhaustion_plus_http_and_json_boundaries() {
+    let secret_key = "sk-retry-test";
+    let dir = TempDirGuard::new("retry_http");
+
+    // 1. Retry twice then succeed
+    let srv_retry = MockServer::start(MockMode::RetryThenSucceed, secret_key);
+    let retry_mr = dir.file("retry_ok.mr");
+    fs::write(
+        &retry_mr,
+        r#"
+schema Answer {
+    text: str
+    confidence: f32
+}
+fn main() {
+    let a: Answer = llm.ask("jawab", Answer)
+    print(a.text + "|" + str(a.confidence))
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&retry_mr)
+        .env("MORA_LLM_BASE_URL", &srv_retry.base_url)
+        .env("MORA_LLM_API_KEY", secret_key)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "retry should succeed on 3rd attempt");
+    assert_eq!(srv_retry.chat_calls.load(Ordering::SeqCst), 3);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Berhasil setelah retry!"));
+
+    // 2. Retry exhausted -> caught as kind == "llm" + http.get/post/get_json + json.stringify
+    let srv_fail = MockServer::start(MockMode::AlwaysInvalidSchema, secret_key);
+    let combo_mr = dir.file("combo.mr");
+    fs::write(
+        &combo_mr,
+        format!(
+            r#"
+schema Answer {{
+    text: str
+    confidence: f32
+}}
+
+fn main() {{
+    try {{
+        let bad: Answer = llm.ask("jawab", Answer)
+        print(bad.text)
+    }} catch e {{
+        print("llm_err:" + e.kind)
+    }}
+
+    let txt = http.get("{origin}/api/text")
+    print(txt)
+
+    let echoed = http.post("{origin}/api/echo", "hello")
+    print(echoed)
+
+    let ans = http.get_json("{origin}/api/schema", Answer)
+    print(ans.text + "|" + json.stringify(ans))
+
+    try {{
+        let _ = http.get("{origin}/api/fail")
+        print("unreachable")
+    }} catch he {{
+        print("http_err:" + he.kind)
+    }}
+}}
+"#,
+            origin = srv_fail.origin
+        ),
+    )
+    .unwrap();
+
+    let out2 = Command::new(mora_bin())
+        .arg("run")
+        .arg(&combo_mr)
+        .env("MORA_LLM_BASE_URL", &srv_fail.base_url)
+        .env("MORA_LLM_API_KEY", secret_key)
+        .output()
+        .unwrap();
+    assert!(
+        out2.status.success(),
+        "combo failed: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert_eq!(srv_fail.chat_calls.load(Ordering::SeqCst), 3); // 1 initial + 2 retries
+    let lines: Vec<String> = String::from_utf8_lossy(&out2.stdout)
+        .lines()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(lines[0], "llm_err:llm");
+    assert_eq!(lines[1], "halo dari mora mock");
+    assert_eq!(lines[2], "posted:hello");
+    assert!(lines[3].starts_with("dari http|{"));
+    assert_eq!(lines[4], "http_err:http");
+}
+
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn wait_for_port(port: u16) {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("server did not listen on port {} in time", port);
+}
+
+fn send_sync_http(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let payload = body.unwrap_or("");
+    let req = if body.is_some() {
+        format!(
+            "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            method,
+            path,
+            port,
+            payload.len(),
+            payload
+        )
+    } else {
+        format!(
+            "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+            method, path, port
+        )
+    };
+    stream.write_all(req.as_bytes()).unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).unwrap();
+    let (head, resp_body) = raw.split_once("\r\n\r\n").expect("valid http response");
+    let status_line = head.lines().next().unwrap();
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (status, resp_body.to_string())
+}
+
+#[test]
+fn p1_while_loop_and_mora_fmt_cli() {
+    let dir = TempDirGuard::new("p1_fmt_while");
+    let file = dir.file("messy_while.mr");
+    fs::write(
+        &file,
+        "// header comment\nfn main(){\nvar i=0;var total=0\nwhile i<6{\ni=i+1\nif i==2{continue}\nif i==5{break}\ntotal=total+i\n}\nprint(total)\n}\n",
+    )
+    .unwrap();
+
+    // Verify while/break/continue runs properly: 1 + 3 + 4 = 8
+    let run_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(run_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "8");
+
+    // Verify fmt --check fails before formatting
+    let chk_before = Command::new(mora_bin())
+        .arg("fmt")
+        .arg("--check")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(!chk_before.status.success());
+
+    // Verify fmt --stdout preserves comments and produces canonical output
+    let stdout_fmt = Command::new(mora_bin())
+        .arg("fmt")
+        .arg("--stdout")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(stdout_fmt.status.success());
+    let formatted = String::from_utf8_lossy(&stdout_fmt.stdout);
+    assert!(formatted.starts_with("// header comment\nfn main() {\n"));
+
+    // Format in-place then check passes
+    let fmt_inplace = Command::new(mora_bin()).arg("fmt").arg(&file).output().unwrap();
+    assert!(fmt_inplace.status.success());
+    let chk_after = Command::new(mora_bin())
+        .arg("fmt")
+        .arg("--check")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(chk_after.status.success());
+
+    // Verify all repo examples pass `mora fmt --check`
+    for ex in [
+        "examples/linear_relu.mr",
+        "examples/shape_error_demo.mr",
+        "examples/mini_rag.mr",
+        "examples/parallel_agents.mr",
+        "examples/agent_api.mr",
+        "examples/mlp_bench.mr",
+        "examples/local_gguf_inference.mr",
+        "examples/train_xor.mr",
+        "examples/interop_python.mr",
+        "examples/native_kernel.mr",
+        "examples/checkpoint_gguf.mr",
+        "examples/tiny_llm/layers.mr",
+        "examples/tiny_llm/main.mr",
+        "examples/tests_demo.mr",
+    ] {
+        let out = Command::new(mora_bin())
+            .arg("fmt")
+            .arg("--check")
+            .arg(repo_path(ex))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "example {} should pass `mora fmt --check`, stderr: {}",
+            ex,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn p1_http_serve_agent_api_concurrency_and_build() {
+    let secret_key = "sk-agent-api-test";
+    let srv = MockServer::start(MockMode::AgentApi, secret_key);
+    let dir = TempDirGuard::new("p1_agent_api");
+    let api_file = repo_path("examples/agent_api.mr");
+
+    let port1 = free_port();
+    let _child1 = ChildGuard(
+        Command::new(mora_bin())
+            .arg("run")
+            .arg(&api_file)
+            .env("MORA_ADDR", format!("127.0.0.1:{}", port1))
+            .env("MORA_LLM_BASE_URL", &srv.base_url)
+            .env("MORA_LLM_API_KEY", secret_key)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn mora agent_api"),
+    );
+    wait_for_port(port1);
+
+    let (st_health, body_health) = send_sync_http(port1, "GET", "/health", None);
+    assert_eq!(st_health, 200);
+    let j_health: Value = serde_json::from_str(&body_health).unwrap();
+    assert_eq!(j_health["status"], "ok");
+    assert_eq!(j_health["service"], "mora-agent-api");
+
+    let (st_ask, body_ask) = send_sync_http(
+        port1,
+        "POST",
+        "/ask",
+        Some(r#"{"question":"Ibu kota Kalbar?"}"#),
+    );
+    assert_eq!(st_ask, 200);
+    let j_ask: Value = serde_json::from_str(&body_ask).unwrap();
+    assert_eq!(j_ask["text"], "Pontianak");
+
+    let (st_bad, body_bad) = send_sync_http(port1, "POST", "/ask", Some("{broken"));
+    assert_eq!(st_bad, 400);
+    let j_bad: Value = serde_json::from_str(&body_bad).unwrap();
+    assert_eq!(j_bad["kind"], "json");
+
+    let (st_batch, body_batch) = send_sync_http(
+        port1,
+        "POST",
+        "/batch",
+        Some(r#"{"topics":["AI","Rust","Mora"]}"#),
+    );
+    assert_eq!(st_batch, 200);
+    let j_batch: Value = serde_json::from_str(&body_batch).unwrap();
+    assert_eq!(j_batch["tags"], json!(["Tech", "Tech", "Tech"]));
+
+    // Non-blocking concurrency check: while /ask sleeps 180ms, /health responds < 80ms
+    let slow_handle = std::thread::spawn(move || {
+        send_sync_http(port1, "POST", "/ask", Some(r#"{"question":"SLEEP_TEST"}"#))
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    let t_health = Instant::now();
+    let (st_fast, _) = send_sync_http(port1, "GET", "/health", None);
+    let health_elapsed = t_health.elapsed();
+    assert_eq!(st_fast, 200);
+    assert!(
+        health_elapsed < Duration::from_millis(80),
+        "GET /health took {:?} while slow /ask was in-flight; expected non-blocking < 80ms",
+        health_elapsed
+    );
+    let (st_slow, body_slow) = slow_handle.join().unwrap();
+    assert_eq!(st_slow, 200);
+    assert!(body_slow.contains("Selesai lambat"));
+
+    let (st_404, body_404) = send_sync_http(port1, "GET", "/missing", None);
+    assert_eq!(st_404, 404);
+    assert_eq!(body_404, "not found");
+
+    drop(_child1);
+
+    // Build standalone binary and verify GET /health + POST /ask
+    let api_bin = dir.file("agent_api_app");
+    let bld = Command::new(mora_bin())
+        .arg("build")
+        .arg(&api_file)
+        .arg("-o")
+        .arg(&api_bin)
+        .output()
+        .unwrap();
+    assert!(bld.status.success());
+
+    let port2 = free_port();
+    let _child2 = ChildGuard(
+        Command::new(&api_bin)
+            .env("MORA_ADDR", format!("127.0.0.1:{}", port2))
+            .env("MORA_LLM_BASE_URL", &srv.base_url)
+            .env("MORA_LLM_API_KEY", secret_key)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn bundled agent_api"),
+    );
+    wait_for_port(port2);
+
+    let (st_h2, _) = send_sync_http(port2, "GET", "/health", None);
+    assert_eq!(st_h2, 200);
+    let (st_a2, body_a2) =
+        send_sync_http(port2, "POST", "/ask", Some(r#"{"question":"halo"}"#));
+    assert_eq!(st_a2, 200);
+    assert!(body_a2.contains("Pontianak"));
+}
+
+#[test]
+fn p2_ir_arena_and_native_aot_compile_and_run() {
+    let dir = TempDirGuard::new("p2_native");
+    let lin_file = repo_path("examples/linear_relu.mr");
+    let mlp_file = repo_path("examples/mlp_bench.mr");
+    let rag_file = repo_path("examples/mini_rag.mr");
+
+    // 1. `mora ir` shows arena lifecycle + return promotion
+    let ir_out = Command::new(mora_bin())
+        .arg("ir")
+        .arg(&mlp_file)
+        .output()
+        .unwrap();
+    assert!(ir_out.status.success());
+    let ir_txt = String::from_utf8_lossy(&ir_out.stdout);
+    assert!(ir_txt.contains("ARENA_MARK #0 [frame]"));
+    assert!(ir_txt.contains("ARENA_MARK #1 [frame]"));
+    assert!(ir_txt.contains("PROMOTE_TO_CALLER"));
+    assert!(ir_txt.contains("ARENA_RESET #1 [frame]"));
+    assert!(ir_txt.contains("ARENA_RESET #0 [frame]"));
+
+    // 2. `--emit-c` generates standalone C99 containing MoraArenaPool
+    let c_out_path = dir.file("linear_relu.c");
+    let emit_c = Command::new(mora_bin())
+        .arg("build")
+        .arg(&lin_file)
+        .arg("-o")
+        .arg(&c_out_path)
+        .arg("--emit-c")
+        .output()
+        .unwrap();
+    assert!(emit_c.status.success());
+    let c_src = fs::read_to_string(&c_out_path).unwrap();
+    assert!(c_src.contains("MoraArenaPool"));
+    assert!(c_src.contains("mora_fn_linear_relu"));
+
+    // 3. `--native` compiles `linear_relu.mr` and runs identically to interpreter
+    let lin_native = dir.file("linear_relu_native");
+    let bld_lin = Command::new(mora_bin())
+        .arg("build")
+        .arg(&lin_file)
+        .arg("-o")
+        .arg(&lin_native)
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(
+        bld_lin.status.success(),
+        "native build linear_relu failed: {}",
+        String::from_utf8_lossy(&bld_lin.stderr)
+    );
+    let lin_out = Command::new(&lin_native).output().unwrap();
+    assert!(lin_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&lin_out.stdout).trim(), "[4, 256]");
+
+    // 4. `--native` compiles `mlp_bench.mr` and matches interpreter stdout
+    let mlp_interp = Command::new(mora_bin())
+        .arg("run")
+        .arg(&mlp_file)
+        .output()
+        .unwrap();
+    assert!(mlp_interp.status.success());
+
+    let mlp_native = dir.file("mlp_bench_native");
+    let bld_mlp = Command::new(mora_bin())
+        .arg("build")
+        .arg(&mlp_file)
+        .arg("-o")
+        .arg(&mlp_native)
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(
+        bld_mlp.status.success(),
+        "native build mlp_bench failed: {}",
+        String::from_utf8_lossy(&bld_mlp.stderr)
+    );
+    let mlp_nat_out = Command::new(&mlp_native).output().unwrap();
+    assert!(mlp_nat_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&mlp_nat_out.stdout),
+        String::from_utf8_lossy(&mlp_interp.stdout)
+    );
+
+    // 5. Unsupported runtime-only program (`mini_rag.mr`) fails `--native` cleanly with E0501
+    let rag_native = dir.file("mini_rag_native");
+    let bld_rag = Command::new(mora_bin())
+        .arg("build")
+        .arg(&rag_file)
+        .arg("-o")
+        .arg(&rag_native)
+        .arg("--native")
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(!bld_rag.status.success());
+    let err_txt = String::from_utf8_lossy(&bld_rag.stderr);
+    assert!(err_txt.contains("E0501"));
+}
+
+#[test]
+fn p2_gguf_quantized_local_inference() {
+    use mora::gguf::{
+        f32_to_bf16, f32_to_f16, quantize_q4_0, quantize_q8_0, write_gguf_v3, GgufMetaValue,
+        GgufWriteTensor, GgmlType,
+    };
+
+    let dir = TempDirGuard::new("p2_gguf");
+    let gguf_path = dir.file("tiny_model.gguf");
+
+    // 32 x 16 = 512 elements (divisible by 32), bias 16 elements (f16)
+    let mut w_data = vec![0.05f32; 32 * 16];
+    // Make column 7 strongly positive so sum of column 7 dominates argmax
+    for r in 0..32 {
+        w_data[r * 16 + 7] = 1.5;
+    }
+    let b_data: Vec<f32> = (0..16).map(|i| if i == 7 { 2.0 } else { -5.0 }).collect();
+    let aux_q4_data = vec![0.25f32; 32];
+    let aux_bf16_data = vec![0.5f32; 32];
+
+    let bytes = write_gguf_v3(
+        &[("general.architecture", GgufMetaValue::Str("mora-mlp".into()))],
+        &[
+            GgufWriteTensor {
+                name: "layer0.weight",
+                shape: vec![32, 16],
+                ggml_type: GgmlType::Q8_0,
+                raw_bytes: quantize_q8_0(&w_data).unwrap(),
+            },
+            GgufWriteTensor {
+                name: "layer0.bias",
+                shape: vec![16],
+                ggml_type: GgmlType::F16,
+                raw_bytes: b_data.iter().flat_map(|v| f32_to_f16(*v).to_le_bytes()).collect(),
+            },
+            GgufWriteTensor {
+                name: "aux.q4",
+                shape: vec![32],
+                ggml_type: GgmlType::Q4_0,
+                raw_bytes: quantize_q4_0(&aux_q4_data).unwrap(),
+            },
+            GgufWriteTensor {
+                name: "aux.bf16",
+                shape: vec![32],
+                ggml_type: GgmlType::BF16,
+                raw_bytes: aux_bf16_data
+                    .iter()
+                    .flat_map(|v| f32_to_bf16(*v).to_le_bytes())
+                    .collect(),
+            },
+        ],
+    );
+    fs::write(&gguf_path, bytes).unwrap();
+
+    // 1. Run examples/local_gguf_inference.mr with zero API key
+    let gguf_mr = repo_path("examples/local_gguf_inference.mr");
+    let run_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&gguf_mr)
+        .env("MORA_GGUF_PATH", &gguf_path)
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "local_gguf_inference failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run_out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines, vec!["arch=mora-mlp", "tensors=4", "[2, 16]", "argmax=7"]);
+
+    // 2. Build standalone bundle binary and run it directly
+    let gguf_bin = dir.file("local_gguf_app");
+    let bld = Command::new(mora_bin())
+        .arg("build")
+        .arg(&gguf_mr)
+        .arg("-o")
+        .arg(&gguf_bin)
+        .output()
+        .unwrap();
+    assert!(bld.status.success());
+    let bin_out = Command::new(&gguf_bin)
+        .env("MORA_GGUF_PATH", &gguf_path)
+        .output()
+        .unwrap();
+    assert!(bin_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&bin_out.stdout), stdout);
+
+    // 3. Unannotated gguf.load fails check with E0304, and mismatched runtime shape raises "shape"
+    let bad_unannotated = dir.file("bad_gguf.mr");
+    fs::write(
+        &bad_unannotated,
+        "fn main() {\n    let w = gguf.load(\"x.gguf\", \"w\")\n    print(w.shape)\n}\n",
+    )
+    .unwrap();
+    let chk_bad = Command::new(mora_bin())
+        .arg("check")
+        .arg(&bad_unannotated)
+        .output()
+        .unwrap();
+    assert!(!chk_bad.status.success());
+    assert!(String::from_utf8_lossy(&chk_bad.stderr).contains("E0304"));
+
+    let mismatch_mr = dir.file("mismatch_gguf.mr");
+    fs::write(
+        &mismatch_mr,
+        "fn main() {\n    let p = env.get(\"MORA_GGUF_PATH\")\n    try {\n        let bad: f32[8, 8] = gguf.load(p, \"layer0.weight\")\n        print(bad.shape)\n    } catch e {\n        print(e.kind)\n    }\n}\n",
+    )
+    .unwrap();
+    let mis_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&mismatch_mr)
+        .env("MORA_GGUF_PATH", &gguf_path)
+        .output()
+        .unwrap();
+    assert!(mis_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&mis_out.stdout).trim(), "shape");
+}
+
+#[test]
+fn p2_2_autograd_xor_training_converges() {
+    let xor_file = repo_path("examples/train_xor.mr");
+    let run_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&xor_file)
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "train_xor failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run_out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 3, "unexpected output: {}", stdout);
+    let init_loss: f32 = lines[0]
+        .strip_prefix("initial_loss=")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let final_loss: f32 = lines[1]
+        .strip_prefix("final_loss=")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(init_loss > 0.15, "initial loss too small: {}", init_loss);
+    assert!(final_loss < 0.05, "final loss did not converge: {}", final_loss);
+    assert!(lines[2].starts_with("f32[4, 1]("));
+
+    // Compile-time loss shape check rejects mismatched mse_loss
+    let dir = TempDirGuard::new("p2_2_autograd_bad");
+    let bad_mr = dir.file("bad_loss.mr");
+    fs::write(
+        &bad_mr,
+        "fn main() {\n    print(mse_loss(ones(2, 3), zeros(2, 4)))\n}\n",
+    )
+    .unwrap();
+    let chk = Command::new(mora_bin())
+        .arg("check")
+        .arg(&bad_mr)
+        .output()
+        .unwrap();
+    assert!(!chk.status.success());
+    assert!(String::from_utf8_lossy(&chk.stderr).contains("E0302"));
+}
+
+#[test]
+fn p2_2_python_bridge_and_shared_lib_ctypes_interop() {
+    let dir = TempDirGuard::new("p2_2_py_shared");
+
+    // 1. Mora -> Python bridge
+    let py_mr = repo_path("examples/interop_python.mr");
+    let py_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&py_mr)
+        .output()
+        .unwrap();
+    assert!(
+        py_out.status.success(),
+        "interop_python failed: {}",
+        String::from_utf8_lossy(&py_out.stderr)
+    );
+    let py_stdout = String::from_utf8_lossy(&py_out.stdout);
+    let lines: Vec<&str> = py_stdout.lines().collect();
+    assert_eq!(lines[0], "sqrt=12 hyp=5 rows=2");
+    assert_eq!(lines[1], "f32[2]([3.0000, 7.0000])");
+
+    // 2. Mora -> C shared library (.so) + header (.h) called back from Python ctypes
+    let kernel_mr = repo_path("examples/native_kernel.mr");
+    let so_path = dir.file("libkernel.so");
+    let hdr_path = dir.file("kernel.h");
+    let bld = Command::new(mora_bin())
+        .arg("build")
+        .arg(&kernel_mr)
+        .arg("-o")
+        .arg(&so_path)
+        .arg("--shared")
+        .arg("--emit-header")
+        .arg(&hdr_path)
+        .output()
+        .unwrap();
+    assert!(
+        bld.status.success(),
+        "shared build failed: {}",
+        String::from_utf8_lossy(&bld.stderr)
+    );
+
+    let hdr = fs::read_to_string(&hdr_path).unwrap();
+    assert!(hdr.contains("typedef struct"));
+    assert!(hdr.contains("MoraTensor;"));
+    assert!(hdr.contains("MoraTensor mora_tensor_view("));
+    assert!(hdr.contains("void mora_free_tensor("));
+    assert!(hdr.contains("MoraTensor mora_dense_relu("));
+    assert!(hdr.contains("float mora_dot4("));
+
+    let py_check = format!(
+        r#"import ctypes
+
+class MoraTensor(ctypes.Structure):
+    _fields_ = [
+        ("dims", ctypes.c_int64 * 8),
+        ("rank", ctypes.c_size_t),
+        ("len", ctypes.c_size_t),
+        ("data", ctypes.POINTER(ctypes.c_float)),
+    ]
+
+lib = ctypes.CDLL({so_path:?})
+lib.mora_dense_relu.argtypes = [MoraTensor, MoraTensor, MoraTensor]
+lib.mora_dense_relu.restype = MoraTensor
+lib.mora_dot4.argtypes = [MoraTensor, MoraTensor]
+lib.mora_dot4.restype = ctypes.c_float
+lib.mora_free_tensor.argtypes = [MoraTensor]
+lib.mora_free_tensor.restype = None
+
+def make_tensor(vals, shape):
+    arr = (ctypes.c_float * len(vals))(*vals)
+    t = MoraTensor()
+    t.rank = len(shape)
+    t.len = len(vals)
+    for i, d in enumerate(shape):
+        t.dims[i] = d
+    t.data = arr
+    return t, arr
+
+x, _ax = make_tensor([1.0] * 32, [2, 16])
+w, _aw = make_tensor([0.25] * 128, [16, 8])
+b, _ab = make_tensor([0.5] * 8, [8])
+out = lib.mora_dense_relu(x, w, b)
+assert out.rank == 2 and out.dims[0] == 2 and out.dims[1] == 8 and out.len == 16
+vals = [out.data[i] for i in range(out.len)]
+lib.mora_free_tensor(out)
+assert all(abs(v - 4.5) < 1e-5 for v in vals), vals
+
+a, _aa = make_tensor([2.0, 2.0, 2.0, 2.0], [4])
+v, _av = make_tensor([3.0, 3.0, 3.0, 3.0], [4])
+dot = lib.mora_dot4(a, v)
+assert abs(dot - 24.0) < 1e-5, dot
+print("CTYPES_OK")
+"#,
+        so_path = so_path.to_string_lossy().as_ref()
+    );
+    let ctypes_out = Command::new("python3")
+        .arg("-c")
+        .arg(&py_check)
+        .output()
+        .unwrap();
+    assert!(
+        ctypes_out.status.success(),
+        "python ctypes call into libkernel.so failed: {}",
+        String::from_utf8_lossy(&ctypes_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&ctypes_out.stdout).trim(), "CTYPES_OK");
+}
+
+#[test]
+fn p2_2_native_extern_c_ffi_and_simd() {
+    let dir = TempDirGuard::new("p2_2_extern_simd");
+
+    let c_helper = dir.file("helper.c");
+    fs::write(
+        &c_helper,
+        r#"#include <stdint.h>
+#include <stddef.h>
+
+typedef struct {
+    int64_t dims[8];
+    size_t rank;
+    size_t len;
+    float *data;
+} MoraTensor;
+
+float c_weighted_sum(float a, float b) {
+    return a * 2.0f + b * 3.0f;
+}
+
+float c_tensor_total(MoraTensor t) {
+    float acc = 0.0f;
+    for (size_t i = 0; i < t.len; i++) acc += t.data[i];
+    return acc;
+}
+"#,
+    )
+    .unwrap();
+
+    let ffi_mr = dir.file("ffi_test.mr");
+    fs::write(
+        &ffi_mr,
+        r#"extern fn c_weighted_sum(a: f32, b: f32) -> f32
+extern fn c_tensor_total(t: f32[N, M]) -> f32
+extern fn hypotf(a: f32, b: f32) -> f32
+
+fn main() {
+    let t = ones(3, 4) * 2.0
+    let wsum = c_weighted_sum(1.5, 2.0)
+    let tot = c_tensor_total(t)
+    let h = hypotf(3.0, 4.0)
+    print(wsum)
+    print(tot)
+    print(h)
+}
+"#,
+    )
+    .unwrap();
+
+    // Interpreter rejects extern fn with explicit message
+    let interp_fail = Command::new(mora_bin())
+        .arg("run")
+        .arg(&ffi_mr)
+        .output()
+        .unwrap();
+    assert!(!interp_fail.status.success());
+    assert!(String::from_utf8_lossy(&interp_fail.stderr).contains("extern"));
+
+    // Compile and link with helper.c cleanly
+    let ffi_bin = dir.file("ffi_app");
+    let bld = Command::new(mora_bin())
+        .arg("build")
+        .arg(&ffi_mr)
+        .arg("-o")
+        .arg(&ffi_bin)
+        .arg("--native")
+        .arg("--link")
+        .arg(&c_helper)
+        .output()
+        .unwrap();
+    assert!(
+        bld.status.success(),
+        "extern fn native build failed: {}",
+        String::from_utf8_lossy(&bld.stderr)
+    );
+    let ffi_out = Command::new(&ffi_bin).output().unwrap();
+    assert!(ffi_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&ffi_out.stdout), "9\n24\n5\n");
+
+    // Verify native AVX2/FMA (-march=native default) vs --portable produce identical output on mlp_bench
+    let mlp_file = repo_path("examples/mlp_bench.mr");
+    let nat_bin = dir.file("mlp_nat");
+    let port_bin = dir.file("mlp_port");
+    assert!(Command::new(mora_bin())
+        .args(["build", mlp_file.to_str().unwrap(), "-o", nat_bin.to_str().unwrap(), "--native"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(Command::new(mora_bin())
+        .args([
+            "build",
+            mlp_file.to_str().unwrap(),
+            "-o",
+            port_bin.to_str().unwrap(),
+            "--native",
+            "--portable",
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let o_nat = Command::new(&nat_bin).output().unwrap();
+    let o_port = Command::new(&port_bin).output().unwrap();
+    assert!(o_nat.status.success() && o_port.status.success());
+    assert_eq!(o_nat.stdout, o_port.stdout);
+}
+
+#[test]
+fn p2_2_bytecode_vm_matches_interpreter_and_native() {
+    let dir = TempDirGuard::new("p2_2_vm");
+    for (idx, ex) in [
+        "examples/linear_relu.mr",
+        "examples/mlp_bench.mr",
+        "examples/native_kernel.mr",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mr = repo_path(ex);
+        let interp = Command::new(mora_bin()).arg("run").arg(&mr).output().unwrap();
+        let vm = Command::new(mora_bin())
+            .args(["run", mr.to_str().unwrap(), "--vm"])
+            .output()
+            .unwrap();
+        let nat_bin = dir.file(&format!("nat_{}", idx));
+        let bld = Command::new(mora_bin())
+            .args([
+                "build",
+                mr.to_str().unwrap(),
+                "-o",
+                nat_bin.to_str().unwrap(),
+                "--native",
+            ])
+            .output()
+            .unwrap();
+        assert!(bld.status.success());
+        let nat = Command::new(&nat_bin).output().unwrap();
+
+        assert!(interp.status.success(), "interp failed on {}", ex);
+        assert!(
+            vm.status.success(),
+            "vm failed on {}: {}",
+            ex,
+            String::from_utf8_lossy(&vm.stderr)
+        );
+        assert!(nat.status.success(), "native failed on {}", ex);
+        assert_eq!(
+            String::from_utf8_lossy(&vm.stdout),
+            String::from_utf8_lossy(&interp.stdout),
+            "VM vs Interpreter mismatch on {}",
+            ex
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&nat.stdout),
+            String::from_utf8_lossy(&interp.stdout),
+            "Native vs Interpreter mismatch on {}",
+            ex
+        );
+    }
+
+    // Unsupported runtime-only program fails `--vm` with E0501
+    let rag_vm = Command::new(mora_bin())
+        .args(["run", repo_path("examples/mini_rag.mr").to_str().unwrap(), "--vm"])
+        .output()
+        .unwrap();
+    assert!(!rag_vm.status.success());
+    assert!(String::from_utf8_lossy(&rag_vm.stderr).contains("E0501"));
+}
+
+#[test]
+fn p3_multifile_import_bundle_and_cycle_diagnostics() {
+    let dir = TempDirGuard::new("p3_import");
+    let shared_mr = dir.file("shared.mr");
+    let a_mr = dir.file("mod_a.mr");
+    let b_mr = dir.file("mod_b.mr");
+    let main_mr = dir.file("main.mr");
+
+    fs::write(
+        &shared_mr,
+        "fn base_bias() -> f32[4] {\n    return ones(4) * 2.0\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        &a_mr,
+        "import \"./shared.mr\"\nfn add_bias(x: f32[N, 4]) -> f32[N, 4] {\n    return x + base_bias()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        &b_mr,
+        "import \"./shared.mr\"\nfn scale_vec(x: f32[N, 4]) -> f32[N, 4] {\n    return relu(x * base_bias())\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        &main_mr,
+        "import \"./mod_a.mr\"\nimport \"./mod_b.mr\"\nfn main() {\n    let x = ones(2, 4)\n    let y = scale_vec(add_bias(x))\n    print(sum(y))\n}\n",
+    )
+    .unwrap();
+
+    // Diamond imports work identically across interpreter, --vm, bundle, and --native
+    let interp = Command::new(mora_bin()).args(["run", main_mr.to_str().unwrap()]).output().unwrap();
+    assert!(interp.status.success(), "interp err: {}", String::from_utf8_lossy(&interp.stderr));
+    let vm = Command::new(mora_bin()).args(["run", main_mr.to_str().unwrap(), "--vm"]).output().unwrap();
+    assert!(vm.status.success(), "vm err: {}", String::from_utf8_lossy(&vm.stderr));
+    assert_eq!(vm.stdout, interp.stdout);
+
+    let bundle = dir.file("bundle_app");
+    let b_bundle = Command::new(mora_bin())
+        .args(["build", main_mr.to_str().unwrap(), "-o", bundle.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(b_bundle.status.success());
+    let run_bundle = Command::new(&bundle).output().unwrap();
+    assert!(run_bundle.status.success());
+    assert_eq!(run_bundle.stdout, interp.stdout);
+
+    let nat = dir.file("nat_app");
+    let b_nat = Command::new(mora_bin())
+        .args(["build", main_mr.to_str().unwrap(), "-o", nat.to_str().unwrap(), "--native"])
+        .output()
+        .unwrap();
+    assert!(b_nat.status.success(), "native build err: {}", String::from_utf8_lossy(&b_nat.stderr));
+    let run_nat = Command::new(&nat).output().unwrap();
+    assert!(run_nat.status.success());
+    assert_eq!(run_nat.stdout, interp.stdout);
+
+    // Type error on line 2 of an imported module reports exact imported filename & local line 2
+    let bad_mod = dir.file("bad_shape.mr");
+    let caller_mr = dir.file("caller.mr");
+    fs::write(
+        &bad_mod,
+        "// ok header\nfn oops() -> f32[2, 2] {\n    return ones(2, 3) @ ones(4, 2)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        &caller_mr,
+        "import \"./bad_shape.mr\"\nfn main() {\n    print(oops().shape)\n}\n",
+    )
+    .unwrap();
+    let chk_bad = Command::new(mora_bin())
+        .args(["check", caller_mr.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(!chk_bad.status.success());
+    let err_json: Value = serde_json::from_str(
+        String::from_utf8_lossy(&chk_bad.stderr).lines().next().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(err_json["code"], "E0301");
+    assert!(err_json["file"].as_str().unwrap().ends_with("bad_shape.mr"));
+    assert_eq!(err_json["line"], 3);
+
+    // Missing import & cycle detection return E0204
+    let miss_mr = dir.file("miss.mr");
+    fs::write(&miss_mr, "import \"./no_such.mr\"\nfn main() {\n}\n").unwrap();
+    let miss_out = Command::new(mora_bin()).args(["check", miss_mr.to_str().unwrap()]).output().unwrap();
+    assert!(!miss_out.status.success());
+    assert!(String::from_utf8_lossy(&miss_out.stderr).contains("E0204"));
+
+    let cyc_a = dir.file("cyc_a.mr");
+    let cyc_b = dir.file("cyc_b.mr");
+    fs::write(&cyc_a, "import \"./cyc_b.mr\"\nfn main() {\n}\n").unwrap();
+    fs::write(&cyc_b, "import \"./cyc_a.mr\"\n").unwrap();
+    let cyc_out = Command::new(mora_bin()).args(["check", cyc_a.to_str().unwrap()]).output().unwrap();
+    assert!(!cyc_out.status.success());
+    assert!(String::from_utf8_lossy(&cyc_out.stderr).contains("E0204"));
+}
+
+#[test]
+fn p3_fs_and_gguf_save_checkpoint_roundtrip() {
+    let dir = TempDirGuard::new("p3_ckpt");
+    let ckpt_path = dir.file("ckpt.gguf");
+    let report_path = dir.file("report.txt");
+    let ckpt_mr = repo_path("examples/checkpoint_gguf.mr");
+
+    let run = Command::new(mora_bin())
+        .args(["run", ckpt_mr.to_str().unwrap()])
+        .env("MORA_CKPT_PATH", &ckpt_path)
+        .env("MORA_CKPT_REPORT", &report_path)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "checkpoint_gguf failed: {}", String::from_utf8_lossy(&run.stderr));
+    let out = String::from_utf8_lossy(&run.stdout);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "arch=mora-transformer step=42 count=3");
+    assert_eq!(lines[1], "mean_f32=1");
+    assert!(lines[2].starts_with("mean_q8="));
+    assert!(lines[3].starts_with("mean_q4="));
+
+    // Upsert metadata and replace one tensor while preserving previously saved tensors
+    let upsert_mr = dir.file("upsert.mr");
+    fs::write(
+        &upsert_mr,
+        r#"
+fn main() {
+    let p = env.get("MORA_CKPT_PATH")
+    gguf.set_meta(p, "checkpoint.step", "99")
+    gguf.save(p, "w_f32", ones(2, 16) * 4.0, "f16")
+    let step = gguf.meta(p, "checkpoint.step")
+    let kept: f32[2, 16] = gguf.load(p, "w_q8")
+    let updated: f32[2, 16] = gguf.load(p, "w_f32")
+    print(step + " " + str(mean(kept)) + " " + str(mean(updated)))
+}
+"#,
+    )
+    .unwrap();
+    let run2 = Command::new(mora_bin())
+        .args(["run", upsert_mr.to_str().unwrap()])
+        .env("MORA_CKPT_PATH", &ckpt_path)
+        .output()
+        .unwrap();
+    assert!(run2.status.success(), "upsert failed: {}", String::from_utf8_lossy(&run2.stderr));
+    let out2 = String::from_utf8_lossy(&run2.stdout);
+    assert!(out2.trim().starts_with("99 2."));
+    assert!(out2.trim().ends_with(" 4"));
+}
+
+#[test]
+fn p3_transformer_primitives_and_native_gguf_llm_parity() {
+    use mora::gguf::{
+        f32_to_bf16, f32_to_f16, quantize_q4_0, quantize_q8_0, write_gguf_v3, GgufMetaValue,
+        GgufWriteTensor, GgmlType,
+    };
+
+    let dir = TempDirGuard::new("p3_tiny_llm");
+    let gguf_path = dir.file("tiny_llm.gguf");
+    let llm_mr = repo_path("examples/tiny_llm/main.mr");
+
+    // 1. Verify synthetic fallback parity across interpreter, --vm, and --native
+    let nat_bin = dir.file("tiny_llm_native");
+    let bld = Command::new(mora_bin())
+        .args(["build", llm_mr.to_str().unwrap(), "-o", nat_bin.to_str().unwrap(), "--native"])
+        .output()
+        .unwrap();
+    assert!(bld.status.success(), "tiny_llm native build failed: {}", String::from_utf8_lossy(&bld.stderr));
+
+    let interp_syn = Command::new(mora_bin())
+        .args(["run", llm_mr.to_str().unwrap()])
+        .env("MORA_TINY_LLM_GGUF", "")
+        .output()
+        .unwrap();
+    let vm_syn = Command::new(mora_bin())
+        .args(["run", llm_mr.to_str().unwrap(), "--vm"])
+        .env("MORA_TINY_LLM_GGUF", "")
+        .output()
+        .unwrap();
+    let nat_syn = Command::new(&nat_bin)
+        .env("MORA_TINY_LLM_GGUF", "")
+        .output()
+        .unwrap();
+    assert!(interp_syn.status.success() && vm_syn.status.success() && nat_syn.status.success());
+    assert_eq!(vm_syn.stdout, interp_syn.stdout);
+    assert_eq!(nat_syn.stdout, interp_syn.stdout);
+
+    // 2. Build multi-quant GGUF covering F32, F16, BF16, Q8_0, and Q4_0 and assert parity
+    let mut tok_emb = vec![0.1f32; 16 * 32];
+    for r in 0..16 {
+        for c in 0..32 {
+            tok_emb[r * 32 + c] = ((r + c) % 5) as f32 * 0.25 - 0.3;
+        }
+    }
+    let rms_w = vec![1.0f32; 32];
+    let wq: Vec<f32> = (0..32 * 32).map(|i| ((i % 7) as f32 - 3.0) * 0.05).collect();
+    let wk: Vec<f32> = (0..32 * 32).map(|i| ((i % 5) as f32 - 2.0) * 0.05).collect();
+    let wv: Vec<f32> = (0..32 * 32).map(|i| ((i % 9) as f32 - 4.0) * 0.04).collect();
+    let w_gate = vec![0.05f32; 32 * 64];
+    let w_up = vec![0.05f32; 32 * 64];
+    let w_down = vec![0.05f32; 64 * 32];
+    let mut lm_head = vec![-0.1f32; 32 * 16];
+    for r in 0..32 {
+        lm_head[r * 16 + 11] = 0.8;
+    }
+
+    let bytes = write_gguf_v3(
+        &[("general.architecture", GgufMetaValue::Str("tiny-mora-llm".into()))],
+        &[
+            GgufWriteTensor {
+                name: "tok_emb",
+                shape: vec![16, 32],
+                ggml_type: GgmlType::Q8_0,
+                raw_bytes: quantize_q8_0(&tok_emb).unwrap(),
+            },
+            GgufWriteTensor {
+                name: "rms_w",
+                shape: vec![32],
+                ggml_type: GgmlType::F32,
+                raw_bytes: rms_w.iter().flat_map(|v| v.to_le_bytes()).collect(),
+            },
+            GgufWriteTensor {
+                name: "wq",
+                shape: vec![32, 32],
+                ggml_type: GgmlType::F16,
+                raw_bytes: wq.iter().flat_map(|v| f32_to_f16(*v).to_le_bytes()).collect(),
+            },
+            GgufWriteTensor {
+                name: "wk",
+                shape: vec![32, 32],
+                ggml_type: GgmlType::BF16,
+                raw_bytes: wk.iter().flat_map(|v| f32_to_bf16(*v).to_le_bytes()).collect(),
+            },
+            GgufWriteTensor {
+                name: "wv",
+                shape: vec![32, 32],
+                ggml_type: GgmlType::Q4_0,
+                raw_bytes: quantize_q4_0(&wv).unwrap(),
+            },
+            GgufWriteTensor {
+                name: "w_gate",
+                shape: vec![32, 64],
+                ggml_type: GgmlType::Q8_0,
+                raw_bytes: quantize_q8_0(&w_gate).unwrap(),
+            },
+            GgufWriteTensor {
+                name: "w_up",
+                shape: vec![32, 64],
+                ggml_type: GgmlType::Q8_0,
+                raw_bytes: quantize_q8_0(&w_up).unwrap(),
+            },
+            GgufWriteTensor {
+                name: "w_down",
+                shape: vec![64, 32],
+                ggml_type: GgmlType::F16,
+                raw_bytes: w_down.iter().flat_map(|v| f32_to_f16(*v).to_le_bytes()).collect(),
+            },
+            GgufWriteTensor {
+                name: "lm_head",
+                shape: vec![32, 16],
+                ggml_type: GgmlType::Q4_0,
+                raw_bytes: quantize_q4_0(&lm_head).unwrap(),
+            },
+        ],
+    );
+    fs::write(&gguf_path, bytes).unwrap();
+
+    let interp_g = Command::new(mora_bin())
+        .args(["run", llm_mr.to_str().unwrap()])
+        .env("MORA_TINY_LLM_GGUF", &gguf_path)
+        .output()
+        .unwrap();
+    let vm_g = Command::new(mora_bin())
+        .args(["run", llm_mr.to_str().unwrap(), "--vm"])
+        .env("MORA_TINY_LLM_GGUF", &gguf_path)
+        .output()
+        .unwrap();
+    let nat_g = Command::new(&nat_bin)
+        .env("MORA_TINY_LLM_GGUF", &gguf_path)
+        .output()
+        .unwrap();
+    assert!(interp_g.status.success(), "interp gguf err: {}", String::from_utf8_lossy(&interp_g.stderr));
+    assert!(vm_g.status.success(), "vm gguf err: {}", String::from_utf8_lossy(&vm_g.stderr));
+    assert!(nat_g.status.success(), "native gguf err: {}", String::from_utf8_lossy(&nat_g.stderr));
+
+    let s_interp = String::from_utf8_lossy(&interp_g.stdout);
+    let s_vm = String::from_utf8_lossy(&vm_g.stdout);
+    let s_nat = String::from_utf8_lossy(&nat_g.stdout);
+    assert!(s_interp.contains("arch=tiny-mora-llm"));
+    assert_eq!(s_vm, s_interp, "VM GGUF output differs from Interpreter");
+    assert_eq!(s_nat, s_interp, "Native GGUF output differs from Interpreter");
+
+    // 3. Verify native AssertTensorShape rejects wrong GGUF shape at runtime with E0402
+    let bad_shape_mr = dir.file("bad_gguf_shape.mr");
+    let bad_shape_bin = dir.file("bad_gguf_shape_bin");
+    fs::write(
+        &bad_shape_mr,
+        "fn main() {\n    let p = env.get(\"MORA_TINY_LLM_GGUF\")\n    let w: f32[4, 4] = gguf.load(p, \"wq\")\n    print(w.shape)\n}\n",
+    )
+    .unwrap();
+    let bld_bad = Command::new(mora_bin())
+        .args([
+            "build",
+            bad_shape_mr.to_str().unwrap(),
+            "-o",
+            bad_shape_bin.to_str().unwrap(),
+            "--native",
+        ])
+        .output()
+        .unwrap();
+    assert!(bld_bad.status.success());
+    let run_bad = Command::new(&bad_shape_bin)
+        .env("MORA_TINY_LLM_GGUF", &gguf_path)
+        .output()
+        .unwrap();
+    assert!(!run_bad.status.success());
+    assert!(String::from_utf8_lossy(&run_bad.stderr).contains("E0402"));
+}
+
+#[test]
+fn p3_multicore_native_matmul_parity() {
+    let dir = TempDirGuard::new("p3_mt_gemm");
+    let mm_mr = dir.file("matmul_256.mr");
+    let mm_bin = dir.file("matmul_256_bin");
+    fs::write(
+        &mm_mr,
+        r#"
+fn main() {
+    let a = ones(256, 256) * 0.25
+    let b = ones(256, 256) * 0.5
+    var acc = zeros(256, 256)
+    var i = 0
+    while i < 4 {
+        acc = a @ b
+        i = i + 1
+    }
+    print(sum(acc))
+}
+"#,
+    )
+    .unwrap();
+
+    let vm_out = Command::new(mora_bin())
+        .args(["run", mm_mr.to_str().unwrap(), "--vm"])
+        .output()
+        .unwrap();
+    assert!(vm_out.status.success(), "vm matmul failed: {}", String::from_utf8_lossy(&vm_out.stderr));
+
+    let bld = Command::new(mora_bin())
+        .args(["build", mm_mr.to_str().unwrap(), "-o", mm_bin.to_str().unwrap(), "--native"])
+        .output()
+        .unwrap();
+    assert!(bld.status.success(), "native matmul build failed: {}", String::from_utf8_lossy(&bld.stderr));
+
+    let t1 = Command::new(&mm_bin).env("MORA_NUM_THREADS", "1").output().unwrap();
+    let t4 = Command::new(&mm_bin).env("MORA_NUM_THREADS", "4").output().unwrap();
+    assert!(t1.status.success() && t4.status.success());
+    assert_eq!(t1.stdout, t4.stdout);
+    assert_eq!(t4.stdout, vm_out.stdout);
+}
+
+#[test]
+fn p5_mora_test_runner_and_assertions() {
+    // 1. Run example test suite via `mora test`
+    let demo = repo_path("examples/tests_demo.mr");
+    let pass_out = Command::new(mora_bin())
+        .arg("test")
+        .arg(&demo)
+        .output()
+        .unwrap();
+    assert!(
+        pass_out.status.success(),
+        "mora test failed: {}",
+        String::from_utf8_lossy(&pass_out.stderr)
+    );
+    let pass_stdout = String::from_utf8_lossy(&pass_out.stdout);
+    assert!(pass_stdout.contains("3 passed; 0 failed"), "got: {}", pass_stdout);
+
+    // 2. Verify `--filter` runs only matching tests
+    let filt_out = Command::new(mora_bin())
+        .args(["test", demo.to_str().unwrap(), "--filter", "prefill"])
+        .output()
+        .unwrap();
+    assert!(filt_out.status.success());
+    let filt_stdout = String::from_utf8_lossy(&filt_out.stdout);
+    assert!(filt_stdout.contains("1 passed; 0 failed"), "got: {}", filt_stdout);
+    assert!(filt_stdout.contains("prefill causal_attention"));
+
+    // 3. Verify `--json` summary payload on passing run
+    let json_pass = Command::new(mora_bin())
+        .args(["test", demo.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(json_pass.status.success());
+    let parsed_pass: Value = serde_json::from_slice(&json_pass.stdout).expect("valid json");
+    assert_eq!(parsed_pass["ok"], json!(true));
+    assert_eq!(parsed_pass["passed"], json!(3));
+    assert_eq!(parsed_pass["failed"], json!(0));
+
+    // 4. Verify failing assertions exit non-zero and surface E0408
+    let dir = TempDirGuard::new("p5_test_runner");
+    let mixed = dir.file("mixed_tests.mr");
+    fs::write(
+        &mixed,
+        r#"
+fn main() {
+    print("main_executed")
+}
+
+test "passing_check" {
+    assert_eq(2 + 2, 4)
+}
+
+test "failing_assert" {
+    assert(false, "boom_msg")
+}
+
+test "failing_near" {
+    assert_near(1.0, 2.5, 0.05)
+}
+"#,
+    )
+    .unwrap();
+
+    // Regular `mora run` runs `main()` and ignores `test` blocks
+    let run_out = Command::new(mora_bin())
+        .args(["run", mixed.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(run_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "main_executed");
+
+    let fail_out = Command::new(mora_bin())
+        .args(["test", mixed.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!fail_out.status.success());
+    let fail_stdout = String::from_utf8_lossy(&fail_out.stdout);
+    let fail_stderr = String::from_utf8_lossy(&fail_out.stderr);
+    assert!(fail_stdout.contains("1 passed; 2 failed"), "got: {}", fail_stdout);
+    assert!(fail_stderr.contains("E0408"), "stderr: {}", fail_stderr);
+    assert!(fail_stderr.contains("boom_msg"), "stderr: {}", fail_stderr);
+
+    let fail_json = Command::new(mora_bin())
+        .args(["test", mixed.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(!fail_json.status.success());
+    let parsed_fail: Value = serde_json::from_slice(&fail_json.stdout).expect("valid fail json");
+    assert_eq!(parsed_fail["ok"], json!(false));
+    assert_eq!(parsed_fail["passed"], json!(1));
+    assert_eq!(parsed_fail["failed"], json!(2));
+    assert_eq!(parsed_fail["tests"][1]["error"]["code"], json!("E0408"));
+}
+
+#[test]
+fn p5_mora_lsp_stdio_diagnostics_hover_definition_and_format() {
+    use mora::lsp::{path_to_uri, read_lsp_message, write_lsp_message};
+
+    let dir = TempDirGuard::new("p5_lsp_e2e");
+    let helper_path = dir.file("helper.mr");
+    let app_path = dir.file("app.mr");
+    fs::write(
+        &helper_path,
+        "fn normalize_vec(x: f32[2, 4]) -> f32[2, 4] {\n    return rmsnorm(x, ones(4), 0.00001)\n}\n",
+    )
+    .unwrap();
+    let valid_app = "import \"./helper.mr\"\n\nfn run_step(x: f32[2, 4]) -> f32[2, 4] {\n    let y = normalize_vec(x)\n    return y\n}\n";
+    fs::write(&app_path, valid_app).unwrap();
+
+    let helper_uri = path_to_uri(&helper_path);
+    let app_uri = path_to_uri(&app_path);
+
+    let mut child = Command::new(mora_bin())
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mora lsp");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+
+    let read_response = |id: i64, rdr: &mut BufReader<std::process::ChildStdout>, diags_out: &mut Vec<Value>| -> Value {
+        loop {
+            let msg = read_lsp_message(rdr)
+                .expect("read lsp frame")
+                .expect("unexpected EOF from mora lsp");
+            if msg.get("id").and_then(|v| v.as_i64()) == Some(id) {
+                return msg;
+            }
+            if msg.get("method").and_then(|v| v.as_str()) == Some("textDocument/publishDiagnostics") {
+                diags_out.push(msg);
+            }
+        }
+    };
+    let read_next_diags = |rdr: &mut BufReader<std::process::ChildStdout>, target_uri: &str| -> Vec<Value> {
+        loop {
+            let msg = read_lsp_message(rdr)
+                .expect("read diag frame")
+                .expect("unexpected EOF waiting for publishDiagnostics");
+            if msg.get("method").and_then(|v| v.as_str()) == Some("textDocument/publishDiagnostics")
+                && msg["params"]["uri"].as_str() == Some(target_uri)
+            {
+                return msg["params"]["diagnostics"].as_array().cloned().unwrap_or_default();
+            }
+        }
+    };
+
+    let mut diags_log = Vec::new();
+
+    write_lsp_message(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+    )
+    .unwrap();
+    let init_resp = read_response(1, &mut reader, &mut diags_log);
+    assert!(init_resp["result"]["capabilities"]["hoverProvider"].as_bool().unwrap());
+    assert!(init_resp["result"]["capabilities"]["definitionProvider"].as_bool().unwrap());
+
+    write_lsp_message(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+    )
+    .unwrap();
+
+    // didOpen valid file -> empty diagnostics
+    write_lsp_message(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": app_uri,
+                    "languageId": "mora",
+                    "version": 1,
+                    "text": valid_app
+                }
+            }
+        }),
+    )
+    .unwrap();
+    let open_diags = read_next_diags(&mut reader, &app_uri);
+    assert!(open_diags.is_empty(), "expected clean diagnostics, got {:?}", open_diags);
+
+    // hover on `y` in `return y` (line 4, char 11)
+    write_lsp_message(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": { "uri": app_uri },
+                "position": { "line": 4, "character": 11 }
+            }
+        }),
+    )
+    .unwrap();
+    let hover_resp = read_response(2, &mut reader, &mut diags_log);
+    let hover_text = hover_resp["result"]["contents"]["value"].as_str().unwrap();
+    assert!(hover_text.contains("y: f32[2, 4]"), "got hover: {}", hover_text);
+
+    // go-to-definition on `normalize_vec` (line 3, char 15) -> helper.mr
+    write_lsp_message(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": { "uri": app_uri },
+                "position": { "line": 3, "character": 15 }
+            }
+        }),
+    )
+    .unwrap();
+    let def_resp = read_response(3, &mut reader, &mut diags_log);
+    assert_eq!(def_resp["result"]["uri"].as_str().unwrap(), helper_uri);
+    assert_eq!(def_resp["result"]["range"]["start"]["line"].as_u64().unwrap(), 0);
+
+    // documentSymbol on app.mr
+    write_lsp_message(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "textDocument/documentSymbol",
+            "params": { "textDocument": { "uri": app_uri } }
+        }),
+    )
+    .unwrap();
+    let sym_resp = read_response(4, &mut reader, &mut diags_log);
+    assert_eq!(sym_resp["result"][0]["name"].as_str().unwrap(), "run_step");
+
+    // didChange introducing messy formatting + E0301 matmul error
+    let messy_broken = "import \"./helper.mr\"\nfn run_step(){\nlet bad=zeros(2,3)@zeros(5,2)\nreturn\n}\n";
+    write_lsp_message(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": { "uri": app_uri, "version": 2 },
+                "contentChanges": [{ "text": messy_broken }]
+            }
+        }),
+    )
+    .unwrap();
+    let err_diags = read_next_diags(&mut reader, &app_uri);
+    assert!(
+        err_diags.iter().any(|d| d["code"].as_str() == Some("E0301")),
+        "expected E0301 diagnostic, got {:?}",
+        err_diags
+    );
+
+    // formatting messy document
+    write_lsp_message(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "textDocument/formatting",
+            "params": { "textDocument": { "uri": app_uri } }
+        }),
+    )
+    .unwrap();
+    let fmt_resp = read_response(5, &mut reader, &mut diags_log);
+    let edits = fmt_resp["result"].as_array().unwrap();
+    assert_eq!(edits.len(), 1);
+    assert!(edits[0]["newText"].as_str().unwrap().contains("fn run_step() {"));
+
+    // completion
+    write_lsp_message(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "textDocument/completion",
+            "params": {
+                "textDocument": { "uri": app_uri },
+                "position": { "line": 0, "character": 0 }
+            }
+        }),
+    )
+    .unwrap();
+    let comp_resp = read_response(6, &mut reader, &mut diags_log);
+    assert!(!comp_resp["result"].as_array().unwrap().is_empty());
+
+    // shutdown + exit cleanly
+    write_lsp_message(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": null }),
+    )
+    .unwrap();
+    let shut_resp = read_response(7, &mut reader, &mut diags_log);
+    assert!(shut_resp["result"].is_null());
+
+    write_lsp_message(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "exit", "params": null }),
+    )
+    .unwrap();
+    drop(stdin);
+
+    let status = child.wait().expect("wait mora lsp");
+    assert!(status.success(), "mora lsp exited with {:?}", status.code());
+}

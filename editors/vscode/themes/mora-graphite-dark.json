@@ -1,0 +1,145 @@
+{
+  "$schema": "vscode://schemas/color-theme.json",
+  "name": "Mora Graphite Dark",
+  "type": "dark",
+  "colors": {
+    "focusBorder": "#E5481F",
+    "foreground": "#F2F0EC",
+    "descriptionForeground": "#A1A7B0",
+    "errorForeground": "#F87171",
+    "editor.background": "#0E1012",
+    "editor.foreground": "#F2F0EC",
+    "editor.lineHighlightBackground": "#1F2329",
+    "editor.selectionBackground": "#2A2F37",
+    "editorCursor.foreground": "#E5481F",
+    "editorLineNumber.foreground": "#848B96",
+    "editorLineNumber.activeForeground": "#F2F0EC",
+    "editorError.foreground": "#F87171",
+    "editorWarning.foreground": "#E2B97F",
+    "editorInfo.foreground": "#F2643D",
+    "editorWidget.background": "#1F2329",
+    "editorWidget.border": "#2A2F37",
+    "editorGroup.border": "#2A2F37",
+    "sideBar.background": "#16191D",
+    "sideBar.foreground": "#A1A7B0",
+    "sideBar.border": "#2A2F37",
+    "activityBar.background": "#16191D",
+    "activityBar.foreground": "#F2F0EC",
+    "activityBar.inactiveForeground": "#848B96",
+    "activityBar.activeBorder": "#E5481F",
+    "activityBarBadge.background": "#E5481F",
+    "activityBarBadge.foreground": "#FFFFFF",
+    "titleBar.activeBackground": "#16191D",
+    "titleBar.activeForeground": "#F2F0EC",
+    "titleBar.border": "#2A2F37",
+    "statusBar.background": "#16191D",
+    "statusBar.foreground": "#A1A7B0",
+    "statusBar.border": "#2A2F37",
+    "panel.background": "#16191D",
+    "panel.border": "#2A2F37",
+    "tab.activeBackground": "#1F2329",
+    "tab.inactiveBackground": "#16191D",
+    "tab.activeForeground": "#F2F0EC",
+    "tab.inactiveForeground": "#848B96",
+    "tab.border": "#2A2F37",
+    "tab.activeBorderTop": "#E5481F",
+    "input.background": "#1F2329",
+    "input.border": "#2A2F37",
+    "input.foreground": "#F2F0EC",
+    "button.background": "#E5481F",
+    "button.foreground": "#FFFFFF",
+    "button.hoverBackground": "#BD3510",
+    "textLink.foreground": "#F2643D",
+    "progressBar.background": "#E5481F",
+    "testing.iconPassed": "#4ADE80",
+    "testing.iconFailed": "#F87171"
+  },
+  "tokenColors": [
+    {
+      "name": "Comments",
+      "scope": [
+        "comment",
+        "comment.line",
+        "comment.block"
+      ],
+      "settings": {
+        "foreground": "#848B96"
+      }
+    },
+    {
+      "name": "Keywords and Core Types",
+      "scope": [
+        "keyword.control",
+        "keyword.declaration",
+        "storage.type"
+      ],
+      "settings": {
+        "foreground": "#A1A7B0",
+        "fontStyle": "bold"
+      }
+    },
+    {
+      "name": "Tensor Dimensions and Runtime Shapes",
+      "scope": [
+        "variable.other.dimension.runtime.mora",
+        "variable.other.dimension.symbolic.mora",
+        "variable.other.dimension.literal.mora"
+      ],
+      "settings": {
+        "foreground": "#E2B97F"
+      }
+    },
+    {
+      "name": "Matmul Operator",
+      "scope": [
+        "keyword.operator.matmul.mora"
+      ],
+      "settings": {
+        "foreground": "#E5481F",
+        "fontStyle": "bold"
+      }
+    },
+    {
+      "name": "Strings",
+      "scope": [
+        "string",
+        "string.quoted"
+      ],
+      "settings": {
+        "foreground": "#A1A7B0"
+      }
+    },
+    {
+      "name": "Numbers and Booleans",
+      "scope": [
+        "constant.numeric",
+        "constant.language.boolean"
+      ],
+      "settings": {
+        "foreground": "#F2643D"
+      }
+    },
+    {
+      "name": "Identifiers, Builtins, and Namespaces",
+      "scope": [
+        "support.function.builtin.mora",
+        "support.class.namespace.mora",
+        "variable",
+        "entity.name"
+      ],
+      "settings": {
+        "foreground": "#F2F0EC"
+      }
+    },
+    {
+      "name": "General Operators and Punctuation",
+      "scope": [
+        "keyword.operator",
+        "punctuation"
+      ],
+      "settings": {
+        "foreground": "#A1A7B0"
+      }
+    }
+  ]
+}

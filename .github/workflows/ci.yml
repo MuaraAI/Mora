@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build, Test, Format & Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust unit and integration tests
+        run: cargo test
+
+      - name: Build optimized release binary
+        run: cargo build --release
+
+      - name: Verify canonical formatting of example .mr programs
+        run: ./target/release/mora fmt --check examples/*.mr examples/tiny_llm/*.mr
+
+      - name: Run built-in Mora test suite
+        run: ./target/release/mora test examples/tests_demo.mr
+
+      - name: Run static shape check on sample program
+        run: ./target/release/mora check examples/linear_relu.mr
+
+      - name: Verify SKILL.md stays within 400-line AI agent limit
+        run: test "$(wc -l < SKILL.md)" -le 400

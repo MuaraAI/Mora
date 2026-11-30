@@ -1,0 +1,71 @@
+---
+name: mora-native
+description: Use when compiling Mora programs to Bytecode VM (--vm) or C99 native/shared binaries (--native, --shared), tuning MORA_NUM_THREADS, inspecting Arena IR, binding C ABI extern fn, or loading/saving GGUF models.
+license: Apache-2.0
+---
+
+# Mora Native AOT, Bytecode VM, C FFI & GGUF
+
+Use this skill for Tokio-free execution via **Mora Bytecode VM (`--vm`)**, **Multi-Core Auto-SIMD C99 AOT (`--native` / `--shared`)**, the **O(1) Arena Memory Planner (`mora ir`)**, and offline **GGUF** weights with zero API keys.
+
+- For core `.mr` syntax, `import`, and the 7 Transformer primitives: use `mora-lang`.
+
+## Build & Execution Targets
+
+```bash
+mora ir app.mr                                        # Inspect IR + ARENA_MARK / PROMOTE_TO_CALLER / ARENA_RESET
+mora run app.mr --vm                                  # Run via register Bytecode VM
+mora build app.mr -o app --native                     # Native C99 binary (-O3 -march=native -pthread -lm)
+mora build app.mr -o app --native --portable          # Omit -march=native for cross-CPU distribution
+mora build app.mr -o app.c --emit-c                   # Emit standalone C99 source only
+mora build lib.mr -o libmora.so --shared --emit-header mora.h
+mora build app.mr -o app --native --link helper.c     # Link external C / .o / .a / .so / -l libraries
+```
+
+## Backend Compatibility Matrix (Avoid `E0501`)
+
+| Mora Feature | Interpreter | `--vm` | `--native` / `--shared` |
+| --- | --- | --- | --- |
+| Control flow (`if`, `while`, `for 0..n`), functions, `schema`, `import` | Yes | Yes | Yes |
+| Tensors `@`, broadcasting, activations, losses, 7 Transformer primitives | Yes | Yes | Yes (SIMD AVX2/NEON + `pthread`) |
+| `env.get`, `env.get_or`, `env(key)` | Yes | Yes | Yes |
+| `gguf.meta`, `gguf.load` + runtime shape check (`E0402`) | Yes | Yes | Yes (conditional pure-C99) |
+| `extern fn` + `--link` & `--shared` C ABI exports | No | No | Yes |
+| `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `fs.*` | Yes | `E0501` | `E0501` |
+| `autograd.*`, `llm.*`, `http.*`, `json.*`, `py.*`, `spawn`/`join`, `try`/`catch`, `list[T]` | Yes | `E0501` | `E0501` |
+
+## Multi-Core `pthread` GEMM & Arena Memory Model
+
+- **Multi-core matmul:** 2D×2D matrix multiplication in C99 uses cache-blocked kernels with **AVX2/FMA** or **ARM NEON** auto-SIMD and automatically spawns `pthread_create` worker threads when `threads > 1 && m >= 16 && (m * k * n) >= 262144`.
+- Tune worker threads with **`MORA_NUM_THREADS`** (`1..=32`; defaults to `_SC_NPROCESSORS_ONLN`, fallback `1`).
+- **O(1) Arena Lifetime:** `arena_planner` inserts `ARENA_MARK`/`ARENA_RESET` per loop iteration whenever no arena variable escapes the loop or comes from parameters, and promotes returned values via `PROMOTE_TO_CALLER`.
+
+## C ABI FFI (`extern fn` & `--shared`)
+
+- Allowed C ABI types in `extern fn` and exported non-`main` functions under `--shared`: `i64` (`int64_t`), `f32` (`float`), `bool`, `str` (`const char *`), `void`, and `f32[...]` (`MoraTensor`). `list[T]` / `schema` across `extern fn` fail `mora check` statically (`E0306`).
+- `--shared` exports runtime helpers `mora_tensor_view(...)` and `mora_free_tensor(...)` alongside user `mora_<fn_name>(...)` functions (full prototypes generated via `--emit-header`).
+
+## Local GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`)
+
+- **Load & Metadata (`interpreter`, `--vm`, `--native`):**
+  - `gguf.meta(path, key) -> str` reads GGUF v2/v3 metadata.
+  - `let w: f32[32, 16] = gguf.load(path, "layer0.weight")` **MUST** carry a shape annotation (`E0304`). Native and VM backends verify actual tensor shapes at runtime via `AssertTensorShape` (`E0402`). GGML dimensions automatically reverse to row-major `[rows, cols]`.
+  - Native codegen emits the `C99_GGUF_RUNTIME` parser only when the lowered IR actually invokes `gguf.meta` or `gguf.load`.
+- **Checkpoint Upsert (`interpreter` only):**
+  - `gguf.set_meta(path, key, value_str)` and `gguf.save(path, name, tensor, [quant])` (optional `"f32"`, `"f16"`, `"bf16"`, `"q8_0"`, `"q4_0"`; `q8_0`/`q4_0` require element count divisible by `32`). Upserts update/insert the target key or tensor while preserving all existing GGUF entries.
+
+## Short C ABI + GGUF Example
+
+```text
+extern fn scale_add(a: f32, b: f32) -> f32
+
+fn main() {
+    let p = env.get_or("MORA_GGUF_PATH", "")
+    if len(p) > 0 {
+        let w: f32[32, 16] = gguf.load(p, "layer0.weight")
+        print(mean(w))
+    } else {
+        print(scale_add(2.0, 3.0))
+    }
+}
+```

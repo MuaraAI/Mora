@@ -1,0 +1,14 @@
+// Interop Mora <-> Python dengan validasi schema & shape boundary
+schema PyStats {
+    rows: i64
+    hyp: f32
+}
+
+fn main() {
+    let root = py.call("math", "sqrt", 144.0, f32)
+    let stats: PyStats = py.eval("{'rows': 2, 'hyp': math.hypot(3.0, 4.0)}", PyStats)
+    let mat: f32[?R, 2] = py.eval("[[1.0, 2.0], [3.0, 4.0]]", f32[?R, 2])
+    let scores = mat @ ones(2)
+    print("sqrt=" + str(root) + " hyp=" + str(stats.hyp) + " rows=" + str(stats.rows))
+    print(scores)
+}

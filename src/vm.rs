@@ -1,0 +1,1393 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::io::Write;
+use std::rc::Rc;
+
+use crate::ast::{BinaryOp, UnaryOp};
+use crate::diagnostic::RuntimeError;
+use crate::ir::{IrInstr, IrProgram, IrType, LabelId, Reg, VarId};
+use crate::tensor::{ElementwiseOp, MatmulOut, Tensor};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum VmVal {
+    Int(i64),
+    Float(f32),
+    Bool(bool),
+    Str(Rc<String>),
+    Tensor(Rc<Tensor>),
+    ShapeList(Vec<i64>),
+    Schema {
+        name: String,
+        fields: Rc<BTreeMap<String, VmVal>>,
+    },
+    Void,
+}
+
+impl fmt::Display for VmVal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            VmVal::Int(v) => write!(f, "{}", v),
+            VmVal::Float(v) => write!(f, "{}", v),
+            VmVal::Bool(v) => write!(f, "{}", v),
+            VmVal::Str(s) => write!(f, "{}", s),
+            VmVal::ShapeList(dims) => {
+                write!(f, "[")?;
+                for (i, d) in dims.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", d)?;
+                }
+                write!(f, "]")
+            }
+            VmVal::Tensor(t) => {
+                let dims: Vec<String> = t.shape.iter().map(|d| d.to_string()).collect();
+                let preview_len = t.data.len().min(6);
+                let preview: Vec<String> = t.data[..preview_len]
+                    .iter()
+                    .map(|v| format!("{:.4}", v))
+                    .collect();
+                let ellipsis = if t.data.len() > preview_len { ", ..." } else { "" };
+                write!(
+                    f,
+                    "f32[{}]([{}{}])",
+                    dims.join(", "),
+                    preview.join(", "),
+                    ellipsis
+                )
+            }
+            VmVal::Schema { name, fields } => {
+                write!(f, "{} {{ ", name)?;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    match v {
+                        VmVal::Str(s) => write!(f, "{}: {:?}", k, s.as_str())?,
+                        other => write!(f, "{}: {}", k, other)?,
+                    }
+                }
+                write!(f, " }}")
+            }
+            VmVal::Void => write!(f, "()"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum VmOp {
+    ArenaMark,
+    ArenaReset,
+    PromoteTensor {
+        dst: Reg,
+        src: Reg,
+    },
+    PromoteStr {
+        dst: Reg,
+        src: Reg,
+    },
+    ConstInt {
+        dst: Reg,
+        val: i64,
+    },
+    ConstFloat {
+        dst: Reg,
+        val: f32,
+    },
+    ConstBool {
+        dst: Reg,
+        val: bool,
+    },
+    ConstStr {
+        dst: Reg,
+        val: Rc<String>,
+    },
+    LoadVar {
+        dst: Reg,
+        var: VarId,
+    },
+    StoreVar {
+        var: VarId,
+        src: Reg,
+    },
+    Unary {
+        dst: Reg,
+        op: UnaryOp,
+        src: Reg,
+    },
+    Binary {
+        dst: Reg,
+        op: BinaryOp,
+        lhs: Reg,
+        rhs: Reg,
+    },
+    TensorZeros {
+        dst: Reg,
+        dims: Vec<Reg>,
+    },
+    TensorOnes {
+        dst: Reg,
+        dims: Vec<Reg>,
+    },
+    TensorRand {
+        dst: Reg,
+        dims: Vec<Reg>,
+    },
+    TensorRelu {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorTranspose {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorExp {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorLog {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorSigmoid {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorTanh {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorSoftmax {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorSilu {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorRmsNorm {
+        dst: Reg,
+        x: Reg,
+        weight: Reg,
+        eps: Reg,
+    },
+    TensorEmbed {
+        dst: Reg,
+        table: Reg,
+        id: Reg,
+    },
+    TensorRope {
+        dst: Reg,
+        x: Reg,
+        pos: Reg,
+        theta: Reg,
+    },
+    TensorCacheWrite {
+        dst: Reg,
+        cache: Reg,
+        pos: Reg,
+        row: Reg,
+    },
+    TensorKvAttention {
+        dst: Reg,
+        q: Reg,
+        k_cache: Reg,
+        v_cache: Reg,
+        kv_len: Reg,
+    },
+    TensorCausalAttention {
+        dst: Reg,
+        q: Reg,
+        k: Reg,
+        v: Reg,
+    },
+    TensorArgmax {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorSum {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorMean {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorMseLoss {
+        dst: Reg,
+        pred: Reg,
+        target: Reg,
+    },
+    TensorCrossEntropy {
+        dst: Reg,
+        logits: Reg,
+        targets: Reg,
+    },
+    TensorShape {
+        dst: Reg,
+        src: Reg,
+    },
+    ShapeLen {
+        dst: Reg,
+        src: Reg,
+    },
+    ShapeIndex {
+        dst: Reg,
+        src: Reg,
+        idx: Reg,
+    },
+    StrLen {
+        dst: Reg,
+        src: Reg,
+    },
+    EnvGet {
+        dst: Reg,
+        key: Reg,
+    },
+    EnvGetOr {
+        dst: Reg,
+        key: Reg,
+        default: Reg,
+    },
+    GgufMeta {
+        dst: Reg,
+        path: Reg,
+        key: Reg,
+    },
+    GgufLoad {
+        dst: Reg,
+        path: Reg,
+        name: Reg,
+    },
+    AssertTensorShape {
+        src: Reg,
+        expected_dims: Vec<Option<usize>>,
+    },
+    CastInt {
+        dst: Reg,
+        src: Reg,
+    },
+    CastFloat {
+        dst: Reg,
+        src: Reg,
+    },
+    ToStr {
+        dst: Reg,
+        src: Reg,
+    },
+    StructInit {
+        dst: Reg,
+        schema: String,
+        fields: Vec<(String, Reg)>,
+    },
+    FieldGet {
+        dst: Reg,
+        obj: Reg,
+        field: String,
+    },
+    FieldSet {
+        var: VarId,
+        path: Vec<String>,
+        val: Reg,
+    },
+    Call {
+        dst: Reg,
+        fn_idx: usize,
+        args: Vec<Reg>,
+        has_ret: bool,
+    },
+    Print {
+        src: Reg,
+    },
+    Jump(usize),
+    JumpIfFalse {
+        cond: Reg,
+        target: usize,
+    },
+    Ret(Option<Reg>),
+}
+
+#[derive(Debug, Clone)]
+pub struct BytecodeFn {
+    pub name: String,
+    pub param_vars: Vec<VarId>,
+    pub num_locals: usize,
+    pub num_regs: usize,
+    pub code: Vec<VmOp>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BytecodeProgram {
+    pub functions: Vec<BytecodeFn>,
+    pub fn_indices: HashMap<String, usize>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VmStats {
+    pub instructions_executed: u64,
+    pub arena_marks: u64,
+    pub arena_resets: u64,
+    pub promoted_returns: u64,
+}
+
+pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError> {
+    let mut fn_indices = HashMap::new();
+    for (idx, func) in ir.functions.iter().enumerate() {
+        fn_indices.insert(func.name.clone(), idx);
+    }
+
+    let mut functions = Vec::with_capacity(ir.functions.len());
+    for func in &ir.functions {
+        // Pass 1: resolve LabelId -> target bytecode pc
+        let mut label_pcs: HashMap<LabelId, usize> = HashMap::new();
+        let mut pc = 0usize;
+        for instr in &func.instrs {
+            match instr {
+                IrInstr::Label(lbl) => {
+                    label_pcs.insert(*lbl, pc);
+                }
+                IrInstr::LoopStart { .. } | IrInstr::LoopEnd { .. } => {}
+                _ => {
+                    pc += 1;
+                }
+            }
+        }
+
+        // Pass 2: lower IR instructions into resolved VmOp
+        let mut code = Vec::with_capacity(pc);
+        for instr in &func.instrs {
+            match instr {
+                IrInstr::Label(_) | IrInstr::LoopStart { .. } | IrInstr::LoopEnd { .. } => {}
+                IrInstr::ArenaMark { .. } => code.push(VmOp::ArenaMark),
+                IrInstr::ArenaReset { .. } => code.push(VmOp::ArenaReset),
+                IrInstr::PromoteTensor { dst, src } => {
+                    code.push(VmOp::PromoteTensor {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::PromoteStr { dst, src } => {
+                    code.push(VmOp::PromoteStr {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::ConstInt { dst, val } => code.push(VmOp::ConstInt {
+                    dst: *dst,
+                    val: *val,
+                }),
+                IrInstr::ConstFloat { dst, val } => code.push(VmOp::ConstFloat {
+                    dst: *dst,
+                    val: *val,
+                }),
+                IrInstr::ConstBool { dst, val } => code.push(VmOp::ConstBool {
+                    dst: *dst,
+                    val: *val,
+                }),
+                IrInstr::ConstStr { dst, val } => code.push(VmOp::ConstStr {
+                    dst: *dst,
+                    val: Rc::new(val.clone()),
+                }),
+                IrInstr::LoadVar { dst, var, .. } => {
+                    code.push(VmOp::LoadVar {
+                        dst: *dst,
+                        var: *var,
+                    });
+                }
+                IrInstr::StoreVar { var, src, .. } => {
+                    code.push(VmOp::StoreVar {
+                        var: *var,
+                        src: *src,
+                    });
+                }
+                IrInstr::Unary { dst, op, src, .. } => code.push(VmOp::Unary {
+                    dst: *dst,
+                    op: *op,
+                    src: *src,
+                }),
+                IrInstr::Binary {
+                    dst, op, lhs, rhs, ..
+                } => code.push(VmOp::Binary {
+                    dst: *dst,
+                    op: *op,
+                    lhs: *lhs,
+                    rhs: *rhs,
+                }),
+                IrInstr::TensorZeros { dst, dims, .. } => code.push(VmOp::TensorZeros {
+                    dst: *dst,
+                    dims: dims.clone(),
+                }),
+                IrInstr::TensorOnes { dst, dims, .. } => code.push(VmOp::TensorOnes {
+                    dst: *dst,
+                    dims: dims.clone(),
+                }),
+                IrInstr::TensorRand { dst, dims, .. } => code.push(VmOp::TensorRand {
+                    dst: *dst,
+                    dims: dims.clone(),
+                }),
+                IrInstr::TensorRelu { dst, src, .. } => {
+                    code.push(VmOp::TensorRelu {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::TensorTranspose { dst, src, .. } => {
+                    code.push(VmOp::TensorTranspose {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::TensorExp { dst, src, .. } => {
+                    code.push(VmOp::TensorExp {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::TensorLog { dst, src, .. } => {
+                    code.push(VmOp::TensorLog {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::TensorSigmoid { dst, src, .. } => {
+                    code.push(VmOp::TensorSigmoid {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::TensorTanh { dst, src, .. } => {
+                    code.push(VmOp::TensorTanh {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::TensorSoftmax { dst, src, .. } => {
+                    code.push(VmOp::TensorSoftmax {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::TensorSilu { dst, src, .. } => {
+                    code.push(VmOp::TensorSilu {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::TensorRmsNorm {
+                    dst,
+                    x,
+                    weight,
+                    eps,
+                    ..
+                } => {
+                    code.push(VmOp::TensorRmsNorm {
+                        dst: *dst,
+                        x: *x,
+                        weight: *weight,
+                        eps: *eps,
+                    });
+                }
+                IrInstr::TensorEmbed { dst, table, id, .. } => {
+                    code.push(VmOp::TensorEmbed {
+                        dst: *dst,
+                        table: *table,
+                        id: *id,
+                    });
+                }
+                IrInstr::TensorRope {
+                    dst, x, pos, theta, ..
+                } => {
+                    code.push(VmOp::TensorRope {
+                        dst: *dst,
+                        x: *x,
+                        pos: *pos,
+                        theta: *theta,
+                    });
+                }
+                IrInstr::TensorCacheWrite {
+                    dst,
+                    cache,
+                    pos,
+                    row,
+                    ..
+                } => {
+                    code.push(VmOp::TensorCacheWrite {
+                        dst: *dst,
+                        cache: *cache,
+                        pos: *pos,
+                        row: *row,
+                    });
+                }
+                IrInstr::TensorKvAttention {
+                    dst,
+                    q,
+                    k_cache,
+                    v_cache,
+                    kv_len,
+                    ..
+                } => {
+                    code.push(VmOp::TensorKvAttention {
+                        dst: *dst,
+                        q: *q,
+                        k_cache: *k_cache,
+                        v_cache: *v_cache,
+                        kv_len: *kv_len,
+                    });
+                }
+                IrInstr::TensorCausalAttention { dst, q, k, v, .. } => {
+                    code.push(VmOp::TensorCausalAttention {
+                        dst: *dst,
+                        q: *q,
+                        k: *k,
+                        v: *v,
+                    });
+                }
+                IrInstr::TensorArgmax { dst, src } => {
+                    code.push(VmOp::TensorArgmax {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::TensorSum { dst, src } => {
+                    code.push(VmOp::TensorSum {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::TensorMean { dst, src } => {
+                    code.push(VmOp::TensorMean {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::TensorMseLoss { dst, pred, target } => {
+                    code.push(VmOp::TensorMseLoss {
+                        dst: *dst,
+                        pred: *pred,
+                        target: *target,
+                    });
+                }
+                IrInstr::TensorCrossEntropy {
+                    dst,
+                    logits,
+                    targets,
+                } => {
+                    code.push(VmOp::TensorCrossEntropy {
+                        dst: *dst,
+                        logits: *logits,
+                        targets: *targets,
+                    });
+                }
+                IrInstr::TensorShape { dst, src } => {
+                    code.push(VmOp::TensorShape {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::ShapeLen { dst, src } => {
+                    code.push(VmOp::ShapeLen {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::ShapeIndex { dst, src, idx } => {
+                    code.push(VmOp::ShapeIndex {
+                        dst: *dst,
+                        src: *src,
+                        idx: *idx,
+                    });
+                }
+                IrInstr::StrLen { dst, src } => {
+                    code.push(VmOp::StrLen {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::EnvGet { dst, key, .. } => {
+                    code.push(VmOp::EnvGet {
+                        dst: *dst,
+                        key: *key,
+                    });
+                }
+                IrInstr::EnvGetOr {
+                    dst, key, default, ..
+                } => {
+                    code.push(VmOp::EnvGetOr {
+                        dst: *dst,
+                        key: *key,
+                        default: *default,
+                    });
+                }
+                IrInstr::GgufMeta { dst, path, key, .. } => {
+                    code.push(VmOp::GgufMeta {
+                        dst: *dst,
+                        path: *path,
+                        key: *key,
+                    });
+                }
+                IrInstr::GgufLoad {
+                    dst, path, name, ..
+                } => {
+                    code.push(VmOp::GgufLoad {
+                        dst: *dst,
+                        path: *path,
+                        name: *name,
+                    });
+                }
+                IrInstr::AssertTensorShape { src, expected_dims } => {
+                    code.push(VmOp::AssertTensorShape {
+                        src: *src,
+                        expected_dims: expected_dims.clone(),
+                    });
+                }
+                IrInstr::CastInt { dst, src, .. } => {
+                    code.push(VmOp::CastInt {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::CastFloat { dst, src, .. } => {
+                    code.push(VmOp::CastFloat {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::ToStr { dst, src, .. } => {
+                    code.push(VmOp::ToStr {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::StructInit {
+                    dst,
+                    schema,
+                    fields,
+                } => {
+                    code.push(VmOp::StructInit {
+                        dst: *dst,
+                        schema: schema.clone(),
+                        fields: fields.iter().map(|(n, r, _)| (n.clone(), *r)).collect(),
+                    });
+                }
+                IrInstr::FieldGet {
+                    dst, obj, field, ..
+                } => {
+                    code.push(VmOp::FieldGet {
+                        dst: *dst,
+                        obj: *obj,
+                        field: field.clone(),
+                    });
+                }
+                IrInstr::FieldSet {
+                    var, path, val, ..
+                } => {
+                    code.push(VmOp::FieldSet {
+                        var: *var,
+                        path: path.iter().map(|(_, f)| f.clone()).collect(),
+                        val: *val,
+                    });
+                }
+                IrInstr::Call {
+                    dst,
+                    func: callee,
+                    args,
+                    ret_ty,
+                    ..
+                } => {
+                    let &fn_idx = fn_indices.get(callee).ok_or_else(|| {
+                        RuntimeError::new("runtime", format!("fungsi '{}' tidak ada di VM", callee))
+                    })?;
+                    code.push(VmOp::Call {
+                        dst: *dst,
+                        fn_idx,
+                        args: args.iter().map(|(r, _)| *r).collect(),
+                        has_ret: *ret_ty != IrType::Void,
+                    });
+                }
+                IrInstr::ExternCall { func: callee, .. } => {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        format!(
+                            "fungsi extern '{}' hanya dapat dijalankan lewat `mora build --native` atau `--shared`",
+                            callee
+                        ),
+                    ));
+                }
+                IrInstr::Print { src, .. } => code.push(VmOp::Print { src: *src }),
+                IrInstr::Jump(lbl) => {
+                    let &target = label_pcs.get(lbl).ok_or_else(|| {
+                        RuntimeError::new("runtime", format!("label '{}' tidak ditemukan di VM", lbl))
+                    })?;
+                    code.push(VmOp::Jump(target));
+                }
+                IrInstr::JumpIfFalse { cond, target: lbl } => {
+                    let &target = label_pcs.get(lbl).ok_or_else(|| {
+                        RuntimeError::new("runtime", format!("label '{}' tidak ditemukan di VM", lbl))
+                    })?;
+                    code.push(VmOp::JumpIfFalse {
+                        cond: *cond,
+                        target,
+                    });
+                }
+                IrInstr::Return(opt) => code.push(VmOp::Ret(opt.as_ref().map(|(r, _)| *r))),
+            }
+        }
+
+        functions.push(BytecodeFn {
+            name: func.name.clone(),
+            param_vars: func.params.iter().map(|(v, _)| *v).collect(),
+            num_locals: func.locals.len(),
+            num_regs: func.num_regs,
+            code,
+        });
+    }
+
+    Ok(BytecodeProgram {
+        functions,
+        fn_indices,
+    })
+}
+
+struct VmFrame {
+    fn_idx: usize,
+    pc: usize,
+    regs: Vec<VmVal>,
+    locals: Vec<VmVal>,
+    ret_dst: Option<Reg>,
+}
+
+pub fn run_vm_stdout(prog: &BytecodeProgram) -> Result<VmStats, RuntimeError> {
+    let mut out = std::io::stdout().lock();
+    run_vm(prog, &mut out)
+}
+
+pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats, RuntimeError> {
+    let &main_idx = prog.fn_indices.get("main").ok_or_else(|| {
+        RuntimeError::new("runtime", "fungsi 'main()' tidak ditemukan untuk VM")
+            .with_help("tambahkan `fn main() { ... }`")
+    })?;
+
+    let main_fn = &prog.functions[main_idx];
+    let mut frames = vec![VmFrame {
+        fn_idx: main_idx,
+        pc: 0,
+        regs: vec![VmVal::Void; main_fn.num_regs],
+        locals: vec![VmVal::Void; main_fn.num_locals],
+        ret_dst: None,
+    }];
+    let mut stats = VmStats::default();
+
+    while let Some(frame) = frames.last_mut() {
+        let func = &prog.functions[frame.fn_idx];
+        if frame.pc >= func.code.len() {
+            let popped = frames.pop().unwrap();
+            let _ = popped.ret_dst;
+            if frames.is_empty() {
+                break;
+            }
+            continue;
+        }
+
+        let op = func.code[frame.pc].clone();
+        frame.pc += 1;
+        stats.instructions_executed += 1;
+
+        match op {
+            VmOp::ArenaMark => stats.arena_marks += 1,
+            VmOp::ArenaReset => stats.arena_resets += 1,
+            VmOp::PromoteTensor { dst, src } => {
+                stats.promoted_returns += 1;
+                frame.regs[dst.0] = frame.regs[src.0].clone();
+            }
+            VmOp::PromoteStr { dst, src } => {
+                stats.promoted_returns += 1;
+                frame.regs[dst.0] = frame.regs[src.0].clone();
+            }
+            VmOp::ConstInt { dst, val } => frame.regs[dst.0] = VmVal::Int(val),
+            VmOp::ConstFloat { dst, val } => frame.regs[dst.0] = VmVal::Float(val),
+            VmOp::ConstBool { dst, val } => frame.regs[dst.0] = VmVal::Bool(val),
+            VmOp::ConstStr { dst, val } => frame.regs[dst.0] = VmVal::Str(val),
+            VmOp::LoadVar { dst, var } => frame.regs[dst.0] = frame.locals[var.0].clone(),
+            VmOp::StoreVar { var, src } => frame.locals[var.0] = frame.regs[src.0].clone(),
+            VmOp::Unary { dst, op, src } => {
+                let res = match (op, &frame.regs[src.0]) {
+                    (UnaryOp::Neg, VmVal::Int(n)) => VmVal::Int(-n),
+                    (UnaryOp::Neg, VmVal::Float(f)) => VmVal::Float(-f),
+                    (UnaryOp::Neg, VmVal::Tensor(t)) => VmVal::Tensor(Rc::new(t.neg())),
+                    (UnaryOp::Not, VmVal::Bool(b)) => VmVal::Bool(!b),
+                    _ => return Err(RuntimeError::new("runtime", "operasi unary VM tidak valid")),
+                };
+                frame.regs[dst.0] = res;
+            }
+            VmOp::Binary { dst, op, lhs, rhs } => {
+                let lv = frame.regs[lhs.0].clone();
+                let rv = frame.regs[rhs.0].clone();
+                frame.regs[dst.0] = vm_binary(op, lv, rv)?;
+            }
+            VmOp::TensorZeros { dst, ref dims }
+            | VmOp::TensorOnes { dst, ref dims }
+            | VmOp::TensorRand { dst, ref dims } => {
+                let mut shape = Vec::with_capacity(dims.len());
+                for r in dims {
+                    let VmVal::Int(d) = frame.regs[r.0] else {
+                        return Err(RuntimeError::new("runtime", "dimensi tensor VM bukan i64"));
+                    };
+                    if d < 0 {
+                        return Err(RuntimeError::new(
+                            "shape",
+                            format!("dimensi tensor tidak boleh negatif: {}", d),
+                        ));
+                    }
+                    shape.push(d as usize);
+                }
+                let t = match op {
+                    VmOp::TensorZeros { .. } => Tensor::zeros(shape)?,
+                    VmOp::TensorOnes { .. } => Tensor::ones(shape)?,
+                    _ => Tensor::rand(shape)?,
+                };
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(t));
+            }
+            VmOp::TensorRelu { dst, src }
+            | VmOp::TensorTranspose { dst, src }
+            | VmOp::TensorExp { dst, src }
+            | VmOp::TensorLog { dst, src }
+            | VmOp::TensorSigmoid { dst, src }
+            | VmOp::TensorTanh { dst, src }
+            | VmOp::TensorSoftmax { dst, src }
+            | VmOp::TensorSilu { dst, src } => {
+                let VmVal::Tensor(ref t) = frame.regs[src.0] else {
+                    return Err(RuntimeError::new("runtime", "operasi tensor VM butuh tensor"));
+                };
+                let out = match op {
+                    VmOp::TensorRelu { .. } => t.relu(),
+                    VmOp::TensorTranspose { .. } => t.transpose()?,
+                    VmOp::TensorExp { .. } => t.exp(),
+                    VmOp::TensorLog { .. } => t.log()?,
+                    VmOp::TensorSigmoid { .. } => t.sigmoid(),
+                    VmOp::TensorTanh { .. } => t.tanh(),
+                    VmOp::TensorSoftmax { .. } => t.softmax()?,
+                    VmOp::TensorSilu { .. } => t.silu(),
+                    _ => unreachable!(),
+                };
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
+            }
+            VmOp::TensorRmsNorm { dst, x, weight, eps } => {
+                let (VmVal::Tensor(ref xt), VmVal::Tensor(ref wt), VmVal::Float(ev)) =
+                    (&frame.regs[x.0], &frame.regs[weight.0], &frame.regs[eps.0])
+                else {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "rmsnorm VM membutuhkan (tensor, tensor, f32)",
+                    ));
+                };
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(xt.rmsnorm(wt, *ev)?));
+            }
+            VmOp::TensorEmbed { dst, table, id } => {
+                let (VmVal::Tensor(ref tbl), VmVal::Int(idx)) =
+                    (&frame.regs[table.0], &frame.regs[id.0])
+                else {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "embed VM membutuhkan (tensor, i64)",
+                    ));
+                };
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(tbl.embed(*idx)?));
+            }
+            VmOp::TensorRope { dst, x, pos, theta } => {
+                let (VmVal::Tensor(ref xt), VmVal::Int(p), VmVal::Float(th)) =
+                    (&frame.regs[x.0], &frame.regs[pos.0], &frame.regs[theta.0])
+                else {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "rope VM membutuhkan (tensor, i64, f32)",
+                    ));
+                };
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(xt.rope(*p, *th)?));
+            }
+            VmOp::TensorCacheWrite {
+                dst,
+                cache,
+                pos,
+                row,
+            } => {
+                let (VmVal::Tensor(ref ct), VmVal::Int(p), VmVal::Tensor(ref rt)) =
+                    (&frame.regs[cache.0], &frame.regs[pos.0], &frame.regs[row.0])
+                else {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "cache_write VM membutuhkan (tensor, i64, tensor)",
+                    ));
+                };
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(ct.cache_write(*p, rt)?));
+            }
+            VmOp::TensorKvAttention {
+                dst,
+                q,
+                k_cache,
+                v_cache,
+                kv_len,
+            } => {
+                let (
+                    VmVal::Tensor(ref qt),
+                    VmVal::Tensor(ref kt),
+                    VmVal::Tensor(ref vt),
+                    VmVal::Int(len),
+                ) = (
+                    &frame.regs[q.0],
+                    &frame.regs[k_cache.0],
+                    &frame.regs[v_cache.0],
+                    &frame.regs[kv_len.0],
+                )
+                else {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "kv_attention VM membutuhkan (tensor, tensor, tensor, i64)",
+                    ));
+                };
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(qt.kv_attention(kt, vt, *len)?));
+            }
+            VmOp::TensorCausalAttention { dst, q, k, v } => {
+                let (VmVal::Tensor(ref qt), VmVal::Tensor(ref kt), VmVal::Tensor(ref vt)) =
+                    (&frame.regs[q.0], &frame.regs[k.0], &frame.regs[v.0])
+                else {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "causal_attention VM membutuhkan (tensor, tensor, tensor)",
+                    ));
+                };
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(qt.causal_attention(kt, vt)?));
+            }
+            VmOp::TensorArgmax { dst, src } => {
+                let VmVal::Tensor(ref t) = frame.regs[src.0] else {
+                    return Err(RuntimeError::new("runtime", "argmax butuh tensor"));
+                };
+                frame.regs[dst.0] = VmVal::Int(t.argmax()?);
+            }
+            VmOp::TensorSum { dst, src } => {
+                let VmVal::Tensor(ref t) = frame.regs[src.0] else {
+                    return Err(RuntimeError::new("runtime", "sum butuh tensor"));
+                };
+                frame.regs[dst.0] = VmVal::Float(t.sum());
+            }
+            VmOp::TensorMean { dst, src } => {
+                let VmVal::Tensor(ref t) = frame.regs[src.0] else {
+                    return Err(RuntimeError::new("runtime", "mean butuh tensor"));
+                };
+                frame.regs[dst.0] = VmVal::Float(t.mean()?);
+            }
+            VmOp::TensorMseLoss { dst, pred, target } => {
+                let (VmVal::Tensor(ref p), VmVal::Tensor(ref t)) =
+                    (&frame.regs[pred.0], &frame.regs[target.0])
+                else {
+                    return Err(RuntimeError::new("runtime", "mse_loss butuh dua tensor"));
+                };
+                frame.regs[dst.0] = VmVal::Float(p.mse_loss(t)?);
+            }
+            VmOp::TensorCrossEntropy {
+                dst,
+                logits,
+                targets,
+            } => {
+                let (VmVal::Tensor(ref l), VmVal::Tensor(ref t)) =
+                    (&frame.regs[logits.0], &frame.regs[targets.0])
+                else {
+                    return Err(RuntimeError::new("runtime", "cross_entropy butuh dua tensor"));
+                };
+                frame.regs[dst.0] = VmVal::Float(l.cross_entropy(t)?);
+            }
+            VmOp::TensorShape { dst, src } => {
+                let VmVal::Tensor(ref t) = frame.regs[src.0] else {
+                    return Err(RuntimeError::new("runtime", "shape butuh tensor"));
+                };
+                let dims = t.shape.iter().map(|&d| d as i64).collect();
+                frame.regs[dst.0] = VmVal::ShapeList(dims);
+            }
+            VmOp::ShapeLen { dst, src } => {
+                let VmVal::ShapeList(ref dims) = frame.regs[src.0] else {
+                    return Err(RuntimeError::new("runtime", "len shape tidak valid"));
+                };
+                frame.regs[dst.0] = VmVal::Int(dims.len() as i64);
+            }
+            VmOp::ShapeIndex { dst, src, idx } => {
+                let (VmVal::ShapeList(ref dims), VmVal::Int(i)) =
+                    (&frame.regs[src.0], &frame.regs[idx.0])
+                else {
+                    return Err(RuntimeError::new("runtime", "shape indexing tidak valid"));
+                };
+                if *i < 0 || (*i as usize) >= dims.len() {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        format!("indeks list {} di luar batas untuk panjang {}", i, dims.len()),
+                    ));
+                }
+                frame.regs[dst.0] = VmVal::Int(dims[*i as usize]);
+            }
+            VmOp::StrLen { dst, src } => {
+                let VmVal::Str(ref s) = frame.regs[src.0] else {
+                    return Err(RuntimeError::new("runtime", "len str tidak valid"));
+                };
+                frame.regs[dst.0] = VmVal::Int(s.chars().count() as i64);
+            }
+            VmOp::EnvGet { dst, key } => {
+                let VmVal::Str(ref k) = frame.regs[key.0] else {
+                    return Err(RuntimeError::new("runtime", "nama env var harus str"));
+                };
+                let val = std::env::var(k.as_str()).map_err(|_| {
+                    RuntimeError::new("runtime", format!("environment variable '{}' tidak ditemukan", k))
+                })?;
+                frame.regs[dst.0] = VmVal::Str(Rc::new(val));
+            }
+            VmOp::EnvGetOr { dst, key, default } => {
+                let (VmVal::Str(ref k), VmVal::Str(ref d)) =
+                    (&frame.regs[key.0], &frame.regs[default.0])
+                else {
+                    return Err(RuntimeError::new("runtime", "argumen env.get_or harus str"));
+                };
+                let val = std::env::var(k.as_str()).unwrap_or_else(|_| d.as_str().to_string());
+                frame.regs[dst.0] = VmVal::Str(Rc::new(val));
+            }
+            VmOp::GgufMeta { dst, path, key } => {
+                let (VmVal::Str(ref p), VmVal::Str(ref k)) =
+                    (&frame.regs[path.0], &frame.regs[key.0])
+                else {
+                    return Err(RuntimeError::new("runtime", "argumen gguf.meta harus (str, str)"));
+                };
+                let file = crate::gguf::GgufFile::open(p.as_str())?;
+                let val = file.meta_string(k.as_str())?;
+                frame.regs[dst.0] = VmVal::Str(Rc::new(val));
+            }
+            VmOp::GgufLoad { dst, path, name } => {
+                let (VmVal::Str(ref p), VmVal::Str(ref n)) =
+                    (&frame.regs[path.0], &frame.regs[name.0])
+                else {
+                    return Err(RuntimeError::new("runtime", "argumen gguf.load harus (str, str)"));
+                };
+                let file = crate::gguf::GgufFile::open(p.as_str())?;
+                let tensor = file.load_tensor(n.as_str())?;
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(tensor));
+            }
+            VmOp::AssertTensorShape { src, expected_dims } => {
+                let VmVal::Tensor(ref t) = frame.regs[src.0] else {
+                    return Err(RuntimeError::new("shape", "AssertTensorShape mengharapkan tensor"));
+                };
+                if t.shape.len() != expected_dims.len() {
+                    return Err(RuntimeError::new(
+                        "shape",
+                        format!(
+                            "rank tensor GGUF/runtime tidak cocok dengan anotasi (diharapkan {}, ditemukan {})",
+                            expected_dims.len(),
+                            t.shape.len()
+                        ),
+                    ));
+                }
+                for (axis, (exp, &actual)) in expected_dims.iter().zip(t.shape.iter()).enumerate() {
+                    if let Some(e) = exp {
+                        if *e != actual {
+                            return Err(RuntimeError::new(
+                                "shape",
+                                format!(
+                                    "dimensi axis ke-{} tidak cocok (diharapkan {}, ditemukan {})",
+                                    axis, e, actual
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+            VmOp::CastInt { dst, src } => {
+                let v = match &frame.regs[src.0] {
+                    VmVal::Int(n) => *n,
+                    VmVal::Float(f) => *f as i64,
+                    VmVal::Bool(b) => if *b { 1 } else { 0 },
+                    VmVal::Str(s) => s.trim().parse::<i64>().map_err(|_| {
+                        RuntimeError::new("runtime", format!("gagal konversi '{}' ke i64", s))
+                    })?,
+                    _ => return Err(RuntimeError::new("runtime", "konversi int VM gagal")),
+                };
+                frame.regs[dst.0] = VmVal::Int(v);
+            }
+            VmOp::CastFloat { dst, src } => {
+                let v = match &frame.regs[src.0] {
+                    VmVal::Float(f) => *f,
+                    VmVal::Int(n) => *n as f32,
+                    VmVal::Str(s) => s.trim().parse::<f32>().map_err(|_| {
+                        RuntimeError::new("runtime", format!("gagal konversi '{}' ke f32", s))
+                    })?,
+                    _ => return Err(RuntimeError::new("runtime", "konversi float VM gagal")),
+                };
+                frame.regs[dst.0] = VmVal::Float(v);
+            }
+            VmOp::ToStr { dst, src } => {
+                frame.regs[dst.0] = VmVal::Str(Rc::new(format!("{}", frame.regs[src.0])));
+            }
+            VmOp::StructInit {
+                dst,
+                schema,
+                fields,
+            } => {
+                let mut map = BTreeMap::new();
+                for (fname, r) in fields {
+                    map.insert(fname, frame.regs[r.0].clone());
+                }
+                frame.regs[dst.0] = VmVal::Schema {
+                    name: schema,
+                    fields: Rc::new(map),
+                };
+            }
+            VmOp::FieldGet { dst, obj, field } => {
+                let VmVal::Schema {
+                    ref name,
+                    ref fields,
+                } = frame.regs[obj.0]
+                else {
+                    return Err(RuntimeError::new("runtime", "field get VM butuh schema"));
+                };
+                let v = fields.get(&field).cloned().ok_or_else(|| {
+                    RuntimeError::new(
+                        "runtime",
+                        format!("schema '{}' tidak memiliki field '{}'", name, field),
+                    )
+                })?;
+                frame.regs[dst.0] = v;
+            }
+            VmOp::FieldSet { var, path, val } => {
+                let new_val = frame.regs[val.0].clone();
+                let mut cur = &mut frame.locals[var.0];
+                for (i, fname) in path.iter().enumerate() {
+                    let VmVal::Schema {
+                        ref name,
+                        ref mut fields,
+                    } = cur
+                    else {
+                        return Err(RuntimeError::new("runtime", "field set VM butuh schema"));
+                    };
+                    let map = Rc::make_mut(fields);
+                    if i + 1 == path.len() {
+                        map.insert(fname.clone(), new_val);
+                        break;
+                    } else {
+                        let sname = name.clone();
+                        cur = map.get_mut(fname).ok_or_else(|| {
+                            RuntimeError::new(
+                                "runtime",
+                                format!("schema '{}' tidak memiliki field '{}'", sname, fname),
+                            )
+                        })?;
+                    }
+                }
+            }
+            VmOp::Call {
+                dst,
+                fn_idx,
+                args,
+                has_ret,
+            } => {
+                let callee = &prog.functions[fn_idx];
+                let mut child_locals = vec![VmVal::Void; callee.num_locals];
+                for (vid, arg_reg) in callee.param_vars.iter().zip(args.iter()) {
+                    child_locals[vid.0] = frame.regs[arg_reg.0].clone();
+                }
+                if frames.len() >= 4096 {
+                    return Err(RuntimeError::new("runtime", "stack overflow di Mora VM"));
+                }
+                frames.push(VmFrame {
+                    fn_idx,
+                    pc: 0,
+                    regs: vec![VmVal::Void; callee.num_regs],
+                    locals: child_locals,
+                    ret_dst: if has_ret { Some(dst) } else { None },
+                });
+            }
+            VmOp::Print { src } => {
+                let _ = writeln!(output, "{}", frame.regs[src.0]);
+            }
+            VmOp::Jump(target) => frame.pc = target,
+            VmOp::JumpIfFalse { cond, target } => {
+                let VmVal::Bool(b) = frame.regs[cond.0] else {
+                    return Err(RuntimeError::new("runtime", "kondisi branch VM bukan bool"));
+                };
+                if !b {
+                    frame.pc = target;
+                }
+            }
+            VmOp::Ret(opt_reg) => {
+                let ret_val = opt_reg
+                    .map(|r| frame.regs[r.0].clone())
+                    .unwrap_or(VmVal::Void);
+                let popped = frames.pop().unwrap();
+                if let Some(caller) = frames.last_mut() {
+                    if let Some(dst) = popped.ret_dst {
+                        caller.regs[dst.0] = ret_val;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    Ok(stats)
+}
+
+fn vm_binary(op: BinaryOp, lv: VmVal, rv: VmVal) -> Result<VmVal, RuntimeError> {
+    match (op, lv, rv) {
+        (BinaryOp::Add, VmVal::Int(a), VmVal::Int(b)) => a
+            .checked_add(b)
+            .map(VmVal::Int)
+            .ok_or_else(|| RuntimeError::new("runtime", "integer overflow pada '+'")),
+        (BinaryOp::Sub, VmVal::Int(a), VmVal::Int(b)) => a
+            .checked_sub(b)
+            .map(VmVal::Int)
+            .ok_or_else(|| RuntimeError::new("runtime", "integer overflow pada '-'")),
+        (BinaryOp::Mul, VmVal::Int(a), VmVal::Int(b)) => a
+            .checked_mul(b)
+            .map(VmVal::Int)
+            .ok_or_else(|| RuntimeError::new("runtime", "integer overflow pada '*'")),
+        (BinaryOp::Div, VmVal::Int(a), VmVal::Int(b)) => {
+            if b == 0 {
+                Err(RuntimeError::new("runtime", "pembagian integer dengan 0"))
+            } else {
+                a.checked_div(b)
+                    .map(VmVal::Int)
+                    .ok_or_else(|| RuntimeError::new("runtime", "integer overflow pada '/'"))
+            }
+        }
+        (BinaryOp::Mod, VmVal::Int(a), VmVal::Int(b)) => {
+            if b == 0 {
+                Err(RuntimeError::new("runtime", "modulo integer dengan 0"))
+            } else {
+                a.checked_rem(b)
+                    .map(VmVal::Int)
+                    .ok_or_else(|| RuntimeError::new("runtime", "integer overflow pada '%'"))
+            }
+        }
+        (BinaryOp::Add, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Float(a + b)),
+        (BinaryOp::Sub, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Float(a - b)),
+        (BinaryOp::Mul, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Float(a * b)),
+        (BinaryOp::Div, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Float(a / b)),
+        (BinaryOp::Add, VmVal::Str(a), VmVal::Str(b)) => {
+            Ok(VmVal::Str(Rc::new(format!("{}{}", a, b))))
+        }
+        (BinaryOp::Add, VmVal::Tensor(a), VmVal::Tensor(b)) => {
+            Ok(VmVal::Tensor(Rc::new(a.broadcast_op(&b, ElementwiseOp::Add)?)))
+        }
+        (BinaryOp::Sub, VmVal::Tensor(a), VmVal::Tensor(b)) => {
+            Ok(VmVal::Tensor(Rc::new(a.broadcast_op(&b, ElementwiseOp::Sub)?)))
+        }
+        (BinaryOp::Mul, VmVal::Tensor(a), VmVal::Tensor(b)) => {
+            Ok(VmVal::Tensor(Rc::new(a.broadcast_op(&b, ElementwiseOp::Mul)?)))
+        }
+        (BinaryOp::Div, VmVal::Tensor(a), VmVal::Tensor(b)) => {
+            Ok(VmVal::Tensor(Rc::new(a.broadcast_op(&b, ElementwiseOp::Div)?)))
+        }
+        (BinaryOp::Add, VmVal::Tensor(a), VmVal::Float(s)) => {
+            Ok(VmVal::Tensor(Rc::new(a.scalar_op(s, false, ElementwiseOp::Add))))
+        }
+        (BinaryOp::Add, VmVal::Float(s), VmVal::Tensor(b)) => {
+            Ok(VmVal::Tensor(Rc::new(b.scalar_op(s, true, ElementwiseOp::Add))))
+        }
+        (BinaryOp::Sub, VmVal::Tensor(a), VmVal::Float(s)) => {
+            Ok(VmVal::Tensor(Rc::new(a.scalar_op(s, false, ElementwiseOp::Sub))))
+        }
+        (BinaryOp::Sub, VmVal::Float(s), VmVal::Tensor(b)) => {
+            Ok(VmVal::Tensor(Rc::new(b.scalar_op(s, true, ElementwiseOp::Sub))))
+        }
+        (BinaryOp::Mul, VmVal::Tensor(a), VmVal::Float(s)) => {
+            Ok(VmVal::Tensor(Rc::new(a.scalar_op(s, false, ElementwiseOp::Mul))))
+        }
+        (BinaryOp::Mul, VmVal::Float(s), VmVal::Tensor(b)) => {
+            Ok(VmVal::Tensor(Rc::new(b.scalar_op(s, true, ElementwiseOp::Mul))))
+        }
+        (BinaryOp::Div, VmVal::Tensor(a), VmVal::Float(s)) => {
+            Ok(VmVal::Tensor(Rc::new(a.scalar_op(s, false, ElementwiseOp::Div))))
+        }
+        (BinaryOp::Div, VmVal::Float(s), VmVal::Tensor(b)) => {
+            Ok(VmVal::Tensor(Rc::new(b.scalar_op(s, true, ElementwiseOp::Div))))
+        }
+        (BinaryOp::MatMul, VmVal::Tensor(a), VmVal::Tensor(b)) => match a.matmul(&b)? {
+            MatmulOut::Tensor(t) => Ok(VmVal::Tensor(Rc::new(t))),
+            MatmulOut::Scalar(f) => Ok(VmVal::Float(f)),
+        },
+        (BinaryOp::Eq, a, b) => Ok(VmVal::Bool(a == b)),
+        (BinaryOp::NotEq, a, b) => Ok(VmVal::Bool(a != b)),
+        (BinaryOp::Lt, VmVal::Int(a), VmVal::Int(b)) => Ok(VmVal::Bool(a < b)),
+        (BinaryOp::LtEq, VmVal::Int(a), VmVal::Int(b)) => Ok(VmVal::Bool(a <= b)),
+        (BinaryOp::Gt, VmVal::Int(a), VmVal::Int(b)) => Ok(VmVal::Bool(a > b)),
+        (BinaryOp::GtEq, VmVal::Int(a), VmVal::Int(b)) => Ok(VmVal::Bool(a >= b)),
+        (BinaryOp::Lt, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Bool(a < b)),
+        (BinaryOp::LtEq, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Bool(a <= b)),
+        (BinaryOp::Gt, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Bool(a > b)),
+        (BinaryOp::GtEq, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Bool(a >= b)),
+        (BinaryOp::Lt, VmVal::Str(a), VmVal::Str(b)) => Ok(VmVal::Bool(a < b)),
+        (BinaryOp::LtEq, VmVal::Str(a), VmVal::Str(b)) => Ok(VmVal::Bool(a <= b)),
+        (BinaryOp::Gt, VmVal::Str(a), VmVal::Str(b)) => Ok(VmVal::Bool(a > b)),
+        (BinaryOp::GtEq, VmVal::Str(a), VmVal::Str(b)) => Ok(VmVal::Bool(a >= b)),
+        _ => Err(RuntimeError::new("runtime", "operasi biner VM tidak valid")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arena_planner::plan_arenas;
+    use crate::check_source;
+    use crate::interpreter::run_program_capturing;
+    use crate::ir::lower_program;
+    use crate::runtime::RuntimeConfig;
+    use crate::span::SourceFile;
+
+    #[test]
+    fn vm_executes_linear_relu_and_mlp_loop_matching_interpreter() {
+        let code = r#"
+schema Metrics {
+    steps: i64
+    score: f32
+}
+
+fn step_mlp(x: f32[4, 8], w1: f32[8, 6], b1: f32[6], w2: f32[6, 3]) -> f32[4, 3] {
+    let h = relu(x @ w1 + b1)
+    return softmax(tanh(h @ w2))
+}
+
+fn main() {
+    let x = ones(4, 8)
+    let w1 = zeros(8, 6) + 0.25
+    let b1 = zeros(6) + 0.1
+    let w2 = zeros(6, 3) + 0.5
+    var m = Metrics { steps: 0, score: 0.0 }
+    var last = zeros(4, 3)
+    for i in 0..5 {
+        let out = step_mlp(x, w1, b1, w2)
+        m.steps = m.steps + 1
+        m.score = mean(out)
+        last = out
+    }
+    print(last.shape)
+    print(str(m.steps) + "|" + str(m.score))
+    print(mse_loss(last, ones(4, 3) * 0.3))
+}
+"#;
+        let checked = check_source("vm_test.mr", code).unwrap();
+        let interp_lines = run_program_capturing(&checked, RuntimeConfig { trace: false }).unwrap();
+
+        let src = SourceFile::new("vm_test.mr", code);
+        let mut ir = lower_program(&src, &checked).unwrap();
+        let _ = plan_arenas(&mut ir);
+        let bc = compile_bytecode(&ir).unwrap();
+        let mut buf = Vec::new();
+        let stats = run_vm(&bc, &mut buf).unwrap();
+        let vm_lines: Vec<String> = String::from_utf8(buf)
+            .unwrap()
+            .lines()
+            .map(ToString::to_string)
+            .collect();
+
+        assert_eq!(vm_lines, interp_lines);
+        assert!(stats.arena_marks > 0);
+        assert!(stats.arena_resets > 0);
+        assert!(stats.promoted_returns > 0);
+    }
+}

@@ -1,0 +1,17 @@
+# Merge into ~/.config/helix/languages.toml (or .helix/languages.toml per workspace)
+
+[language-server.mora-lsp]
+command = "mora"
+args = ["lsp"]
+
+[[language]]
+name = "mora"
+scope = "source.mora"
+injection-regex = "mora"
+file-types = ["mr"]
+roots = ["SKILL.md", ".git"]
+comment-token = "//"
+block-comment-tokens = { start = "/*", end = "*/" }
+indent = { tab-width = 4, unit = "    " }
+language-servers = ["mora-lsp"]
+auto-format = true

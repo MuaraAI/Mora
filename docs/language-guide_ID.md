@@ -1,0 +1,213 @@
+# Panduan Bahasa Mora
+
+> Bahasa: [English](language-guide.md) | **Bahasa Indonesia**
+
+Mora (`.mr`) menggabungkan sintaks kurung kurawal yang ringkas, semantik nilai *Copy-on-Write* (CoW), keamanan tipe & dimensi tensor statis, `schema` terstruktur, modul multi-file, serta unit testing bawaan.
+
+---
+
+## 1. Struktur Leksikal & Tata Letak Program
+
+- **Blok `{ }` tanpa titik koma:** Blok memakai `{ ... }` dan statement tidak menggunakan `;`.
+- **Komentar:** Komentar baris `// ...` dan komentar blok `/* ... */` (dipertahankan otomatis oleh `mora fmt`).
+- **Item top-level:** File `.mr` hanya boleh berisi item top-level berikut:
+  - `import "./rel/path.mr"`
+  - `schema Nama { ... }`
+  - `fn nama(...) -> Tipe { ... }` (tanpa `-> Tipe` berarti `void`)
+  - `extern fn nama(...) -> Tipe`
+  - `test "deskripsi" { ... }`
+- **Entry point:** `fn main()` wajib untuk `mora run` dan `mora build`. File yang hanya berisi blok `test "nama" { ... }` atau modul helper untuk di-`import` tidak memerlukan `fn main()`.
+
+---
+
+## 2. Modul Multi-File (`import`)
+
+Pisahkan layer Transformer, helper, dan `schema` ke beberapa file memakai import path string relatif:
+
+```text
+import "./layers.mr"
+```
+
+- Path diselesaikan relatif terhadap file yang mengimpor (`module_loader.rs`).
+- **Diamond import** (beberapa file mengimpor satu modul bersama yang sama) otomatis dide-duplikasi secara DFS post-order.
+- **Diagnostik dengan source map:** Error parsing, tipe, shape, maupun runtime pada file yang diimpor tetap menunjuk ke `file:baris:kolom` aslinya.
+- Path hilang atau siklus import ditolak saat compile dengan **`E0204`**.
+
+---
+
+## 3. Tipe Primitif & Tipe Majemuk
+
+### Tipe Primitif
+
+| Tipe | Keterangan | Catatan |
+| --- | --- | --- |
+| `i64` | Integer bertanda 64-bit | Dipakai untuk jumlah, indeks, token ID, status HTTP (bukan `int`) |
+| `f32` | Floating point 32-bit | Tipe skalar default dan seluruh elemen tensor |
+| `bool` | Boolean (`true` / `false`) | Untuk percabangan dan `assert` |
+| `str` | String UTF-8 | Digabung dengan `+`; `len(s)` / `.len()` mengembalikan panjang |
+| `error` | Nilai error yang ditangkap di `catch e` | Memiliki field `.kind: str` dan `.message: str` |
+| `Request` | Request HTTP masuk | Diterima fungsi handler pada `http.serve` |
+| `Response` | Response HTTP keluar | Dibuat lewat `http.text`, `http.json`, `http.response` |
+
+Konversi dasar: `str(v)`, `int(v)`, `float(v)`.
+
+### Tipe Majemuk
+
+| Tipe | Sintaks / Contoh | Catatan |
+| --- | --- | --- |
+| `schema` | `schema Answer { text: str, confidence: f32 }` | Struct + kontrak validasi JSON/LLM ketat |
+| `list[T]` | `var xs: list[str] = []` | List dinamis homogen; list kosong wajib bertipe eksplisit `: list[T]` |
+| `Task[T]` | `let t: Task[Answer] = spawn work()` | Handle task asinkron yang diambil nilainya lewat `join(t) -> T` |
+| `f32[...]` | `f32[Batch, 512]`, `f32[?N, 1536]` | Tensor `f32` berdimensi N dengan anotasi statis/simbolik/boundary |
+
+---
+
+## 4. Binding & Semantik Nilai Copy-on-Write
+
+Mora mewajibkan deklarasi mutabilitas eksplisit dengan semantik nilai (*Copy-on-Write*):
+
+- **Binding immutable (`let`):**
+  ```text
+  let lr = 0.01
+  let docs = ["alfa", "beta"]
+  ```
+  Mengubah nilai atau isi binding `let` gagal saat compile dengan **`E0308`**.
+- **Binding mutable (`var`):**
+  ```text
+  var count = 0
+  count = count + 1
+
+  var items: list[str] = []
+  items.push("pertama")
+  items[0] = "diperbarui"
+  ```
+  `append(xs, v)` mengembalikan list baru tanpa mengubah `xs`, sedangkan `xs.push(v)` memutasi `var xs` langsung (memicu `E0308` jika `xs` bertipe `let`).
+- **Parameter fungsi selalu immutable:** Untuk memodifikasi data dari parameter di dalam body, salin ke variabel `var` lokal atau kembalikan nilai baru dan tampung kembali di pemanggil:
+  ```text
+  var k_cache = zeros(16, 32)
+  k_cache = cache_write(k_cache, pos, k)
+  ```
+- **Struct literal:**
+  ```text
+  let res = Answer { text: "ok", confidence: 0.95 }
+  ```
+  Bila dideklarasikan dengan `var`, field-nya dapat diubah lewat `res.text = "selesai"`.
+
+---
+
+## 5. Fungsi & Ekspresi
+
+- Fungsi yang mengembalikan nilai **wajib** mencantumkan `-> ReturnType`; tanpa `->` berarti `void`.
+- Cabang eksekusi yang tidak mengembalikan nilai pada fungsi non-`void` ditolak saat check (`E0310`).
+- Operator: aritmetika `+`, `-`, `*`, `/` (skalar & tensor broadcasting elementwise), perkalian matriks `@`, perbandingan `==`, `!=`, `<`, `<=`, `>`, `>=`, serta logika `&&`, `||`, `!`.
+
+---
+
+## 6. Kontrol Alur & Penanganan Error
+
+### Percabangan & Perulangan
+
+```text
+if score > 0.8 {
+    print("tinggi")
+} else if score > 0.4 {
+    print("sedang")
+} else {
+    print("rendah")
+}
+
+var i = 0
+while i < 10 {
+    i = i + 1
+}
+
+for item in ["a", "b", "c"] {
+    print(item)
+}
+
+for step in 0..5 {
+    if step == 2 {
+        continue
+    }
+    if step == 4 {
+        break
+    }
+    print(step)
+}
+```
+
+Rentang `0..5` bersifat half-open (`0, 1, 2, 3, 4`).
+
+### `try { ... } catch e { ... }`
+
+Tangkap error runtime yang dapat dipulihkan tanpa tanda kurung pada `e`:
+
+```text
+try {
+    let ans = llm.ask("Ringkas insiden #42", Summary)
+    print(ans.text)
+} catch e {
+    print(e.kind + ": " + e.message)
+}
+```
+
+Nilai `e.kind` yang valid:
+- `"runtime"` (`E0401`) — error runtime umum, filesystem (`fs.*`), atau env var hilang
+- `"shape"` (`E0402`) — mismatch dimensi runtime `?N` atau bentuk/axis tensor tidak valid
+- `"json"` (`E0403`) — payload JSON rusak atau tidak cocok dengan skema di `json.parse`
+- `"http"` (`E0404`) — kegagalan jaringan, DNS, TLS, atau HTTP di `http.*`
+- `"llm"` (`E0405`) — `MORA_LLM_API_KEY` tidak diset, API gagal, atau batas retry habis
+- `"python"` (`E0406`) — kegagalan worker Python atau validasi skema `py.*`
+- `"autograd"` (`E0407`) — state tape autograd tidak valid, grad tidak terlacak, atau loss non-skalar
+- `"assertion"` (`E0408`) — kegagalan `assert`, `assert_eq`, atau `assert_near`
+
+*(Lihat [Native AOT, VM & C FFI](native-aot-and-vm_ID.md) untuk perilaku `try/catch` di `--vm`/`--native`.)*
+
+---
+
+## 7. Unit Testing Bawaan (`mora test`) & Formatting (`mora fmt`)
+
+### Menulis Unit Test
+
+Gunakan blok top-level `test "nama" { ... }` dengan `assert`, `assert_eq`, dan `assert_near`:
+
+```text
+import "./tiny_llm/layers.mr"
+
+test "rms_block menjaga skala satuan" {
+    let x = ones(8)
+    let w = ones(8)
+    let y = rms_block(x, w)
+    assert(len(y.shape) == 1, "harus vektor 1D")
+    assert_eq(y.shape[0], 8)
+    assert_near(mean(y), 1.0, 0.001)
+}
+```
+
+Jalankan test dengan state terisolasi per blok test:
+
+```bash
+mora test examples/tests_demo.mr
+mora test examples/ --filter rms_block
+mora test examples/tests_demo.mr --json
+```
+
+Bila assertion gagal, ia memunculkan `E0408` (`e.kind == "assertion"`), mencetak nama test beserta lokasi kegagalan, lalu tetap menjalankan test lain sebelum keluar dengan exit code non-zero.
+
+### Formatter Kanonik
+
+```bash
+mora fmt file_sumber.mr              # rapikan file langsung di tempat (komentar tetap terjaga)
+mora fmt --stdout file_sumber.mr     # cetak hasil format ke stdout (1 file)
+mora fmt --check examples/*.mr       # exit 1 bila format berbeda (cocok untuk CI)
+```
+
+---
+
+## 8. Kesalahan Paling Sering
+
+- Jangan menulis titik koma (`;`), kata kunci `async`/`await`, atau tanda kurung di `catch (e)` (yang benar: `catch e { ... }`).
+- Gunakan `i64` untuk tipe bilangan bulat (bukan `int`).
+- Selalu beri tipe eksplisit pada list kosong: `var xs: list[i64] = []`.
+- Jangan pernah menaruh `?N` di parameter/return `fn`; pakai simbol biasa (`f32[Batch, D]`) pada signature dan `?N` hanya di anotasi lokal `let`/`var` untuk batas runtime (lihat [Tensor, Transformer & Autograd](tensors-and-autograd_ID.md)).
+- Mutasi hanya boleh dilakukan pada `var`, bukan `let` atau parameter fungsi.

@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use crate::span::Span;
+
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Item {
+    Import(ImportDecl),
+    Schema(SchemaDecl),
+    Fn(FnDecl),
+    ExternFn(ExternFnDecl),
+    Test(TestDecl),
+}
+
+#[derive(Debug, Clone)]
+pub struct TestDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportDecl {
+    pub path: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExternFnDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<Param>,
+    pub return_type: Option<TypeAnn>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct SchemaDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub fields: Vec<SchemaField>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct SchemaField {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: TypeAnn,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct FnDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<Param>,
+    pub return_type: Option<TypeAnn>,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: TypeAnn,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypeAnn {
+    I64(Span),
+    F32(Span),
+    Bool(Span),
+    Str(Span),
+    Request(Span),
+    Response(Span),
+    List(Box<TypeAnn>, Span),
+    Task(Box<TypeAnn>, Span),
+    Tensor(Vec<DimAnn>, Span),
+    Named(String, Span),
+}
+
+impl TypeAnn {
+    pub fn span(&self) -> Span {
+        match self {
+            TypeAnn::I64(s)
+            | TypeAnn::F32(s)
+            | TypeAnn::Bool(s)
+            | TypeAnn::Str(s)
+            | TypeAnn::Request(s)
+            | TypeAnn::Response(s)
+            | TypeAnn::List(_, s)
+            | TypeAnn::Task(_, s)
+            | TypeAnn::Tensor(_, s)
+            | TypeAnn::Named(_, s) => *s,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DimAnn {
+    Lit(usize, Span),
+    Sym(String, Span),
+    Runtime(String, Span),
+}
+
+impl DimAnn {
+    pub fn span(&self) -> Span {
+        match self {
+            DimAnn::Lit(_, s) | DimAnn::Sym(_, s) | DimAnn::Runtime(_, s) => *s,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum Stmt {
+    Let {
+        name: String,
+        name_span: Span,
+        mutable: bool,
+        ty: Option<TypeAnn>,
+        value: Expr,
+        span: Span,
+    },
+    Assign {
+        target: AssignTarget,
+        value: Expr,
+        span: Span,
+    },
+    If {
+        cond: Expr,
+        then_block: Block,
+        else_branch: Option<ElseBranch>,
+        span: Span,
+    },
+    ForIn {
+        var: String,
+        var_span: Span,
+        iter: Expr,
+        body: Block,
+        span: Span,
+    },
+    ForRange {
+        var: String,
+        var_span: Span,
+        start: Expr,
+        end: Expr,
+        body: Block,
+        span: Span,
+    },
+    While {
+        cond: Expr,
+        body: Block,
+        span: Span,
+    },
+    Return(Option<Expr>, Span),
+    Break(Span),
+    Continue(Span),
+    TryCatch {
+        try_block: Block,
+        catch_var: String,
+        catch_var_span: Span,
+        catch_block: Block,
+        span: Span,
+    },
+    ExprStmt(Expr, Span),
+}
+
+#[derive(Debug, Clone)]
+pub enum ElseBranch {
+    Block(Block),
+    If(Box<Stmt>),
+}
+
+#[derive(Debug, Clone)]
+pub enum AssignTarget {
+    Var {
+        name: String,
+        span: Span,
+    },
+    Index {
+        object: Expr,
+        index: Expr,
+        span: Span,
+    },
+    Field {
+        object: Expr,
+        field: String,
+        field_span: Span,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+impl Expr {
+    pub fn new(kind: ExprKind, span: Span) -> Self {
+        Self { kind, span }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    IntLit(i64),
+    FloatLit(f32),
+    BoolLit(bool),
+    StrLit(String),
+    Ident(String),
+    ListLit(Vec<Expr>),
+    StructLit {
+        name: String,
+        name_span: Span,
+        fields: Vec<(String, Span, Expr)>,
+    },
+    TypeArg(TypeAnn),
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinaryOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Field {
+        object: Box<Expr>,
+        field: String,
+        field_span: Span,
+    },
+    Index {
+        object: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Spawn(Box<Expr>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    MatMul,
+    Eq,
+    NotEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    And,
+    Or,
+}

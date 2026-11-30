@@ -1,0 +1,9 @@
+fn bad_layer(x: f32[64, 512], w: f32[256, 256]) -> f32[64, 256] {
+    return relu(x @ w)
+}
+
+fn main() {
+    let x = ones(64, 512)
+    let w = ones(256, 256)
+    print(bad_layer(x, w))
+}

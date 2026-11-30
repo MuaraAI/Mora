@@ -1,0 +1,29 @@
+[package]
+name = "mora"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Mora (.mr) - AI-first programming language with compile-time tensor shape checking and native agent primitives by MuaraAI"
+repository = "https://github.com/MuaraAI/Mora"
+
+[lib]
+name = "mora"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mora"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "time", "net", "io-util", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

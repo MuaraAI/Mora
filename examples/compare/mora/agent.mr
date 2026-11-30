@@ -1,0 +1,50 @@
+schema TriageAnswer {
+    category: str
+    urgent: bool
+    reply: str
+}
+
+fn top_doc(docs: list[str], vecs: f32[N, D], q: f32[D]) -> str {
+    let scores = vecs @ q
+    return docs[argmax(scores)]
+}
+
+fn answer_query(ctx: str, question: str) -> TriageAnswer {
+    let prompt = "Context: " + ctx + "\nQuestion: " + question + "\nReply in strict JSON with category, urgent (bool), and one concise sentence reply."
+    return llm.ask(prompt, TriageAnswer)
+}
+
+fn main() {
+    let docs = [
+        "API rate limit is 600 requests per minute; HTTP 429 retries use exponential backoff.",
+        "Refunds are approved within 14 days of purchase via billing portal ticket.",
+        "Production database backups run daily at 02:00 UTC with 30-day point-in-time recovery.",
+        "Mora compiler checks tensor dimensions at compile time with error codes E0301 to E0305."
+    ]
+    let queries = [
+        "Our client hit HTTP 429 on burst traffic, what is the rate limit?",
+        "Customer asked for a refund 10 days after buying.",
+        "How does Mora catch matrix multiplication dimension errors?"
+    ]
+
+    let vecs: f32[?N, ?D] = llm.embed(docs)
+    var contexts: list[str] = []
+    for query in queries {
+        let q: f32[?D] = llm.embed_one(query)
+        contexts.push(top_doc(docs, vecs, q))
+    }
+
+    var tasks: list[Task[TriageAnswer]] = []
+    for idx in 0..len(queries) {
+        tasks.push(spawn answer_query(contexts[idx], queries[idx]))
+    }
+
+    for idx in 0..len(tasks) {
+        try {
+            let ans = join(tasks[idx])
+            print("[" + str(idx) + "] " + ans.category + " | urgent=" + str(ans.urgent) + " | " + ans.reply)
+        } catch e {
+            print("[" + str(idx) + "] error: " + e.kind + ": " + e.message)
+        }
+    }
+}

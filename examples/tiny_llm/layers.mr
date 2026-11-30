@@ -1,0 +1,20 @@
+// Modular Transformer building blocks for Mora Tiny LLM
+fn rms_block(x: f32[D], w: f32[D]) -> f32[D] {
+    return rmsnorm(x, w, 0.00001)
+}
+
+fn swiglu_ffn(x: f32[D], w_gate: f32[D, H], w_up: f32[D, H], w_down: f32[H, D]) -> f32[D] {
+    let gate = silu(x @ w_gate)
+    let up = x @ w_up
+    return (gate * up) @ w_down
+}
+
+fn prefill_attn(q: f32[S, D], k: f32[S, D], v: f32[S, D]) -> f32[S, D] {
+    return causal_attention(q, k, v)
+}
+
+fn ffn_residual(h: f32[D], attn_out: f32[D], rms_w: f32[D], w_gate: f32[D, H], w_up: f32[D, H], w_down: f32[H, D]) -> f32[D] {
+    let h1 = h + attn_out
+    let normed = rms_block(h1, rms_w)
+    return h1 + swiglu_ffn(normed, w_gate, w_up, w_down)
+}

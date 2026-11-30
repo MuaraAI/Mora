@@ -1,0 +1,24 @@
+schema ItemSummary {
+    id: i64
+    summary: str
+}
+
+fn summarize_item(id: i64) -> ItemSummary {
+    return llm.ask("Ringkas item nomor " + str(id) + " dalam 1 kalimat.", ItemSummary)
+}
+
+fn main() {
+    var tasks: list[Task[ItemSummary]] = []
+    for i in 0..50 {
+        tasks.push(spawn summarize_item(i))
+    }
+
+    var ok_count = 0
+    for t in tasks {
+        let res = join(t)
+        if len(res.summary) > 0 {
+            ok_count = ok_count + 1
+        }
+    }
+    print("completed=" + str(ok_count))
+}

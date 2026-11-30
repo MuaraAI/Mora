@@ -1,0 +1,260 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 980" width="1200" height="980" fill="none">
+  <title>Mora vs Bun vs Go vs Rust vs Node vs Python AI Agent Benchmark</title>
+
+  <!-- Matte Graphite Carbon Canvas -->
+  <rect width="1200" height="980" rx="8" fill="#0E1012"/>
+  <rect x="0.5" y="0.5" width="1199" height="979" rx="7.5" stroke="#2A2F37" stroke-width="1"/>
+
+  <!-- Header -->
+  <g transform="translate(40 30) scale(0.625)">
+    <path d="M 5.00 55.00 L 5.00 19.30 A 10.30 10.30 0 0 1 24.71 15.11 L 30.25 27.55 L 25.60 38.00 L 16.94 18.57 A 1.80 1.80 0 0 0 13.50 19.30 L 13.50 55.00 Z" fill="#F2F0EC"/>
+    <path d="M 59.00 55.00 L 59.00 19.30 A 10.30 10.30 0 0 0 39.29 15.11 L 27.35 41.93 L 32.00 52.38 L 47.06 18.57 A 1.80 1.80 0 0 1 50.50 19.30 L 50.50 55.00 Z" fill="#E5481F"/>
+  </g>
+  <text x="96" y="47" fill="#F2F0EC" font-family="'Space Grotesk', 'Inter', 'DejaVu Sans', sans-serif" font-size="22" font-weight="700" letter-spacing="-0.5">Mora vs Bun vs Go vs Rust vs Node vs Python</text>
+  <text x="96" y="72" fill="#A1A7B0" font-family="'Inter', 'Fira Sans', 'DejaVu Sans', sans-serif" font-size="13.5">Hybrid Tensor-RAG &amp; Concurrent Structured AI Agent  ·  7 HTTP calls per run</text>
+
+  <!-- 2-Row 4x2 Compact Legend -->
+  <g transform="translate(716 32)" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="11.5" font-weight="500">
+    <rect x="0" y="0" width="10" height="10" rx="2" fill="#E5481F"/>
+    <text x="15" y="9" fill="#F2F0EC">Mora bundle</text>
+    <rect x="112" y="0" width="10" height="10" rx="2" fill="#F2643D"/>
+    <text x="127" y="9" fill="#F2F0EC">Mora run</text>
+    <rect x="210" y="0" width="10" height="10" rx="2" fill="#E2B97F"/>
+    <text x="225" y="9" fill="#F2F0EC">Rust</text>
+    <rect x="292" y="0" width="10" height="10" rx="2" fill="#38BDF8"/>
+    <text x="307" y="9" fill="#F2F0EC">Go</text>
+
+    <rect x="0" y="24" width="10" height="10" rx="2" fill="#EC4899"/>
+    <text x="15" y="33" fill="#F2F0EC">Bun compile</text>
+    <rect x="112" y="24" width="10" height="10" rx="2" fill="#F472B6"/>
+    <text x="127" y="33" fill="#F2F0EC">Bun TS</text>
+    <rect x="210" y="24" width="10" height="10" rx="2" fill="#A78BFA"/>
+    <text x="225" y="33" fill="#F2F0EC">Node TS</text>
+    <rect x="292" y="24" width="10" height="10" rx="2" fill="#64748B"/>
+    <text x="307" y="33" fill="#A1A7B0">Python</text>
+  </g>
+
+  <line x1="40" y1="100" x2="1160" y2="100" stroke="#2A2F37" stroke-width="1"/>
+
+  <!-- KPI Row -->
+  <g transform="translate(40 116)">
+    <rect width="265" height="80" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="18" y="34" fill="#E5481F" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="25" font-weight="700">25.9x</text>
+    <text x="18" y="54" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600">Faster vs Rust &amp; Bun (d=0)</text>
+    <text x="18" y="70" fill="#848B96" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">6.94 ms vs 179.7 Rust · 208.0 Bun</text>
+  </g>
+
+  <g transform="translate(325 116)">
+    <rect width="265" height="80" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="18" y="34" fill="#F2F0EC" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="25" font-weight="700">3.15 MB</text>
+    <text x="18" y="54" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600">34.7x Smaller vs Bun ELF</text>
+    <text x="18" y="70" fill="#848B96" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10.5">vs 5.10 MB Rust · 6.77 Go · 109.2 Bun</text>
+  </g>
+
+  <g transform="translate(610 116)">
+    <rect width="265" height="80" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="18" y="34" fill="#F2F0EC" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="25" font-weight="700">5.0 MiB</text>
+    <text x="18" y="54" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600">Compact Runtime Memory</text>
+    <text x="18" y="70" fill="#848B96" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">6.1x less vs Bun · 11.8x vs Python</text>
+  </g>
+
+  <g transform="translate(895 116)">
+    <rect width="265" height="80" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="18" y="34" fill="#4ADE80" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="25" font-weight="700">E0301</text>
+    <text x="18" y="54" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600">Only Compile Shape Check</text>
+    <text x="18" y="70" fill="#848B96" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">44 LOC · Go/Rust/Bun/Node/Py MISS</text>
+  </g>
+
+  <!-- Panel 1: Offline Latency delay=0 -->
+  <g transform="translate(40 214)">
+    <rect width="550" height="326" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="20" y="30" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="15" font-weight="600">Offline Latency (delay = 0 ms)</text>
+    <text x="530" y="30" fill="#848B96" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">5 runs avg · lower is better</text>
+    <line x1="20" y1="44" x2="530" y2="44" stroke="#2A2F37" stroke-width="1"/>
+
+    <text x="20" y="70" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora bundle</text>
+    <rect x="134" y="59" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="59" width="4" height="13" rx="2" fill="#E5481F"/>
+    <text x="530" y="70" fill="#E5481F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">6.94 ms</text>
+
+    <text x="20" y="101" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora run</text>
+    <rect x="134" y="90" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="90" width="4" height="13" rx="2" fill="#F2643D"/>
+    <text x="530" y="101" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="600">7.87 ms</text>
+
+    <text x="20" y="132" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Rust release</text>
+    <rect x="134" y="121" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="121" width="63" height="13" rx="3" fill="#E2B97F"/>
+    <text x="530" y="132" fill="#E2B97F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="600">179.71 ms</text>
+
+    <text x="20" y="163" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Go release</text>
+    <rect x="134" y="152" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="152" width="64" height="13" rx="3" fill="#38BDF8"/>
+    <text x="530" y="163" fill="#38BDF8" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="600">182.23 ms</text>
+
+    <text x="20" y="194" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Bun compile</text>
+    <rect x="134" y="183" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="183" width="73" height="13" rx="3" fill="#EC4899"/>
+    <text x="530" y="194" fill="#EC4899" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="600">207.98 ms</text>
+
+    <text x="20" y="225" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Bun TS</text>
+    <rect x="134" y="214" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="214" width="96" height="13" rx="3" fill="#F472B6"/>
+    <text x="530" y="225" fill="#F472B6" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">273.36 ms</text>
+
+    <text x="20" y="256" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Node TS</text>
+    <rect x="134" y="245" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="245" width="109" height="13" rx="3" fill="#A78BFA"/>
+    <text x="530" y="256" fill="#A78BFA" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">311.80 ms</text>
+
+    <text x="20" y="287" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Python</text>
+    <rect x="134" y="276" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="276" width="278" height="13" rx="3" fill="#64748B"/>
+    <text x="530" y="287" fill="#A1A7B0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">791.68 ms</text>
+
+    <text x="20" y="313" fill="#848B96" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="11.5">Mora bundle: 25.9x vs Rust, 26.3x vs Go, 30.0x vs Bun ELF, 114x vs Python</text>
+  </g>
+
+  <!-- Panel 2: Offline Concurrency delay=40 -->
+  <g transform="translate(610 214)">
+    <rect width="550" height="326" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="20" y="30" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="15" font-weight="600">Offline Concurrency (delay = 40 ms)</text>
+    <text x="530" y="30" fill="#848B96" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">3 runs avg · lower is better</text>
+    <line x1="20" y1="44" x2="530" y2="44" stroke="#2A2F37" stroke-width="1"/>
+
+    <text x="20" y="70" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora run</text>
+    <rect x="134" y="59" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="59" width="16" height="13" rx="3" fill="#F2643D"/>
+    <text x="530" y="70" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">50.03 ms</text>
+
+    <text x="20" y="101" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora bundle</text>
+    <rect x="134" y="90" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="90" width="19" height="13" rx="3" fill="#E5481F"/>
+    <text x="530" y="101" fill="#E5481F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">57.24 ms</text>
+
+    <text x="20" y="132" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Rust release</text>
+    <rect x="134" y="121" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="121" width="71" height="13" rx="3" fill="#E2B97F"/>
+    <text x="530" y="132" fill="#E2B97F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="600">219.14 ms</text>
+
+    <text x="20" y="163" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Go release</text>
+    <rect x="134" y="152" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="152" width="74" height="13" rx="3" fill="#38BDF8"/>
+    <text x="530" y="163" fill="#38BDF8" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="600">228.10 ms</text>
+
+    <text x="20" y="194" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Bun TS</text>
+    <rect x="134" y="183" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="183" width="75" height="13" rx="3" fill="#F472B6"/>
+    <text x="530" y="194" fill="#F472B6" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="600">231.92 ms</text>
+
+    <text x="20" y="225" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Bun compile</text>
+    <rect x="134" y="214" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="214" width="82" height="13" rx="3" fill="#EC4899"/>
+    <text x="530" y="225" fill="#EC4899" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">254.39 ms</text>
+
+    <text x="20" y="256" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Node TS</text>
+    <rect x="134" y="245" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="245" width="122" height="13" rx="3" fill="#A78BFA"/>
+    <text x="530" y="256" fill="#A78BFA" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">378.19 ms</text>
+
+    <text x="20" y="287" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Python</text>
+    <rect x="134" y="276" width="278" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="276" width="278" height="13" rx="3" fill="#64748B"/>
+    <text x="530" y="287" fill="#A1A7B0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">858.43 ms</text>
+
+    <text x="20" y="313" fill="#848B96" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="11.5">3 parallel /chat/completions · Mora beats Bun compile by 4.44x, Rust by 3.83x</text>
+  </g>
+
+  <!-- Panel 3: Peak Memory -->
+  <g transform="translate(40 558)">
+    <rect width="550" height="326" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="20" y="30" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="15" font-weight="600">Peak Memory — Offline RSS Max</text>
+    <text x="530" y="30" fill="#848B96" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">delay=0 · lower is better</text>
+    <line x1="20" y1="44" x2="530" y2="44" stroke="#2A2F37" stroke-width="1"/>
+
+    <text x="20" y="70" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Rust release</text>
+    <rect x="134" y="59" width="274" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="59" width="13" height="13" rx="3" fill="#E2B97F"/>
+    <text x="530" y="70" fill="#E2B97F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">4,808 KiB</text>
+
+    <text x="20" y="101" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora run</text>
+    <rect x="134" y="90" width="274" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="90" width="13" height="13" rx="3" fill="#F2643D"/>
+    <text x="530" y="101" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">5,068 KiB</text>
+
+    <text x="20" y="132" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora bundle</text>
+    <rect x="134" y="121" width="274" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="121" width="14" height="13" rx="3" fill="#E5481F"/>
+    <text x="530" y="132" fill="#E5481F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">5,128 KiB</text>
+
+    <text x="20" y="163" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Go release</text>
+    <rect x="134" y="152" width="274" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="152" width="38" height="13" rx="3" fill="#38BDF8"/>
+    <text x="530" y="163" fill="#38BDF8" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">14,416 KiB</text>
+
+    <text x="20" y="194" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Bun compile</text>
+    <rect x="134" y="183" width="274" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="183" width="82" height="13" rx="3" fill="#EC4899"/>
+    <text x="530" y="194" fill="#EC4899" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">31,332 KiB</text>
+
+    <text x="20" y="225" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Bun TS</text>
+    <rect x="134" y="214" width="274" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="214" width="103" height="13" rx="3" fill="#F472B6"/>
+    <text x="530" y="225" fill="#F472B6" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">39,148 KiB</text>
+
+    <text x="20" y="256" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Python</text>
+    <rect x="134" y="245" width="274" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="245" width="159" height="13" rx="3" fill="#64748B"/>
+    <text x="530" y="256" fill="#A1A7B0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">60,576 KiB</text>
+
+    <text x="20" y="287" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Node TS</text>
+    <rect x="134" y="276" width="274" height="13" rx="3" fill="#1F2329"/>
+    <rect x="134" y="276" width="274" height="13" rx="3" fill="#A78BFA"/>
+    <text x="530" y="287" fill="#A78BFA" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">104,184 KiB</text>
+
+    <text x="20" y="313" fill="#848B96" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="11.5">Mora uses 6.1x less RAM vs Bun compile, 2.8x vs Go, 11.8x vs Py, 20.3x vs Node</text>
+  </g>
+
+  <!-- Panel 4: Code Size, Standalone ELF & Safety -->
+  <g transform="translate(610 558)">
+    <rect width="550" height="326" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
+    <text x="20" y="30" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="15" font-weight="600">Code Size, Standalone Binary &amp; Safety</text>
+    <text x="530" y="30" fill="#848B96" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">non-comment LOC</text>
+    <line x1="20" y1="44" x2="530" y2="44" stroke="#2A2F37" stroke-width="1"/>
+
+    <text x="20" y="78" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">Mora (.mr)</text>
+    <rect x="122" y="66" width="194" height="14" rx="3" fill="#1F2329"/>
+    <rect x="122" y="66" width="27" height="14" rx="3" fill="#E5481F"/>
+    <text x="530" y="78" fill="#E5481F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" font-weight="700">44 LOC · 3.15 MB ELF</text>
+
+    <text x="20" y="116" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">Python</text>
+    <rect x="122" y="104" width="194" height="14" rx="3" fill="#1F2329"/>
+    <rect x="122" y="104" width="98" height="14" rx="3" fill="#64748B"/>
+    <text x="530" y="116" fill="#A1A7B0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12">160 LOC · 3 PyPI</text>
+
+    <text x="20" y="154" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">Bun / Node TS</text>
+    <rect x="122" y="142" width="194" height="14" rx="3" fill="#1F2329"/>
+    <rect x="122" y="142" width="140" height="14" rx="3" fill="#EC4899"/>
+    <text x="530" y="154" fill="#EC4899" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12">228 LOC · 109.2 MB Bun</text>
+
+    <text x="20" y="192" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">Rust</text>
+    <rect x="122" y="180" width="194" height="14" rx="3" fill="#1F2329"/>
+    <rect x="122" y="180" width="164" height="14" rx="3" fill="#E2B97F"/>
+    <text x="530" y="192" fill="#E2B97F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12">267 LOC · 5.10 MB (131)</text>
+
+    <text x="20" y="230" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">Go</text>
+    <rect x="122" y="218" width="194" height="14" rx="3" fill="#1F2329"/>
+    <rect x="122" y="218" width="194" height="14" rx="3" fill="#38BDF8"/>
+    <text x="530" y="230" fill="#38BDF8" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12">316 LOC · 6.77 MB ELF</text>
+
+    <line x1="20" y1="252" x2="530" y2="252" stroke="#2A2F37" stroke-width="1"/>
+    <text x="20" y="278" fill="#848B96" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5">[4,512] @ [256,128] build check:</text>
+    <text x="530" y="278" fill="#4ADE80" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700">Mora E0301 PASS · Others MISS</text>
+    <text x="20" y="306" fill="#848B96" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="11.5">Standalone ELF ratio vs Mora (3.15 MB): Rust 1.6x · Go 2.1x · Bun 34.7x</text>
+  </g>
+
+  <!-- Footer -->
+  <line x1="40" y1="904" x2="1160" y2="904" stroke="#2A2F37" stroke-width="1"/>
+  <text x="40" y="929" fill="#848B96" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12">Harness: examples/compare/bench.py (x86_64 Linux, C posix_spawnp + wait4 + CLOCK_MONOTONIC)  ·  Bun 1.4.5 · Go 1.27.4 · Node v26.13.1 · Python 3.14.10</text>
+  <text x="40" y="953" fill="#A1A7B0" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5">Live RSS (localhost:20128 · 3072-dim): Rust 6,164 · Mora 6,200 · Go 17,488 · Bun TS 43,056 · Python 64,452 · Node TS 113,804 KiB</text>
+</svg>

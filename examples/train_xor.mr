@@ -1,0 +1,40 @@
+// Train 2-layer MLP on XOR from scratch using Mora autograd
+fn main() {
+    let x: f32[4, 2] = json.parse("[[0,0],[0,1],[1,0],[1,1]]", f32[4, 2])
+    let y: f32[4, 1] = json.parse("[[0],[1],[1],[0]]", f32[4, 1])
+
+    var w1: f32[2, 4] = json.parse("[[1.5,-1.5,1.2,-0.8],[1.5,-1.5,-1.2,0.8]]", f32[2, 4])
+    var b1: f32[4] = json.parse("[-0.5,1.5,-0.5,-0.5]", f32[4])
+    var w2: f32[4, 1] = json.parse("[[1.2],[1.2],[-1.0],[-1.0]]", f32[4, 1])
+    var b2: f32[1] = json.parse("[-0.4]", f32[1])
+
+    var first_loss = 0.0
+    var last_loss = 0.0
+    for step in 0..400 {
+        autograd.reset()
+        w1 = autograd.track(w1)
+        b1 = autograd.track(b1)
+        w2 = autograd.track(w2)
+        b2 = autograd.track(b2)
+
+        let h = tanh(x @ w1 + b1)
+        let pred = sigmoid(h @ w2 + b2)
+        let loss = mse_loss(pred, y)
+        if step == 0 {
+            first_loss = loss
+        }
+        last_loss = loss
+
+        autograd.backward(loss)
+        w1 = autograd.detach(w1) - 1.0 * autograd.grad(w1)
+        b1 = autograd.detach(b1) - 1.0 * autograd.grad(b1)
+        w2 = autograd.detach(w2) - 1.0 * autograd.grad(w2)
+        b2 = autograd.detach(b2) - 1.0 * autograd.grad(b2)
+    }
+
+    let final_h = tanh(x @ w1 + b1)
+    let final_pred = sigmoid(final_h @ w2 + b2)
+    print("initial_loss=" + str(first_loss))
+    print("final_loss=" + str(last_loss))
+    print(final_pred)
+}

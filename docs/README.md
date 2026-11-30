@@ -1,0 +1,55 @@
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/brand/mora-wordmark-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="../assets/brand/mora-wordmark-light.svg" />
+    <img src="../assets/brand/mora-wordmark-light.svg" alt="Mora Wordmark" height="36" />
+  </picture>
+</p>
+
+# Mora Documentation Hub
+
+> Language: **English** | [Bahasa Indonesia](README_ID.md)
+
+Welcome to the complete technical documentation for **Mora (`.mr`)**, the AI-first programming language by **MuaraAI** (`v0.1.0`, Apache-2.0).
+
+---
+
+## Reading Paths by Role
+
+| Role | Recommended Starting Path |
+| --- | --- |
+| **First-Time Developer** | [Getting Started](getting-started.md) -> [Language Guide](language-guide.md) -> [CLI, Diagnostics & LSP](cli-and-diagnostics.md) |
+| **AI Agent & RAG Builder** | [AI Agents & Stdlib](agents-and-stdlib.md) -> [Language Guide](language-guide.md) -> [Benchmarks](benchmarks.md) |
+| **ML, Transformer & GGUF Engineer** | [Tensors, Transformer & Autograd](tensors-and-autograd.md) -> [Native AOT, VM & C FFI](native-aot-and-vm.md) |
+| **Systems / C / Python Interop** | [Native AOT, VM & C FFI](native-aot-and-vm.md) -> [Benchmarks](benchmarks.md) -> [Scope & Roadmap](roadmap.md) |
+| **Editor & IDE User** | [Editor Integrations](../editors/README.md) -> [CLI, Diagnostics & LSP](cli-and-diagnostics.md) |
+| **AI Coding Agent / LLM Tooling** | [`SKILL.md`](../SKILL.md) (one-file spec) & [`skills/mora/SKILL.md`](../skills/mora/SKILL.md) (5-skill modular router) & [`llms.txt`](../llms.txt) |
+
+---
+
+## Complete Guide Index (`docs/`)
+
+| Guide | English | Bahasa Indonesia | Topics Covered |
+| --- | --- | --- | --- |
+| **Documentation Hub** | [README.md](README.md) | [README_ID.md](README_ID.md) | Navigation map and reading paths |
+| **Getting Started** | [getting-started.md](getting-started.md) | [getting-started_ID.md](getting-started_ID.md) | Building `mora` from source, first check/run/test/build/native workflow, `.env` loading |
+| **Language Guide** | [language-guide.md](language-guide.md) | [language-guide_ID.md](language-guide_ID.md) | `{ }` syntax, multi-file `import`, types, Copy-on-Write `let`/`var`, control flow, `test`, `fmt` |
+| **Tensors, Transformer & Autograd** | [tensors-and-autograd.md](tensors-and-autograd.md) | [tensors-and-autograd_ID.md](tensors-and-autograd_ID.md) | Literal/symbolic/`?N` shapes, `@` & broadcasting, activations/losses, 7 Transformer ops, `autograd.*`, GGUF |
+| **AI Agents & Stdlib** | [agents-and-stdlib.md](agents-and-stdlib.md) | [agents-and-stdlib_ID.md](agents-and-stdlib_ID.md) | `llm.ask`/`embed`, `spawn`/`join`, `http.serve`, HTTP/1.1 fast path, `json`, `env`, `fs`, `py.*`, `--trace` |
+| **Native AOT, VM & C FFI** | [native-aot-and-vm.md](native-aot-and-vm.md) | [native-aot-and-vm_ID.md](native-aot-and-vm_ID.md) | Backend compatibility (`E0501`), Mora IR, O(1) Arena Planner, `--vm`, `--native`/`--shared`, `extern fn`, GGUF C99 |
+| **CLI, Diagnostics & LSP** | [cli-and-diagnostics.md](cli-and-diagnostics.md) | [cli-and-diagnostics_ID.md](cli-and-diagnostics_ID.md) | All subcommands/flags, env vars, `E0101`–`E0501` diagnostic reference, `--json`, LSP 3.17 |
+| **Benchmarks & Methodology** | [benchmarks.md](benchmarks.md) | [benchmarks_ID.md](benchmarks_ID.md) | 8-target AI Agent & 8-target Native Compute suites, harness design, binary size & RSS numbers |
+| **Scope & Roadmap** | [roadmap.md](roadmap.md) | [roadmap_ID.md](roadmap_ID.md) | Honest v0.1 boundaries, best-fit workloads, GPU backend, SSE/pooling/SQLite & slim runtime roadmap |
+
+---
+
+## Companion Repository Documents
+
+- [Project Overview (`README.md`)](../README.md) ([Bahasa Indonesia](../README_ID.md))
+- [Editor Integrations Hub (`editors/README.md`)](../editors/README.md) ([Bahasa Indonesia](../editors/README_ID.md))
+- [Brand & Visual Design System (`DESIGN.md`)](../DESIGN.md) ([Bahasa Indonesia](../DESIGN_ID.md))
+- [AI Agent Benchmark Suite (`examples/compare/README.md`)](../examples/compare/README.md) ([Bahasa Indonesia](../examples/compare/README_ID.md))
+- [Compute Benchmark Suite (`examples/compare/compute/README.md`)](../examples/compare/compute/README.md) ([Bahasa Indonesia](../examples/compare/compute/README_ID.md))
+- [AI Agent Evaluation Tasks (`evals/tasks.md`)](../evals/tasks.md) ([Bahasa Indonesia](../evals/tasks_ID.md))
+- **English-only Agent & Machine Indexes:** [`SKILL.md`](../SKILL.md), [`skills/mora/SKILL.md`](../skills/mora/SKILL.md), [`llms.txt`](../llms.txt)
+- **Licensing & Governance:** [`LICENSE`](../LICENSE), [`NOTICE`](../NOTICE), [`TRADEMARK.md`](../TRADEMARK.md), [`CONTRIBUTING.md`](../CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md), [`SECURITY.md`](../SECURITY.md), [`CHANGELOG.md`](../CHANGELOG.md)

@@ -1,0 +1,1588 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write as _;
+use std::rc::Rc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value as JsonValue};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use crate::checker::SchemaDef;
+use crate::diagnostic::RuntimeError;
+use crate::tensor::Tensor;
+use crate::types::{Dim, Type};
+use crate::value::{HttpRequest, HttpResponse, Value};
+
+const MAX_FAST_HTTP_HEADER_BYTES: usize = 64 * 1024;
+const MAX_FAST_HTTP_BODY_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct RuntimeConfig {
+    pub trace: bool,
+}
+
+pub struct RuntimeClient {
+    http: RefCell<Option<reqwest::Client>>,
+    pub trace: bool,
+}
+
+fn has_proxy_env() -> bool {
+    ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+        .iter()
+        .any(|var| {
+            std::env::var(var)
+                .map(|val| !val.trim().is_empty())
+                .unwrap_or(false)
+        })
+}
+
+fn parse_plain_http_url(url: &str) -> Option<(String, u16, String, String)> {
+    if has_proxy_env() {
+        return None;
+    }
+    if !url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
+        return None;
+    }
+    let rest = &url[7..];
+    let without_frag = rest.split_once('#').map(|(before, _)| before).unwrap_or(rest);
+    if without_frag
+        .bytes()
+        .any(|b| b < 0x20 || b == 0x7f || b == b' ' || b == b'\t')
+    {
+        return None;
+    }
+
+    let split_idx = without_frag.find(['/', '?']);
+    let (authority, path_and_query) = match split_idx {
+        Some(idx) => {
+            let auth = &without_frag[..idx];
+            let tail = &without_frag[idx..];
+            let pq = if tail.starts_with('/') {
+                tail.to_string()
+            } else {
+                format!("/{}", tail)
+            };
+            (auth, pq)
+        }
+        None => (without_frag, "/".to_string()),
+    };
+
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+
+    if authority.starts_with('[') {
+        let close_idx = authority.find(']')?;
+        let host = &authority[1..close_idx];
+        if host.is_empty() {
+            return None;
+        }
+        let suffix = &authority[close_idx + 1..];
+        let port = if suffix.is_empty() {
+            80
+        } else if let Some(p_str) = suffix.strip_prefix(':') {
+            p_str.parse::<u16>().ok().filter(|p| *p != 0)?
+        } else {
+            return None;
+        };
+        let host_header = if port == 80 {
+            format!("[{}]", host)
+        } else {
+            format!("[{}]:{}", host, port)
+        };
+        Some((host.to_string(), port, host_header, path_and_query))
+    } else {
+        if authority.contains(']') || authority.bytes().filter(|&b| b == b':').count() > 1 {
+            return None;
+        }
+        if let Some((host, p_str)) = authority.split_once(':') {
+            if host.is_empty() || p_str.is_empty() {
+                return None;
+            }
+            let port = p_str.parse::<u16>().ok().filter(|p| *p != 0)?;
+            let host_header = if port == 80 {
+                host.to_string()
+            } else {
+                format!("{}:{}", host, port)
+            };
+            Some((host.to_string(), port, host_header, path_and_query))
+        } else {
+            Some((authority.to_string(), 80, authority.to_string(), path_and_query))
+        }
+    }
+}
+
+fn decode_chunked_body(raw: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let mut pos = 0usize;
+    let mut out = Vec::new();
+    loop {
+        let Some(rel_crlf) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
+            return Ok(None);
+        };
+        let line_end = pos + rel_crlf;
+        let size_line = std::str::from_utf8(&raw[pos..line_end])
+            .map_err(|_| "header ukuran chunk HTTP bukan UTF-8 valid".to_string())?;
+        let hex_part = size_line.split(';').next().unwrap_or("").trim();
+        if hex_part.is_empty() {
+            return Err("ukuran chunk HTTP kosong".to_string());
+        }
+        let chunk_size = usize::from_str_radix(hex_part, 16)
+            .map_err(|_| format!("ukuran chunk HTTP tidak valid: '{}'", hex_part))?;
+        pos = line_end + 2;
+
+        if chunk_size == 0 {
+            if raw[pos..].starts_with(b"\r\n") {
+                return Ok(Some(out));
+            }
+            if raw[pos..].windows(4).any(|w| w == b"\r\n\r\n") {
+                return Ok(Some(out));
+            }
+            return Ok(None);
+        }
+
+        if out.len().saturating_add(chunk_size) > MAX_FAST_HTTP_BODY_BYTES {
+            return Err("ukuran body response HTTP melebihi batas 64 MiB".to_string());
+        }
+        let data_end = pos
+            .checked_add(chunk_size)
+            .ok_or_else(|| "ukuran chunk HTTP overflow".to_string())?;
+        let after_crlf = data_end
+            .checked_add(2)
+            .ok_or_else(|| "ukuran chunk HTTP overflow".to_string())?;
+        if after_crlf > raw.len() {
+            return Ok(None);
+        }
+        if &raw[data_end..after_crlf] != b"\r\n" {
+            return Err("chunk HTTP tidak diakhiri CRLF".to_string());
+        }
+        out.extend_from_slice(&raw[pos..data_end]);
+        pos = after_crlf;
+    }
+}
+
+impl RuntimeClient {
+    pub fn new(config: &RuntimeConfig) -> Result<Self, RuntimeError> {
+        Ok(Self {
+            http: RefCell::new(None),
+            trace: config.trace,
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn reqwest_client(&self) -> Result<reqwest::Client, RuntimeError> {
+        if let Some(client) = self.http.borrow().as_ref() {
+            return Ok(client.clone());
+        }
+        let client = reqwest::Client::builder()
+            .build()
+            .map_err(|e| RuntimeError::new("http", format!("gagal membuat HTTP client: {}", e)))?;
+        *self.http.borrow_mut() = Some(client.clone());
+        Ok(client)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn reqwest_send_boxed<'a>(
+        &'a self,
+        method: &'static str,
+        url: &'a str,
+        content_type: Option<&'a str>,
+        bearer: Option<&'a str>,
+        body: Option<&'a str>,
+        err_kind: &'static str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(u16, String), RuntimeError>> + 'a>,
+    > {
+        Box::pin(async move {
+            let client = self.reqwest_client()?;
+            let mut req = if method == "POST" {
+                client.post(url)
+            } else {
+                client.get(url)
+            };
+            if let Some(token) = bearer {
+                req = req.bearer_auth(token);
+            }
+            if let Some(ct) = content_type {
+                req = req.header("Content-Type", ct);
+            }
+            if let Some(b) = body {
+                req = req.body(b.to_string());
+            }
+            let secret = bearer.unwrap_or("");
+            let resp = req.send().await.map_err(|e| {
+                let msg = if err_kind == "llm" {
+                    format!("request ke {} gagal: {}", url, e)
+                } else {
+                    format!("{} {} gagal: {}", method, url, e)
+                };
+                RuntimeError::new(err_kind, Self::redact_secret(&msg, secret))
+            })?;
+            let status = resp.status().as_u16();
+            let text = resp.text().await.map_err(|e| {
+                let msg = if err_kind == "llm" {
+                    format!("gagal membaca response LLM: {}", e)
+                } else {
+                    format!("gagal membaca body response {}: {}", url, e)
+                };
+                RuntimeError::new(err_kind, Self::redact_secret(&msg, secret))
+            })?;
+            Ok((status, text))
+        })
+    }
+
+    async fn fast_http_request(
+        &self,
+        method: &str,
+        url: &str,
+        content_type: Option<&str>,
+        bearer: Option<&str>,
+        body: Option<&str>,
+        err_kind: &'static str,
+    ) -> Result<Option<(u16, String)>, RuntimeError> {
+        let Some((host, port, host_header, path_and_query)) = parse_plain_http_url(url) else {
+            return Ok(None);
+        };
+        if bearer
+            .is_some_and(|tok| tok.bytes().any(|b| matches!(b, b'\r' | b'\n')))
+        {
+            return Ok(None);
+        }
+
+        let secret = bearer.unwrap_or("");
+        let safe_url = Self::redact_secret(url, secret);
+        let redact = |msg: String| Self::redact_secret(&msg, secret);
+
+        let mut stream = TcpStream::connect((host.as_str(), port))
+            .await
+            .map_err(|e| {
+                RuntimeError::new(
+                    err_kind,
+                    redact(format!("{} {} gagal: {}", method, safe_url, e)),
+                )
+            })?;
+        let _ = stream.set_nodelay(true);
+
+        let body_bytes = body.map(str::as_bytes).unwrap_or(&[]);
+        let mut req_buf = Vec::with_capacity(256 + path_and_query.len() + body_bytes.len());
+        let _ = write!(
+            &mut req_buf,
+            "{} {} HTTP/1.1\r\nHost: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+            method, path_and_query, host_header
+        );
+        if let Some(token) = bearer {
+            let _ = write!(&mut req_buf, "Authorization: Bearer {}\r\n", token);
+        }
+        if let Some(ct) = content_type {
+            let _ = write!(&mut req_buf, "Content-Type: {}\r\n", ct);
+        }
+        if body.is_some() || method == "POST" {
+            let _ = write!(&mut req_buf, "Content-Length: {}\r\n", body_bytes.len());
+        }
+        req_buf.extend_from_slice(b"\r\n");
+        if !body_bytes.is_empty() {
+            req_buf.extend_from_slice(body_bytes);
+        }
+
+        stream.write_all(&req_buf).await.map_err(|e| {
+            RuntimeError::new(
+                err_kind,
+                redact(format!("request ke {} gagal: {}", safe_url, e)),
+            )
+        })?;
+
+        let mut buf = Vec::with_capacity(4096);
+        let header_end_pos;
+        loop {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end_pos = pos;
+                break;
+            }
+            if buf.len() > MAX_FAST_HTTP_HEADER_BYTES {
+                return Err(RuntimeError::new(
+                    err_kind,
+                    redact(format!("header response {} melebihi batas 64 KiB", safe_url)),
+                ));
+            }
+            if buf.capacity() - buf.len() < 4096 {
+                buf.reserve(4096);
+            }
+            let n = stream.read_buf(&mut buf).await.map_err(|e| {
+                RuntimeError::new(
+                    err_kind,
+                    redact(format!("gagal membaca response {}: {}", safe_url, e)),
+                )
+            })?;
+            if n == 0 {
+                return Err(RuntimeError::new(
+                    err_kind,
+                    redact(format!(
+                        "response {} terpotong sebelum header selesai",
+                        safe_url
+                    )),
+                ));
+            }
+        }
+
+        let header_str = std::str::from_utf8(&buf[..header_end_pos]).map_err(|_| {
+            RuntimeError::new(
+                err_kind,
+                redact(format!("header HTTP {} bukan UTF-8 valid", safe_url)),
+            )
+        })?;
+        let mut lines = header_str.split("\r\n");
+        let status_line = lines.next().unwrap_or("");
+        let mut status_parts = status_line.split_whitespace();
+        let proto = status_parts.next().unwrap_or("");
+        let code_str = status_parts.next().unwrap_or("");
+        if !proto.starts_with("HTTP/1.") {
+            return Ok(None);
+        }
+        let status = code_str.parse::<u16>().map_err(|_| {
+            RuntimeError::new(
+                err_kind,
+                redact(format!(
+                    "status HTTP tidak valid dari {}: '{}'",
+                    safe_url, status_line
+                )),
+            )
+        })?;
+
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            return Ok(None);
+        }
+
+        let mut is_chunked = false;
+        let mut content_length: Option<usize> = None;
+        for line in lines {
+            if let Some((name, val)) = line.split_once(':') {
+                let key = name.trim();
+                let val_trim = val.trim();
+                if key.eq_ignore_ascii_case("content-encoding") {
+                    let ce = val_trim.to_ascii_lowercase();
+                    if !ce.is_empty() && ce != "identity" {
+                        return Ok(None);
+                    }
+                } else if key.eq_ignore_ascii_case("transfer-encoding") {
+                    if val_trim.to_ascii_lowercase().contains("chunked") {
+                        is_chunked = true;
+                    }
+                } else if key.eq_ignore_ascii_case("content-length") {
+                    let parsed_cl = val_trim.parse::<usize>().map_err(|_| {
+                        RuntimeError::new(
+                            err_kind,
+                            redact(format!(
+                                "Content-Length response tidak valid: '{}'",
+                                val_trim
+                            )),
+                        )
+                    })?;
+                    if parsed_cl > MAX_FAST_HTTP_BODY_BYTES {
+                        return Err(RuntimeError::new(
+                            err_kind,
+                            "ukuran body response HTTP melebihi batas 64 MiB",
+                        ));
+                    }
+                    content_length = Some(parsed_cl);
+                }
+            }
+        }
+
+        let body_start = header_end_pos + 4;
+        let body_bytes: Vec<u8> = if matches!(status, 204 | 304) || method == "HEAD" {
+            Vec::new()
+        } else if is_chunked {
+            loop {
+                if let Some(decoded) =
+                    decode_chunked_body(&buf[body_start..]).map_err(|e| {
+                        RuntimeError::new(
+                            err_kind,
+                            redact(format!("response chunked {} tidak valid: {}", safe_url, e)),
+                        )
+                    })?
+                {
+                    break decoded;
+                }
+                if buf.len().saturating_sub(body_start) > MAX_FAST_HTTP_BODY_BYTES {
+                    return Err(RuntimeError::new(
+                        err_kind,
+                        "ukuran body response HTTP melebihi batas 64 MiB",
+                    ));
+                }
+                if buf.capacity() - buf.len() < 4096 {
+                    buf.reserve(4096);
+                }
+                let n = stream.read_buf(&mut buf).await.map_err(|e| {
+                    RuntimeError::new(
+                        err_kind,
+                        redact(format!("gagal membaca body response {}: {}", safe_url, e)),
+                    )
+                })?;
+                if n == 0 {
+                    return Err(RuntimeError::new(
+                        err_kind,
+                        redact(format!(
+                            "response chunked {} terpotong sebelum akhir stream",
+                            safe_url
+                        )),
+                    ));
+                }
+            }
+        } else if let Some(cl) = content_length {
+            let needed = body_start.checked_add(cl).ok_or_else(|| {
+                RuntimeError::new(err_kind, "ukuran body response HTTP overflow")
+            })?;
+            if buf.len() < needed {
+                buf.reserve(needed - buf.len());
+            }
+            while buf.len() < needed {
+                let n = stream.read_buf(&mut buf).await.map_err(|e| {
+                    RuntimeError::new(
+                        err_kind,
+                        redact(format!("gagal membaca body response {}: {}", safe_url, e)),
+                    )
+                })?;
+                if n == 0 {
+                    return Err(RuntimeError::new(
+                        err_kind,
+                        redact(format!(
+                            "body response {} terpotong sebelum Content-Length terpenuhi",
+                            safe_url
+                        )),
+                    ));
+                }
+            }
+            buf.truncate(needed);
+            buf.drain(..body_start);
+            buf
+        } else {
+            loop {
+                if buf.len().saturating_sub(body_start) > MAX_FAST_HTTP_BODY_BYTES {
+                    return Err(RuntimeError::new(
+                        err_kind,
+                        "ukuran body response HTTP melebihi batas 64 MiB",
+                    ));
+                }
+                if buf.capacity() - buf.len() < 4096 {
+                    buf.reserve(4096);
+                }
+                let n = stream.read_buf(&mut buf).await.map_err(|e| {
+                    RuntimeError::new(
+                        err_kind,
+                        redact(format!("gagal membaca body response {}: {}", safe_url, e)),
+                    )
+                })?;
+                if n == 0 {
+                    break;
+                }
+            }
+            buf.drain(..body_start);
+            buf
+        };
+
+        let text = String::from_utf8(body_bytes)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        Ok(Some((status, text)))
+    }
+
+    pub fn redact_secret(input: &str, secret: &str) -> String {
+        if secret.is_empty() {
+            return input.to_string();
+        }
+        input.replace(secret, "***")
+    }
+
+    fn trace_req(&self, method: &str, url: &str, body: Option<&str>, api_key: Option<&str>) {
+        if !self.trace {
+            return;
+        }
+        let key = api_key.unwrap_or("");
+        eprintln!("[trace] --> {} {}", method, Self::redact_secret(url, key));
+        if api_key.is_some() {
+            eprintln!("[trace]     Authorization: Bearer ***");
+        }
+        if let Some(b) = body {
+            eprintln!("[trace]     body: {}", Self::redact_secret(b, key));
+        }
+    }
+
+    fn trace_resp(&self, status: u16, body: &str, api_key: Option<&str>) {
+        if !self.trace {
+            return;
+        }
+        let key = api_key.unwrap_or("");
+        eprintln!("[trace] <-- HTTP {}", status);
+        eprintln!("[trace]     body: {}", Self::redact_secret(body, key));
+    }
+
+    pub async fn http_get(&self, url: &str) -> Result<String, RuntimeError> {
+        self.trace_req("GET", url, None, None);
+        let (status_u16, text) = if let Some((status, text)) = self
+            .fast_http_request("GET", url, None, None, None, "http")
+            .await?
+        {
+            (status, text)
+        } else {
+            self.reqwest_send_boxed("GET", url, None, None, None, "http")
+                .await?
+        };
+        let is_success = (200..300).contains(&status_u16);
+        self.trace_resp(status_u16, &text, None);
+        if !is_success {
+            return Err(RuntimeError::new(
+                "http",
+                format!(
+                    "HTTP GET {} mengembalikan status {}: {}",
+                    url, status_u16, text
+                ),
+            ));
+        }
+        Ok(text)
+    }
+
+    pub async fn http_post(&self, url: &str, body: &str) -> Result<String, RuntimeError> {
+        self.trace_req("POST", url, Some(body), None);
+        let content_type = if serde_json::from_str::<JsonValue>(body).is_ok() {
+            Some("application/json")
+        } else {
+            None
+        };
+        let (status_u16, text) = if let Some((status, text)) = self
+            .fast_http_request("POST", url, content_type, None, Some(body), "http")
+            .await?
+        {
+            (status, text)
+        } else {
+            self.reqwest_send_boxed("POST", url, content_type, None, Some(body), "http")
+                .await?
+        };
+        let is_success = (200..300).contains(&status_u16);
+        self.trace_resp(status_u16, &text, None);
+        if !is_success {
+            return Err(RuntimeError::new(
+                "http",
+                format!(
+                    "HTTP POST {} mengembalikan status {}: {}",
+                    url, status_u16, text
+                ),
+            ));
+        }
+        Ok(text)
+    }
+
+    fn llm_env(&self) -> Result<(String, String, String, String, usize), RuntimeError> {
+        let api_key = std::env::var("MORA_LLM_API_KEY")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| {
+                RuntimeError::new(
+                    "llm",
+                    "environment variable MORA_LLM_API_KEY belum diset",
+                )
+                .with_help("set MORA_LLM_API_KEY di environment sebelum menjalankan program")
+            })?;
+        let base_url = std::env::var("MORA_LLM_BASE_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
+            .trim_end_matches('/')
+            .to_string();
+        let model = std::env::var("MORA_LLM_MODEL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "gpt-4o-mini".to_string());
+        let embed_model = std::env::var("MORA_EMBED_MODEL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "text-embedding-3-small".to_string());
+        let max_retries = std::env::var("MORA_LLM_MAX_RETRIES")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(2)
+            .min(5);
+        Ok((base_url, api_key, model, embed_model, max_retries))
+    }
+
+    async fn post_llm_raw(
+        &self,
+        url: &str,
+        api_key: &str,
+        body_str: &str,
+    ) -> Result<String, RuntimeError> {
+        self.trace_req("POST", url, Some(body_str), Some(api_key));
+
+        let (status_u16, resp_text) = if let Some((status, text)) = self
+            .fast_http_request(
+                "POST",
+                url,
+                Some("application/json"),
+                Some(api_key),
+                Some(body_str),
+                "llm",
+            )
+            .await?
+        {
+            (status, text)
+        } else {
+            self.reqwest_send_boxed(
+                "POST",
+                url,
+                Some("application/json"),
+                Some(api_key),
+                Some(body_str),
+                "llm",
+            )
+            .await?
+        };
+        let is_success = (200..300).contains(&status_u16);
+
+        self.trace_resp(status_u16, &resp_text, Some(api_key));
+
+        if !is_success {
+            return Err(RuntimeError::new(
+                "llm",
+                format!(
+                    "endpoint LLM mengembalikan status {}: {}",
+                    status_u16,
+                    Self::redact_secret(&resp_text, api_key)
+                ),
+            ));
+        }
+
+        Ok(resp_text)
+    }
+
+    async fn post_llm_json(
+        &self,
+        url: &str,
+        api_key: &str,
+        payload: &JsonValue,
+    ) -> Result<JsonValue, RuntimeError> {
+        let body_str = serde_json::to_string(payload)
+            .map_err(|e| RuntimeError::new("llm", format!("gagal serialisasi request JSON: {}", e)))?;
+        let resp_text = self.post_llm_raw(url, api_key, &body_str).await?;
+
+        serde_json::from_str::<JsonValue>(&resp_text).map_err(|e| {
+            RuntimeError::new(
+                "llm",
+                format!("response LLM bukan JSON valid: {}", e),
+            )
+        })
+    }
+
+    pub async fn llm_ask_text(&self, prompt: &str) -> Result<String, RuntimeError> {
+        let (base_url, api_key, model, _, _) = self.llm_env()?;
+        let url = format!("{}/chat/completions", base_url);
+        let payload = json!({
+            "model": model,
+            "messages": [
+                { "role": "user", "content": prompt }
+            ]
+        });
+        let resp_json = self.post_llm_json(&url, &api_key, &payload).await?;
+        extract_chat_content(&resp_json)
+    }
+
+    pub async fn llm_ask_schema(
+        &self,
+        prompt: &str,
+        schema_name: &str,
+        schemas: &HashMap<String, SchemaDef>,
+    ) -> Result<Value, RuntimeError> {
+        let (base_url, api_key, model, _, max_retries) = self.llm_env()?;
+        let url = format!("{}/chat/completions", base_url);
+        let json_schema = schema_to_json_schema(schema_name, schemas)?;
+        let json_schema_str = serde_json::to_string(&json_schema)
+            .map_err(|e| RuntimeError::new("json", format!("gagal serialisasi schema: {}", e)))?;
+
+        let mut messages = vec![json!({
+            "role": "user",
+            "content": prompt
+        })];
+
+        let mut last_err = String::new();
+        for attempt in 0..=max_retries {
+            let payload = json!({
+                "model": model,
+                "messages": messages,
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": schema_name,
+                        "strict": true,
+                        "schema": json_schema
+                    }
+                }
+            });
+
+            let resp_json = self.post_llm_json(&url, &api_key, &payload).await?;
+            let content = extract_chat_content(&resp_json)?;
+            let candidate = strip_json_code_fence(&content);
+
+            match serde_json::from_str::<JsonValue>(candidate) {
+                Ok(parsed) => {
+                    let mut dummy_dims = HashMap::new();
+                    let target_ty = Type::Schema(schema_name.to_string());
+                    match json_value_to_mora_value(
+                        &parsed,
+                        &target_ty,
+                        schemas,
+                        &mut dummy_dims,
+                        &HashMap::new(),
+                    ) {
+                        Ok(val) => return Ok(val),
+                        Err(e) => {
+                            last_err = e.message;
+                        }
+                    }
+                }
+                Err(e) => {
+                    last_err = format!("output bukan JSON valid: {}", e);
+                }
+            }
+
+            if attempt < max_retries {
+                messages.push(json!({
+                    "role": "assistant",
+                    "content": content
+                }));
+                messages.push(json!({
+                    "role": "user",
+                    "content": format!(
+                        "Validasi gagal terhadap schema '{}': {}. Kembalikan HANYA 1 objek JSON mentah (tanpa teks tambahan/markdown) sesuai JSON Schema ini: {}",
+                        schema_name, last_err, json_schema_str
+                    )
+                }));
+            }
+        }
+
+        Err(RuntimeError::new(
+            "llm",
+            format!(
+                "validasi output LLM terhadap schema '{}' gagal setelah {} percobaan: {}",
+                schema_name,
+                max_retries + 1,
+                last_err
+            ),
+        ))
+    }
+
+    pub async fn llm_embed(&self, texts: &[String]) -> Result<Tensor, RuntimeError> {
+        #[derive(Serialize)]
+        struct EmbeddingRequest<'a> {
+            model: &'a str,
+            input: &'a [String],
+        }
+
+        #[derive(Deserialize)]
+        struct EmbeddingResponse {
+            data: Option<Vec<EmbeddingItem>>,
+        }
+
+        #[derive(Deserialize)]
+        struct EmbeddingItem {
+            index: Option<usize>,
+            embedding: Option<Vec<f32>>,
+        }
+
+        if texts.is_empty() {
+            return Err(RuntimeError::new(
+                "llm",
+                "llm.embed membutuhkan minimal 1 string input",
+            ));
+        }
+        let (base_url, api_key, _, embed_model, _) = self.llm_env()?;
+        let url = format!("{}/embeddings", base_url);
+        let body_str = serde_json::to_string(&EmbeddingRequest {
+            model: &embed_model,
+            input: texts,
+        })
+        .map_err(|e| RuntimeError::new("llm", format!("gagal serialisasi request JSON: {}", e)))?;
+
+        let resp_text = self.post_llm_raw(&url, &api_key, &body_str).await?;
+        let parsed: EmbeddingResponse = serde_json::from_str(&resp_text).map_err(|e| {
+            RuntimeError::new("llm", format!("response embeddings tidak valid: {}", e))
+        })?;
+        let data_arr = parsed.data.ok_or_else(|| {
+            RuntimeError::new("llm", "response embeddings tidak memiliki array 'data'")
+        })?;
+
+        if data_arr.len() != texts.len() {
+            return Err(RuntimeError::new(
+                "llm",
+                format!(
+                    "jumlah vektor embedding ({}) tidak sama dengan jumlah input ({})",
+                    data_arr.len(),
+                    texts.len()
+                ),
+            ));
+        }
+
+        let mut indexed: Vec<(usize, Vec<f32>)> = Vec::with_capacity(data_arr.len());
+        for (fallback_idx, entry) in data_arr.into_iter().enumerate() {
+            let idx = entry.index.unwrap_or(fallback_idx);
+            let vec_f32 = entry.embedding.ok_or_else(|| {
+                RuntimeError::new("llm", "entri embedding tidak memiliki array 'embedding'")
+            })?;
+            if vec_f32.iter().any(|f| !f.is_finite()) {
+                return Err(RuntimeError::new("llm", "elemen embedding tidak finite"));
+            }
+            indexed.push((idx, vec_f32));
+        }
+
+        indexed.sort_by_key(|(idx, _)| *idx);
+        for (expected_idx, (idx, _)) in indexed.iter().enumerate() {
+            if *idx != expected_idx {
+                return Err(RuntimeError::new(
+                    "llm",
+                    format!(
+                        "indeks embedding tidak lengkap atau duplikat (mengharapkan {}, ditemukan {})",
+                        expected_idx, idx
+                    ),
+                ));
+            }
+        }
+
+        if indexed.len() == 1 {
+            let (_, row) = indexed.into_iter().next().expect("checked non-empty");
+            return Tensor::from_vec(vec![1, row.len()], row);
+        }
+
+        let dim = indexed[0].1.len();
+        let mut flat = Vec::with_capacity(texts.len() * dim);
+        for (_, row) in indexed {
+            if row.len() != dim {
+                return Err(RuntimeError::new(
+                    "llm",
+                    format!(
+                        "dimensi embedding tidak konsisten: mengharapkan {}, ditemukan {}",
+                        dim,
+                        row.len()
+                    ),
+                ));
+            }
+            flat.extend(row);
+        }
+
+        Tensor::from_vec(vec![texts.len(), dim], flat)
+    }
+
+    pub async fn llm_embed_one(&self, text: &str) -> Result<Tensor, RuntimeError> {
+        let mat = self.llm_embed(&[text.to_string()]).await?;
+        let dim = mat.shape.get(1).copied().unwrap_or(0);
+        Tensor::from_vec(vec![dim], mat.data)
+    }
+}
+
+pub fn strip_json_code_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let Some(after_open) = trimmed.strip_prefix("```") else {
+        return trimmed;
+    };
+    let Some(inner) = after_open.strip_suffix("```") else {
+        return trimmed;
+    };
+    if let Some((first_line, rest)) = inner.split_once('\n') {
+        let tag = first_line.trim();
+        if tag.is_empty() || (!tag.starts_with('{') && !tag.starts_with('[')) {
+            return rest.trim();
+        }
+    } else if let Some(rest) = inner.strip_prefix("json") {
+        return rest.trim();
+    }
+    inner.trim()
+}
+
+fn extract_chat_content(resp_json: &JsonValue) -> Result<String, RuntimeError> {
+    let content = resp_json
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|first| first.get("message"))
+        .and_then(|msg| msg.get("content"))
+        .and_then(|c| c.as_str())
+        .ok_or_else(|| {
+            RuntimeError::new(
+                "llm",
+                "response chat completion tidak memiliki 'choices[0].message.content'",
+            )
+        })?;
+    Ok(content.to_string())
+}
+
+pub fn schema_to_json_schema(
+    schema_name: &str,
+    schemas: &HashMap<String, SchemaDef>,
+) -> Result<JsonValue, RuntimeError> {
+    let def = schemas.get(schema_name).ok_or_else(|| {
+        RuntimeError::new("json", format!("schema '{}' tidak ditemukan", schema_name))
+    })?;
+    let mut properties = Map::new();
+    let mut required = Vec::with_capacity(def.fields.len());
+    for (fname, fty) in &def.fields {
+        properties.insert(fname.clone(), type_to_json_schema(fty, schemas)?);
+        required.push(JsonValue::String(fname.clone()));
+    }
+    Ok(json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false
+    }))
+}
+
+fn type_to_json_schema(
+    ty: &Type,
+    schemas: &HashMap<String, SchemaDef>,
+) -> Result<JsonValue, RuntimeError> {
+    match ty {
+        Type::I64 => Ok(json!({ "type": "integer" })),
+        Type::F32 => Ok(json!({ "type": "number" })),
+        Type::Bool => Ok(json!({ "type": "boolean" })),
+        Type::Str => Ok(json!({ "type": "string" })),
+        Type::List(inner) => Ok(json!({
+            "type": "array",
+            "items": type_to_json_schema(inner, schemas)?
+        })),
+        Type::Schema(name) => schema_to_json_schema(name, schemas),
+        Type::Tensor(dims) => {
+            let mut item_schema = json!({ "type": "number" });
+            for _ in dims {
+                item_schema = json!({ "type": "array", "items": item_schema });
+            }
+            Ok(item_schema)
+        }
+        other => Err(RuntimeError::new(
+            "json",
+            format!("tipe '{}' tidak didukung di JSON schema", other),
+        )),
+    }
+}
+
+pub fn json_value_to_mora_value(
+    val: &JsonValue,
+    expected: &Type,
+    schemas: &HashMap<String, SchemaDef>,
+    runtime_dims: &mut HashMap<String, usize>,
+    sig_dims: &HashMap<String, usize>,
+) -> Result<Value, RuntimeError> {
+    match expected {
+        Type::I64 => {
+            let n = val.as_i64().ok_or_else(|| {
+                RuntimeError::new("json", format!("mengharapkan integer i64, ditemukan {}", val))
+            })?;
+            Ok(Value::Int(n))
+        }
+        Type::F32 => {
+            let f = val.as_f64().ok_or_else(|| {
+                RuntimeError::new("json", format!("mengharapkan angka f32, ditemukan {}", val))
+            })?;
+            if !f.is_finite() {
+                return Err(RuntimeError::new("json", "angka f32 tidak finite"));
+            }
+            Ok(Value::Float(f as f32, None))
+        }
+        Type::Bool => {
+            let b = val.as_bool().ok_or_else(|| {
+                RuntimeError::new("json", format!("mengharapkan boolean, ditemukan {}", val))
+            })?;
+            Ok(Value::Bool(b))
+        }
+        Type::Str => {
+            let s = val.as_str().ok_or_else(|| {
+                RuntimeError::new("json", format!("mengharapkan string, ditemukan {}", val))
+            })?;
+            Ok(Value::Str(Rc::new(s.to_string())))
+        }
+        Type::List(inner) => {
+            let arr = val.as_array().ok_or_else(|| {
+                RuntimeError::new("json", format!("mengharapkan array JSON, ditemukan {}", val))
+            })?;
+            let mut items = Vec::with_capacity(arr.len());
+            for item in arr {
+                items.push(json_value_to_mora_value(
+                    item,
+                    inner,
+                    schemas,
+                    runtime_dims,
+                    sig_dims,
+                )?);
+            }
+            Ok(Value::List(Rc::new(items)))
+        }
+        Type::Schema(name) => {
+            let def = schemas.get(name).ok_or_else(|| {
+                RuntimeError::new("json", format!("schema '{}' tidak ditemukan", name))
+            })?;
+            let obj = val.as_object().ok_or_else(|| {
+                RuntimeError::new(
+                    "json",
+                    format!("mengharapkan JSON object untuk schema '{}', ditemukan {}", name, val),
+                )
+            })?;
+            let mut fields = BTreeMap::new();
+            for (fname, fty) in &def.fields {
+                let raw_field = obj.get(fname).ok_or_else(|| {
+                    RuntimeError::new(
+                        "json",
+                        format!("field wajib '{}.{}' tidak ditemukan di JSON", name, fname),
+                    )
+                })?;
+                let parsed_field = json_value_to_mora_value(
+                    raw_field,
+                    fty,
+                    schemas,
+                    runtime_dims,
+                    sig_dims,
+                )
+                .map_err(|e| {
+                    RuntimeError::new(
+                        e.kind,
+                        format!("pada field '{}.{}': {}", name, fname, e.message),
+                    )
+                })?;
+                fields.insert(fname.clone(), parsed_field);
+            }
+            Ok(Value::Schema {
+                name: name.clone(),
+                fields: Rc::new(fields),
+            })
+        }
+        Type::Tensor(dims) => {
+            let mut actual_shape = vec![None; dims.len()];
+            let mut flat = Vec::new();
+            parse_json_tensor_rec(val, dims.len(), 0, &mut actual_shape, &mut flat)?;
+            let resolved_shape: Vec<usize> = actual_shape
+                .into_iter()
+                .map(|opt| opt.unwrap_or(0))
+                .collect();
+            let tensor = Tensor::from_vec(resolved_shape, flat)?;
+            enforce_tensor_dims(&tensor, dims, runtime_dims, sig_dims)?;
+            Ok(Value::Tensor(Rc::new(tensor)))
+        }
+        other => Err(RuntimeError::new(
+            "json",
+            format!("tidak dapat decode JSON ke tipe '{}'", other),
+        )),
+    }
+}
+
+fn parse_json_tensor_rec(
+    val: &JsonValue,
+    rank: usize,
+    axis: usize,
+    shape: &mut [Option<usize>],
+    out: &mut Vec<f32>,
+) -> Result<(), RuntimeError> {
+    if axis == rank {
+        let f = val.as_f64().ok_or_else(|| {
+            RuntimeError::new("json", format!("elemen tensor harus angka, ditemukan {}", val))
+        })?;
+        if !f.is_finite() {
+            return Err(RuntimeError::new("json", "elemen tensor tidak finite"));
+        }
+        out.push(f as f32);
+        return Ok(());
+    }
+    let arr = val.as_array().ok_or_else(|| {
+        RuntimeError::new(
+            "json",
+            format!("mengharapkan array JSON pada axis tensor ke-{}", axis),
+        )
+    })?;
+    match shape[axis] {
+        Some(prev) if prev != arr.len() => {
+            return Err(RuntimeError::new(
+                "shape",
+                format!(
+                    "panjang array tensor tidak seragam pada axis {}: sebelumnya {}, sekarang {}",
+                    axis,
+                    prev,
+                    arr.len()
+                ),
+            ));
+        }
+        None => shape[axis] = Some(arr.len()),
+        _ => {}
+    }
+    for item in arr {
+        parse_json_tensor_rec(item, rank, axis + 1, shape, out)?;
+    }
+    Ok(())
+}
+
+pub fn enforce_tensor_dims(
+    tensor: &Tensor,
+    expected_dims: &[Dim],
+    runtime_dims: &mut HashMap<String, usize>,
+    sig_dims: &HashMap<String, usize>,
+) -> Result<(), RuntimeError> {
+    if tensor.shape.len() != expected_dims.len() {
+        return Err(RuntimeError::new(
+            "shape",
+            format!(
+                "rank tensor tidak cocok saat runtime: mengharapkan {}, ditemukan {} ({:?})",
+                expected_dims.len(),
+                tensor.shape.len(),
+                tensor.shape
+            ),
+        ));
+    }
+    for (axis, (dim_spec, &actual)) in expected_dims.iter().zip(tensor.shape.iter()).enumerate() {
+        match dim_spec {
+            Dim::Lit(expected) => {
+                if actual != *expected {
+                    return Err(RuntimeError::new(
+                        "shape",
+                        format!(
+                            "assertion shape runtime gagal pada axis {}: mengharapkan {}, ditemukan {}",
+                            axis, expected, actual
+                        ),
+                    ));
+                }
+            }
+            Dim::Runtime(sym) => {
+                if let Some(&bound) = runtime_dims.get(sym) {
+                    if actual != bound {
+                        return Err(RuntimeError::new(
+                            "shape",
+                            format!(
+                                "dimensi runtime '?{}' tidak cocok pada axis {}: sebelumnya {}, sekarang {}",
+                                sym, axis, bound, actual
+                            ),
+                        ));
+                    }
+                } else {
+                    runtime_dims.insert(sym.clone(), actual);
+                }
+            }
+            Dim::Sym(sym) => {
+                if let Some(&bound) = sig_dims.get(sym) {
+                    if actual != bound {
+                        return Err(RuntimeError::new(
+                            "shape",
+                            format!(
+                                "dimensi simbolik '{}' tidak cocok pada axis {}: mengharapkan {}, ditemukan {}",
+                                sym, axis, bound, actual
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn mora_value_to_json_value(val: &Value) -> Result<JsonValue, RuntimeError> {
+    match val {
+        Value::Int(n) => Ok(json!(n)),
+        Value::Float(f, _) => serde_json::Number::from_f64(*f as f64)
+            .map(JsonValue::Number)
+            .ok_or_else(|| RuntimeError::new("json", "angka float tidak valid untuk JSON")),
+        Value::Bool(b) => Ok(json!(b)),
+        Value::Str(s) => Ok(JsonValue::String(s.as_str().to_string())),
+        Value::List(xs) => {
+            let mut arr = Vec::with_capacity(xs.len());
+            for item in xs.iter() {
+                arr.push(mora_value_to_json_value(item)?);
+            }
+            Ok(JsonValue::Array(arr))
+        }
+        Value::Schema { fields, .. } => {
+            let mut obj = Map::new();
+            for (k, v) in fields.iter() {
+                obj.insert(k.clone(), mora_value_to_json_value(v)?);
+            }
+            Ok(JsonValue::Object(obj))
+        }
+        Value::Tensor(t) => tensor_to_json_rec(&t.data, &t.shape, 0),
+        other => Err(RuntimeError::new(
+            "json",
+            format!("nilai '{}' tidak dapat diserialisasi ke JSON", other),
+        )),
+    }
+}
+
+fn tensor_to_json_rec(data: &[f32], shape: &[usize], axis: usize) -> Result<JsonValue, RuntimeError> {
+    if shape.is_empty() {
+        return Ok(json!([]));
+    }
+    if axis == shape.len() - 1 {
+        let mut arr = Vec::with_capacity(data.len());
+        for &v in data {
+            let num = serde_json::Number::from_f64(v as f64)
+                .ok_or_else(|| RuntimeError::new("json", "elemen tensor tidak finite"))?;
+            arr.push(JsonValue::Number(num));
+        }
+        return Ok(JsonValue::Array(arr));
+    }
+    let count = shape[axis];
+    let stride = if count == 0 { 0 } else { data.len() / count };
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let slice = &data[i * stride..(i + 1) * stride];
+        out.push(tensor_to_json_rec(slice, shape, axis + 1)?);
+    }
+    Ok(JsonValue::Array(out))
+}
+
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+const MAX_HTTP_BODY_BYTES: usize = 10 * 1024 * 1024;
+
+pub async fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>, String> {
+    let mut buf = Vec::with_capacity(2048);
+    let mut tmp = [0u8; 2048];
+    let header_end;
+    loop {
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|e| format!("gagal membaca socket HTTP: {}", e))?;
+        if n == 0 {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            return Err("koneksi HTTP ditutup sebelum header lengkap".to_string());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+        if buf.len() > MAX_HTTP_HEADER_BYTES {
+            return Err("ukuran header HTTP melebihi batas 64 KiB".to_string());
+        }
+    }
+
+    let header_text = String::from_utf8_lossy(&buf[..header_end]);
+    let mut lines = header_text.split("\r\n");
+    let req_line = lines.next().unwrap_or("").trim();
+    if req_line.is_empty() {
+        return Err("request line HTTP kosong".to_string());
+    }
+    let mut parts = req_line.split_whitespace();
+    let method = parts
+        .next()
+        .ok_or_else(|| "method HTTP tidak ditemukan".to_string())?
+        .to_string();
+    let target = parts
+        .next()
+        .ok_or_else(|| "target path HTTP tidak ditemukan".to_string())?;
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (target.to_string(), String::new()),
+    };
+
+    let mut headers = BTreeMap::new();
+    let mut content_length = 0usize;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_string();
+            if key == "content-length" {
+                content_length = val
+                    .parse::<usize>()
+                    .map_err(|_| format!("Content-Length tidak valid: '{}'", val))?;
+                if content_length > MAX_HTTP_BODY_BYTES {
+                    return Err("ukuran body HTTP melebihi batas 10 MiB".to_string());
+                }
+            }
+            headers.insert(key, val);
+        }
+    }
+
+    while buf.len() < header_end + content_length {
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|e| format!("gagal membaca body HTTP: {}", e))?;
+        if n == 0 {
+            return Err("body HTTP terpotong sebelum Content-Length terpenuhi".to_string());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.len() - header_end > MAX_HTTP_BODY_BYTES {
+            return Err("ukuran body HTTP melebihi batas 10 MiB".to_string());
+        }
+    }
+
+    let body_slice = &buf[header_end..header_end + content_length];
+    let body = String::from_utf8_lossy(body_slice).into_owned();
+
+    Ok(Some(HttpRequest {
+        method,
+        path,
+        query,
+        body,
+        headers,
+    }))
+}
+
+pub fn http_status_reason(status: i64) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        204 => "No Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "Status",
+    }
+}
+
+pub async fn write_http_response(
+    stream: &mut TcpStream,
+    resp: &HttpResponse,
+) -> std::io::Result<()> {
+    let _ = stream.set_nodelay(true);
+    let reason = http_status_reason(resp.status);
+    let mut wire = Vec::with_capacity(128 + resp.content_type.len() + resp.body.len());
+    let _ = write!(
+        &mut wire,
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        resp.status,
+        reason,
+        resp.content_type,
+        resp.body.len()
+    );
+    wire.extend_from_slice(resp.body.as_bytes());
+    stream.write_all(&wire).await?;
+    stream.flush().await?;
+    stream.shutdown().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_secret_never_leaks_key() {
+        let text = "Bearer sk-secret-12345 failed with sk-secret-12345";
+        let redacted = RuntimeClient::redact_secret(text, "sk-secret-12345");
+        assert!(!redacted.contains("sk-secret-12345"));
+        assert!(redacted.contains("***"));
+    }
+
+    #[test]
+    fn json_tensor_runtime_dim_binding_and_mismatch() {
+        let schemas = HashMap::new();
+        let mut rdims = HashMap::new();
+        let sdims = HashMap::new();
+        let ty = Type::Tensor(vec![Dim::Runtime("N".into()), Dim::Lit(2)]);
+        let parsed = json_value_to_mora_value(
+            &json!([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]),
+            &ty,
+            &schemas,
+            &mut rdims,
+            &sdims,
+        )
+        .unwrap();
+        let Value::Tensor(t) = parsed else {
+            panic!("expected tensor");
+        };
+        assert_eq!(t.shape, vec![3, 2]);
+        assert_eq!(rdims.get("N"), Some(&3));
+
+        // Second tensor with ?N = 2 must fail with shape error
+        let err = json_value_to_mora_value(
+            &json!([[1.0, 2.0], [3.0, 4.0]]),
+            &ty,
+            &schemas,
+            &mut rdims,
+            &sdims,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, "shape");
+    }
+
+    #[test]
+    fn strip_json_code_fence_handles_raw_fenced_and_invalid() {
+        assert_eq!(strip_json_code_fence("  {\"a\":1}  "), "{\"a\":1}");
+        assert_eq!(
+            strip_json_code_fence("```json\n{\"text\":\"ok\",\"confidence\":0.9}\n```"),
+            "{\"text\":\"ok\",\"confidence\":0.9}"
+        );
+        assert_eq!(
+            strip_json_code_fence("```\n{\"text\":\"ok\"}\n```"),
+            "{\"text\":\"ok\"}"
+        );
+        assert_eq!(strip_json_code_fence("bukan json"), "bukan json");
+    }
+
+    #[tokio::test]
+    async fn http_request_response_wire_roundtrip() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client_task = tokio::spawn(async move {
+            let mut cli = TcpStream::connect(addr).await.unwrap();
+            let raw = b"POST /ask?lang=id HTTP/1.1\r\nHost: localhost\r\nX-Custom: abc\r\nContent-Length: 13\r\n\r\n{\"ok\":\"halo\"}";
+            cli.write_all(raw).await.unwrap();
+            let mut resp_buf = String::new();
+            cli.read_to_string(&mut resp_buf).await.unwrap();
+            resp_buf
+        });
+
+        let (mut srv, _) = listener.accept().await.unwrap();
+        let req = read_http_request(&mut srv).await.unwrap().unwrap();
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.path, "/ask");
+        assert_eq!(req.query, "lang=id");
+        assert_eq!(req.headers.get("x-custom").map(String::as_str), Some("abc"));
+        assert_eq!(req.body, "{\"ok\":\"halo\"}");
+
+        let resp = HttpResponse {
+            status: 201,
+            content_type: "application/json".to_string(),
+            body: "{\"done\":true}".to_string(),
+        };
+        write_http_response(&mut srv, &resp).await.unwrap();
+
+        let wire = client_task.await.unwrap();
+        assert!(wire.starts_with("HTTP/1.1 201 Created\r\n"));
+        assert!(wire.ends_with("{\"done\":true}"));
+    }
+
+    #[test]
+    fn parse_plain_http_url_and_chunked_decoder() {
+        if !has_proxy_env() {
+            assert_eq!(
+                parse_plain_http_url("http://localhost:20128/v1/chat/completions"),
+                Some((
+                    "localhost".to_string(),
+                    20128,
+                    "localhost:20128".to_string(),
+                    "/v1/chat/completions".to_string(),
+                ))
+            );
+            assert_eq!(
+                parse_plain_http_url("http://[::1]:8080/health?x=1#frag"),
+                Some((
+                    "::1".to_string(),
+                    8080,
+                    "[::1]:8080".to_string(),
+                    "/health?x=1".to_string(),
+                ))
+            );
+            assert_eq!(
+                parse_plain_http_url("http://example.com"),
+                Some((
+                    "example.com".to_string(),
+                    80,
+                    "example.com".to_string(),
+                    "/".to_string(),
+                ))
+            );
+            assert_eq!(
+                parse_plain_http_url("http://example.com?q=1"),
+                Some((
+                    "example.com".to_string(),
+                    80,
+                    "example.com".to_string(),
+                    "/?q=1".to_string(),
+                ))
+            );
+        }
+        assert!(parse_plain_http_url("https://example.com/v1").is_none());
+        assert!(parse_plain_http_url("http://user@example.com/v1").is_none());
+        assert!(parse_plain_http_url("http://example.com/a\r\nb").is_none());
+        assert!(parse_plain_http_url("http://example.com/bad path").is_none());
+
+        assert_eq!(
+            decode_chunked_body(b"4;ext=1\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n").unwrap(),
+            Some(b"Wikipedia".to_vec())
+        );
+        assert_eq!(decode_chunked_body(b"4\r\nWi").unwrap(), None);
+        assert_eq!(
+            decode_chunked_body(b"2\r\nok\r\n0\r\nX-Checksum: 1\r\n\r\n").unwrap(),
+            Some(b"ok".to_vec())
+        );
+        assert_eq!(
+            decode_chunked_body(b"2\r\nok\r\n0\r\nX-Checksum: 1\r\n").unwrap(),
+            None
+        );
+        assert!(decode_chunked_body(b"4\r\nWikiX\r\n0\r\n\r\n").is_err());
+    }
+
+    #[tokio::test]
+    async fn fast_http_client_handles_content_length_and_chunked_without_init_reqwest() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // 1. Content-Length POST /v1/embeddings
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut req1 = Vec::new();
+            let mut tmp = [0u8; 2048];
+            loop {
+                let n = s1.read(&mut tmp).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                req1.extend_from_slice(&tmp[..n]);
+                if req1.windows(4).any(|w| w == b"\r\n\r\n") && req1.ends_with(b"{\"ping\":1}") {
+                    break;
+                }
+            }
+            let req1_str = String::from_utf8_lossy(&req1);
+            assert!(req1_str.starts_with("POST /v1/embeddings HTTP/1.1\r\n"));
+            assert!(req1_str.contains("Authorization: Bearer secret-tok\r\n"));
+            let body1 = "{\"ok\":1}";
+            let resp1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body1.len(),
+                body1
+            );
+            s1.write_all(resp1.as_bytes()).await.unwrap();
+            s1.shutdown().await.unwrap();
+
+            // 2. Chunked GET /chunked
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let mut req2 = Vec::new();
+            loop {
+                let n = s2.read(&mut tmp).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                req2.extend_from_slice(&tmp[..n]);
+                if req2.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let req2_str = String::from_utf8_lossy(&req2);
+            assert!(req2_str.starts_with("GET /chunked HTTP/1.1\r\n"));
+            let resp2 = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\n{\"a\":\r\n2\r\n2}\r\n0\r\n\r\n";
+            s2.write_all(resp2.as_bytes()).await.unwrap();
+            s2.shutdown().await.unwrap();
+        });
+
+        let client = RuntimeClient::new(&RuntimeConfig { trace: false }).unwrap();
+        assert!(client.http.borrow().is_none());
+
+        let post_url = format!("http://{}/v1/embeddings", addr);
+        let json_resp = client
+            .post_llm_json(&post_url, "secret-tok", &json!({"ping": 1}))
+            .await
+            .unwrap();
+        assert_eq!(json_resp, json!({"ok": 1}));
+
+        let get_url = format!("http://{}/chunked", addr);
+        let chunk_resp = client.http_get(&get_url).await.unwrap();
+        assert_eq!(chunk_resp, "{\"a\":2}");
+
+        assert!(client.http.borrow().is_none());
+        server.await.unwrap();
+    }
+}

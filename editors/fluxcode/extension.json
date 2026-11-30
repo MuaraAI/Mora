@@ -1,0 +1,68 @@
+{
+  "id": "mora",
+  "name": "Mora",
+  "version": "0.1.0",
+  "publisher": "MuaraAI",
+  "category": "Systems",
+  "icon": "cpu",
+  "summary": "Check, test, run, format, and build Mora (.mr) projects in FluxCode; compiler diagnostics open at the exact line.",
+  "about": "For folders containing `.mr` source files.\n\n- **Test** runs `mora test` recursively across `.mr` test blocks.\n- **Check**, **Run**, **Run VM**, **Format**, and **Build Native** appear when `main.mr` is in the project folder.\n- Compiler diagnostic lines matching `--> file.mr:line:col` jump straight to the failing line in the editor.",
+  "detect": [
+    { "file": "*.mr" }
+  ],
+  "root": ["main.mr"],
+  "tasks": [
+    {
+      "id": "test",
+      "label": "Test",
+      "icon": "flask-conical",
+      "run": "mora test",
+      "primary": true
+    },
+    {
+      "id": "check",
+      "label": "Check",
+      "icon": "circle-check",
+      "run": "mora check main.mr",
+      "when": "main.mr"
+    },
+    {
+      "id": "run",
+      "label": "Run",
+      "icon": "play",
+      "run": "mora run main.mr",
+      "when": "main.mr",
+      "terminal": true
+    },
+    {
+      "id": "run-vm",
+      "label": "Run VM",
+      "icon": "sparkles",
+      "run": "mora run main.mr --vm",
+      "when": "main.mr",
+      "terminal": true
+    },
+    {
+      "id": "fmt",
+      "label": "Format main.mr",
+      "icon": "sparkles",
+      "run": "mora fmt main.mr",
+      "when": "main.mr"
+    },
+    {
+      "id": "build-native",
+      "label": "Build Native",
+      "icon": "hammer",
+      "run": "mora build main.mr -o main_native --native",
+      "when": "main.mr"
+    }
+  ],
+  "needs": [
+    {
+      "cmd": "mora",
+      "label": "Mora CLI (mora)",
+      "url": "https://github.com/MuaraAI/Mora"
+    }
+  ],
+  "agent": "Mora (.mr) project: run `mora check <file.mr>` for compile-time tensor shape verification (`E0301`-`E0311`), `mora run <file.mr>` (or `--vm` / `mora build --native`), `mora test`, and `mora fmt <file.mr>`. Always prefer `SKILL.md` rules (`let`/`var`, `?N` boundary dims, no semicolons)."
+}

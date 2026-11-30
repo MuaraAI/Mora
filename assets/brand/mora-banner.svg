@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320" fill="none">
+  <title>Mora Programming Language</title>
+
+  <!-- Solid Matte Graphite Carbon Canvas (Zero Grid, Zero Glow, Zero Window Chrome) -->
+  <rect width="1280" height="320" rx="6" fill="#0E1012"/>
+  <rect x="0.5" y="0.5" width="1279" height="319" rx="5.5" stroke="#2A2F37" stroke-width="1"/>
+
+  <!-- Left Composition: Flowing Two-Tone Mark + Oversized Typographic Wordmark -->
+  <g transform="translate(64 64)">
+    <g transform="scale(1.1875)">
+      <path d="M 5.00 55.00 L 5.00 19.30 A 10.30 10.30 0 0 1 24.71 15.11 L 30.25 27.55 L 25.60 38.00 L 16.94 18.57 A 1.80 1.80 0 0 0 13.50 19.30 L 13.50 55.00 Z" fill="#F2F0EC"/>
+      <path d="M 59.00 55.00 L 59.00 19.30 A 10.30 10.30 0 0 0 39.29 15.11 L 27.35 41.93 L 32.00 52.38 L 47.06 18.57 A 1.80 1.80 0 0 1 50.50 19.30 L 50.50 55.00 Z" fill="#E5481F"/>
+    </g>
+    <text x="96" y="64" fill="#F2F0EC" font-family="'Space Grotesk', 'Fira Sans', 'DejaVu Sans', sans-serif" font-size="76" font-weight="700" letter-spacing="-3">mora</text>
+
+    <text x="4" y="128" fill="#A1A7B0" font-family="'Inter', 'Fira Sans', 'DejaVu Sans', sans-serif" font-size="22" font-weight="400">Compile-time shape checks, AI agents, GGUF, and C99 SIMD.</text>
+    <text x="4" y="176" fill="#848B96" font-family="'JetBrains Mono', 'Adwaita Mono', 'DejaVu Sans Mono', monospace" font-size="14" font-weight="500" letter-spacing="0.4">MuaraAI   /   Apache-2.0   /   .mr</text>
+  </g>
+
+  <!-- Crisp Swiss Vertical Hairline -->
+  <line x1="728" y1="48" x2="728" y2="272" stroke="#2A2F37" stroke-width="1"/>
+
+  <!-- Right Composition: Stark Unadorned Language Specimen -->
+  <g transform="translate(768 68)" xml:space="preserve" font-family="'JetBrains Mono', 'Adwaita Mono', 'DejaVu Sans Mono', monospace" font-size="16">
+    <text x="0" y="20"><tspan fill="#A1A7B0">fn</tspan><tspan fill="#F2F0EC"> step(x: f32</tspan><tspan fill="#E2B97F">[B, D]</tspan><tspan fill="#F2F0EC">, w: f32</tspan><tspan fill="#E2B97F">[D, H]</tspan><tspan fill="#F2F0EC">)</tspan></text>
+    <text x="0" y="48"><tspan fill="#F2F0EC">    -&gt; f32</tspan><tspan fill="#E2B97F">[B, H]</tspan><tspan fill="#F2F0EC"> {</tspan></text>
+    <text x="0" y="78"><tspan fill="#F2F0EC">  </tspan><tspan fill="#A1A7B0">return</tspan><tspan fill="#F2F0EC"> silu(x </tspan><tspan fill="#E5481F" font-weight="700">@</tspan><tspan fill="#F2F0EC"> w)</tspan></text>
+    <text x="0" y="106"><tspan fill="#F2F0EC">}</tspan></text>
+
+    <line x1="0" y1="138" x2="448" y2="138" stroke="#2A2F37" stroke-width="1"/>
+    <text x="0" y="168"><tspan fill="#848B96">$ mora check tiny_llm.mr</tspan><tspan fill="#4ADE80" font-weight="600">  OK</tspan></text>
+  </g>
+</svg>

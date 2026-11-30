@@ -1,0 +1,13 @@
+{
+  "iconDefinitions": {
+    "_mora": {
+      "iconPath": "./mora-file-icon.svg"
+    }
+  },
+  "fileExtensions": {
+    "mr": "_mora"
+  },
+  "languageIds": {
+    "mora": "_mora"
+  }
+}

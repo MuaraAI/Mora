@@ -1,0 +1,1218 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use crate::ast::*;
+use crate::diagnostic::{codes, Diagnostic};
+use crate::span::{SourceFile, Span};
+use crate::token::{Token, TokenKind};
+
+pub fn parse(source: &SourceFile, tokens: &[Token]) -> Result<Program, Vec<Diagnostic>> {
+    let mut parser = Parser::new(source, tokens);
+    let program = parser.parse_program();
+    if parser.errors.is_empty() {
+        Ok(program)
+    } else {
+        Err(parser.errors)
+    }
+}
+
+struct Parser<'a> {
+    source: &'a SourceFile,
+    tokens: &'a [Token],
+    pos: usize,
+    errors: Vec<Diagnostic>,
+}
+
+impl<'a> Parser<'a> {
+    fn new(source: &'a SourceFile, tokens: &'a [Token]) -> Self {
+        Self {
+            source,
+            tokens,
+            pos: 0,
+            errors: Vec::new(),
+        }
+    }
+
+    fn current(&self) -> &Token {
+        self.tokens
+            .get(self.pos)
+            .unwrap_or_else(|| self.tokens.last().expect("tokens always ends with Eof"))
+    }
+
+    fn peek_raw(&self, offset: usize) -> &Token {
+        self.tokens
+            .get(self.pos + offset)
+            .unwrap_or_else(|| self.tokens.last().expect("tokens always ends with Eof"))
+    }
+
+    fn peek_skip_nl(&self) -> &Token {
+        let mut idx = self.pos;
+        while let Some(tok) = self.tokens.get(idx) {
+            if tok.kind == TokenKind::Newline {
+                idx += 1;
+            } else {
+                return tok;
+            }
+        }
+        self.tokens.last().expect("tokens always ends with Eof")
+    }
+
+    fn skip_newlines(&mut self) {
+        while matches!(self.current().kind, TokenKind::Newline) {
+            self.pos += 1;
+        }
+    }
+
+    fn skip_separators(&mut self) {
+        while matches!(
+            self.current().kind,
+            TokenKind::Newline | TokenKind::Semicolon
+        ) {
+            self.pos += 1;
+        }
+    }
+
+    fn at_eof(&self) -> bool {
+        self.current().kind == TokenKind::Eof
+    }
+
+    fn advance(&mut self) -> Token {
+        let tok = self.current().clone();
+        if tok.kind != TokenKind::Eof {
+            self.pos += 1;
+        }
+        tok
+    }
+
+    fn error(&mut self, code: &str, span: Span, msg: impl Into<String>, help: Option<&str>) {
+        self.errors.push(Diagnostic::from_source(
+            code,
+            "syntax",
+            msg,
+            self.source,
+            span,
+            help.map(ToString::to_string),
+        ));
+    }
+
+    fn synchronize_top_level(&mut self) {
+        while !self.at_eof() {
+            if matches!(
+                self.current().kind,
+                TokenKind::Fn | TokenKind::Schema | TokenKind::Extern | TokenKind::Import
+            ) || matches!(&self.current().kind, TokenKind::Ident(s) if s == "test")
+            {
+                return;
+            }
+            self.advance();
+        }
+    }
+
+    fn synchronize_stmt(&mut self) {
+        while !self.at_eof() {
+            match self.current().kind {
+                TokenKind::Newline | TokenKind::Semicolon => {
+                    self.advance();
+                    return;
+                }
+                TokenKind::RBrace => return,
+                _ => {
+                    self.advance();
+                }
+            }
+        }
+    }
+
+    fn expect_ident(&mut self, what: &str) -> Option<(String, Span)> {
+        self.skip_newlines();
+        let tok = self.current().clone();
+        match tok.kind {
+            TokenKind::Ident(name) => {
+                self.advance();
+                Some((name, tok.span))
+            }
+            _ => {
+                self.error(
+                    codes::E0202_EXPECTED_ELEMENT,
+                    tok.span,
+                    format!("mengharapkan {}, ditemukan {}", what, tok.kind.describe()),
+                    None,
+                );
+                None
+            }
+        }
+    }
+
+    fn expect_kind(&mut self, expected: TokenKind, what: &str, skip_nl: bool) -> Option<Token> {
+        if skip_nl {
+            self.skip_newlines();
+        }
+        let tok = self.current().clone();
+        if std::mem::discriminant(&tok.kind) == std::mem::discriminant(&expected) {
+            self.advance();
+            Some(tok)
+        } else {
+            self.error(
+                codes::E0201_SYNTAX_ERROR,
+                tok.span,
+                format!("mengharapkan {}, ditemukan {}", what, tok.kind.describe()),
+                None,
+            );
+            None
+        }
+    }
+
+    fn parse_program(&mut self) -> Program {
+        let mut items = Vec::new();
+        loop {
+            self.skip_separators();
+            if self.at_eof() {
+                break;
+            }
+            match self.current().kind {
+                TokenKind::Import => {
+                    if let Some(imp) = self.parse_import() {
+                        items.push(Item::Import(imp));
+                    } else {
+                        self.synchronize_top_level();
+                    }
+                }
+                TokenKind::Schema => {
+                    if let Some(s) = self.parse_schema() {
+                        items.push(Item::Schema(s));
+                    } else {
+                        self.synchronize_top_level();
+                    }
+                }
+                TokenKind::Fn => {
+                    if let Some(f) = self.parse_fn() {
+                        items.push(Item::Fn(f));
+                    } else {
+                        self.synchronize_top_level();
+                    }
+                }
+                TokenKind::Extern => {
+                    if let Some(ef) = self.parse_extern_fn() {
+                        items.push(Item::ExternFn(ef));
+                    } else {
+                        self.synchronize_top_level();
+                    }
+                }
+                TokenKind::Ident(ref s) if s == "test" => {
+                    if let Some(t) = self.parse_test_decl() {
+                        items.push(Item::Test(t));
+                    } else {
+                        self.synchronize_top_level();
+                    }
+                }
+                _ => {
+                    let tok = self.current().clone();
+                    self.error(
+                        codes::E0201_SYNTAX_ERROR,
+                        tok.span,
+                        format!(
+                            "di level top-level hanya boleh 'import', 'fn', 'extern fn', 'schema', atau 'test', ditemukan {}",
+                            tok.kind.describe()
+                        ),
+                        Some("bungkus kode eksekusi di dalam `fn main() { ... }` atau `test \"nama\" { ... }`"),
+                    );
+                    self.advance();
+                    self.synchronize_top_level();
+                }
+            }
+        }
+        Program { items }
+    }
+
+    fn parse_import(&mut self) -> Option<ImportDecl> {
+        let kw = self.advance(); // 'import'
+        let tok = self.current().clone();
+        match tok.kind {
+            TokenKind::Str(path) => {
+                self.advance();
+                Some(ImportDecl {
+                    path,
+                    span: kw.span.merge(tok.span),
+                })
+            }
+            _ => {
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!(
+                        "mengharapkan string path modul setelah 'import', ditemukan {}",
+                        tok.kind.describe()
+                    ),
+                    Some("contoh: `import \"./layers.mr\"`"),
+                );
+                None
+            }
+        }
+    }
+
+    fn parse_schema(&mut self) -> Option<SchemaDecl> {
+        let kw = self.advance(); // 'schema'
+        let (name, name_span) = self.expect_ident("nama schema")?;
+        self.expect_kind(TokenKind::LBrace, "'{'", true)?;
+        let mut fields = Vec::new();
+        loop {
+            while matches!(
+                self.current().kind,
+                TokenKind::Newline | TokenKind::Semicolon | TokenKind::Comma
+            ) {
+                self.advance();
+            }
+            if self.current().kind == TokenKind::RBrace {
+                let close = self.advance();
+                return Some(SchemaDecl {
+                    name,
+                    name_span,
+                    fields,
+                    span: kw.span.merge(close.span),
+                });
+            }
+            if self.at_eof() {
+                let sp = self.current().span;
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    sp,
+                    format!("schema '{}' tidak ditutup dengan '}}'", name),
+                    None,
+                );
+                return None;
+            }
+            let (fname, fspan) = self.expect_ident("nama field schema")?;
+            self.expect_kind(TokenKind::Colon, "':'", false)?;
+            let fty = self.parse_type_ann()?;
+            let span = fspan.merge(fty.span());
+            fields.push(SchemaField {
+                name: fname,
+                name_span: fspan,
+                ty: fty,
+                span,
+            });
+            if !matches!(
+                self.current().kind,
+                TokenKind::Newline | TokenKind::Comma | TokenKind::Semicolon | TokenKind::RBrace
+            ) {
+                let tok = self.current().clone();
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!(
+                        "mengharapkan baris baru, ',', atau '}}' setelah field schema, ditemukan {}",
+                        tok.kind.describe()
+                    ),
+                    None,
+                );
+                return None;
+            }
+        }
+    }
+
+    fn parse_fn_signature(&mut self) -> Option<(String, Span, Vec<Param>, Option<TypeAnn>, Span)> {
+        let (name, name_span) = self.expect_ident("nama fungsi")?;
+        self.expect_kind(TokenKind::LParen, "'('", true)?;
+        let mut params = Vec::new();
+        let rparen_span = loop {
+            self.skip_newlines();
+            if self.current().kind == TokenKind::RParen {
+                break self.advance().span;
+            }
+            let (pname, pspan) = self.expect_ident("nama parameter")?;
+            self.expect_kind(TokenKind::Colon, "':'", true)?;
+            let pty = self.parse_type_ann()?;
+            let span = pspan.merge(pty.span());
+            params.push(Param {
+                name: pname,
+                name_span: pspan,
+                ty: pty,
+                span,
+            });
+            self.skip_newlines();
+            if self.current().kind == TokenKind::Comma {
+                self.advance();
+                continue;
+            } else if self.current().kind == TokenKind::RParen {
+                break self.advance().span;
+            } else {
+                let tok = self.current().clone();
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!(
+                        "mengharapkan ',' atau ')' pada parameter fungsi, ditemukan {}",
+                        tok.kind.describe()
+                    ),
+                    None,
+                );
+                return None;
+            }
+        };
+
+        let return_type = if self.peek_skip_nl().kind == TokenKind::Arrow {
+            self.skip_newlines();
+            self.advance(); // '->'
+            Some(self.parse_type_ann()?)
+        } else {
+            None
+        };
+        let sig_end = return_type
+            .as_ref()
+            .map(|r| r.span())
+            .unwrap_or(rparen_span);
+        Some((name, name_span, params, return_type, sig_end))
+    }
+
+    fn parse_fn(&mut self) -> Option<FnDecl> {
+        let kw = self.advance(); // 'fn'
+        let (name, name_span, params, return_type, _) = self.parse_fn_signature()?;
+        let body = self.parse_block()?;
+        let span = kw.span.merge(body.span);
+        Some(FnDecl {
+            name,
+            name_span,
+            params,
+            return_type,
+            body,
+            span,
+        })
+    }
+
+    fn parse_extern_fn(&mut self) -> Option<ExternFnDecl> {
+        let kw = self.advance(); // 'extern'
+        self.expect_kind(TokenKind::Fn, "'fn' setelah 'extern'", false)?;
+        let (name, name_span, params, return_type, sig_end) = self.parse_fn_signature()?;
+        Some(ExternFnDecl {
+            name,
+            name_span,
+            params,
+            return_type,
+            span: kw.span.merge(sig_end),
+        })
+    }
+
+    fn parse_test_decl(&mut self) -> Option<TestDecl> {
+        let kw = self.advance(); // contextual 'test'
+        self.skip_newlines();
+        let tok = self.current().clone();
+        let (name, name_span) = match tok.kind {
+            TokenKind::Str(s) => {
+                self.advance();
+                (s, tok.span)
+            }
+            _ => {
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!("mengharapkan nama string setelah 'test', ditemukan {}", tok.kind.describe()),
+                    Some("contoh: `test \"matmul valid\" { ... }`"),
+                );
+                return None;
+            }
+        };
+        let body = self.parse_block()?;
+        let span = kw.span.merge(body.span);
+        Some(TestDecl {
+            name,
+            name_span,
+            body,
+            span,
+        })
+    }
+
+    fn parse_type_ann(&mut self) -> Option<TypeAnn> {
+        self.skip_newlines();
+        let (name, span) = self.expect_ident("anotasi tipe")?;
+        match name.as_str() {
+            "i64" => Some(TypeAnn::I64(span)),
+            "bool" => Some(TypeAnn::Bool(span)),
+            "str" => Some(TypeAnn::Str(span)),
+            "Request" => Some(TypeAnn::Request(span)),
+            "Response" => Some(TypeAnn::Response(span)),
+            "f32" => {
+                if self.current().kind == TokenKind::LBracket {
+                    self.advance();
+                    let mut dims = Vec::new();
+                    loop {
+                        self.skip_newlines();
+                        if self.current().kind == TokenKind::RBracket {
+                            let close = self.advance();
+                            if dims.is_empty() {
+                                self.error(
+                                    codes::E0202_EXPECTED_ELEMENT,
+                                    span.merge(close.span),
+                                    "tipe tensor f32[...] harus memiliki minimal 1 dimensi",
+                                    Some("contoh: f32[512] atau f32[Batch, 512]"),
+                                );
+                                return None;
+                            }
+                            return Some(TypeAnn::Tensor(dims, span.merge(close.span)));
+                        }
+                        dims.push(self.parse_dim_ann()?);
+                        self.skip_newlines();
+                        if self.current().kind == TokenKind::Comma {
+                            self.advance();
+                            continue;
+                        } else if self.current().kind == TokenKind::RBracket {
+                            let close = self.advance();
+                            return Some(TypeAnn::Tensor(dims, span.merge(close.span)));
+                        } else {
+                            let tok = self.current().clone();
+                            self.error(
+                                codes::E0201_SYNTAX_ERROR,
+                                tok.span,
+                                format!(
+                                    "mengharapkan ',' atau ']' pada dimensi tensor, ditemukan {}",
+                                    tok.kind.describe()
+                                ),
+                                None,
+                            );
+                            return None;
+                        }
+                    }
+                } else {
+                    Some(TypeAnn::F32(span))
+                }
+            }
+            "list" => {
+                self.expect_kind(TokenKind::LBracket, "'[' setelah 'list'", false)?;
+                let inner = self.parse_type_ann()?;
+                self.skip_newlines();
+                let close = self.expect_kind(TokenKind::RBracket, "']' menutup list[...]", true)?;
+                Some(TypeAnn::List(Box::new(inner), span.merge(close.span)))
+            }
+            "Task" => {
+                self.expect_kind(TokenKind::LBracket, "'[' setelah 'Task'", false)?;
+                let inner = self.parse_type_ann()?;
+                self.skip_newlines();
+                let close = self.expect_kind(TokenKind::RBracket, "']' menutup Task[...]", true)?;
+                Some(TypeAnn::Task(Box::new(inner), span.merge(close.span)))
+            }
+            _ => Some(TypeAnn::Named(name, span)),
+        }
+    }
+
+    fn parse_dim_ann(&mut self) -> Option<DimAnn> {
+        self.skip_newlines();
+        let tok = self.current().clone();
+        match tok.kind {
+            TokenKind::Int(n) => {
+                self.advance();
+                if n < 0 {
+                    self.error(
+                        codes::E0202_EXPECTED_ELEMENT,
+                        tok.span,
+                        "dimensi tensor tidak boleh negatif",
+                        None,
+                    );
+                    return None;
+                }
+                Some(DimAnn::Lit(n as usize, tok.span))
+            }
+            TokenKind::Ident(sym) => {
+                self.advance();
+                Some(DimAnn::Sym(sym, tok.span))
+            }
+            TokenKind::Question => {
+                self.advance();
+                let (sym, sym_span) = self.expect_ident("nama dimensi runtime setelah '?'")?;
+                Some(DimAnn::Runtime(sym, tok.span.merge(sym_span)))
+            }
+            _ => {
+                self.error(
+                    codes::E0202_EXPECTED_ELEMENT,
+                    tok.span,
+                    format!(
+                        "mengharapkan dimensi tensor (angka, simbol, atau ?Nama), ditemukan {}",
+                        tok.kind.describe()
+                    ),
+                    Some("contoh: f32[4, 512], f32[Batch, 512], atau f32[?N, 1536]"),
+                );
+                None
+            }
+        }
+    }
+
+    fn parse_block(&mut self) -> Option<Block> {
+        let open = self.expect_kind(TokenKind::LBrace, "'{'", true)?;
+        let mut stmts = Vec::new();
+        loop {
+            self.skip_separators();
+            if self.current().kind == TokenKind::RBrace {
+                let close = self.advance();
+                return Some(Block {
+                    stmts,
+                    span: open.span.merge(close.span),
+                });
+            }
+            if self.at_eof() {
+                let sp = self.current().span;
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    sp,
+                    "blok '{' tidak ditutup dengan '}'",
+                    None,
+                );
+                return None;
+            }
+            if let Some(stmt) = self.parse_stmt() {
+                stmts.push(stmt);
+            } else {
+                self.synchronize_stmt();
+            }
+        }
+    }
+
+    fn parse_stmt(&mut self) -> Option<Stmt> {
+        let tok = self.current().clone();
+        match tok.kind {
+            TokenKind::Let | TokenKind::Var => self.parse_let(),
+            TokenKind::If => self.parse_if(),
+            TokenKind::For => self.parse_for(),
+            TokenKind::While => self.parse_while(),
+            TokenKind::Return => self.parse_return(),
+            TokenKind::Break => {
+                self.advance();
+                self.expect_stmt_end()?;
+                Some(Stmt::Break(tok.span))
+            }
+            TokenKind::Continue => {
+                self.advance();
+                self.expect_stmt_end()?;
+                Some(Stmt::Continue(tok.span))
+            }
+            TokenKind::Try => self.parse_try_catch(),
+            _ => self.parse_assign_or_expr_stmt(),
+        }
+    }
+
+    fn expect_stmt_end(&mut self) -> Option<()> {
+        match self.current().kind {
+            TokenKind::Newline | TokenKind::Semicolon | TokenKind::RBrace | TokenKind::Eof => {
+                Some(())
+            }
+            _ => {
+                let tok = self.current().clone();
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!(
+                        "token tak terduga {} setelah statement",
+                        tok.kind.describe()
+                    ),
+                    Some("pisahkan statement di baris baru"),
+                );
+                None
+            }
+        }
+    }
+
+    fn parse_let(&mut self) -> Option<Stmt> {
+        let kw = self.advance();
+        let mutable = kw.kind == TokenKind::Var;
+        let (name, name_span) = self.expect_ident("nama variabel")?;
+        let ty = if self.current().kind == TokenKind::Colon {
+            self.advance();
+            Some(self.parse_type_ann()?)
+        } else {
+            None
+        };
+        self.expect_kind(TokenKind::Eq, "'='", true)?;
+        self.skip_newlines();
+        let value = self.parse_expr(true)?;
+        let span = kw.span.merge(value.span);
+        self.expect_stmt_end()?;
+        Some(Stmt::Let {
+            name,
+            name_span,
+            mutable,
+            ty,
+            value,
+            span,
+        })
+    }
+
+    fn parse_if(&mut self) -> Option<Stmt> {
+        let kw = self.advance(); // 'if'
+        self.skip_newlines();
+        let cond = self.parse_expr(false)?;
+        let then_block = self.parse_block()?;
+        let mut end_span = then_block.span;
+
+        let else_branch = if self.peek_skip_nl().kind == TokenKind::Else {
+            self.skip_newlines();
+            self.advance(); // 'else'
+            self.skip_newlines();
+            if self.current().kind == TokenKind::If {
+                let nested = self.parse_if()?;
+                if let Stmt::If { span, .. } = &nested {
+                    end_span = *span;
+                }
+                Some(ElseBranch::If(Box::new(nested)))
+            } else {
+                let blk = self.parse_block()?;
+                end_span = blk.span;
+                Some(ElseBranch::Block(blk))
+            }
+        } else {
+            None
+        };
+
+        Some(Stmt::If {
+            cond,
+            then_block,
+            else_branch,
+            span: kw.span.merge(end_span),
+        })
+    }
+
+    fn parse_for(&mut self) -> Option<Stmt> {
+        let kw = self.advance(); // 'for'
+        let (var, var_span) = self.expect_ident("nama variabel loop")?;
+        self.expect_kind(TokenKind::In, "'in'", true)?;
+        self.skip_newlines();
+        let first = self.parse_expr(false)?;
+        if self.current().kind == TokenKind::DotDot {
+            self.advance();
+            self.skip_newlines();
+            let end = self.parse_expr(false)?;
+            let body = self.parse_block()?;
+            let span = kw.span.merge(body.span);
+            Some(Stmt::ForRange {
+                var,
+                var_span,
+                start: first,
+                end,
+                body,
+                span,
+            })
+        } else {
+            let body = self.parse_block()?;
+            let span = kw.span.merge(body.span);
+            Some(Stmt::ForIn {
+                var,
+                var_span,
+                iter: first,
+                body,
+                span,
+            })
+        }
+    }
+
+    fn parse_while(&mut self) -> Option<Stmt> {
+        let kw = self.advance(); // 'while'
+        self.skip_newlines();
+        let cond = self.parse_expr(false)?;
+        let body = self.parse_block()?;
+        let span = kw.span.merge(body.span);
+        Some(Stmt::While { cond, body, span })
+    }
+
+    fn parse_return(&mut self) -> Option<Stmt> {
+        let kw = self.advance();
+        if matches!(
+            self.current().kind,
+            TokenKind::Newline | TokenKind::Semicolon | TokenKind::RBrace | TokenKind::Eof
+        ) {
+            Some(Stmt::Return(None, kw.span))
+        } else {
+            let val = self.parse_expr(true)?;
+            let span = kw.span.merge(val.span);
+            self.expect_stmt_end()?;
+            Some(Stmt::Return(Some(val), span))
+        }
+    }
+
+    fn parse_try_catch(&mut self) -> Option<Stmt> {
+        let kw = self.advance(); // 'try'
+        let try_block = self.parse_block()?;
+        self.expect_kind(TokenKind::Catch, "'catch'", true)?;
+        let (catch_var, catch_var_span) = self.expect_ident("nama variabel error")?;
+        let catch_block = self.parse_block()?;
+        let span = kw.span.merge(catch_block.span);
+        Some(Stmt::TryCatch {
+            try_block,
+            catch_var,
+            catch_var_span,
+            catch_block,
+            span,
+        })
+    }
+
+    fn parse_assign_or_expr_stmt(&mut self) -> Option<Stmt> {
+        let expr = self.parse_expr(true)?;
+        if self.current().kind == TokenKind::Eq {
+            self.advance();
+            self.skip_newlines();
+            let value = self.parse_expr(true)?;
+            let span = expr.span.merge(value.span);
+            let target = match expr.kind {
+                ExprKind::Ident(name) => AssignTarget::Var {
+                    name,
+                    span: expr.span,
+                },
+                ExprKind::Index { object, index } => AssignTarget::Index {
+                    object: *object,
+                    index: *index,
+                    span: expr.span,
+                },
+                ExprKind::Field {
+                    object,
+                    field,
+                    field_span,
+                } => AssignTarget::Field {
+                    object: *object,
+                    field,
+                    field_span,
+                    span: expr.span,
+                },
+                _ => {
+                    self.error(
+                        codes::E0203_INVALID_ASSIGN_TARGET,
+                        expr.span,
+                        "sisi kiri '=' bukan target assignment yang valid",
+                        Some("hanya variabel, elemen list (`xs[i]`), atau field schema (`s.field`) yang bisa di-assign"),
+                    );
+                    return None;
+                }
+            };
+            self.expect_stmt_end()?;
+            Some(Stmt::Assign {
+                target,
+                value,
+                span,
+            })
+        } else {
+            let span = expr.span;
+            self.expect_stmt_end()?;
+            Some(Stmt::ExprStmt(expr, span))
+        }
+    }
+
+    fn parse_expr(&mut self, allow_struct_lit: bool) -> Option<Expr> {
+        self.parse_expr_bp(0, allow_struct_lit)
+    }
+
+    fn infix_bp(kind: &TokenKind) -> Option<(u8, u8, BinaryOp)> {
+        let info = match kind {
+            TokenKind::OrOr => (1, 2, BinaryOp::Or),
+            TokenKind::AndAnd => (3, 4, BinaryOp::And),
+            TokenKind::EqEq => (5, 6, BinaryOp::Eq),
+            TokenKind::BangEq => (5, 6, BinaryOp::NotEq),
+            TokenKind::Lt => (7, 8, BinaryOp::Lt),
+            TokenKind::LtEq => (7, 8, BinaryOp::LtEq),
+            TokenKind::Gt => (7, 8, BinaryOp::Gt),
+            TokenKind::GtEq => (7, 8, BinaryOp::GtEq),
+            TokenKind::Plus => (9, 10, BinaryOp::Add),
+            TokenKind::Minus => (9, 10, BinaryOp::Sub),
+            TokenKind::Star => (11, 12, BinaryOp::Mul),
+            TokenKind::Slash => (11, 12, BinaryOp::Div),
+            TokenKind::Percent => (11, 12, BinaryOp::Mod),
+            TokenKind::At => (11, 12, BinaryOp::MatMul),
+            _ => return None,
+        };
+        Some(info)
+    }
+
+    fn parse_expr_bp(&mut self, min_bp: u8, allow_struct_lit: bool) -> Option<Expr> {
+        let mut lhs = self.parse_prefix(allow_struct_lit)?;
+
+        loop {
+            // Postfix operators: call, index, field access
+            // Never cross a newline for '(' or '[' so next-line expressions stay separate.
+            match self.current().kind {
+                TokenKind::LParen => {
+                    lhs = self.parse_call_postfix(lhs)?;
+                    continue;
+                }
+                TokenKind::LBracket => {
+                    lhs = self.parse_index_postfix(lhs)?;
+                    continue;
+                }
+                TokenKind::Dot => {
+                    lhs = self.parse_field_postfix(lhs)?;
+                    continue;
+                }
+                _ => {}
+            }
+
+            // Allow newline before binary operator ONLY if already inside parens? No, allow
+            // trailing binary op across newline (handled after consuming op).
+            if let Some((l_bp, r_bp, op)) = Self::infix_bp(&self.current().kind) {
+                if l_bp < min_bp {
+                    break;
+                }
+                self.advance();
+                self.skip_newlines();
+                let rhs = self.parse_expr_bp(r_bp, allow_struct_lit)?;
+                let span = lhs.span.merge(rhs.span);
+                lhs = Expr::new(
+                    ExprKind::Binary {
+                        op,
+                        left: Box::new(lhs),
+                        right: Box::new(rhs),
+                    },
+                    span,
+                );
+            } else {
+                break;
+            }
+        }
+
+        Some(lhs)
+    }
+
+    fn parse_prefix(&mut self, allow_struct_lit: bool) -> Option<Expr> {
+        let tok = self.current().clone();
+        match tok.kind {
+            TokenKind::Int(v) => {
+                self.advance();
+                Some(Expr::new(ExprKind::IntLit(v), tok.span))
+            }
+            TokenKind::Float(v) => {
+                self.advance();
+                Some(Expr::new(ExprKind::FloatLit(v), tok.span))
+            }
+            TokenKind::True => {
+                self.advance();
+                Some(Expr::new(ExprKind::BoolLit(true), tok.span))
+            }
+            TokenKind::False => {
+                self.advance();
+                Some(Expr::new(ExprKind::BoolLit(false), tok.span))
+            }
+            TokenKind::Str(s) => {
+                self.advance();
+                Some(Expr::new(ExprKind::StrLit(s), tok.span))
+            }
+            TokenKind::Minus => {
+                self.advance();
+                let rhs = self.parse_expr_bp(14, allow_struct_lit)?;
+                let span = tok.span.merge(rhs.span);
+                Some(Expr::new(
+                    ExprKind::Unary {
+                        op: UnaryOp::Neg,
+                        expr: Box::new(rhs),
+                    },
+                    span,
+                ))
+            }
+            TokenKind::Bang => {
+                self.advance();
+                let rhs = self.parse_expr_bp(14, allow_struct_lit)?;
+                let span = tok.span.merge(rhs.span);
+                Some(Expr::new(
+                    ExprKind::Unary {
+                        op: UnaryOp::Not,
+                        expr: Box::new(rhs),
+                    },
+                    span,
+                ))
+            }
+            TokenKind::Spawn => {
+                self.advance();
+                self.skip_newlines();
+                let inner = self.parse_expr_bp(13, allow_struct_lit)?;
+                let span = tok.span.merge(inner.span);
+                Some(Expr::new(ExprKind::Spawn(Box::new(inner)), span))
+            }
+            TokenKind::LParen => {
+                self.advance();
+                self.skip_newlines();
+                let inner = self.parse_expr(true)?;
+                self.skip_newlines();
+                let close = self.expect_kind(TokenKind::RParen, "')'", true)?;
+                Some(Expr::new(inner.kind, tok.span.merge(close.span)))
+            }
+            TokenKind::LBracket => self.parse_list_lit(),
+            TokenKind::Ident(name) => {
+                // Check for TypeArg like `f32[?N, 1536]`, `list[str]`, `Task[str]`
+                if matches!(name.as_str(), "f32" | "list" | "Task")
+                    && self.peek_raw(1).kind == TokenKind::LBracket
+                {
+                    let ty = self.parse_type_ann()?;
+                    let span = ty.span();
+                    return Some(Expr::new(ExprKind::TypeArg(ty), span));
+                }
+
+                self.advance();
+                if allow_struct_lit && self.current().kind == TokenKind::LBrace {
+                    self.parse_struct_lit(name, tok.span)
+                } else {
+                    Some(Expr::new(ExprKind::Ident(name), tok.span))
+                }
+            }
+            _ => {
+                self.error(
+                    codes::E0202_EXPECTED_ELEMENT,
+                    tok.span,
+                    format!("mengharapkan ekspresi, ditemukan {}", tok.kind.describe()),
+                    None,
+                );
+                None
+            }
+        }
+    }
+
+    fn parse_list_lit(&mut self) -> Option<Expr> {
+        let open = self.advance(); // '['
+        let mut items = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.current().kind == TokenKind::RBracket {
+                let close = self.advance();
+                return Some(Expr::new(
+                    ExprKind::ListLit(items),
+                    open.span.merge(close.span),
+                ));
+            }
+            items.push(self.parse_expr(true)?);
+            self.skip_newlines();
+            if self.current().kind == TokenKind::Comma {
+                self.advance();
+                continue;
+            } else if self.current().kind == TokenKind::RBracket {
+                let close = self.advance();
+                return Some(Expr::new(
+                    ExprKind::ListLit(items),
+                    open.span.merge(close.span),
+                ));
+            } else {
+                let tok = self.current().clone();
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!(
+                        "mengharapkan ',' atau ']' pada list literal, ditemukan {}",
+                        tok.kind.describe()
+                    ),
+                    None,
+                );
+                return None;
+            }
+        }
+    }
+
+    fn parse_struct_lit(&mut self, name: String, name_span: Span) -> Option<Expr> {
+        self.advance(); // '{'
+        let mut fields = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.current().kind == TokenKind::RBrace {
+                let close = self.advance();
+                return Some(Expr::new(
+                    ExprKind::StructLit {
+                        name,
+                        name_span,
+                        fields,
+                    },
+                    name_span.merge(close.span),
+                ));
+            }
+            let (fname, fspan) = self.expect_ident("nama field")?;
+            self.expect_kind(TokenKind::Colon, "':'", true)?;
+            self.skip_newlines();
+            let fval = self.parse_expr(true)?;
+            fields.push((fname, fspan, fval));
+            self.skip_newlines();
+            if self.current().kind == TokenKind::Comma {
+                self.advance();
+                continue;
+            } else if self.current().kind == TokenKind::RBrace {
+                let close = self.advance();
+                return Some(Expr::new(
+                    ExprKind::StructLit {
+                        name,
+                        name_span,
+                        fields,
+                    },
+                    name_span.merge(close.span),
+                ));
+            } else {
+                let tok = self.current().clone();
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!(
+                        "mengharapkan ',' atau '}}' pada struct literal, ditemukan {}",
+                        tok.kind.describe()
+                    ),
+                    None,
+                );
+                return None;
+            }
+        }
+    }
+
+    fn parse_call_postfix(&mut self, callee: Expr) -> Option<Expr> {
+        self.advance(); // '('
+        let mut args = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.current().kind == TokenKind::RParen {
+                let close = self.advance();
+                let span = callee.span.merge(close.span);
+                return Some(Expr::new(
+                    ExprKind::Call {
+                        callee: Box::new(callee),
+                        args,
+                    },
+                    span,
+                ));
+            }
+            args.push(self.parse_expr(true)?);
+            self.skip_newlines();
+            if self.current().kind == TokenKind::Comma {
+                self.advance();
+                continue;
+            } else if self.current().kind == TokenKind::RParen {
+                let close = self.advance();
+                let span = callee.span.merge(close.span);
+                return Some(Expr::new(
+                    ExprKind::Call {
+                        callee: Box::new(callee),
+                        args,
+                    },
+                    span,
+                ));
+            } else {
+                let tok = self.current().clone();
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!(
+                        "mengharapkan ',' atau ')' pada argumen fungsi, ditemukan {}",
+                        tok.kind.describe()
+                    ),
+                    None,
+                );
+                return None;
+            }
+        }
+    }
+
+    fn parse_index_postfix(&mut self, object: Expr) -> Option<Expr> {
+        self.advance(); // '['
+        self.skip_newlines();
+        let index = self.parse_expr(true)?;
+        self.skip_newlines();
+        let close = self.expect_kind(TokenKind::RBracket, "']'", true)?;
+        let span = object.span.merge(close.span);
+        Some(Expr::new(
+            ExprKind::Index {
+                object: Box::new(object),
+                index: Box::new(index),
+            },
+            span,
+        ))
+    }
+
+    fn parse_field_postfix(&mut self, object: Expr) -> Option<Expr> {
+        self.advance(); // '.'
+        let (field, field_span) = self.expect_ident("nama field atau method")?;
+        let span = object.span.merge(field_span);
+        Some(Expr::new(
+            ExprKind::Field {
+                object: Box::new(object),
+                field,
+                field_span,
+            },
+            span,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::lex;
+
+    #[test]
+    fn parse_mini_rag_and_demos() {
+        let code = r#"
+schema Answer {
+    text: str
+    confidence: f32
+}
+
+fn top_doc(docs: list[str], vecs: f32[N, D], q: f32[D]) -> str {
+    let scores = vecs @ q
+    return docs[argmax(scores)]
+}
+
+fn main() {
+    let docs = ["a", "b"]
+    let vecs: f32[?N, 1536] = llm.embed(docs)
+    let q: f32[1536] = llm.embed_one("hi")
+    let ctx = top_doc(docs, vecs, q)
+    let ans: Answer = llm.ask("Q: " + ctx, Answer)
+    print(ans.text)
+}
+"#;
+        let src = SourceFile::new("mini_rag.mr", code);
+        let tokens = lex(&src).expect("lex ok");
+        let prog = parse(&src, &tokens).expect("parse ok");
+        assert_eq!(prog.items.len(), 3);
+    }
+
+    #[test]
+    fn parse_spawn_for_range_and_try_catch() {
+        let code = r#"
+fn worker(i: i64) -> str {
+    return str(i)
+}
+
+fn main() {
+    var tasks: list[Task[str]] = []
+    for i in 0..50 {
+        tasks.push(spawn worker(i))
+    }
+    for t in tasks {
+        try {
+            print(join(t))
+        } catch e {
+            print(e.kind + ": " + e.message)
+        }
+    }
+}
+"#;
+        let src = SourceFile::new("spawn.mr", code);
+        let tokens = lex(&src).expect("lex ok");
+        let prog = parse(&src, &tokens).expect("parse ok");
+        assert_eq!(prog.items.len(), 2);
+    }
+
+    #[test]
+    fn parse_json_tensor_type_arg_and_str_call() {
+        let code = r#"
+fn main() {
+    let t = json.parse("[[1,2]]", f32[?N, 2])
+    let s = str(42)
+    if s == "42" {
+        print(s)
+    }
+}
+"#;
+        let src = SourceFile::new("typearg.mr", code);
+        let tokens = lex(&src).expect("lex ok");
+        let prog = parse(&src, &tokens).expect("parse ok");
+        assert_eq!(prog.items.len(), 1);
+    }
+
+    #[test]
+    fn parse_while_loop() {
+        let code = r#"
+fn main() {
+    var i = 0
+    while i < 10 {
+        i = i + 1
+    }
+}
+"#;
+        let src = SourceFile::new("while.mr", code);
+        let tokens = lex(&src).expect("lex ok");
+        let prog = parse(&src, &tokens).expect("parse ok");
+        assert_eq!(prog.items.len(), 1);
+    }
+}

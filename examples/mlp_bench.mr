@@ -1,0 +1,28 @@
+fn mlp_step(
+    x: f32[Batch, 256],
+    w1: f32[256, 128],
+    b1: f32[128],
+    w2: f32[128, 64],
+    b2: f32[64]
+) -> f32[Batch, 64] {
+    let h = relu(x @ w1 + b1)
+    return relu(h @ w2 + b2)
+}
+
+fn main() {
+    let x = rand(16, 256)
+    let w1 = rand(256, 128)
+    let b1 = zeros(128)
+    let w2 = rand(128, 64)
+    let b2 = zeros(64)
+
+    var last_shape = zeros(1).shape
+    var steps = 0
+    for step in 0..50 {
+        let out = mlp_step(x, w1, b1, w2, b2)
+        last_shape = out.shape
+        steps = steps + 1
+    }
+    print(last_shape)
+    print("steps=" + str(steps))
+}

@@ -1,0 +1,151 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Mora",
+  "scopeName": "source.mora",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#tensor_dims" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#namespaces" },
+    { "include": "#builtins" },
+    { "include": "#constants" },
+    { "include": "#numbers" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.mora",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.mora",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.mora",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.mora",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "tensor_dims": {
+      "begin": "(?<=\\bf32)\\[",
+      "end": "\\]",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.brackets.begin.mora" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.section.brackets.end.mora" }
+      },
+      "patterns": [
+        {
+          "name": "variable.other.dimension.runtime.mora",
+          "match": "\\?[A-Za-z_][A-Za-z0-9_]*"
+        },
+        {
+          "name": "variable.other.dimension.symbolic.mora",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+        },
+        {
+          "name": "variable.other.dimension.literal.mora",
+          "match": "\\b[0-9]+\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.mora",
+          "match": "\\b(if|else|while|for|in|break|continue|return|try|catch|spawn)\\b"
+        },
+        {
+          "name": "keyword.declaration.mora",
+          "match": "\\b(import|schema|fn|extern|test|let|var)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.mora",
+          "match": "\\b(f32|i64|bool|str|list|Task|Request|Response|error)\\b"
+        }
+      ]
+    },
+    "namespaces": {
+      "patterns": [
+        {
+          "name": "support.class.namespace.mora",
+          "match": "\\b(llm|http|json|fs|env|gguf|autograd|py)\\b(?=\\s*\\.)"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.mora",
+          "match": "\\b(rmsnorm|silu|rope|embed|cache_write|kv_attention|causal_attention|zeros|ones|rand|relu|transpose|exp|log|sigmoid|tanh|softmax|argmax|sum|mean|mse_loss|cross_entropy|assert|assert_eq|assert_near|print|len|str|int|float|append|join)\\b(?=\\s*\\()"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.mora",
+          "match": "\\b(true|false)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.mora",
+          "match": "\\b[0-9]+\\.[0-9]+\\b"
+        },
+        {
+          "name": "constant.numeric.integer.mora",
+          "match": "\\b[0-9]+\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.matmul.mora",
+          "match": "@"
+        },
+        {
+          "name": "keyword.operator.arrow.mora",
+          "match": "->"
+        },
+        {
+          "name": "keyword.operator.range.mora",
+          "match": "\\.\\."
+        },
+        {
+          "name": "keyword.operator.comparison.mora",
+          "match": "(==|!=|<=|>=|<|>)"
+        },
+        {
+          "name": "keyword.operator.logical.mora",
+          "match": "(&&|\\|\\||!)"
+        },
+        {
+          "name": "keyword.operator.arithmetic.mora",
+          "match": "[+\\-*/=]"
+        }
+      ]
+    }
+  }
+}

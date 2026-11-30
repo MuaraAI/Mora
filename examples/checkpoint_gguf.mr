@@ -1,0 +1,32 @@
+fn main() {
+    let ckpt_path = env.get_or("MORA_CKPT_PATH", "/tmp/mora_demo_ckpt.gguf")
+    let report_path = env.get_or("MORA_CKPT_REPORT", "/tmp/mora_demo_ckpt.txt")
+
+    gguf.set_meta(ckpt_path, "general.architecture", "mora-transformer")
+    gguf.set_meta(ckpt_path, "checkpoint.step", "42")
+
+    let w_f32 = ones(2, 16)
+    let w_q8 = ones(2, 16) * 2.5
+    let w_q4 = zeros(2, 16) + 1.5
+
+    gguf.save(ckpt_path, "w_f32", w_f32, "f32")
+    gguf.save(ckpt_path, "w_q8", w_q8, "q8_0")
+    gguf.save(ckpt_path, "w_q4", w_q4, "q4_0")
+
+    let arch = gguf.meta(ckpt_path, "general.architecture")
+    let step = gguf.meta(ckpt_path, "checkpoint.step")
+    let names = gguf.tensors(ckpt_path)
+
+    let l_f32: f32[2, 16] = gguf.load(ckpt_path, "w_f32")
+    let l_q8: f32[2, 16] = gguf.load(ckpt_path, "w_q8")
+    let l_q4: f32[2, 16] = gguf.load(ckpt_path, "w_q4")
+
+    let summary = "arch=" + arch + " step=" + step + " count=" + str(len(names))
+    fs.write(report_path, summary)
+    if fs.exists(report_path) {
+        print(fs.read(report_path))
+    }
+    print("mean_f32=" + str(mean(l_f32)))
+    print("mean_q8=" + str(mean(l_q8)))
+    print("mean_q4=" + str(mean(l_q4)))
+}

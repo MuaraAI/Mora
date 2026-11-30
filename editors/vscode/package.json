@@ -1,0 +1,75 @@
+{
+  "name": "mora-lang",
+  "displayName": "Mora Language",
+  "description": "Graphite & Vermilion theme, syntax highlighting, and LSP 3.17 support for the Mora (.mr) programming language",
+  "version": "0.1.0",
+  "publisher": "muaraai",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Themes"
+  ],
+  "icon": "icons/mora-icon-128.png",
+  "activationEvents": [
+    "onLanguage:mora"
+  ],
+  "main": "./src/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "mora",
+        "aliases": [
+          "Mora",
+          "mora"
+        ],
+        "extensions": [
+          ".mr"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/mora-file-icon.svg",
+          "dark": "./icons/mora-file-icon.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "mora",
+        "scopeName": "source.mora",
+        "path": "./syntaxes/mora.tmLanguage.json"
+      }
+    ],
+    "themes": [
+      {
+        "label": "Mora Graphite Dark",
+        "uiTheme": "vs-dark",
+        "path": "./themes/mora-graphite-dark.json"
+      }
+    ],
+    "iconThemes": [
+      {
+        "id": "mora-icons",
+        "label": "Mora File Icons",
+        "path": "./icons/mora-icon-theme.json"
+      }
+    ],
+    "configuration": {
+      "title": "Mora",
+      "properties": {
+        "mora.executablePath": {
+          "type": "string",
+          "default": "mora",
+          "description": "Path to the mora executable binary used to launch the language server."
+        },
+        "mora.lsp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the built-in mora lsp server over stdio."
+        }
+      }
+    }
+  }
+}

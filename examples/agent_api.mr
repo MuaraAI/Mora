@@ -1,0 +1,85 @@
+schema AskRequest {
+    question: str
+}
+
+schema Answer {
+    text: str
+    confidence: f32
+}
+
+schema BatchRequest {
+    topics: list[str]
+}
+
+schema Tag {
+    label: str
+}
+
+schema BatchResponse {
+    tags: list[str]
+}
+
+schema HealthResponse {
+    status: str
+    service: str
+}
+
+schema ErrorResponse {
+    error: str
+    kind: str
+}
+
+fn classify_topic(topic: str) -> Tag {
+    return llm.ask("Klasifikasikan topik ini dengan 1 kata singkat: " + topic, Tag)
+}
+
+fn handle(req: Request) -> Response {
+    if req.method == "GET" && req.path == "/health" {
+        return http.json(200, HealthResponse { status: "ok", service: "mora-agent-api" })
+    }
+
+    if req.method == "POST" && req.path == "/ask" {
+        try {
+            let payload = json.parse(req.body, AskRequest)
+            let ans: Answer = llm.ask(payload.question, Answer)
+            return http.json(200, ans)
+        } catch e {
+            if e.kind == "json" {
+                return http.json(400, ErrorResponse { error: e.message, kind: e.kind })
+            }
+            return http.json(502, ErrorResponse { error: e.message, kind: e.kind })
+        }
+    }
+
+    if req.method == "POST" && req.path == "/batch" {
+        try {
+            let payload = json.parse(req.body, BatchRequest)
+            var tasks: list[Task[Tag]] = []
+            var idx = 0
+            while idx < len(payload.topics) {
+                tasks.push(spawn classify_topic(payload.topics[idx]))
+                idx = idx + 1
+            }
+
+            var labels: list[str] = []
+            for t in tasks {
+                let tag = join(t)
+                labels.push(tag.label)
+            }
+            return http.json(200, BatchResponse { tags: labels })
+        } catch e {
+            if e.kind == "json" {
+                return http.json(400, ErrorResponse { error: e.message, kind: e.kind })
+            }
+            return http.json(502, ErrorResponse { error: e.message, kind: e.kind })
+        }
+    }
+
+    return http.text(404, "not found")
+}
+
+fn main() {
+    let addr = env.get_or("MORA_ADDR", "127.0.0.1:8080")
+    print("listening=" + addr)
+    http.serve(addr, handle)
+}

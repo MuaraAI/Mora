@@ -1,0 +1,17 @@
+fn linear_relu(
+    x: f32[Batch, 512],
+    w: f32[512, 256],
+    b: f32[256]
+) -> f32[Batch, 256] {
+    let hidden = x @ w + b
+    return relu(hidden)
+}
+
+fn main() {
+    let input = zeros(4, 512)
+    let weights = rand(512, 256)
+    let bias = zeros(256)
+
+    let features = linear_relu(input, weights, bias)
+    print(features.shape)
+}

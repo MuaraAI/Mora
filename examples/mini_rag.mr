@@ -1,0 +1,19 @@
+schema Answer {
+    text: str
+    confidence: f32
+}
+
+fn top_doc(docs: list[str], vecs: f32[N, D], q: f32[D]) -> str {
+    let scores = vecs @ q
+    return docs[argmax(scores)]
+}
+
+fn main() {
+    let docs = ["Toko buka jam 8-17", "Retur maksimal 7 hari", "Ongkir gratis di Pontianak"]
+    let vecs: f32[?N, 1536] = llm.embed(docs)
+    let q: f32[1536] = llm.embed_one("bisa retur barang?")
+    let ctx = top_doc(docs, vecs, q)
+
+    let ans: Answer = llm.ask("Jawab berdasarkan konteks: " + ctx, Answer)
+    print(ans.text)
+}
