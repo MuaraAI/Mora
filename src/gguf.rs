@@ -20,6 +20,8 @@ pub enum GgmlType {
     F16 = 1,
     Q4_0 = 2,
     Q8_0 = 8,
+    Q4K = 12,
+    Q6K = 14,
     BF16 = 30,
 }
 
@@ -30,11 +32,13 @@ impl GgmlType {
             1 => Ok(GgmlType::F16),
             2 => Ok(GgmlType::Q4_0),
             8 => Ok(GgmlType::Q8_0),
+            12 => Ok(GgmlType::Q4K),
+            14 => Ok(GgmlType::Q6K),
             30 => Ok(GgmlType::BF16),
             other => Err(RuntimeError::new(
                 "runtime",
                 format!(
-                    "tipe tensor GGUF '{}' tidak didukung pada MVP (didukung: F32=0, F16=1, Q4_0=2, Q8_0=8, BF16=30)",
+                    "tipe tensor GGUF '{}' tidak didukung pada MVP (didukung: F32=0, F16=1, Q4_0=2, Q8_0=8, Q4_K=12, Q6_K=14, BF16=30)",
                     other
                 ),
             )),
@@ -48,10 +52,12 @@ impl GgmlType {
             "bf16" => Ok(GgmlType::BF16),
             "q8_0" | "q8" => Ok(GgmlType::Q8_0),
             "q4_0" | "q4" => Ok(GgmlType::Q4_0),
+            "q4_k" | "q4_k_m" | "q4_k_s" => Ok(GgmlType::Q4K),
+            "q6_k" => Ok(GgmlType::Q6K),
             other => Err(RuntimeError::new(
                 "runtime",
                 format!(
-                    "format kuantisasi GGUF '{}' tidak dikenal (gunakan: f32, f16, bf16, q8_0, q4_0)",
+                    "format kuantisasi GGUF '{}' tidak dikenal (gunakan: f32, f16, bf16, q8_0, q4_0, q4_k, q4_k_m, q6_k)",
                     other
                 ),
             )),
@@ -438,6 +444,30 @@ impl GgufFile {
                 }
                 (numel / 32).checked_mul(18)
             }
+            GgmlType::Q4K => {
+                if numel % 256 != 0 {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        format!(
+                            "jumlah elemen tensor Q4_K '{}' ({}) tidak habis dibagi block size 256",
+                            info.name, numel
+                        ),
+                    ));
+                }
+                (numel / 256).checked_mul(144)
+            }
+            GgmlType::Q6K => {
+                if numel % 256 != 0 {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        format!(
+                            "jumlah elemen tensor Q6_K '{}' ({}) tidak habis dibagi block size 256",
+                            info.name, numel
+                        ),
+                    ));
+                }
+                (numel / 256).checked_mul(210)
+            }
         }
         .ok_or_else(|| RuntimeError::new("runtime", "panjang byte tensor GGUF overflow"))?;
 
@@ -474,6 +504,8 @@ impl GgufFile {
             GgmlType::BF16 => dequantize_bf16(raw, numel),
             GgmlType::Q8_0 => dequantize_q8_0(raw, numel),
             GgmlType::Q4_0 => dequantize_q4_0(raw, numel),
+            GgmlType::Q4K => dequantize_q4_k(raw, numel),
+            GgmlType::Q6K => dequantize_q6_k(raw, numel),
         };
         Tensor::from_vec(info.shape.clone(), data)
     }
@@ -590,6 +622,237 @@ fn dequantize_q4_0(raw: &[u8], numel: usize) -> Vec<f32> {
         }
     }
     out
+}
+
+fn get_scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
+    if j < 4 {
+        (q[j] & 63, q[j + 4] & 63)
+    } else {
+        (
+            (q[j + 4] & 0x0F) | ((q[j - 4] >> 6) << 4),
+            (q[j + 4] >> 4) | ((q[j] >> 6) << 4),
+        )
+    }
+}
+
+fn dequantize_q4_k(raw: &[u8], numel: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; numel];
+    for (b_idx, block) in raw.chunks_exact(144).enumerate() {
+        let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+        let dmin = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
+        let scales = &block[4..16];
+        let qs = &block[16..144];
+        let base = b_idx * 256;
+        for c in 0..4 {
+            let (sc1, m1) = get_scale_min_k4(c * 2, scales);
+            let (sc2, m2) = get_scale_min_k4(c * 2 + 1, scales);
+            let d1 = d * (sc1 as f32);
+            let min1 = dmin * (m1 as f32);
+            let d2 = d * (sc2 as f32);
+            let min2 = dmin * (m2 as f32);
+            let q = &qs[c * 32..(c + 1) * 32];
+            let chunk_base = base + c * 64;
+            for l in 0..32 {
+                out[chunk_base + l] = d1 * ((q[l] & 0x0F) as f32) - min1;
+                out[chunk_base + 32 + l] = d2 * ((q[l] >> 4) as f32) - min2;
+            }
+        }
+    }
+    out
+}
+
+fn dequantize_q6_k(raw: &[u8], numel: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; numel];
+    for (b_idx, block) in raw.chunks_exact(210).enumerate() {
+        let ql = &block[0..128];
+        let qh = &block[128..192];
+        let scales = &block[192..208];
+        let d = f16_to_f32(u16::from_le_bytes([block[208], block[209]]));
+        let base = b_idx * 256;
+        for half in 0..2 {
+            let n = half * 128;
+            let ql_h = &ql[half * 64..half * 64 + 64];
+            let qh_h = &qh[half * 32..half * 32 + 32];
+            let sc_h = &scales[half * 8..half * 8 + 8];
+            for l in 0..32 {
+                let is = l / 16;
+                let q1 = (((ql_h[l] & 0x0F) | (((qh_h[l] >> 0) & 3) << 4)) as i32) - 32;
+                let q2 = (((ql_h[l + 32] & 0x0F) | (((qh_h[l] >> 2) & 3) << 4)) as i32) - 32;
+                let q3 = (((ql_h[l] >> 4) | (((qh_h[l] >> 4) & 3) << 4)) as i32) - 32;
+                let q4 = (((ql_h[l + 32] >> 4) | (((qh_h[l] >> 6) & 3) << 4)) as i32) - 32;
+                out[base + n + l] = d * (sc_h[is] as i8 as f32) * (q1 as f32);
+                out[base + n + l + 32] = d * (sc_h[is + 2] as i8 as f32) * (q2 as f32);
+                out[base + n + l + 64] = d * (sc_h[is + 4] as i8 as f32) * (q3 as f32);
+                out[base + n + l + 96] = d * (sc_h[is + 6] as i8 as f32) * (q4 as f32);
+            }
+        }
+    }
+    out
+}
+
+pub fn quantize_q4_k(data: &[f32]) -> Result<Vec<u8>, String> {
+    if data.len() % 256 != 0 {
+        return Err("quantize_q4_k membutuhkan panjang data kelipatan 256".to_string());
+    }
+    let mut out = Vec::with_capacity((data.len() / 256) * 144);
+    for block in data.chunks_exact(256) {
+        let mut scales_f = [0.0f32; 8];
+        let mut mins_f = [0.0f32; 8];
+        let mut max_scale = 0.0f32;
+        let mut max_min = 0.0f32;
+        for j in 0..8 {
+            let sub = &block[j * 32..(j + 1) * 32];
+            let mut min_v = 0.0f32;
+            for &v in sub {
+                if v < min_v {
+                    min_v = v;
+                }
+            }
+            let mut max_v = min_v;
+            for &v in sub {
+                if v > max_v {
+                    max_v = v;
+                }
+            }
+            let sc = (max_v - min_v) / 15.0;
+            let mn = -min_v;
+            scales_f[j] = sc;
+            mins_f[j] = mn;
+            if sc > max_scale {
+                max_scale = sc;
+            }
+            if mn > max_min {
+                max_min = mn;
+            }
+        }
+        let d_bits = f32_to_f16(max_scale / 63.0);
+        let dmin_bits = f32_to_f16(max_min / 63.0);
+        let d_eff = f16_to_f32(d_bits);
+        let dmin_eff = f16_to_f32(dmin_bits);
+
+        let mut sc_q = [0u8; 8];
+        let mut mn_q = [0u8; 8];
+        for j in 0..8 {
+            sc_q[j] = if d_eff > 0.0 {
+                (scales_f[j] / d_eff).round().clamp(0.0, 63.0) as u8
+            } else {
+                0
+            };
+            mn_q[j] = if dmin_eff > 0.0 {
+                (mins_f[j] / dmin_eff).round().clamp(0.0, 63.0) as u8
+            } else {
+                0
+            };
+        }
+
+        let mut scales_packed = [0u8; 12];
+        for j in 0..4 {
+            scales_packed[j] = sc_q[j] & 63;
+            scales_packed[j + 4] = mn_q[j] & 63;
+        }
+        for j in 4..8 {
+            scales_packed[j + 4] = (sc_q[j] & 0x0F) | ((mn_q[j] & 0x0F) << 4);
+            scales_packed[j - 4] |= (sc_q[j] >> 4) << 6;
+            scales_packed[j] |= (mn_q[j] >> 4) << 6;
+        }
+
+        out.extend_from_slice(&d_bits.to_le_bytes());
+        out.extend_from_slice(&dmin_bits.to_le_bytes());
+        out.extend_from_slice(&scales_packed);
+
+        for c in 0..4 {
+            let j0 = c * 2;
+            let j1 = c * 2 + 1;
+            let eff_d0 = d_eff * (sc_q[j0] as f32);
+            let eff_m0 = dmin_eff * (mn_q[j0] as f32);
+            let eff_d1 = d_eff * (sc_q[j1] as f32);
+            let eff_m1 = dmin_eff * (mn_q[j1] as f32);
+            let sub0 = &block[j0 * 32..(j0 + 1) * 32];
+            let sub1 = &block[j1 * 32..(j1 + 1) * 32];
+            for l in 0..32 {
+                let q0 = if eff_d0 > 0.0 {
+                    ((sub0[l] + eff_m0) / eff_d0).round().clamp(0.0, 15.0) as u8
+                } else {
+                    0
+                };
+                let q1 = if eff_d1 > 0.0 {
+                    ((sub1[l] + eff_m1) / eff_d1).round().clamp(0.0, 15.0) as u8
+                } else {
+                    0
+                };
+                out.push((q0 & 0x0F) | ((q1 & 0x0F) << 4));
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn quantize_q6_k(data: &[f32]) -> Result<Vec<u8>, String> {
+    if data.len() % 256 != 0 {
+        return Err("quantize_q6_k membutuhkan panjang data kelipatan 256".to_string());
+    }
+    let mut out = Vec::with_capacity((data.len() / 256) * 210);
+    for block in data.chunks_exact(256) {
+        let mut scales_f = [0.0f32; 16];
+        let mut max_s = 0.0f32;
+        for k in 0..16 {
+            let sub = &block[k * 16..(k + 1) * 16];
+            let amax = sub.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+            let s = amax / 31.0;
+            scales_f[k] = s;
+            if s > max_s {
+                max_s = s;
+            }
+        }
+        let d_bits = f32_to_f16(max_s / 127.0);
+        let d_eff = f16_to_f32(d_bits);
+
+        let mut sc_i8 = [0i8; 16];
+        for k in 0..16 {
+            sc_i8[k] = if d_eff > 0.0 {
+                (scales_f[k] / d_eff).round().clamp(-127.0, 127.0) as i8
+            } else {
+                0
+            };
+        }
+
+        let mut q_u8 = [32u8; 256];
+        for i in 0..256 {
+            let eff_s = d_eff * (sc_i8[i / 16] as f32);
+            if eff_s != 0.0 {
+                let q = (block[i] / eff_s).round().clamp(-32.0, 31.0) as i32;
+                q_u8[i] = (q + 32) as u8;
+            }
+        }
+
+        let mut ql = [0u8; 128];
+        let mut qh = [0u8; 64];
+        for half in 0..2 {
+            let n = half * 128;
+            let ql_off = half * 64;
+            let qh_off = half * 32;
+            for l in 0..32 {
+                let u1 = q_u8[n + l];
+                let u2 = q_u8[n + l + 32];
+                let u3 = q_u8[n + l + 64];
+                let u4 = q_u8[n + l + 96];
+                ql[ql_off + l] = (u1 & 0x0F) | ((u3 & 0x0F) << 4);
+                ql[ql_off + l + 32] = (u2 & 0x0F) | ((u4 & 0x0F) << 4);
+                qh[qh_off + l] = ((u1 >> 4) & 3)
+                    | (((u2 >> 4) & 3) << 2)
+                    | (((u3 >> 4) & 3) << 4)
+                    | (((u4 >> 4) & 3) << 6);
+            }
+        }
+
+        out.extend_from_slice(&ql);
+        out.extend_from_slice(&qh);
+        for &sc in &sc_i8 {
+            out.push(sc as u8);
+        }
+        out.extend_from_slice(&d_bits.to_le_bytes());
+    }
+    Ok(out)
 }
 
 pub fn quantize_q8_0(data: &[f32]) -> Result<Vec<u8>, String> {
@@ -766,6 +1029,10 @@ pub fn encode_tensor_bytes(tensor: &Tensor, quant: GgmlType) -> Result<Vec<u8>, 
         GgmlType::Q8_0 => quantize_q8_0(&tensor.data)
             .map_err(|msg| RuntimeError::new("runtime", msg)),
         GgmlType::Q4_0 => quantize_q4_0(&tensor.data)
+            .map_err(|msg| RuntimeError::new("runtime", msg)),
+        GgmlType::Q4K => quantize_q4_k(&tensor.data)
+            .map_err(|msg| RuntimeError::new("runtime", msg)),
+        GgmlType::Q6K => quantize_q6_k(&tensor.data)
             .map_err(|msg| RuntimeError::new("runtime", msg)),
     }
 }
@@ -978,5 +1245,111 @@ mod tests {
         let loaded_w1 = gf.load_tensor("blk.0.w").unwrap();
         assert_eq!(loaded_w1.shape, vec![2, 16]);
         let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn gguf_roundtrip_q4_k_and_q6_k() {
+        assert_eq!(GgmlType::from_str_name("q4_k").unwrap(), GgmlType::Q4K);
+        assert_eq!(GgmlType::from_str_name("q4_k_m").unwrap(), GgmlType::Q4K);
+        assert_eq!(GgmlType::from_str_name("Q6_K").unwrap(), GgmlType::Q6K);
+        assert_eq!(GgmlType::Q4K as u32, 12);
+        assert_eq!(GgmlType::Q6K as u32, 14);
+
+        let src_f32: Vec<f32> = (0..512)
+            .map(|i| ((i as f32) - 255.5) * 0.025 + ((i % 13) as f32 - 6.0) * 0.15)
+            .collect();
+        let raw_q4k = quantize_q4_k(&src_f32).unwrap();
+        let raw_q6k = quantize_q6_k(&src_f32).unwrap();
+        assert_eq!(raw_q4k.len(), 2 * 144);
+        assert_eq!(raw_q6k.len(), 2 * 210);
+
+        let bytes = write_gguf_v3(
+            &[("general.architecture", GgufMetaValue::Str("mora-kquant".into()))],
+            &[
+                GgufWriteTensor {
+                    name: "w_q4k",
+                    shape: vec![16, 32],
+                    ggml_type: GgmlType::Q4K,
+                    raw_bytes: raw_q4k,
+                },
+                GgufWriteTensor {
+                    name: "w_q6k",
+                    shape: vec![16, 32],
+                    ggml_type: GgmlType::Q6K,
+                    raw_bytes: raw_q6k,
+                },
+            ],
+        );
+
+        let gf = GgufFile::from_bytes(bytes).unwrap();
+        let t_q4k = gf.load_tensor("w_q4k").unwrap();
+        assert_eq!(t_q4k.shape, vec![16, 32]);
+        let max_err_q4k = t_q4k
+            .data
+            .iter()
+            .zip(src_f32.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_err_q4k < 0.25, "q4_k err too high: {}", max_err_q4k);
+
+        let t_q6k = gf.load_tensor("w_q6k").unwrap();
+        assert_eq!(t_q6k.shape, vec![16, 32]);
+        let max_err_q6k = t_q6k
+            .data
+            .iter()
+            .zip(src_f32.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        // Symmetric 6-bit (range [-7.3, +7.3]): theoretical half-step ~= 7.3 / 62 ~= 0.118
+        assert!(max_err_q6k < 0.15, "q6_k err too high: {}", max_err_q6k);
+
+        // Non-multiple of 256 must fail cleanly
+        let bad_128 = vec![1.0f32; 128];
+        assert!(quantize_q4_k(&bad_128).is_err());
+        assert!(quantize_q6_k(&bad_128).is_err());
+    }
+
+    #[test]
+    fn gguf_k_quant_raw_block_bit_layout_verification() {
+        // 1. Verify Q4_K exact scale/min unpacking including 6-bit high bits for j=5 (chunk=2, high nibble)
+        let mut blk_q4k = [0u8; 144];
+        blk_q4k[0..2].copy_from_slice(&f32_to_f16(0.5).to_le_bytes()); // d = 0.5
+        blk_q4k[2..4].copy_from_slice(&f32_to_f16(0.25).to_le_bytes()); // dmin = 0.25
+        // For j=5 (>=4): sc[5] low 4 bits in scales[9] & 0xF, high 2 bits in scales[1] >> 6
+        // Choose sc[5] = 0b10_0011 = 35 -> high2=2, low4=3
+        // Choose mn[5] = 0b01_0100 = 20 -> high2=1, low4=4
+        blk_q4k[4 + 1] = 2u8 << 6;
+        blk_q4k[4 + 5] = 1u8 << 6;
+        blk_q4k[4 + 9] = 3u8 | (4u8 << 4);
+        // Chunk c=2, high nibble (l=0): element index = 2*64 + 32 + 0 = 160
+        // Set q = 7 in high nibble at qs[2*32 + 0]
+        blk_q4k[16 + 64] = 7u8 << 4;
+        let out_q4k = dequantize_q4_k(&blk_q4k, 256);
+        // Expected at index 160: (0.5 * 35) * 7 - (0.25 * 20) = 17.5 * 7 - 5.0 = 117.5
+        assert!((out_q4k[160] - 117.5).abs() < 1e-4, "got {}", out_q4k[160]);
+
+        // 2. Verify Q6_K exact signed i8 scale and all 4 qh 2-bit slices
+        let mut blk_q6k = [0u8; 210];
+        blk_q6k[208..210].copy_from_slice(&f32_to_f16(0.5).to_le_bytes()); // d = 0.5
+        // half=1 (elements 128..256), l=16 (is=1), check +0, +32, +64, +96
+        // scales at sc[8 + 1 + {0,2,4,6}] = scales[{9,11,13,15}]
+        blk_q6k[192 + 9] = 3u8; // +3
+        blk_q6k[192 + 11] = (-2i8) as u8; // -2
+        blk_q6k[192 + 13] = 4u8; // +4
+        blk_q6k[192 + 15] = (-1i8) as u8; // -1
+        // half=1 -> ql_off=64, qh_off=32; at l=16:
+        // u1 = 40 (low=8, hi=2), u2 = 20 (low=4, hi=1), u3 = 50 (low=2, hi=3), u4 = 12 (low=12, hi=0)
+        blk_q6k[64 + 16] = (8u8 & 0x0F) | ((2u8 & 0x0F) << 4);
+        blk_q6k[64 + 32 + 16] = (4u8 & 0x0F) | ((12u8 & 0x0F) << 4);
+        blk_q6k[128 + 32 + 16] = 2u8 | (1u8 << 2) | (3u8 << 4) | (0u8 << 6);
+        let out_q6k = dequantize_q6_k(&blk_q6k, 256);
+        // idx 128+16 = 144: d*(3)*(40-32) = 0.5*3*8 = 12.0
+        // idx 128+48 = 176: d*(-2)*(20-32) = 0.5*(-2)*(-12) = 12.0
+        // idx 128+80 = 208: d*(4)*(50-32) = 0.5*4*18 = 36.0
+        // idx 128+112 = 240: d*(-1)*(12-32) = 0.5*(-1)*(-20) = 10.0
+        assert!((out_q6k[144] - 12.0).abs() < 1e-4, "q1 got {}", out_q6k[144]);
+        assert!((out_q6k[176] - 12.0).abs() < 1e-4, "q2 got {}", out_q6k[176]);
+        assert!((out_q6k[208] - 36.0).abs() < 1e-4, "q3 got {}", out_q6k[208]);
+        assert!((out_q6k[240] - 10.0).abs() < 1e-4, "q4 got {}", out_q6k[240]);
     }
 }

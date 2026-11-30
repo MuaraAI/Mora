@@ -7,14 +7,15 @@ use std::io::Write;
 use std::rc::Rc;
 
 use crate::ast::{BinaryOp, UnaryOp};
+use crate::autograd::{AutogradTape, GradRef, TapeOp};
 use crate::diagnostic::RuntimeError;
 use crate::ir::{IrInstr, IrProgram, IrType, LabelId, Reg, VarId};
 use crate::tensor::{ElementwiseOp, MatmulOut, Tensor};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum VmVal {
     Int(i64),
-    Float(f32),
+    Float(f32, Option<GradRef>),
     Bool(bool),
     Str(Rc<String>),
     Tensor(Rc<Tensor>),
@@ -26,11 +27,36 @@ pub enum VmVal {
     Void,
 }
 
+impl PartialEq for VmVal {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (VmVal::Int(a), VmVal::Int(b)) => a == b,
+            (VmVal::Float(a, _), VmVal::Float(b, _)) => a == b,
+            (VmVal::Bool(a), VmVal::Bool(b)) => a == b,
+            (VmVal::Str(a), VmVal::Str(b)) => a == b,
+            (VmVal::Tensor(a), VmVal::Tensor(b)) => a == b,
+            (VmVal::ShapeList(a), VmVal::ShapeList(b)) => a == b,
+            (
+                VmVal::Schema {
+                    name: na,
+                    fields: fa,
+                },
+                VmVal::Schema {
+                    name: nb,
+                    fields: fb,
+                },
+            ) => na == nb && fa == fb,
+            (VmVal::Void, VmVal::Void) => true,
+            _ => false,
+        }
+    }
+}
+
 impl fmt::Display for VmVal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             VmVal::Int(v) => write!(f, "{}", v),
-            VmVal::Float(v) => write!(f, "{}", v),
+            VmVal::Float(v, _) => write!(f, "{}", v),
             VmVal::Bool(v) => write!(f, "{}", v),
             VmVal::Str(s) => write!(f, "{}", s),
             VmVal::ShapeList(dims) => {
@@ -261,6 +287,27 @@ pub enum VmOp {
         dst: Reg,
         path: Reg,
         name: Reg,
+    },
+    TensorConst {
+        dst: Reg,
+        shape: Vec<usize>,
+        data: Vec<f32>,
+    },
+    AutogradReset,
+    AutogradTrack {
+        dst: Reg,
+        src: Reg,
+    },
+    AutogradDetach {
+        dst: Reg,
+        src: Reg,
+    },
+    AutogradBackward {
+        loss: Reg,
+    },
+    AutogradGrad {
+        dst: Reg,
+        src: Reg,
     },
     AssertTensorShape {
         src: Reg,
@@ -636,6 +683,39 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                         name: *name,
                     });
                 }
+                IrInstr::TensorConst {
+                    dst, shape, data, ..
+                } => {
+                    code.push(VmOp::TensorConst {
+                        dst: *dst,
+                        shape: shape.clone(),
+                        data: data.clone(),
+                    });
+                }
+                IrInstr::AutogradReset => {
+                    code.push(VmOp::AutogradReset);
+                }
+                IrInstr::AutogradTrack { dst, src, .. } => {
+                    code.push(VmOp::AutogradTrack {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::AutogradDetach { dst, src, .. } => {
+                    code.push(VmOp::AutogradDetach {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::AutogradBackward { loss } => {
+                    code.push(VmOp::AutogradBackward { loss: *loss });
+                }
+                IrInstr::AutogradGrad { dst, src, .. } => {
+                    code.push(VmOp::AutogradGrad {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
                 IrInstr::AssertTensorShape { src, expected_dims } => {
                     code.push(VmOp::AssertTensorShape {
                         src: *src,
@@ -778,6 +858,7 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
         ret_dst: None,
     }];
     let mut stats = VmStats::default();
+    let mut tape = AutogradTape::new();
 
     while let Some(frame) = frames.last_mut() {
         let func = &prog.functions[frame.fn_idx];
@@ -806,7 +887,7 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 frame.regs[dst.0] = frame.regs[src.0].clone();
             }
             VmOp::ConstInt { dst, val } => frame.regs[dst.0] = VmVal::Int(val),
-            VmOp::ConstFloat { dst, val } => frame.regs[dst.0] = VmVal::Float(val),
+            VmOp::ConstFloat { dst, val } => frame.regs[dst.0] = VmVal::Float(val, None),
             VmOp::ConstBool { dst, val } => frame.regs[dst.0] = VmVal::Bool(val),
             VmOp::ConstStr { dst, val } => frame.regs[dst.0] = VmVal::Str(val),
             VmOp::LoadVar { dst, var } => frame.regs[dst.0] = frame.locals[var.0].clone(),
@@ -814,8 +895,21 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
             VmOp::Unary { dst, op, src } => {
                 let res = match (op, &frame.regs[src.0]) {
                     (UnaryOp::Neg, VmVal::Int(n)) => VmVal::Int(-n),
-                    (UnaryOp::Neg, VmVal::Float(f)) => VmVal::Float(-f),
-                    (UnaryOp::Neg, VmVal::Tensor(t)) => VmVal::Tensor(Rc::new(t.neg())),
+                    (UnaryOp::Neg, VmVal::Float(f, gf)) => {
+                        let out_g = tape
+                            .active_node(*gf)
+                            .map(|na| tape.record_scalar(TapeOp::ScalarNeg { a: Some(na) }));
+                        VmVal::Float(-f, out_g)
+                    }
+                    (UnaryOp::Neg, VmVal::Tensor(t)) => {
+                        let mut out = t.neg();
+                        if let Some(na) = tape.active_node(t.grad) {
+                            let gref =
+                                tape.record_tensor(out.shape.clone(), TapeOp::Neg { a: Some(na) });
+                            out.grad = Some(gref);
+                        }
+                        VmVal::Tensor(Rc::new(out))
+                    }
                     (UnaryOp::Not, VmVal::Bool(b)) => VmVal::Bool(!b),
                     _ => return Err(RuntimeError::new("runtime", "operasi unary VM tidak valid")),
                 };
@@ -824,7 +918,7 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
             VmOp::Binary { dst, op, lhs, rhs } => {
                 let lv = frame.regs[lhs.0].clone();
                 let rv = frame.regs[rhs.0].clone();
-                frame.regs[dst.0] = vm_binary(op, lv, rv)?;
+                frame.regs[dst.0] = vm_binary(op, lv, rv, &mut tape)?;
             }
             VmOp::TensorZeros { dst, ref dims }
             | VmOp::TensorOnes { dst, ref dims }
@@ -860,7 +954,7 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 let VmVal::Tensor(ref t) = frame.regs[src.0] else {
                     return Err(RuntimeError::new("runtime", "operasi tensor VM butuh tensor"));
                 };
-                let out = match op {
+                let mut out = match op {
                     VmOp::TensorRelu { .. } => t.relu(),
                     VmOp::TensorTranspose { .. } => t.transpose()?,
                     VmOp::TensorExp { .. } => t.exp(),
@@ -871,10 +965,46 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                     VmOp::TensorSilu { .. } => t.silu(),
                     _ => unreachable!(),
                 };
+                if let Some(na) = tape.active_node(t.grad) {
+                    let tape_op = match op {
+                        VmOp::TensorRelu { .. } => TapeOp::Relu {
+                            a: Some(na),
+                            a_val: (**t).clone(),
+                        },
+                        VmOp::TensorTranspose { .. } => TapeOp::Transpose { a: Some(na) },
+                        VmOp::TensorExp { .. } => TapeOp::Exp {
+                            a: Some(na),
+                            out_val: out.clone(),
+                        },
+                        VmOp::TensorLog { .. } => TapeOp::Log {
+                            a: Some(na),
+                            a_val: (**t).clone(),
+                        },
+                        VmOp::TensorSigmoid { .. } => TapeOp::Sigmoid {
+                            a: Some(na),
+                            out_val: out.clone(),
+                        },
+                        VmOp::TensorTanh { .. } => TapeOp::Tanh {
+                            a: Some(na),
+                            out_val: out.clone(),
+                        },
+                        VmOp::TensorSoftmax { .. } => TapeOp::Softmax {
+                            a: Some(na),
+                            out_val: out.clone(),
+                        },
+                        VmOp::TensorSilu { .. } => TapeOp::Silu {
+                            a: Some(na),
+                            a_val: (**t).clone(),
+                        },
+                        _ => unreachable!(),
+                    };
+                    let gref = tape.record_tensor(out.shape.clone(), tape_op);
+                    out.grad = Some(gref);
+                }
                 frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
             }
             VmOp::TensorRmsNorm { dst, x, weight, eps } => {
-                let (VmVal::Tensor(ref xt), VmVal::Tensor(ref wt), VmVal::Float(ev)) =
+                let (VmVal::Tensor(ref xt), VmVal::Tensor(ref wt), VmVal::Float(ev, _)) =
                     (&frame.regs[x.0], &frame.regs[weight.0], &frame.regs[eps.0])
                 else {
                     return Err(RuntimeError::new(
@@ -896,7 +1026,7 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 frame.regs[dst.0] = VmVal::Tensor(Rc::new(tbl.embed(*idx)?));
             }
             VmOp::TensorRope { dst, x, pos, theta } => {
-                let (VmVal::Tensor(ref xt), VmVal::Int(p), VmVal::Float(th)) =
+                let (VmVal::Tensor(ref xt), VmVal::Int(p), VmVal::Float(th, _)) =
                     (&frame.regs[x.0], &frame.regs[pos.0], &frame.regs[theta.0])
                 else {
                     return Err(RuntimeError::new(
@@ -969,13 +1099,27 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 let VmVal::Tensor(ref t) = frame.regs[src.0] else {
                     return Err(RuntimeError::new("runtime", "sum butuh tensor"));
                 };
-                frame.regs[dst.0] = VmVal::Float(t.sum());
+                let val = t.sum();
+                let out_g = tape.active_node(t.grad).map(|na| {
+                    tape.record_scalar(TapeOp::Sum {
+                        a: Some(na),
+                        a_shape: t.shape.clone(),
+                    })
+                });
+                frame.regs[dst.0] = VmVal::Float(val, out_g);
             }
             VmOp::TensorMean { dst, src } => {
                 let VmVal::Tensor(ref t) = frame.regs[src.0] else {
                     return Err(RuntimeError::new("runtime", "mean butuh tensor"));
                 };
-                frame.regs[dst.0] = VmVal::Float(t.mean()?);
+                let val = t.mean()?;
+                let out_g = tape.active_node(t.grad).map(|na| {
+                    tape.record_scalar(TapeOp::Mean {
+                        a: Some(na),
+                        a_shape: t.shape.clone(),
+                    })
+                });
+                frame.regs[dst.0] = VmVal::Float(val, out_g);
             }
             VmOp::TensorMseLoss { dst, pred, target } => {
                 let (VmVal::Tensor(ref p), VmVal::Tensor(ref t)) =
@@ -983,7 +1127,20 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 else {
                     return Err(RuntimeError::new("runtime", "mse_loss butuh dua tensor"));
                 };
-                frame.regs[dst.0] = VmVal::Float(p.mse_loss(t)?);
+                let loss = p.mse_loss(t)?;
+                let np = tape.active_node(p.grad);
+                let nt = tape.active_node(t.grad);
+                let out_g = if np.is_some() || nt.is_some() {
+                    Some(tape.record_scalar(TapeOp::MseLoss {
+                        pred: np,
+                        target: nt,
+                        pred_val: (**p).clone(),
+                        target_val: (**t).clone(),
+                    }))
+                } else {
+                    None
+                };
+                frame.regs[dst.0] = VmVal::Float(loss, out_g);
             }
             VmOp::TensorCrossEntropy {
                 dst,
@@ -995,7 +1152,21 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 else {
                     return Err(RuntimeError::new("runtime", "cross_entropy butuh dua tensor"));
                 };
-                frame.regs[dst.0] = VmVal::Float(l.cross_entropy(t)?);
+                let (loss, probs, log_probs) = l.cross_entropy_with_cache(t)?;
+                let nl = tape.active_node(l.grad);
+                let nt = tape.active_node(t.grad);
+                let out_g = if nl.is_some() || nt.is_some() {
+                    Some(tape.record_scalar(TapeOp::CrossEntropy {
+                        logits: nl,
+                        targets: nt,
+                        probs,
+                        log_probs,
+                        targets_val: (**t).clone(),
+                    }))
+                } else {
+                    None
+                };
+                frame.regs[dst.0] = VmVal::Float(loss, out_g);
             }
             VmOp::TensorShape { dst, src } => {
                 let VmVal::Tensor(ref t) = frame.regs[src.0] else {
@@ -1068,6 +1239,45 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 let tensor = file.load_tensor(n.as_str())?;
                 frame.regs[dst.0] = VmVal::Tensor(Rc::new(tensor));
             }
+            VmOp::TensorConst { dst, shape, data } => {
+                let tensor = Tensor::from_vec(shape, data)?;
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(tensor));
+            }
+            VmOp::AutogradReset => {
+                tape.reset();
+            }
+            VmOp::AutogradTrack { dst, src } => {
+                let VmVal::Tensor(ref t) = frame.regs[src.0] else {
+                    return Err(RuntimeError::new("autograd", "autograd.track mengharapkan tensor"));
+                };
+                let tracked = tape.track_tensor(t);
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(tracked));
+            }
+            VmOp::AutogradDetach { dst, src } => {
+                let VmVal::Tensor(ref t) = frame.regs[src.0] else {
+                    return Err(RuntimeError::new("autograd", "autograd.detach mengharapkan tensor"));
+                };
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(t.detached()));
+            }
+            VmOp::AutogradBackward { loss } => {
+                let VmVal::Float(_, gref_opt) = frame.regs[loss.0] else {
+                    return Err(RuntimeError::new("autograd", "autograd.backward mengharapkan f32"));
+                };
+                let Some(gref) = gref_opt else {
+                    return Err(RuntimeError::new(
+                        "autograd",
+                        "nilai loss tidak terhubung ke graf autograd (gunakan autograd.track pada parameter)",
+                    ));
+                };
+                tape.backward_scalar(gref)?;
+            }
+            VmOp::AutogradGrad { dst, src } => {
+                let VmVal::Tensor(ref t) = frame.regs[src.0] else {
+                    return Err(RuntimeError::new("autograd", "autograd.grad mengharapkan tensor"));
+                };
+                let grad = tape.get_tensor_grad(t)?;
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(grad));
+            }
             VmOp::AssertTensorShape { src, expected_dims } => {
                 let VmVal::Tensor(ref t) = frame.regs[src.0] else {
                     return Err(RuntimeError::new("shape", "AssertTensorShape mengharapkan tensor"));
@@ -1099,7 +1309,7 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
             VmOp::CastInt { dst, src } => {
                 let v = match &frame.regs[src.0] {
                     VmVal::Int(n) => *n,
-                    VmVal::Float(f) => *f as i64,
+                    VmVal::Float(f, _) => *f as i64,
                     VmVal::Bool(b) => if *b { 1 } else { 0 },
                     VmVal::Str(s) => s.trim().parse::<i64>().map_err(|_| {
                         RuntimeError::new("runtime", format!("gagal konversi '{}' ke i64", s))
@@ -1110,14 +1320,14 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
             }
             VmOp::CastFloat { dst, src } => {
                 let v = match &frame.regs[src.0] {
-                    VmVal::Float(f) => *f,
+                    VmVal::Float(f, _) => *f,
                     VmVal::Int(n) => *n as f32,
                     VmVal::Str(s) => s.trim().parse::<f32>().map_err(|_| {
                         RuntimeError::new("runtime", format!("gagal konversi '{}' ke f32", s))
                     })?,
                     _ => return Err(RuntimeError::new("runtime", "konversi float VM gagal")),
                 };
-                frame.regs[dst.0] = VmVal::Float(v);
+                frame.regs[dst.0] = VmVal::Float(v, None);
             }
             VmOp::ToStr { dst, src } => {
                 frame.regs[dst.0] = VmVal::Str(Rc::new(format!("{}", frame.regs[src.0])));
@@ -1231,7 +1441,22 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
     Ok(stats)
 }
 
-fn vm_binary(op: BinaryOp, lv: VmVal, rv: VmVal) -> Result<VmVal, RuntimeError> {
+fn vm_to_ew_op(op: BinaryOp) -> Option<ElementwiseOp> {
+    match op {
+        BinaryOp::Add => Some(ElementwiseOp::Add),
+        BinaryOp::Sub => Some(ElementwiseOp::Sub),
+        BinaryOp::Mul => Some(ElementwiseOp::Mul),
+        BinaryOp::Div => Some(ElementwiseOp::Div),
+        _ => None,
+    }
+}
+
+fn vm_binary(
+    op: BinaryOp,
+    lv: VmVal,
+    rv: VmVal,
+    tape: &mut AutogradTape,
+) -> Result<VmVal, RuntimeError> {
     match (op, lv, rv) {
         (BinaryOp::Add, VmVal::Int(a), VmVal::Int(b)) => a
             .checked_add(b)
@@ -1263,52 +1488,143 @@ fn vm_binary(op: BinaryOp, lv: VmVal, rv: VmVal) -> Result<VmVal, RuntimeError> 
                     .ok_or_else(|| RuntimeError::new("runtime", "integer overflow pada '%'"))
             }
         }
-        (BinaryOp::Add, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Float(a + b)),
-        (BinaryOp::Sub, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Float(a - b)),
-        (BinaryOp::Mul, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Float(a * b)),
-        (BinaryOp::Div, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Float(a / b)),
+        (
+            op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div),
+            VmVal::Float(a, ga),
+            VmVal::Float(b, gb),
+        ) => {
+            let ew = vm_to_ew_op(op).unwrap();
+            let res = match ew {
+                ElementwiseOp::Add => a + b,
+                ElementwiseOp::Sub => a - b,
+                ElementwiseOp::Mul => a * b,
+                ElementwiseOp::Div => a / b,
+            };
+            let na = tape.active_node(ga);
+            let nb = tape.active_node(gb);
+            let out_g = if na.is_some() || nb.is_some() {
+                Some(tape.record_scalar(TapeOp::ScalarScalarBin {
+                    op: ew,
+                    a: na,
+                    b: nb,
+                    a_val: a,
+                    b_val: b,
+                }))
+            } else {
+                None
+            };
+            Ok(VmVal::Float(res, out_g))
+        }
         (BinaryOp::Add, VmVal::Str(a), VmVal::Str(b)) => {
             Ok(VmVal::Str(Rc::new(format!("{}{}", a, b))))
         }
-        (BinaryOp::Add, VmVal::Tensor(a), VmVal::Tensor(b)) => {
-            Ok(VmVal::Tensor(Rc::new(a.broadcast_op(&b, ElementwiseOp::Add)?)))
+        (
+            op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div),
+            VmVal::Tensor(a),
+            VmVal::Tensor(b),
+        ) => {
+            let ew = vm_to_ew_op(op).unwrap();
+            let mut out = a.broadcast_op(&b, ew)?;
+            let na = tape.active_node(a.grad);
+            let nb = tape.active_node(b.grad);
+            if na.is_some() || nb.is_some() {
+                let gref = tape.record_tensor(
+                    out.shape.clone(),
+                    TapeOp::ElemBin {
+                        op: ew,
+                        a: na,
+                        b: nb,
+                        a_val: (*a).clone(),
+                        b_val: (*b).clone(),
+                    },
+                );
+                out.grad = Some(gref);
+            }
+            Ok(VmVal::Tensor(Rc::new(out)))
         }
-        (BinaryOp::Sub, VmVal::Tensor(a), VmVal::Tensor(b)) => {
-            Ok(VmVal::Tensor(Rc::new(a.broadcast_op(&b, ElementwiseOp::Sub)?)))
+        (
+            op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div),
+            VmVal::Tensor(a),
+            VmVal::Float(s, gs),
+        ) => {
+            let ew = vm_to_ew_op(op).unwrap();
+            let mut out = a.scalar_op(s, false, ew);
+            let nt = tape.active_node(a.grad);
+            let ns = tape.active_node(gs);
+            if nt.is_some() || ns.is_some() {
+                let gref = tape.record_tensor(
+                    out.shape.clone(),
+                    TapeOp::ScalarBin {
+                        op: ew,
+                        t: nt,
+                        s: ns,
+                        t_val: (*a).clone(),
+                        s_val: s,
+                        scalar_left: false,
+                    },
+                );
+                out.grad = Some(gref);
+            }
+            Ok(VmVal::Tensor(Rc::new(out)))
         }
-        (BinaryOp::Mul, VmVal::Tensor(a), VmVal::Tensor(b)) => {
-            Ok(VmVal::Tensor(Rc::new(a.broadcast_op(&b, ElementwiseOp::Mul)?)))
-        }
-        (BinaryOp::Div, VmVal::Tensor(a), VmVal::Tensor(b)) => {
-            Ok(VmVal::Tensor(Rc::new(a.broadcast_op(&b, ElementwiseOp::Div)?)))
-        }
-        (BinaryOp::Add, VmVal::Tensor(a), VmVal::Float(s)) => {
-            Ok(VmVal::Tensor(Rc::new(a.scalar_op(s, false, ElementwiseOp::Add))))
-        }
-        (BinaryOp::Add, VmVal::Float(s), VmVal::Tensor(b)) => {
-            Ok(VmVal::Tensor(Rc::new(b.scalar_op(s, true, ElementwiseOp::Add))))
-        }
-        (BinaryOp::Sub, VmVal::Tensor(a), VmVal::Float(s)) => {
-            Ok(VmVal::Tensor(Rc::new(a.scalar_op(s, false, ElementwiseOp::Sub))))
-        }
-        (BinaryOp::Sub, VmVal::Float(s), VmVal::Tensor(b)) => {
-            Ok(VmVal::Tensor(Rc::new(b.scalar_op(s, true, ElementwiseOp::Sub))))
-        }
-        (BinaryOp::Mul, VmVal::Tensor(a), VmVal::Float(s)) => {
-            Ok(VmVal::Tensor(Rc::new(a.scalar_op(s, false, ElementwiseOp::Mul))))
-        }
-        (BinaryOp::Mul, VmVal::Float(s), VmVal::Tensor(b)) => {
-            Ok(VmVal::Tensor(Rc::new(b.scalar_op(s, true, ElementwiseOp::Mul))))
-        }
-        (BinaryOp::Div, VmVal::Tensor(a), VmVal::Float(s)) => {
-            Ok(VmVal::Tensor(Rc::new(a.scalar_op(s, false, ElementwiseOp::Div))))
-        }
-        (BinaryOp::Div, VmVal::Float(s), VmVal::Tensor(b)) => {
-            Ok(VmVal::Tensor(Rc::new(b.scalar_op(s, true, ElementwiseOp::Div))))
+        (
+            op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div),
+            VmVal::Float(s, gs),
+            VmVal::Tensor(b),
+        ) => {
+            let ew = vm_to_ew_op(op).unwrap();
+            let mut out = b.scalar_op(s, true, ew);
+            let nt = tape.active_node(b.grad);
+            let ns = tape.active_node(gs);
+            if nt.is_some() || ns.is_some() {
+                let gref = tape.record_tensor(
+                    out.shape.clone(),
+                    TapeOp::ScalarBin {
+                        op: ew,
+                        t: nt,
+                        s: ns,
+                        t_val: (*b).clone(),
+                        s_val: s,
+                        scalar_left: true,
+                    },
+                );
+                out.grad = Some(gref);
+            }
+            Ok(VmVal::Tensor(Rc::new(out)))
         }
         (BinaryOp::MatMul, VmVal::Tensor(a), VmVal::Tensor(b)) => match a.matmul(&b)? {
-            MatmulOut::Tensor(t) => Ok(VmVal::Tensor(Rc::new(t))),
-            MatmulOut::Scalar(f) => Ok(VmVal::Float(f)),
+            MatmulOut::Tensor(mut t) => {
+                let na = tape.active_node(a.grad);
+                let nb = tape.active_node(b.grad);
+                if na.is_some() || nb.is_some() {
+                    let gref = tape.record_tensor(
+                        t.shape.clone(),
+                        TapeOp::MatMul {
+                            a: na,
+                            b: nb,
+                            a_val: (*a).clone(),
+                            b_val: (*b).clone(),
+                        },
+                    );
+                    t.grad = Some(gref);
+                }
+                Ok(VmVal::Tensor(Rc::new(t)))
+            }
+            MatmulOut::Scalar(f) => {
+                let na = tape.active_node(a.grad);
+                let nb = tape.active_node(b.grad);
+                let out_g = if na.is_some() || nb.is_some() {
+                    Some(tape.record_scalar(TapeOp::MatMul {
+                        a: na,
+                        b: nb,
+                        a_val: (*a).clone(),
+                        b_val: (*b).clone(),
+                    }))
+                } else {
+                    None
+                };
+                Ok(VmVal::Float(f, out_g))
+            }
         },
         (BinaryOp::Eq, a, b) => Ok(VmVal::Bool(a == b)),
         (BinaryOp::NotEq, a, b) => Ok(VmVal::Bool(a != b)),
@@ -1316,10 +1632,10 @@ fn vm_binary(op: BinaryOp, lv: VmVal, rv: VmVal) -> Result<VmVal, RuntimeError> 
         (BinaryOp::LtEq, VmVal::Int(a), VmVal::Int(b)) => Ok(VmVal::Bool(a <= b)),
         (BinaryOp::Gt, VmVal::Int(a), VmVal::Int(b)) => Ok(VmVal::Bool(a > b)),
         (BinaryOp::GtEq, VmVal::Int(a), VmVal::Int(b)) => Ok(VmVal::Bool(a >= b)),
-        (BinaryOp::Lt, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Bool(a < b)),
-        (BinaryOp::LtEq, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Bool(a <= b)),
-        (BinaryOp::Gt, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Bool(a > b)),
-        (BinaryOp::GtEq, VmVal::Float(a), VmVal::Float(b)) => Ok(VmVal::Bool(a >= b)),
+        (BinaryOp::Lt, VmVal::Float(a, _), VmVal::Float(b, _)) => Ok(VmVal::Bool(a < b)),
+        (BinaryOp::LtEq, VmVal::Float(a, _), VmVal::Float(b, _)) => Ok(VmVal::Bool(a <= b)),
+        (BinaryOp::Gt, VmVal::Float(a, _), VmVal::Float(b, _)) => Ok(VmVal::Bool(a > b)),
+        (BinaryOp::GtEq, VmVal::Float(a, _), VmVal::Float(b, _)) => Ok(VmVal::Bool(a >= b)),
         (BinaryOp::Lt, VmVal::Str(a), VmVal::Str(b)) => Ok(VmVal::Bool(a < b)),
         (BinaryOp::LtEq, VmVal::Str(a), VmVal::Str(b)) => Ok(VmVal::Bool(a <= b)),
         (BinaryOp::Gt, VmVal::Str(a), VmVal::Str(b)) => Ok(VmVal::Bool(a > b)),
@@ -1388,5 +1704,29 @@ fn main() {
         assert!(stats.arena_marks > 0);
         assert!(stats.arena_resets > 0);
         assert!(stats.promoted_returns > 0);
+    }
+
+    #[test]
+    fn vm_executes_autograd_xor_matching_interpreter() {
+        let code = include_str!("../examples/train_xor.mr");
+        let checked = check_source("examples/train_xor.mr", code).unwrap();
+        let interp_lines = run_program_capturing(&checked, RuntimeConfig { trace: false }).unwrap();
+
+        let src = SourceFile::new("examples/train_xor.mr", code);
+        let mut ir = lower_program(&src, &checked).unwrap();
+        let _ = plan_arenas(&mut ir);
+        let bc = compile_bytecode(&ir).unwrap();
+        let mut buf = Vec::new();
+        run_vm(&bc, &mut buf).unwrap();
+        let vm_lines: Vec<String> = String::from_utf8(buf)
+            .unwrap()
+            .lines()
+            .map(ToString::to_string)
+            .collect();
+
+        assert_eq!(vm_lines, interp_lines);
+        assert!(vm_lines[1].starts_with("final_loss="));
+        let final_loss: f32 = vm_lines[1].trim_start_matches("final_loss=").parse().unwrap();
+        assert!(final_loss < 0.01, "expected convergence < 0.01, got {}", final_loss);
     }
 }

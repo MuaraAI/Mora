@@ -236,6 +236,12 @@ static MoraTensor mora_rand(MoraArena *a, size_t rank, const int64_t *dims) {
     return t;
 }
 
+static MoraTensor mora_tensor_from_const(MoraArena *a, size_t rank, const int64_t *dims, size_t len, const float *src_data) {
+    MoraTensor t = mora_tensor_alloc(a, rank, dims);
+    if (len > 0 && src_data) memcpy(t.data, src_data, len * sizeof(float));
+    return t;
+}
+
 static MoraTensor mora_tensor_promote(MoraArena *caller, MoraTensor src) {
     MoraTensor out = mora_tensor_alloc(caller, src.rank, src.dims);
     if (src.len > 0) memcpy(out.data, src.data, src.len * sizeof(float));
@@ -921,6 +927,16 @@ typedef struct {
     size_t row_end;
 } MoraMatmulTask;
 
+static pthread_once_t g_mora_cpus_once = PTHREAD_ONCE_INIT;
+static long g_mora_online_cpus = 1;
+
+static void mora_init_online_cpus(void) {
+#ifdef _SC_NPROCESSORS_ONLN
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cpus >= 1) g_mora_online_cpus = cpus;
+#endif
+}
+
 static size_t mora_num_threads(void) {
     const char *env = getenv("MORA_NUM_THREADS");
     if (env && env[0] != '\0') {
@@ -930,12 +946,10 @@ static size_t mora_num_threads(void) {
             return v > 32 ? 32u : (size_t)v;
         }
     }
-#ifdef _SC_NPROCESSORS_ONLN
-    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
-    if (cpus >= 1) {
-        return cpus > 32 ? 32u : (size_t)cpus;
+    pthread_once(&g_mora_cpus_once, mora_init_online_cpus);
+    if (g_mora_online_cpus >= 1) {
+        return g_mora_online_cpus > 32 ? 32u : (size_t)g_mora_online_cpus;
     }
-#endif
     return 1u;
 }
 
@@ -976,15 +990,14 @@ static MoraTensor mora_matmul_tensor(MoraArena *a, MoraTensor lhs, MoraTensor rh
         int64_t dims[2] = { lhs.dims[0], rhs.dims[1] };
         MoraTensor out = mora_zeros(a, 2, dims);
         size_t m = (size_t)lhs.dims[0], k = (size_t)lhs.dims[1], n = (size_t)rhs.dims[1];
-        size_t threads = mora_num_threads();
         uint64_t work = (uint64_t)m * (uint64_t)k * (uint64_t)n;
-        if (threads > 1u && m >= 16u && work >= 262144ULL) {
+        size_t threads = 1u;
+        if (m >= 16u && work >= 262144ULL) {
+            threads = mora_num_threads();
             size_t max_t = m / 8u;
             if (max_t < 1u) max_t = 1u;
             if (threads > max_t) threads = max_t;
             if (threads > 32u) threads = 32u;
-        } else {
-            threads = 1u;
         }
         if (threads <= 1u) {
             MoraMatmulTask task;
@@ -1435,6 +1448,16 @@ static float mora_gguf_f16_to_f32(uint16_t bits) {
     return res;
 }
 
+static void mora_gguf_get_scale_min_k4(int j, const uint8_t *q, uint8_t *d, uint8_t *m) {
+    if (j < 4) {
+        *d = q[j] & 63u;
+        *m = q[j + 4] & 63u;
+    } else {
+        *d = (uint8_t)((q[j + 4] & 0x0Fu) | ((q[j - 4] >> 6) << 4));
+        *m = (uint8_t)((q[j + 4] >> 4) | ((q[j] >> 6) << 4));
+    }
+}
+
 static MoraTensor mora_gguf_load(MoraArena *a, const char *path, const char *target_name) {
     size_t flen = 0;
     uint8_t *fbuf = mora_gguf_read_file(path, &flen);
@@ -1512,6 +1535,12 @@ static MoraTensor mora_gguf_load(MoraArena *a, const char *path, const char *tar
     } else if (found_type == 2u) {
         if ((numel % 32u) != 0u) { free(fbuf); fprintf(stderr, "error[E0401]: Q4_0 butuh kelipatan 32 elemen\n"); exit(1); }
         raw_bytes = (numel / 32u) * 18u;
+    } else if (found_type == 12u) {
+        if ((numel % 256u) != 0u) { free(fbuf); fprintf(stderr, "error[E0401]: Q4_K butuh kelipatan 256 elemen\n"); exit(1); }
+        raw_bytes = (numel / 256u) * 144u;
+    } else if (found_type == 14u) {
+        if ((numel % 256u) != 0u) { free(fbuf); fprintf(stderr, "error[E0401]: Q6_K butuh kelipatan 256 elemen\n"); exit(1); }
+        raw_bytes = (numel / 256u) * 210u;
     } else {
         free(fbuf);
         fprintf(stderr, "error[E0401]: tipe GGUF %u tidak didukung\n", found_type);
@@ -1542,6 +1571,58 @@ static MoraTensor mora_gguf_load(MoraArena *a, const char *path, const char *tar
                 out.data[b * 32u + j] = (float)(int8_t)blk[2u + j] * sc;
             }
         }
+    } else if (found_type == 12u) {
+        size_t nb = numel / 256u;
+        for (size_t b = 0; b < nb; b++) {
+            const uint8_t *blk = raw + b * 144u;
+            float d = mora_gguf_f16_to_f32(mora_gguf_u16_le(blk));
+            float dmin = mora_gguf_f16_to_f32(mora_gguf_u16_le(blk + 2u));
+            const uint8_t *scales = blk + 4u;
+            const uint8_t *qs = blk + 16u;
+            size_t base_i = b * 256u;
+            for (int c = 0; c < 4; c++) {
+                uint8_t sc1 = 0, m1 = 0, sc2 = 0, m2 = 0;
+                mora_gguf_get_scale_min_k4(c * 2, scales, &sc1, &m1);
+                mora_gguf_get_scale_min_k4(c * 2 + 1, scales, &sc2, &m2);
+                float d1 = d * (float)sc1;
+                float min1 = dmin * (float)m1;
+                float d2 = d * (float)sc2;
+                float min2 = dmin * (float)m2;
+                const uint8_t *q = qs + (size_t)c * 32u;
+                size_t chunk_base = base_i + (size_t)c * 64u;
+                for (size_t l = 0; l < 32u; l++) {
+                    out.data[chunk_base + l] = d1 * (float)(q[l] & 0x0Fu) - min1;
+                    out.data[chunk_base + 32u + l] = d2 * (float)(q[l] >> 4) - min2;
+                }
+            }
+        }
+    } else if (found_type == 14u) {
+        size_t nb = numel / 256u;
+        for (size_t b = 0; b < nb; b++) {
+            const uint8_t *blk = raw + b * 210u;
+            const uint8_t *ql = blk;
+            const uint8_t *qh = blk + 128u;
+            const int8_t *sc = (const int8_t *)(blk + 192u);
+            float d = mora_gguf_f16_to_f32(mora_gguf_u16_le(blk + 208u));
+            size_t base_i = b * 256u;
+            for (size_t h = 0; h < 2u; h++) {
+                size_t n = h * 128u;
+                const uint8_t *ql_h = ql + h * 64u;
+                const uint8_t *qh_h = qh + h * 32u;
+                const int8_t *sc_h = sc + h * 8u;
+                for (size_t l = 0; l < 32u; l++) {
+                    size_t is = l / 16u;
+                    int q1 = (int)((ql_h[l] & 0x0Fu) | (((qh_h[l] >> 0) & 3u) << 4)) - 32;
+                    int q2 = (int)((ql_h[l + 32u] & 0x0Fu) | (((qh_h[l] >> 2) & 3u) << 4)) - 32;
+                    int q3 = (int)((ql_h[l] >> 4) | (((qh_h[l] >> 4) & 3u) << 4)) - 32;
+                    int q4 = (int)((ql_h[l + 32u] >> 4) | (((qh_h[l] >> 6) & 3u) << 4)) - 32;
+                    out.data[base_i + n + l] = d * (float)sc_h[is] * (float)q1;
+                    out.data[base_i + n + l + 32u] = d * (float)sc_h[is + 2u] * (float)q2;
+                    out.data[base_i + n + l + 64u] = d * (float)sc_h[is + 4u] * (float)q3;
+                    out.data[base_i + n + l + 96u] = d * (float)sc_h[is + 6u] * (float)q4;
+                }
+            }
+        }
     } else {
         size_t nb = numel / 32u;
         for (size_t b = 0; b < nb; b++) {
@@ -1562,27 +1643,921 @@ static MoraTensor mora_gguf_load(MoraArena *a, const char *path, const char *tar
 }
 "#;
 
-fn c_type(ty: &IrType) -> String {
+const C99_AUTOGRAD_RUNTIME: &str = r#"
+typedef struct {
+    float val;
+    int32_t grad_id;
+    uint32_t grad_gen;
+} MoraAgFloat;
+
+typedef struct {
+    MoraTensor t;
+    int32_t grad_id;
+    uint32_t grad_gen;
+} MoraAgTensor;
+
+enum {
+    MORA_AG_LEAF = 0,
+    MORA_AG_NEG,
+    MORA_AG_SCALAR_NEG,
+    MORA_AG_ELEM_BIN,
+    MORA_AG_SCALAR_BIN,
+    MORA_AG_SCALAR_SCALAR_BIN,
+    MORA_AG_MATMUL,
+    MORA_AG_RELU,
+    MORA_AG_TRANSPOSE,
+    MORA_AG_EXP,
+    MORA_AG_LOG,
+    MORA_AG_SIGMOID,
+    MORA_AG_SILU,
+    MORA_AG_TANH,
+    MORA_AG_SOFTMAX,
+    MORA_AG_SUM,
+    MORA_AG_MEAN,
+    MORA_AG_MSE_LOSS,
+    MORA_AG_CROSS_ENTROPY
+};
+
+typedef struct {
+    int op;
+    int sub_op;
+    bool is_scalar;
+    bool scalar_left;
+    bool has_grad_tensor;
+    int32_t a;
+    int32_t b;
+    float grad_scalar;
+    float *grad_tensor;
+    MoraTensor a_val;
+    MoraTensor b_val;
+    MoraTensor out_val;
+    float a_scalar;
+    float b_scalar;
+    size_t rank;
+    int64_t dims[8];
+    size_t len;
+} MoraAgNode;
+
+typedef struct {
+    uint32_t gen;
+    MoraAgNode *nodes;
+    size_t len;
+    size_t cap;
+    MoraArena arena;
+    MoraMark start_mark;
+    bool initialized;
+} MoraAgTape;
+
+static MoraAgTape g_mora_ag = { 1u, NULL, 0u, 0u, {NULL, 0u, 0u, 0u}, {0u, 0u}, false };
+
+static void mora_ag_ensure_init(void) {
+    if (!g_mora_ag.initialized) {
+        g_mora_ag.gen = 1u;
+        g_mora_ag.start_mark = mora_arena_mark(&g_mora_ag.arena);
+        g_mora_ag.initialized = true;
+    }
+}
+
+static void mora_ag_reset(void) {
+    mora_ag_ensure_init();
+    mora_arena_reset(&g_mora_ag.arena, g_mora_ag.start_mark);
+    g_mora_ag.len = 0u;
+    g_mora_ag.gen += 1u;
+    if (g_mora_ag.gen == 0u) g_mora_ag.gen = 1u;
+}
+
+static void mora_ag_free(void) {
+    free(g_mora_ag.nodes);
+    g_mora_ag.nodes = NULL;
+    g_mora_ag.len = 0u;
+    g_mora_ag.cap = 0u;
+    for (size_t i = 0; i < g_mora_ag.arena.num_slabs; i++) {
+        free(g_mora_ag.arena.slabs[i].buf);
+    }
+    free(g_mora_ag.arena.slabs);
+    g_mora_ag.arena.slabs = NULL;
+    g_mora_ag.arena.num_slabs = 0u;
+    g_mora_ag.arena.cap_slabs = 0u;
+    g_mora_ag.arena.cur_slab = 0u;
+    g_mora_ag.initialized = false;
+}
+
+static MoraAgFloat mora_ag_float(float v) {
+    MoraAgFloat r = { v, -1, 0u };
+    return r;
+}
+
+static MoraAgTensor mora_ag_wrap(MoraTensor t) {
+    MoraAgTensor r = { t, -1, 0u };
+    return r;
+}
+
+static int32_t mora_ag_active_id(int32_t id, uint32_t gen) {
+    mora_ag_ensure_init();
+    if (id >= 0 && gen == g_mora_ag.gen && (size_t)id < g_mora_ag.len) {
+        return id;
+    }
+    return -1;
+}
+
+static int32_t mora_ag_push_node(MoraAgNode n) {
+    mora_ag_ensure_init();
+    if (g_mora_ag.len == g_mora_ag.cap) {
+        size_t ncap = g_mora_ag.cap == 0u ? 64u : g_mora_ag.cap * 2u;
+        MoraAgNode *nn = (MoraAgNode *)realloc(g_mora_ag.nodes, ncap * sizeof(MoraAgNode));
+        if (!nn) { fprintf(stderr, "mora native OOM (autograd tape)\n"); exit(1); }
+        g_mora_ag.nodes = nn;
+        g_mora_ag.cap = ncap;
+    }
+    int32_t id = (int32_t)g_mora_ag.len;
+    g_mora_ag.nodes[g_mora_ag.len++] = n;
+    return id;
+}
+
+static MoraTensor mora_ag_copy_tensor(MoraTensor src) {
+    MoraTensor c = mora_tensor_alloc(&g_mora_ag.arena, src.rank, src.dims);
+    if (src.len > 0u) memcpy(c.data, src.data, src.len * sizeof(float));
+    return c;
+}
+
+static MoraAgNode mora_ag_make_node(int op, bool is_scalar, size_t rank, const int64_t *dims, size_t len) {
+    MoraAgNode n;
+    memset(&n, 0, sizeof(n));
+    n.op = op;
+    n.is_scalar = is_scalar;
+    n.a = -1;
+    n.b = -1;
+    n.rank = rank;
+    n.len = len;
+    if (dims) {
+        for (size_t i = 0; i < rank && i < 8u; i++) n.dims[i] = dims[i];
+    }
+    return n;
+}
+
+static void mora_ag_accum_scalar(int32_t nid, float g) {
+    if (nid < 0 || (size_t)nid >= g_mora_ag.len) return;
+    g_mora_ag.nodes[nid].grad_scalar += g;
+}
+
+static void mora_ag_accum_tensor(int32_t nid, const float *g, size_t n) {
+    if (nid < 0 || (size_t)nid >= g_mora_ag.len) return;
+    MoraAgNode *node = &g_mora_ag.nodes[nid];
+    if (!node->has_grad_tensor) {
+        node->grad_tensor = (float *)mora_arena_alloc(&g_mora_ag.arena, node->len * sizeof(float));
+        if (node->len > 0u) memset(node->grad_tensor, 0, node->len * sizeof(float));
+        node->has_grad_tensor = true;
+    }
+    size_t count = n < node->len ? n : node->len;
+    for (size_t i = 0; i < count; i++) node->grad_tensor[i] += g[i];
+}
+
+static MoraAgTensor mora_ag_track(MoraAgTensor t) {
+    mora_ag_ensure_init();
+    MoraAgNode n = mora_ag_make_node(MORA_AG_LEAF, false, t.t.rank, t.t.dims, t.t.len);
+    int32_t id = mora_ag_push_node(n);
+    MoraAgTensor out = t;
+    out.grad_id = id;
+    out.grad_gen = g_mora_ag.gen;
+    return out;
+}
+
+static MoraAgTensor mora_ag_detach(MoraAgTensor t) {
+    t.grad_id = -1;
+    t.grad_gen = 0u;
+    return t;
+}
+
+static MoraAgTensor mora_ag_tensor_promote(MoraArena *caller, MoraAgTensor src) {
+    MoraAgTensor out;
+    out.t = mora_tensor_promote(caller, src.t);
+    out.grad_id = src.grad_id;
+    out.grad_gen = src.grad_gen;
+    return out;
+}
+
+static MoraAgTensor mora_ag_grad(MoraArena *a, MoraAgTensor src) {
+    int32_t nid = mora_ag_active_id(src.grad_id, src.grad_gen);
+    if (nid < 0) {
+        fprintf(stderr, "error[E0407]: tensor belum ditrack dengan autograd.track(...); tidak memiliki gradien\n");
+        exit(1);
+    }
+    MoraAgNode *node = &g_mora_ag.nodes[nid];
+    if (node->is_scalar) {
+        fprintf(stderr, "error[E0407]: node autograd bukan tensor\n");
+        exit(1);
+    }
+    MoraTensor out = mora_zeros(a, src.t.rank, src.t.dims);
+    if (node->has_grad_tensor && node->grad_tensor && out.len > 0u) {
+        size_t n = out.len < node->len ? out.len : node->len;
+        memcpy(out.data, node->grad_tensor, n * sizeof(float));
+    }
+    return mora_ag_wrap(out);
+}
+
+static void mora_ag_backward(MoraAgFloat loss) {
+    int32_t root = mora_ag_active_id(loss.grad_id, loss.grad_gen);
+    if (root < 0 || !g_mora_ag.nodes[root].is_scalar) {
+        fprintf(stderr, "error[E0407]: nilai loss tidak terhubung ke graf autograd (gunakan autograd.track pada parameter)\n");
+        exit(1);
+    }
+    g_mora_ag.nodes[root].grad_scalar += 1.0f;
+
+    MoraMark bw_mark = mora_arena_mark(&g_mora_ag.arena);
+    for (size_t k = (size_t)root + 1u; k > 0u; k--) {
+        size_t idx = k - 1u;
+        MoraAgNode node = g_mora_ag.nodes[idx];
+        if (node.is_scalar) {
+            float g = node.grad_scalar;
+            if (g == 0.0f) continue;
+            switch (node.op) {
+                case MORA_AG_LEAF: break;
+                case MORA_AG_SCALAR_NEG:
+                    mora_ag_accum_scalar(node.a, -g);
+                    break;
+                case MORA_AG_SCALAR_SCALAR_BIN:
+                    if (node.sub_op == 0) {
+                        mora_ag_accum_scalar(node.a, g);
+                        mora_ag_accum_scalar(node.b, g);
+                    } else if (node.sub_op == 1) {
+                        mora_ag_accum_scalar(node.a, g);
+                        mora_ag_accum_scalar(node.b, -g);
+                    } else if (node.sub_op == 2) {
+                        mora_ag_accum_scalar(node.a, g * node.b_scalar);
+                        mora_ag_accum_scalar(node.b, g * node.a_scalar);
+                    } else {
+                        mora_ag_accum_scalar(node.a, g / node.b_scalar);
+                        mora_ag_accum_scalar(node.b, -g * node.a_scalar / (node.b_scalar * node.b_scalar));
+                    }
+                    break;
+                case MORA_AG_MATMUL: {
+                    size_t n = node.a_val.len;
+                    if (node.a >= 0) {
+                        float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, n * sizeof(float));
+                        for (size_t i = 0; i < n; i++) ga[i] = g * node.b_val.data[i];
+                        mora_ag_accum_tensor(node.a, ga, n);
+                    }
+                    if (node.b >= 0) {
+                        float *gb = (float *)mora_arena_alloc(&g_mora_ag.arena, n * sizeof(float));
+                        for (size_t i = 0; i < n; i++) gb[i] = g * node.a_val.data[i];
+                        mora_ag_accum_tensor(node.b, gb, n);
+                    }
+                    break;
+                }
+                case MORA_AG_SUM:
+                    if (node.a >= 0) {
+                        size_t n = node.len;
+                        float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, n * sizeof(float));
+                        for (size_t i = 0; i < n; i++) ga[i] = g;
+                        mora_ag_accum_tensor(node.a, ga, n);
+                    }
+                    break;
+                case MORA_AG_MEAN:
+                    if (node.a >= 0) {
+                        size_t n = node.len;
+                        float sc = n > 0u ? g / (float)n : 0.0f;
+                        float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, n * sizeof(float));
+                        for (size_t i = 0; i < n; i++) ga[i] = sc;
+                        mora_ag_accum_tensor(node.a, ga, n);
+                    }
+                    break;
+                case MORA_AG_MSE_LOSS: {
+                    size_t n = node.a_val.len;
+                    float sc = n > 0u ? (g * 2.0f / (float)n) : 0.0f;
+                    if (node.a >= 0 || node.b >= 0) {
+                        float *diff = (float *)mora_arena_alloc(&g_mora_ag.arena, n * sizeof(float));
+                        for (size_t i = 0; i < n; i++) {
+                            diff[i] = sc * (node.a_val.data[i] - node.b_val.data[i]);
+                        }
+                        if (node.a >= 0) mora_ag_accum_tensor(node.a, diff, n);
+                        if (node.b >= 0) {
+                            for (size_t i = 0; i < n; i++) diff[i] = -diff[i];
+                            mora_ag_accum_tensor(node.b, diff, n);
+                        }
+                    }
+                    break;
+                }
+                case MORA_AG_CROSS_ENTROPY: {
+                    size_t rows = (size_t)node.out_val.dims[0];
+                    size_t cols = (size_t)node.out_val.dims[1];
+                    float inv_b = rows > 0u ? g / (float)rows : 0.0f;
+                    if (node.a >= 0) {
+                        float *gl = (float *)mora_arena_alloc(&g_mora_ag.arena, rows * cols * sizeof(float));
+                        for (size_t r = 0; r < rows; r++) {
+                            size_t off = r * cols;
+                            float rsum = 0.0f;
+                            for (size_t c = 0; c < cols; c++) rsum += node.b_val.data[off + c];
+                            for (size_t c = 0; c < cols; c++) {
+                                float p = node.out_val.data[off + c];
+                                float t = node.b_val.data[off + c];
+                                gl[off + c] = inv_b * (rsum * p - t);
+                            }
+                        }
+                        mora_ag_accum_tensor(node.a, gl, rows * cols);
+                    }
+                    if (node.b >= 0) {
+                        float *gt = (float *)mora_arena_alloc(&g_mora_ag.arena, rows * cols * sizeof(float));
+                        for (size_t i = 0; i < rows * cols; i++) gt[i] = -inv_b * node.a_val.data[i];
+                        mora_ag_accum_tensor(node.b, gt, rows * cols);
+                    }
+                    break;
+                }
+                default: break;
+            }
+        } else {
+            if (!node.has_grad_tensor || !node.grad_tensor) continue;
+            const float *gout = node.grad_tensor;
+            size_t out_len = node.len;
+            switch (node.op) {
+                case MORA_AG_LEAF: break;
+                case MORA_AG_NEG:
+                    if (node.a >= 0) {
+                        float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, out_len * sizeof(float));
+                        for (size_t i = 0; i < out_len; i++) ga[i] = -gout[i];
+                        mora_ag_accum_tensor(node.a, ga, out_len);
+                    }
+                    break;
+                case MORA_AG_ELEM_BIN: {
+                    size_t max_rank = node.rank;
+                    size_t ls[8], rs[8], coords[8];
+                    mora_compute_bcast_strides(node.a_val.dims, node.a_val.rank, max_rank, ls);
+                    mora_compute_bcast_strides(node.b_val.dims, node.b_val.rank, max_rank, rs);
+                    memset(coords, 0, sizeof(coords));
+                    float *ga = node.a >= 0 ? (float *)mora_arena_alloc(&g_mora_ag.arena, node.a_val.len * sizeof(float)) : NULL;
+                    float *gb = node.b >= 0 ? (float *)mora_arena_alloc(&g_mora_ag.arena, node.b_val.len * sizeof(float)) : NULL;
+                    if (ga && node.a_val.len > 0u) memset(ga, 0, node.a_val.len * sizeof(float));
+                    if (gb && node.b_val.len > 0u) memset(gb, 0, node.b_val.len * sizeof(float));
+                    for (size_t i = 0; i < out_len; i++) {
+                        float g = gout[i];
+                        size_t lo = 0u, ro = 0u;
+                        for (size_t ax = 0; ax < max_rank; ax++) {
+                            lo += coords[ax] * ls[ax];
+                            ro += coords[ax] * rs[ax];
+                        }
+                        float av = node.a_val.data[lo];
+                        float bv = node.b_val.data[ro];
+                        if (node.sub_op == 0) {
+                            if (ga) ga[lo] += g;
+                            if (gb) gb[ro] += g;
+                        } else if (node.sub_op == 1) {
+                            if (ga) ga[lo] += g;
+                            if (gb) gb[ro] -= g;
+                        } else if (node.sub_op == 2) {
+                            if (ga) ga[lo] += g * bv;
+                            if (gb) gb[ro] += g * av;
+                        } else {
+                            if (ga) ga[lo] += g / bv;
+                            if (gb) gb[ro] -= g * av / (bv * bv);
+                        }
+                        for (size_t ax = max_rank; ax > 0u; ax--) {
+                            size_t a = ax - 1u;
+                            coords[a]++;
+                            if (coords[a] < (size_t)node.dims[a]) break;
+                            coords[a] = 0u;
+                        }
+                    }
+                    if (ga) mora_ag_accum_tensor(node.a, ga, node.a_val.len);
+                    if (gb) mora_ag_accum_tensor(node.b, gb, node.b_val.len);
+                    break;
+                }
+                case MORA_AG_SCALAR_BIN: {
+                    size_t n = node.a_val.len;
+                    float *gt = node.a >= 0 ? (float *)mora_arena_alloc(&g_mora_ag.arena, n * sizeof(float)) : NULL;
+                    float gs = 0.0f;
+                    float sv = node.a_scalar;
+                    for (size_t i = 0; i < n; i++) {
+                        float g = gout[i];
+                        float tv = node.a_val.data[i];
+                        if (node.sub_op == 0) {
+                            if (gt) gt[i] = g;
+                            gs += g;
+                        } else if (node.sub_op == 1) {
+                            if (node.scalar_left) {
+                                gs += g;
+                                if (gt) gt[i] = -g;
+                            } else {
+                                if (gt) gt[i] = g;
+                                gs -= g;
+                            }
+                        } else if (node.sub_op == 2) {
+                            if (gt) gt[i] = g * sv;
+                            gs += g * tv;
+                        } else {
+                            if (node.scalar_left) {
+                                gs += g / tv;
+                                if (gt) gt[i] = -g * sv / (tv * tv);
+                            } else {
+                                if (gt) gt[i] = g / sv;
+                                gs -= g * tv / (sv * sv);
+                            }
+                        }
+                    }
+                    if (gt) mora_ag_accum_tensor(node.a, gt, n);
+                    if (node.b >= 0) mora_ag_accum_scalar(node.b, gs);
+                    break;
+                }
+                case MORA_AG_MATMUL: {
+                    if (node.a_val.rank == 2u && node.b_val.rank == 2u) {
+                        size_t m = (size_t)node.a_val.dims[0], k_d = (size_t)node.a_val.dims[1], n = (size_t)node.b_val.dims[1];
+                        if (node.a >= 0) {
+                            float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, m * k_d * sizeof(float));
+                            memset(ga, 0, m * k_d * sizeof(float));
+                            for (size_t i = 0; i < m; i++) {
+                                for (size_t j = 0; j < n; j++) {
+                                    float gij = gout[i * n + j];
+                                    for (size_t p = 0; p < k_d; p++) {
+                                        ga[i * k_d + p] += gij * node.b_val.data[p * n + j];
+                                    }
+                                }
+                            }
+                            mora_ag_accum_tensor(node.a, ga, m * k_d);
+                        }
+                        if (node.b >= 0) {
+                            float *gb = (float *)mora_arena_alloc(&g_mora_ag.arena, k_d * n * sizeof(float));
+                            memset(gb, 0, k_d * n * sizeof(float));
+                            for (size_t i = 0; i < m; i++) {
+                                for (size_t p = 0; p < k_d; p++) {
+                                    float aip = node.a_val.data[i * k_d + p];
+                                    for (size_t j = 0; j < n; j++) {
+                                        gb[p * n + j] += aip * gout[i * n + j];
+                                    }
+                                }
+                            }
+                            mora_ag_accum_tensor(node.b, gb, k_d * n);
+                        }
+                    } else if (node.a_val.rank == 2u && node.b_val.rank == 1u) {
+                        size_t m = (size_t)node.a_val.dims[0], k_d = (size_t)node.a_val.dims[1];
+                        if (node.a >= 0) {
+                            float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, m * k_d * sizeof(float));
+                            for (size_t i = 0; i < m; i++) {
+                                float gi = gout[i];
+                                for (size_t p = 0; p < k_d; p++) ga[i * k_d + p] = gi * node.b_val.data[p];
+                            }
+                            mora_ag_accum_tensor(node.a, ga, m * k_d);
+                        }
+                        if (node.b >= 0) {
+                            float *gb = (float *)mora_arena_alloc(&g_mora_ag.arena, k_d * sizeof(float));
+                            memset(gb, 0, k_d * sizeof(float));
+                            for (size_t i = 0; i < m; i++) {
+                                float gi = gout[i];
+                                for (size_t p = 0; p < k_d; p++) gb[p] += node.a_val.data[i * k_d + p] * gi;
+                            }
+                            mora_ag_accum_tensor(node.b, gb, k_d);
+                        }
+                    } else if (node.a_val.rank == 1u && node.b_val.rank == 2u) {
+                        size_t k_d = (size_t)node.a_val.dims[0], n = (size_t)node.b_val.dims[1];
+                        if (node.a >= 0) {
+                            float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, k_d * sizeof(float));
+                            for (size_t p = 0; p < k_d; p++) {
+                                float acc = 0.0f;
+                                for (size_t j = 0; j < n; j++) acc += node.b_val.data[p * n + j] * gout[j];
+                                ga[p] = acc;
+                            }
+                            mora_ag_accum_tensor(node.a, ga, k_d);
+                        }
+                        if (node.b >= 0) {
+                            float *gb = (float *)mora_arena_alloc(&g_mora_ag.arena, k_d * n * sizeof(float));
+                            for (size_t p = 0; p < k_d; p++) {
+                                float ap = node.a_val.data[p];
+                                for (size_t j = 0; j < n; j++) gb[p * n + j] = ap * gout[j];
+                            }
+                            mora_ag_accum_tensor(node.b, gb, k_d * n);
+                        }
+                    }
+                    break;
+                }
+                case MORA_AG_RELU:
+                    if (node.a >= 0) {
+                        float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, out_len * sizeof(float));
+                        for (size_t i = 0; i < out_len; i++) ga[i] = node.a_val.data[i] > 0.0f ? gout[i] : 0.0f;
+                        mora_ag_accum_tensor(node.a, ga, out_len);
+                    }
+                    break;
+                case MORA_AG_TRANSPOSE:
+                    if (node.a >= 0 && node.rank == 2u) {
+                        size_t r_o = (size_t)node.dims[0], c_o = (size_t)node.dims[1];
+                        float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, r_o * c_o * sizeof(float));
+                        for (size_t r = 0; r < r_o; r++) {
+                            for (size_t c = 0; c < c_o; c++) ga[c * r_o + r] = gout[r * c_o + c];
+                        }
+                        mora_ag_accum_tensor(node.a, ga, r_o * c_o);
+                    }
+                    break;
+                case MORA_AG_EXP:
+                    if (node.a >= 0) {
+                        float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, out_len * sizeof(float));
+                        for (size_t i = 0; i < out_len; i++) ga[i] = gout[i] * node.out_val.data[i];
+                        mora_ag_accum_tensor(node.a, ga, out_len);
+                    }
+                    break;
+                case MORA_AG_LOG:
+                    if (node.a >= 0) {
+                        float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, out_len * sizeof(float));
+                        for (size_t i = 0; i < out_len; i++) ga[i] = gout[i] / node.a_val.data[i];
+                        mora_ag_accum_tensor(node.a, ga, out_len);
+                    }
+                    break;
+                case MORA_AG_SIGMOID:
+                    if (node.a >= 0) {
+                        float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, out_len * sizeof(float));
+                        for (size_t i = 0; i < out_len; i++) {
+                            float y = node.out_val.data[i];
+                            ga[i] = gout[i] * y * (1.0f - y);
+                        }
+                        mora_ag_accum_tensor(node.a, ga, out_len);
+                    }
+                    break;
+                case MORA_AG_SILU:
+                    if (node.a >= 0) {
+                        float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, out_len * sizeof(float));
+                        for (size_t i = 0; i < out_len; i++) {
+                            float x = node.a_val.data[i];
+                            float s = x >= 0.0f ? (1.0f / (1.0f + expf(-x))) : (expf(x) / (1.0f + expf(x)));
+                            ga[i] = gout[i] * s * (1.0f + x * (1.0f - s));
+                        }
+                        mora_ag_accum_tensor(node.a, ga, out_len);
+                    }
+                    break;
+                case MORA_AG_TANH:
+                    if (node.a >= 0) {
+                        float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, out_len * sizeof(float));
+                        for (size_t i = 0; i < out_len; i++) {
+                            float y = node.out_val.data[i];
+                            ga[i] = gout[i] * (1.0f - y * y);
+                        }
+                        mora_ag_accum_tensor(node.a, ga, out_len);
+                    }
+                    break;
+                case MORA_AG_SOFTMAX:
+                    if (node.a >= 0) {
+                        size_t cols = node.rank > 0u ? (size_t)node.dims[node.rank - 1u] : 0u;
+                        size_t rows = cols > 0u ? out_len / cols : 0u;
+                        float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, out_len * sizeof(float));
+                        for (size_t r = 0; r < rows; r++) {
+                            size_t off = r * cols;
+                            float dot = 0.0f;
+                            for (size_t c = 0; c < cols; c++) dot += gout[off + c] * node.out_val.data[off + c];
+                            for (size_t c = 0; c < cols; c++) ga[off + c] = node.out_val.data[off + c] * (gout[off + c] - dot);
+                        }
+                        mora_ag_accum_tensor(node.a, ga, out_len);
+                    }
+                    break;
+                default: break;
+            }
+        }
+    }
+    (void)bw_mark;
+}
+
+static MoraAgFloat mora_ag_scalar_neg(MoraAgFloat x) {
+    int32_t na = mora_ag_active_id(x.grad_id, x.grad_gen);
+    MoraAgFloat out = mora_ag_float(-x.val);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_SCALAR_NEG, true, 0u, NULL, 0u);
+        n.a = na;
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgFloat mora_ag_scalar_scalar_op(MoraAgFloat a, MoraAgFloat b, int op) {
+    float v = op == 0 ? (a.val + b.val) : op == 1 ? (a.val - b.val) : op == 2 ? (a.val * b.val) : (a.val / b.val);
+    int32_t na = mora_ag_active_id(a.grad_id, a.grad_gen);
+    int32_t nb = mora_ag_active_id(b.grad_id, b.grad_gen);
+    MoraAgFloat out = mora_ag_float(v);
+    if (na >= 0 || nb >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_SCALAR_SCALAR_BIN, true, 0u, NULL, 0u);
+        n.sub_op = op;
+        n.a = na;
+        n.b = nb;
+        n.a_scalar = a.val;
+        n.b_scalar = b.val;
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_neg(MoraArena *a, MoraAgTensor src) {
+    MoraTensor t = mora_tensor_neg(a, src.t);
+    int32_t na = mora_ag_active_id(src.grad_id, src.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_NEG, false, t.rank, t.dims, t.len);
+        n.a = na;
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_broadcast_op(MoraArena *a, MoraAgTensor lhs, MoraAgTensor rhs, int op) {
+    MoraTensor t = mora_broadcast_op(a, lhs.t, rhs.t, op);
+    int32_t na = mora_ag_active_id(lhs.grad_id, lhs.grad_gen);
+    int32_t nb = mora_ag_active_id(rhs.grad_id, rhs.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (na >= 0 || nb >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_ELEM_BIN, false, t.rank, t.dims, t.len);
+        n.sub_op = op;
+        n.a = na;
+        n.b = nb;
+        n.a_val = mora_ag_copy_tensor(lhs.t);
+        n.b_val = mora_ag_copy_tensor(rhs.t);
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_scalar_op(MoraArena *a, MoraAgTensor t, MoraAgFloat s, bool scalar_left, int op) {
+    MoraTensor res = mora_scalar_op(a, t.t, s.val, scalar_left, op);
+    int32_t nt = mora_ag_active_id(t.grad_id, t.grad_gen);
+    int32_t ns = mora_ag_active_id(s.grad_id, s.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(res);
+    if (nt >= 0 || ns >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_SCALAR_BIN, false, res.rank, res.dims, res.len);
+        n.sub_op = op;
+        n.scalar_left = scalar_left;
+        n.a = nt;
+        n.b = ns;
+        n.a_val = mora_ag_copy_tensor(t.t);
+        n.a_scalar = s.val;
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_matmul_tensor(MoraArena *a, MoraAgTensor lhs, MoraAgTensor rhs) {
+    MoraTensor t = mora_matmul_tensor(a, lhs.t, rhs.t);
+    int32_t na = mora_ag_active_id(lhs.grad_id, lhs.grad_gen);
+    int32_t nb = mora_ag_active_id(rhs.grad_id, rhs.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (na >= 0 || nb >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_MATMUL, false, t.rank, t.dims, t.len);
+        n.a = na;
+        n.b = nb;
+        n.a_val = mora_ag_copy_tensor(lhs.t);
+        n.b_val = mora_ag_copy_tensor(rhs.t);
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgFloat mora_ag_matmul_scalar(MoraAgTensor lhs, MoraAgTensor rhs) {
+    float f = mora_matmul_scalar(lhs.t, rhs.t);
+    int32_t na = mora_ag_active_id(lhs.grad_id, lhs.grad_gen);
+    int32_t nb = mora_ag_active_id(rhs.grad_id, rhs.grad_gen);
+    MoraAgFloat out = mora_ag_float(f);
+    if (na >= 0 || nb >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_MATMUL, true, 0u, NULL, 0u);
+        n.a = na;
+        n.b = nb;
+        n.a_val = mora_ag_copy_tensor(lhs.t);
+        n.b_val = mora_ag_copy_tensor(rhs.t);
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_relu(MoraArena *a, MoraAgTensor src) {
+    MoraTensor t = mora_tensor_relu(a, src.t);
+    int32_t na = mora_ag_active_id(src.grad_id, src.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_RELU, false, t.rank, t.dims, t.len);
+        n.a = na;
+        n.a_val = mora_ag_copy_tensor(src.t);
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_transpose(MoraArena *a, MoraAgTensor src) {
+    MoraTensor t = mora_tensor_transpose(a, src.t);
+    int32_t na = mora_ag_active_id(src.grad_id, src.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_TRANSPOSE, false, t.rank, t.dims, t.len);
+        n.a = na;
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_exp(MoraArena *a, MoraAgTensor src) {
+    MoraTensor t = mora_tensor_exp(a, src.t);
+    int32_t na = mora_ag_active_id(src.grad_id, src.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_EXP, false, t.rank, t.dims, t.len);
+        n.a = na;
+        n.out_val = mora_ag_copy_tensor(t);
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_log(MoraArena *a, MoraAgTensor src) {
+    MoraTensor t = mora_tensor_log(a, src.t);
+    int32_t na = mora_ag_active_id(src.grad_id, src.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_LOG, false, t.rank, t.dims, t.len);
+        n.a = na;
+        n.a_val = mora_ag_copy_tensor(src.t);
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_sigmoid(MoraArena *a, MoraAgTensor src) {
+    MoraTensor t = mora_tensor_sigmoid(a, src.t);
+    int32_t na = mora_ag_active_id(src.grad_id, src.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_SIGMOID, false, t.rank, t.dims, t.len);
+        n.a = na;
+        n.out_val = mora_ag_copy_tensor(t);
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_tanh(MoraArena *a, MoraAgTensor src) {
+    MoraTensor t = mora_tensor_tanh(a, src.t);
+    int32_t na = mora_ag_active_id(src.grad_id, src.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_TANH, false, t.rank, t.dims, t.len);
+        n.a = na;
+        n.out_val = mora_ag_copy_tensor(t);
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_softmax(MoraArena *a, MoraAgTensor src) {
+    MoraTensor t = mora_tensor_softmax(a, src.t);
+    int32_t na = mora_ag_active_id(src.grad_id, src.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_SOFTMAX, false, t.rank, t.dims, t.len);
+        n.a = na;
+        n.out_val = mora_ag_copy_tensor(t);
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_silu(MoraArena *a, MoraAgTensor src) {
+    MoraTensor t = mora_tensor_silu(a, src.t);
+    int32_t na = mora_ag_active_id(src.grad_id, src.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_SILU, false, t.rank, t.dims, t.len);
+        n.a = na;
+        n.a_val = mora_ag_copy_tensor(src.t);
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgFloat mora_ag_sum(MoraAgTensor src) {
+    float f = mora_tensor_sum(src.t);
+    int32_t na = mora_ag_active_id(src.grad_id, src.grad_gen);
+    MoraAgFloat out = mora_ag_float(f);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_SUM, true, src.t.rank, src.t.dims, src.t.len);
+        n.a = na;
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgFloat mora_ag_mean(MoraAgTensor src) {
+    float f = mora_tensor_mean(src.t);
+    int32_t na = mora_ag_active_id(src.grad_id, src.grad_gen);
+    MoraAgFloat out = mora_ag_float(f);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_MEAN, true, src.t.rank, src.t.dims, src.t.len);
+        n.a = na;
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgFloat mora_ag_mse_loss(MoraAgTensor pred, MoraAgTensor target) {
+    float f = mora_tensor_mse_loss(pred.t, target.t);
+    int32_t np = mora_ag_active_id(pred.grad_id, pred.grad_gen);
+    int32_t nt = mora_ag_active_id(target.grad_id, target.grad_gen);
+    MoraAgFloat out = mora_ag_float(f);
+    if (np >= 0 || nt >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_MSE_LOSS, true, 0u, NULL, 0u);
+        n.a = np;
+        n.b = nt;
+        n.a_val = mora_ag_copy_tensor(pred.t);
+        n.b_val = mora_ag_copy_tensor(target.t);
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgFloat mora_ag_cross_entropy(MoraAgTensor logits, MoraAgTensor targets) {
+    int32_t nl = mora_ag_active_id(logits.grad_id, logits.grad_gen);
+    int32_t nt = mora_ag_active_id(targets.grad_id, targets.grad_gen);
+    if (nl < 0 && nt < 0) {
+        return mora_ag_float(mora_tensor_cross_entropy(logits.t, targets.t));
+    }
+    if (logits.t.rank != 2u || targets.t.rank != 2u ||
+        logits.t.dims[0] != targets.t.dims[0] || logits.t.dims[1] != targets.t.dims[1]) {
+        fprintf(stderr, "error[E0402]: cross_entropy mengharapkan shape logits dan targets 2D yang sama\n");
+        exit(1);
+    }
+    size_t rows = (size_t)logits.t.dims[0], cols = (size_t)logits.t.dims[1];
+    if (rows == 0u || cols == 0u) {
+        fprintf(stderr, "error[E0401]: cross_entropy dipanggil pada tensor kosong\n");
+        exit(1);
+    }
+    MoraTensor probs = mora_tensor_alloc(&g_mora_ag.arena, 2u, logits.t.dims);
+    MoraTensor log_probs = mora_tensor_alloc(&g_mora_ag.arena, 2u, logits.t.dims);
+    float total_loss = 0.0f;
+    for (size_t r = 0; r < rows; r++) {
+        size_t off = r * cols;
+        float max_v = logits.t.data[off];
+        for (size_t c = 1; c < cols; c++) {
+            if (logits.t.data[off + c] > max_v) max_v = logits.t.data[off + c];
+        }
+        float sum_e = 0.0f;
+        for (size_t c = 0; c < cols; c++) {
+            float e = expf(logits.t.data[off + c] - max_v);
+            probs.data[off + c] = e;
+            sum_e += e;
+        }
+        float inv_s = 1.0f / sum_e;
+        float log_z = max_v + logf(sum_e);
+        for (size_t c = 0; c < cols; c++) {
+            probs.data[off + c] *= inv_s;
+            float lp = logits.t.data[off + c] - log_z;
+            log_probs.data[off + c] = lp;
+            total_loss -= targets.t.data[off + c] * lp;
+        }
+    }
+    MoraAgNode n = mora_ag_make_node(MORA_AG_CROSS_ENTROPY, true, 0u, NULL, 0u);
+    n.a = nl;
+    n.b = nt;
+    n.out_val = probs;
+    n.a_val = log_probs;
+    n.b_val = mora_ag_copy_tensor(targets.t);
+    MoraAgFloat out = mora_ag_float(total_loss / (float)rows);
+    out.grad_id = mora_ag_push_node(n);
+    out.grad_gen = g_mora_ag.gen;
+    return out;
+}
+"#;
+
+fn c_type_mode(ty: &IrType, uses_autograd: bool) -> String {
     match ty {
         IrType::I64 => "int64_t".to_string(),
-        IrType::F32 => "float".to_string(),
+        IrType::F32 => if uses_autograd { "MoraAgFloat" } else { "float" }.to_string(),
         IrType::Bool => "bool".to_string(),
         IrType::Str => "const char *".to_string(),
         IrType::Void => "void".to_string(),
-        IrType::Tensor { .. } => "MoraTensor".to_string(),
+        IrType::Tensor { .. } => {
+            if uses_autograd { "MoraAgTensor" } else { "MoraTensor" }.to_string()
+        }
         IrType::ShapeList => "MoraShape".to_string(),
         IrType::Schema(name) => format!("MoraSchema_{}", name),
     }
 }
 
-fn c_zero_init(ty: &IrType) -> &'static str {
+fn c_type(ty: &IrType) -> String {
+    c_type_mode(ty, false)
+}
+
+fn c_zero_init_mode(ty: &IrType, uses_autograd: bool) -> &'static str {
     match ty {
         IrType::I64 => "0",
-        IrType::F32 => "0.0f",
+        IrType::F32 => if uses_autograd { "{0.0f, -1, 0u}" } else { "0.0f" },
         IrType::Bool => "false",
         IrType::Str => "\"\"",
         IrType::Void => "",
-        IrType::Tensor { .. } | IrType::ShapeList | IrType::Schema(_) => "{0}",
+        IrType::Tensor { .. } => if uses_autograd { "{{{0}}, -1, 0u}" } else { "{0}" },
+        IrType::ShapeList | IrType::Schema(_) => "{0}",
     }
 }
 
@@ -1622,6 +2597,9 @@ fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             | IrInstr::TensorRand { dst, dims, .. } => {
                 types[dst.0] = IrType::Tensor { rank: dims.len() };
             }
+            IrInstr::TensorConst { dst, shape, .. } => {
+                types[dst.0] = IrType::Tensor { rank: shape.len() };
+            }
             IrInstr::TensorTranspose { dst, .. } => {
                 types[dst.0] = IrType::Tensor { rank: 2 };
             }
@@ -1631,7 +2609,10 @@ fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             | IrInstr::TensorSigmoid { dst, src, .. }
             | IrInstr::TensorSilu { dst, src, .. }
             | IrInstr::TensorTanh { dst, src, .. }
-            | IrInstr::TensorSoftmax { dst, src, .. } => {
+            | IrInstr::TensorSoftmax { dst, src, .. }
+            | IrInstr::AutogradTrack { dst, src, .. }
+            | IrInstr::AutogradDetach { dst, src, .. }
+            | IrInstr::AutogradGrad { dst, src, .. } => {
                 types[dst.0] = types[src.0].clone();
             }
             IrInstr::TensorRmsNorm { dst, x, .. }
@@ -1715,6 +2696,22 @@ pub fn emit_c99_with_mode(program: &IrProgram, shared: bool) -> String {
         out.push_str(C99_GGUF_RUNTIME);
         out.push('\n');
     }
+    let uses_autograd = program.functions.iter().any(|f| {
+        f.instrs.iter().any(|i| {
+            matches!(
+                i,
+                IrInstr::AutogradReset
+                    | IrInstr::AutogradTrack { .. }
+                    | IrInstr::AutogradDetach { .. }
+                    | IrInstr::AutogradBackward { .. }
+                    | IrInstr::AutogradGrad { .. }
+            )
+        })
+    });
+    if uses_autograd {
+        out.push_str(C99_AUTOGRAD_RUNTIME);
+        out.push('\n');
+    }
 
     // Struct typedefs
     for s in &program.schemas {
@@ -1723,13 +2720,13 @@ pub fn emit_c99_with_mode(program: &IrProgram, shared: bool) -> String {
             let _ = writeln!(out, "    int _empty;");
         } else {
             for (fname, fty) in &s.fields {
-                let _ = writeln!(out, "    {} f_{};", c_type(fty), fname);
+                let _ = writeln!(out, "    {} f_{};", c_type_mode(fty, uses_autograd), fname);
             }
         }
         let _ = writeln!(out, "}} MoraSchema_{};\n", s.name);
     }
 
-    // Extern C FFI declarations
+    // Extern C FFI declarations always use plain C ABI types
     for ef in &program.extern_fns {
         let param_list = if ef.params.is_empty() {
             "void".to_string()
@@ -1751,11 +2748,11 @@ pub fn emit_c99_with_mode(program: &IrProgram, shared: bool) -> String {
     for func in &program.functions {
         let mut sig = format!(
             "static {} mora_fn_{}(MoraArenaPool *pool, size_t depth",
-            c_type(&func.ret_ty),
+            c_type_mode(&func.ret_ty, uses_autograd),
             func.name
         );
         for (vid, pty) in &func.params {
-            let _ = write!(sig, ", {} p_{}", c_type(pty), vid.0);
+            let _ = write!(sig, ", {} p_{}", c_type_mode(pty, uses_autograd), vid.0);
         }
         sig.push_str(");");
         let _ = writeln!(out, "{}", sig);
@@ -1764,7 +2761,7 @@ pub fn emit_c99_with_mode(program: &IrProgram, shared: bool) -> String {
 
     // Function definitions
     for func in &program.functions {
-        emit_fn(&mut out, func);
+        emit_fn(&mut out, func, uses_autograd);
     }
 
     if shared {
@@ -1823,8 +2820,16 @@ MORA_EXPORT void mora_free_str(char *s) {
             );
             let _ = writeln!(out, "    MoraArenaPool pool = {{NULL, 0}};");
             let mut call_args = vec!["&pool".to_string(), "1".to_string()];
-            for (vid, _) in &func.params {
-                call_args.push(format!("p_{}", vid.0));
+            for (vid, pty) in &func.params {
+                if uses_autograd {
+                    match pty {
+                        IrType::F32 => call_args.push(format!("mora_ag_float(p_{})", vid.0)),
+                        IrType::Tensor { .. } => call_args.push(format!("mora_ag_wrap(p_{})", vid.0)),
+                        _ => call_args.push(format!("p_{}", vid.0)),
+                    }
+                } else {
+                    call_args.push(format!("p_{}", vid.0));
+                }
             }
             match &func.ret_ty {
                 IrType::Void => {
@@ -1834,19 +2839,55 @@ MORA_EXPORT void mora_free_str(char *s) {
                         func.name,
                         call_args.join(", ")
                     );
+                    if uses_autograd {
+                        let _ = writeln!(out, "    mora_ag_free();");
+                    }
                     let _ = writeln!(out, "    mora_pool_free(&pool);");
                 }
                 IrType::Tensor { .. } => {
+                    if uses_autograd {
+                        let _ = writeln!(
+                            out,
+                            "    MoraTensor res = mora_fn_{}({}).t;",
+                            func.name,
+                            call_args.join(", ")
+                        );
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "    MoraTensor res = mora_fn_{}({});",
+                            func.name,
+                            call_args.join(", ")
+                        );
+                    }
                     let _ = writeln!(
                         out,
-                        "    MoraTensor res = mora_fn_{}({});",
-                        func.name,
-                        call_args.join(", ")
+                        "    float *heap_buf = NULL;\n    if (res.len > 0) {{\n        heap_buf = (float *)malloc(res.len * sizeof(float));\n        if (!heap_buf) {{ fprintf(stderr, \"mora native OOM (export tensor)\\n\"); exit(1); }}\n        memcpy(heap_buf, res.data, res.len * sizeof(float));\n    }}\n    res.data = heap_buf;"
                     );
-                    let _ = writeln!(
-                        out,
-                        "    float *heap_buf = NULL;\n    if (res.len > 0) {{\n        heap_buf = (float *)malloc(res.len * sizeof(float));\n        if (!heap_buf) {{ fprintf(stderr, \"mora native OOM (export tensor)\\n\"); exit(1); }}\n        memcpy(heap_buf, res.data, res.len * sizeof(float));\n    }}\n    res.data = heap_buf;\n    mora_pool_free(&pool);\n    return res;"
-                    );
+                    if uses_autograd {
+                        let _ = writeln!(out, "    mora_ag_free();");
+                    }
+                    let _ = writeln!(out, "    mora_pool_free(&pool);\n    return res;");
+                }
+                IrType::F32 => {
+                    if uses_autograd {
+                        let _ = writeln!(
+                            out,
+                            "    float res = mora_fn_{}({}).val;",
+                            func.name,
+                            call_args.join(", ")
+                        );
+                        let _ = writeln!(out, "    mora_ag_free();");
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "    float res = mora_fn_{}({});",
+                            func.name,
+                            call_args.join(", ")
+                        );
+                    }
+                    let _ = writeln!(out, "    mora_pool_free(&pool);");
+                    let _ = writeln!(out, "    return res;");
                 }
                 IrType::Str => {
                     let _ = writeln!(
@@ -1857,8 +2898,12 @@ MORA_EXPORT void mora_free_str(char *s) {
                     );
                     let _ = writeln!(
                         out,
-                        "    size_t slen = res ? strlen(res) + 1 : 1;\n    char *heap_str = (char *)malloc(slen);\n    if (!heap_str) {{ fprintf(stderr, \"mora native OOM (export str)\\n\"); exit(1); }}\n    if (res) memcpy(heap_str, res, slen); else heap_str[0] = '\\0';\n    mora_pool_free(&pool);\n    return heap_str;"
+                        "    size_t slen = res ? strlen(res) + 1 : 1;\n    char *heap_str = (char *)malloc(slen);\n    if (!heap_str) {{ fprintf(stderr, \"mora native OOM (export str)\\n\"); exit(1); }}\n    if (res) memcpy(heap_str, res, slen); else heap_str[0] = '\\0';"
                     );
+                    if uses_autograd {
+                        let _ = writeln!(out, "    mora_ag_free();");
+                    }
+                    let _ = writeln!(out, "    mora_pool_free(&pool);\n    return heap_str;");
                 }
                 _ => {
                     let _ = writeln!(
@@ -1868,6 +2913,9 @@ MORA_EXPORT void mora_free_str(char *s) {
                         func.name,
                         call_args.join(", ")
                     );
+                    if uses_autograd {
+                        let _ = writeln!(out, "    mora_ag_free();");
+                    }
                     let _ = writeln!(out, "    mora_pool_free(&pool);");
                     let _ = writeln!(out, "    return res;");
                 }
@@ -1876,9 +2924,11 @@ MORA_EXPORT void mora_free_str(char *s) {
         }
     } else {
         // C main entry point
+        let ag_cleanup = if uses_autograd { "\n    mora_ag_free();" } else { "" };
         let _ = writeln!(
             out,
-            "int main(void) {{\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);\n    mora_pool_free(&pool);\n    return 0;\n}}"
+            "int main(void) {{\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
+            ag_cleanup
         );
     }
     out
@@ -1954,14 +3004,14 @@ void mora_free_str(char *s);
     out
 }
 
-fn emit_fn(out: &mut String, func: &IrFn) {
+fn emit_fn(out: &mut String, func: &IrFn, uses_autograd: bool) {
     let mut sig = format!(
         "static {} mora_fn_{}(MoraArenaPool *pool, size_t depth",
-        c_type(&func.ret_ty),
+        c_type_mode(&func.ret_ty, uses_autograd),
         func.name
     );
     for (vid, pty) in &func.params {
-        let _ = write!(sig, ", {} p_{}", c_type(pty), vid.0);
+        let _ = write!(sig, ", {} p_{}", c_type_mode(pty, uses_autograd), vid.0);
     }
     sig.push_str(") {");
     let _ = writeln!(out, "{}", sig);
@@ -1975,7 +3025,7 @@ fn emit_fn(out: &mut String, func: &IrFn) {
             let _ = writeln!(
                 out,
                 "    {} v{} = p_{};",
-                c_type(&var.ty),
+                c_type_mode(&var.ty, uses_autograd),
                 var.id.0,
                 var.id.0
             );
@@ -1983,9 +3033,9 @@ fn emit_fn(out: &mut String, func: &IrFn) {
             let _ = writeln!(
                 out,
                 "    {} v{} = {};",
-                c_type(&var.ty),
+                c_type_mode(&var.ty, uses_autograd),
                 var.id.0,
-                c_zero_init(&var.ty)
+                c_zero_init_mode(&var.ty, uses_autograd)
             );
         }
     }
@@ -1997,9 +3047,9 @@ fn emit_fn(out: &mut String, func: &IrFn) {
             let _ = writeln!(
                 out,
                 "    {} r{} = {};",
-                c_type(rty),
+                c_type_mode(rty, uses_autograd),
                 idx,
-                c_zero_init(rty)
+                c_zero_init_mode(rty, uses_autograd)
             );
         }
     }
@@ -2020,6 +3070,16 @@ fn emit_fn(out: &mut String, func: &IrFn) {
             ArenaRegion::Caller => "mora_pool_get(pool, depth == 0 ? 0 : depth - 1)",
         }
     };
+    let t_arg = |r: crate::ir::Reg| -> String {
+        if uses_autograd { format!("r{}.t", r.0) } else { format!("r{}", r.0) }
+    };
+    let f_arg = |r: crate::ir::Reg| -> String {
+        if uses_autograd { format!("r{}.val", r.0) } else { format!("r{}", r.0) }
+    };
+    let wrap_t = |expr: &str| -> String {
+        if uses_autograd { format!("mora_ag_wrap({})", expr) } else { expr.to_string() }
+    };
+    let ag_prefix = if uses_autograd { "mora_ag_" } else { "mora_tensor_" };
 
     for instr in &func.instrs {
         match instr {
@@ -2040,10 +3100,16 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                 );
             }
             IrInstr::PromoteTensor { dst, src } => {
+                let fn_name = if uses_autograd {
+                    "mora_ag_tensor_promote"
+                } else {
+                    "mora_tensor_promote"
+                };
                 let _ = writeln!(
                     out,
-                    "    r{} = mora_tensor_promote({}, r{});",
+                    "    r{} = {}({}, r{});",
                     dst.0,
+                    fn_name,
                     arena_expr(ArenaRegion::Caller),
                     src.0
                 );
@@ -2061,7 +3127,11 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                 let _ = writeln!(out, "    r{} = (int64_t)({}LL);", dst.0, val);
             }
             IrInstr::ConstFloat { dst, val } => {
-                let _ = writeln!(out, "    r{} = (float)({:.9e});", dst.0, val);
+                if uses_autograd {
+                    let _ = writeln!(out, "    r{} = mora_ag_float((float)({:.9e}));", dst.0, val);
+                } else {
+                    let _ = writeln!(out, "    r{} = (float)({:.9e});", dst.0, val);
+                }
             }
             IrInstr::ConstBool { dst, val } => {
                 let _ = writeln!(out, "    r{} = {};", dst.0, val);
@@ -2082,14 +3152,23 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                 ty,
                 region,
             } => match (op, ty) {
-                (UnaryOp::Neg, IrType::I64 | IrType::F32) => {
+                (UnaryOp::Neg, IrType::I64) => {
                     let _ = writeln!(out, "    r{} = -r{};", dst.0, src.0);
                 }
+                (UnaryOp::Neg, IrType::F32) => {
+                    if uses_autograd {
+                        let _ = writeln!(out, "    r{} = mora_ag_scalar_neg(r{});", dst.0, src.0);
+                    } else {
+                        let _ = writeln!(out, "    r{} = -r{};", dst.0, src.0);
+                    }
+                }
                 (UnaryOp::Neg, IrType::Tensor { .. }) => {
+                    let fn_name = if uses_autograd { "mora_ag_neg" } else { "mora_tensor_neg" };
                     let _ = writeln!(
                         out,
-                        "    r{} = mora_tensor_neg({}, r{});",
+                        "    r{} = {}({}, r{});",
                         dst.0,
+                        fn_name,
                         arena_expr(*region),
                         src.0
                     );
@@ -2108,45 +3187,93 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                 rhs_ty,
                 out_ty,
                 region,
-            } => emit_binary_c(out, *dst, *op, *lhs, *rhs, lhs_ty, rhs_ty, out_ty, arena_expr(*region)),
+            } => emit_binary_c(
+                out,
+                *dst,
+                *op,
+                *lhs,
+                *rhs,
+                lhs_ty,
+                rhs_ty,
+                out_ty,
+                arena_expr(*region),
+                uses_autograd,
+            ),
             IrInstr::TensorZeros { dst, dims, region } => {
                 let d_list: Vec<String> = dims.iter().map(|r| format!("r{}", r.0)).collect();
+                let call = format!("mora_zeros({}, {}, d)", arena_expr(*region), dims.len());
                 let _ = writeln!(
                     out,
-                    "    {{ int64_t d[] = {{{}}}; r{} = mora_zeros({}, {}, d); }}",
+                    "    {{ int64_t d[] = {{{}}}; r{} = {}; }}",
                     d_list.join(", "),
                     dst.0,
-                    arena_expr(*region),
-                    dims.len()
+                    wrap_t(&call)
                 );
             }
             IrInstr::TensorOnes { dst, dims, region } => {
                 let d_list: Vec<String> = dims.iter().map(|r| format!("r{}", r.0)).collect();
+                let call = format!("mora_ones({}, {}, d)", arena_expr(*region), dims.len());
                 let _ = writeln!(
                     out,
-                    "    {{ int64_t d[] = {{{}}}; r{} = mora_ones({}, {}, d); }}",
+                    "    {{ int64_t d[] = {{{}}}; r{} = {}; }}",
                     d_list.join(", "),
                     dst.0,
-                    arena_expr(*region),
-                    dims.len()
+                    wrap_t(&call)
                 );
             }
             IrInstr::TensorRand { dst, dims, region } => {
                 let d_list: Vec<String> = dims.iter().map(|r| format!("r{}", r.0)).collect();
+                let call = format!("mora_rand({}, {}, d)", arena_expr(*region), dims.len());
                 let _ = writeln!(
                     out,
-                    "    {{ int64_t d[] = {{{}}}; r{} = mora_rand({}, {}, d); }}",
+                    "    {{ int64_t d[] = {{{}}}; r{} = {}; }}",
                     d_list.join(", "),
                     dst.0,
-                    arena_expr(*region),
-                    dims.len()
+                    wrap_t(&call)
                 );
+            }
+            IrInstr::TensorConst {
+                dst,
+                shape,
+                data,
+                region,
+            } => {
+                let dims_str: Vec<String> = shape.iter().map(|d| format!("{}LL", d)).collect();
+                let a = arena_expr(*region);
+                if data.is_empty() {
+                    let call = format!("mora_tensor_from_const({}, {}u, _cd, 0u, NULL)", a, shape.len());
+                    let _ = writeln!(
+                        out,
+                        "    {{ const int64_t _cd[] = {{{}}}; r{} = {}; }}",
+                        if dims_str.is_empty() { "0LL".to_string() } else { dims_str.join(", ") },
+                        dst.0,
+                        wrap_t(&call)
+                    );
+                } else {
+                    let vals_str: Vec<String> =
+                        data.iter().map(|v| format!("(float)({:.9e})", v)).collect();
+                    let call = format!(
+                        "mora_tensor_from_const({}, {}u, _cd, {}u, _cv)",
+                        a,
+                        shape.len(),
+                        data.len()
+                    );
+                    let _ = writeln!(
+                        out,
+                        "    {{ const int64_t _cd[] = {{{}}}; static const float _cv[] = {{{}}}; r{} = {}; }}",
+                        dims_str.join(", "),
+                        vals_str.join(", "),
+                        dst.0,
+                        wrap_t(&call)
+                    );
+                }
             }
             IrInstr::TensorRelu { dst, src, region } => {
                 let _ = writeln!(
                     out,
-                    "    r{} = mora_tensor_relu({}, r{});",
+                    "    r{} = {}relu({}, r{});",
                     dst.0,
+                    ag_prefix,
                     arena_expr(*region),
                     src.0
                 );
@@ -2154,8 +3281,9 @@ fn emit_fn(out: &mut String, func: &IrFn) {
             IrInstr::TensorTranspose { dst, src, region } => {
                 let _ = writeln!(
                     out,
-                    "    r{} = mora_tensor_transpose({}, r{});",
+                    "    r{} = {}transpose({}, r{});",
                     dst.0,
+                    ag_prefix,
                     arena_expr(*region),
                     src.0
                 );
@@ -2163,8 +3291,9 @@ fn emit_fn(out: &mut String, func: &IrFn) {
             IrInstr::TensorExp { dst, src, region } => {
                 let _ = writeln!(
                     out,
-                    "    r{} = mora_tensor_exp({}, r{});",
+                    "    r{} = {}exp({}, r{});",
                     dst.0,
+                    ag_prefix,
                     arena_expr(*region),
                     src.0
                 );
@@ -2172,8 +3301,9 @@ fn emit_fn(out: &mut String, func: &IrFn) {
             IrInstr::TensorLog { dst, src, region } => {
                 let _ = writeln!(
                     out,
-                    "    r{} = mora_tensor_log({}, r{});",
+                    "    r{} = {}log({}, r{});",
                     dst.0,
+                    ag_prefix,
                     arena_expr(*region),
                     src.0
                 );
@@ -2181,8 +3311,9 @@ fn emit_fn(out: &mut String, func: &IrFn) {
             IrInstr::TensorSigmoid { dst, src, region } => {
                 let _ = writeln!(
                     out,
-                    "    r{} = mora_tensor_sigmoid({}, r{});",
+                    "    r{} = {}sigmoid({}, r{});",
                     dst.0,
+                    ag_prefix,
                     arena_expr(*region),
                     src.0
                 );
@@ -2190,8 +3321,9 @@ fn emit_fn(out: &mut String, func: &IrFn) {
             IrInstr::TensorTanh { dst, src, region } => {
                 let _ = writeln!(
                     out,
-                    "    r{} = mora_tensor_tanh({}, r{});",
+                    "    r{} = {}tanh({}, r{});",
                     dst.0,
+                    ag_prefix,
                     arena_expr(*region),
                     src.0
                 );
@@ -2199,8 +3331,9 @@ fn emit_fn(out: &mut String, func: &IrFn) {
             IrInstr::TensorSoftmax { dst, src, region } => {
                 let _ = writeln!(
                     out,
-                    "    r{} = mora_tensor_softmax({}, r{});",
+                    "    r{} = {}softmax({}, r{});",
                     dst.0,
+                    ag_prefix,
                     arena_expr(*region),
                     src.0
                 );
@@ -2208,8 +3341,9 @@ fn emit_fn(out: &mut String, func: &IrFn) {
             IrInstr::TensorSilu { dst, src, region } => {
                 let _ = writeln!(
                     out,
-                    "    r{} = mora_tensor_silu({}, r{});",
+                    "    r{} = {}silu({}, r{});",
                     dst.0,
+                    ag_prefix,
                     arena_expr(*region),
                     src.0
                 );
@@ -2221,15 +3355,14 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                 eps,
                 region,
             } => {
-                let _ = writeln!(
-                    out,
-                    "    r{} = mora_tensor_rmsnorm({}, r{}, r{}, r{});",
-                    dst.0,
+                let call = format!(
+                    "mora_tensor_rmsnorm({}, {}, {}, {})",
                     arena_expr(*region),
-                    x.0,
-                    weight.0,
-                    eps.0
+                    t_arg(*x),
+                    t_arg(*weight),
+                    f_arg(*eps)
                 );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
             }
             IrInstr::TensorEmbed {
                 dst,
@@ -2237,14 +3370,13 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                 id,
                 region,
             } => {
-                let _ = writeln!(
-                    out,
-                    "    r{} = mora_tensor_embed({}, r{}, r{});",
-                    dst.0,
+                let call = format!(
+                    "mora_tensor_embed({}, {}, r{})",
                     arena_expr(*region),
-                    table.0,
+                    t_arg(*table),
                     id.0
                 );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
             }
             IrInstr::TensorRope {
                 dst,
@@ -2253,15 +3385,14 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                 theta,
                 region,
             } => {
-                let _ = writeln!(
-                    out,
-                    "    r{} = mora_tensor_rope({}, r{}, r{}, r{});",
-                    dst.0,
+                let call = format!(
+                    "mora_tensor_rope({}, {}, r{}, {})",
                     arena_expr(*region),
-                    x.0,
+                    t_arg(*x),
                     pos.0,
-                    theta.0
+                    f_arg(*theta)
                 );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
             }
             IrInstr::TensorCacheWrite {
                 dst,
@@ -2270,15 +3401,14 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                 row,
                 region,
             } => {
-                let _ = writeln!(
-                    out,
-                    "    r{} = mora_tensor_cache_write({}, r{}, r{}, r{});",
-                    dst.0,
+                let call = format!(
+                    "mora_tensor_cache_write({}, {}, r{}, {})",
                     arena_expr(*region),
-                    cache.0,
+                    t_arg(*cache),
                     pos.0,
-                    row.0
+                    t_arg(*row)
                 );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
             }
             IrInstr::TensorKvAttention {
                 dst,
@@ -2288,16 +3418,15 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                 kv_len,
                 region,
             } => {
-                let _ = writeln!(
-                    out,
-                    "    r{} = mora_tensor_kv_attention({}, r{}, r{}, r{}, r{});",
-                    dst.0,
+                let call = format!(
+                    "mora_tensor_kv_attention({}, {}, {}, {}, r{})",
                     arena_expr(*region),
-                    q.0,
-                    k_cache.0,
-                    v_cache.0,
+                    t_arg(*q),
+                    t_arg(*k_cache),
+                    t_arg(*v_cache),
                     kv_len.0
                 );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
             }
             IrInstr::TensorCausalAttention {
                 dst,
@@ -2306,30 +3435,29 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                 v,
                 region,
             } => {
-                let _ = writeln!(
-                    out,
-                    "    r{} = mora_tensor_causal_attention({}, r{}, r{}, r{});",
-                    dst.0,
+                let call = format!(
+                    "mora_tensor_causal_attention({}, {}, {}, {})",
                     arena_expr(*region),
-                    q.0,
-                    k.0,
-                    v.0
+                    t_arg(*q),
+                    t_arg(*k),
+                    t_arg(*v)
                 );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
             }
             IrInstr::TensorArgmax { dst, src } => {
-                let _ = writeln!(out, "    r{} = mora_tensor_argmax(r{});", dst.0, src.0);
+                let _ = writeln!(out, "    r{} = mora_tensor_argmax({});", dst.0, t_arg(*src));
             }
             IrInstr::TensorSum { dst, src } => {
-                let _ = writeln!(out, "    r{} = mora_tensor_sum(r{});", dst.0, src.0);
+                let _ = writeln!(out, "    r{} = {}sum(r{});", dst.0, ag_prefix, src.0);
             }
             IrInstr::TensorMean { dst, src } => {
-                let _ = writeln!(out, "    r{} = mora_tensor_mean(r{});", dst.0, src.0);
+                let _ = writeln!(out, "    r{} = {}mean(r{});", dst.0, ag_prefix, src.0);
             }
             IrInstr::TensorMseLoss { dst, pred, target } => {
                 let _ = writeln!(
                     out,
-                    "    r{} = mora_tensor_mse_loss(r{}, r{});",
-                    dst.0, pred.0, target.0
+                    "    r{} = {}mse_loss(r{}, r{});",
+                    dst.0, ag_prefix, pred.0, target.0
                 );
             }
             IrInstr::TensorCrossEntropy {
@@ -2339,12 +3467,33 @@ fn emit_fn(out: &mut String, func: &IrFn) {
             } => {
                 let _ = writeln!(
                     out,
-                    "    r{} = mora_tensor_cross_entropy(r{}, r{});",
-                    dst.0, logits.0, targets.0
+                    "    r{} = {}cross_entropy(r{}, r{});",
+                    dst.0, ag_prefix, logits.0, targets.0
+                );
+            }
+            IrInstr::AutogradReset => {
+                let _ = writeln!(out, "    mora_ag_reset();");
+            }
+            IrInstr::AutogradTrack { dst, src, .. } => {
+                let _ = writeln!(out, "    r{} = mora_ag_track(r{});", dst.0, src.0);
+            }
+            IrInstr::AutogradDetach { dst, src, .. } => {
+                let _ = writeln!(out, "    r{} = mora_ag_detach(r{});", dst.0, src.0);
+            }
+            IrInstr::AutogradBackward { loss } => {
+                let _ = writeln!(out, "    mora_ag_backward(r{});", loss.0);
+            }
+            IrInstr::AutogradGrad { dst, src, region } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_ag_grad({}, r{});",
+                    dst.0,
+                    arena_expr(*region),
+                    src.0
                 );
             }
             IrInstr::TensorShape { dst, src } => {
-                let _ = writeln!(out, "    r{} = mora_tensor_shape(r{});", dst.0, src.0);
+                let _ = writeln!(out, "    r{} = mora_tensor_shape({});", dst.0, t_arg(*src));
             }
             IrInstr::ShapeLen { dst, src } => {
                 let _ = writeln!(out, "    r{} = (int64_t)(r{}.len);", dst.0, src.0);
@@ -2404,14 +3553,13 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                 name,
                 region,
             } => {
-                let _ = writeln!(
-                    out,
-                    "    r{} = mora_gguf_load({}, r{}, r{});",
-                    dst.0,
+                let call = format!(
+                    "mora_gguf_load({}, r{}, r{})",
                     arena_expr(*region),
                     path.0,
                     name.0
                 );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
             }
             IrInstr::AssertTensorShape { src, expected_dims } => {
                 let dim_lits: Vec<String> = expected_dims
@@ -2423,9 +3571,9 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                     .collect();
                 let _ = writeln!(
                     out,
-                    "    {{ const int64_t _exp[] = {{ {} }}; mora_assert_tensor_shape(r{}, {}u, _exp); }}",
+                    "    {{ const int64_t _exp[] = {{ {} }}; mora_assert_tensor_shape({}, {}u, _exp); }}",
                     dim_lits.join(", "),
-                    src.0,
+                    t_arg(*src),
                     expected_dims.len()
                 );
             }
@@ -2434,7 +3582,7 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                     let _ = writeln!(out, "    r{} = r{};", dst.0, src.0);
                 }
                 IrType::F32 => {
-                    let _ = writeln!(out, "    r{} = (int64_t)r{};", dst.0, src.0);
+                    let _ = writeln!(out, "    r{} = (int64_t){};", dst.0, f_arg(*src));
                 }
                 IrType::Bool => {
                     let _ = writeln!(out, "    r{} = r{} ? 1 : 0;", dst.0, src.0);
@@ -2444,18 +3592,29 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                 }
                 _ => {}
             },
-            IrInstr::CastFloat { dst, src, src_ty } => match src_ty {
-                IrType::F32 => {
-                    let _ = writeln!(out, "    r{} = r{};", dst.0, src.0);
+            IrInstr::CastFloat { dst, src, src_ty } => {
+                let wrap_f = |expr: &str| -> String {
+                    if uses_autograd {
+                        format!("mora_ag_float({})", expr)
+                    } else {
+                        expr.to_string()
+                    }
+                };
+                match src_ty {
+                    IrType::F32 => {
+                        let _ = writeln!(out, "    r{} = r{};", dst.0, src.0);
+                    }
+                    IrType::I64 => {
+                        let e = format!("(float)r{}", src.0);
+                        let _ = writeln!(out, "    r{} = {};", dst.0, wrap_f(&e));
+                    }
+                    IrType::Str => {
+                        let e = format!("strtof(r{}, NULL)", src.0);
+                        let _ = writeln!(out, "    r{} = {};", dst.0, wrap_f(&e));
+                    }
+                    _ => {}
                 }
-                IrType::I64 => {
-                    let _ = writeln!(out, "    r{} = (float)r{};", dst.0, src.0);
-                }
-                IrType::Str => {
-                    let _ = writeln!(out, "    r{} = strtof(r{}, NULL);", dst.0, src.0);
-                }
-                _ => {}
-            },
+            }
             IrInstr::ToStr {
                 dst,
                 src,
@@ -2468,7 +3627,13 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                         let _ = writeln!(out, "    r{} = mora_i64_to_str({}, r{});", dst.0, a, src.0);
                     }
                     IrType::F32 => {
-                        let _ = writeln!(out, "    r{} = mora_f32_to_str({}, r{});", dst.0, a, src.0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_f32_to_str({}, {});",
+                            dst.0,
+                            a,
+                            f_arg(*src)
+                        );
                     }
                     IrType::Bool => {
                         let _ = writeln!(
@@ -2546,17 +3711,34 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                 args,
                 ret_ty,
             } => {
-                let call_args: Vec<String> = args.iter().map(|(r, _)| format!("r{}", r.0)).collect();
-                if *ret_ty == IrType::Void {
-                    let _ = writeln!(out, "    {}({});", callee_name, call_args.join(", "));
-                } else {
-                    let _ = writeln!(
-                        out,
-                        "    r{} = {}({});",
-                        dst.0,
-                        callee_name,
-                        call_args.join(", ")
-                    );
+                let call_args: Vec<String> = args
+                    .iter()
+                    .map(|(r, ty)| {
+                        if uses_autograd {
+                            match ty {
+                                IrType::F32 => format!("r{}.val", r.0),
+                                IrType::Tensor { .. } => format!("r{}.t", r.0),
+                                _ => format!("r{}", r.0),
+                            }
+                        } else {
+                            format!("r{}", r.0)
+                        }
+                    })
+                    .collect();
+                let call_expr = format!("{}({})", callee_name, call_args.join(", "));
+                match ret_ty {
+                    IrType::Void => {
+                        let _ = writeln!(out, "    {};", call_expr);
+                    }
+                    IrType::F32 if uses_autograd => {
+                        let _ = writeln!(out, "    r{} = mora_ag_float({});", dst.0, call_expr);
+                    }
+                    IrType::Tensor { .. } if uses_autograd => {
+                        let _ = writeln!(out, "    r{} = mora_ag_wrap({});", dst.0, call_expr);
+                    }
+                    _ => {
+                        let _ = writeln!(out, "    r{} = {};", dst.0, call_expr);
+                    }
                 }
             }
             IrInstr::Print { src, ty } => match ty {
@@ -2564,7 +3746,11 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                     let _ = writeln!(out, "    printf(\"%lld\\n\", (long long)r{});", src.0);
                 }
                 IrType::F32 => {
-                    let _ = writeln!(out, "    printf(\"%.7g\\n\", (double)r{});", src.0);
+                    let _ = writeln!(
+                        out,
+                        "    printf(\"%.7g\\n\", (double){});",
+                        f_arg(*src)
+                    );
                 }
                 IrType::Bool => {
                     let _ = writeln!(
@@ -2580,7 +3766,7 @@ fn emit_fn(out: &mut String, func: &IrFn) {
                     let _ = writeln!(out, "    mora_print_shape(r{});", src.0);
                 }
                 IrType::Tensor { .. } => {
-                    let _ = writeln!(out, "    mora_print_tensor(r{});", src.0);
+                    let _ = writeln!(out, "    mora_print_tensor({});", t_arg(*src));
                 }
                 _ => {}
             },
@@ -2617,20 +3803,22 @@ fn emit_binary_c(
     rhs_ty: &IrType,
     out_ty: &IrType,
     arena: &str,
+    uses_autograd: bool,
 ) {
+    let ag = if uses_autograd { "mora_ag_" } else { "mora_" };
     match (op, lhs_ty, rhs_ty, out_ty) {
         (BinaryOp::MatMul, IrType::Tensor { .. }, IrType::Tensor { .. }, IrType::Tensor { .. }) => {
             let _ = writeln!(
                 out,
-                "    r{} = mora_matmul_tensor({}, r{}, r{});",
-                dst.0, arena, lhs.0, rhs.0
+                "    r{} = {}matmul_tensor({}, r{}, r{});",
+                dst.0, ag, arena, lhs.0, rhs.0
             );
         }
         (BinaryOp::MatMul, IrType::Tensor { .. }, IrType::Tensor { .. }, IrType::F32) => {
             let _ = writeln!(
                 out,
-                "    r{} = mora_matmul_scalar(r{}, r{});",
-                dst.0, lhs.0, rhs.0
+                "    r{} = {}matmul_scalar(r{}, r{});",
+                dst.0, ag, lhs.0, rhs.0
             );
         }
         (op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div), IrType::Tensor { .. }, IrType::Tensor { .. }, _) => {
@@ -2642,8 +3830,8 @@ fn emit_binary_c(
             };
             let _ = writeln!(
                 out,
-                "    r{} = mora_broadcast_op({}, r{}, r{}, {});",
-                dst.0, arena, lhs.0, rhs.0, op_id
+                "    r{} = {}broadcast_op({}, r{}, r{}, {});",
+                dst.0, ag, arena, lhs.0, rhs.0, op_id
             );
         }
         (op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div), IrType::Tensor { .. }, IrType::F32, _) => {
@@ -2655,8 +3843,8 @@ fn emit_binary_c(
             };
             let _ = writeln!(
                 out,
-                "    r{} = mora_scalar_op({}, r{}, r{}, false, {});",
-                dst.0, arena, lhs.0, rhs.0, op_id
+                "    r{} = {}scalar_op({}, r{}, r{}, false, {});",
+                dst.0, ag, arena, lhs.0, rhs.0, op_id
             );
         }
         (op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div), IrType::F32, IrType::Tensor { .. }, _) => {
@@ -2668,9 +3856,40 @@ fn emit_binary_c(
             };
             let _ = writeln!(
                 out,
-                "    r{} = mora_scalar_op({}, r{}, r{}, true, {});",
-                dst.0, arena, rhs.0, lhs.0, op_id
+                "    r{} = {}scalar_op({}, r{}, r{}, true, {});",
+                dst.0, ag, arena, rhs.0, lhs.0, op_id
             );
+        }
+        (op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div), IrType::F32, IrType::F32, _)
+            if uses_autograd =>
+        {
+            let op_id = match op {
+                BinaryOp::Add => 0,
+                BinaryOp::Sub => 1,
+                BinaryOp::Mul => 2,
+                _ => 3,
+            };
+            let _ = writeln!(
+                out,
+                "    r{} = mora_ag_scalar_scalar_op(r{}, r{}, {});",
+                dst.0, lhs.0, rhs.0, op_id
+            );
+        }
+        (
+            op @ (BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq),
+            IrType::F32,
+            IrType::F32,
+            _,
+        ) if uses_autograd => {
+            let c_op = match op {
+                BinaryOp::Eq => "==",
+                BinaryOp::NotEq => "!=",
+                BinaryOp::Lt => "<",
+                BinaryOp::LtEq => "<=",
+                BinaryOp::Gt => ">",
+                _ => ">=",
+            };
+            let _ = writeln!(out, "    r{} = (r{}.val {} r{}.val);", dst.0, lhs.0, c_op, rhs.0);
         }
         (BinaryOp::Add, IrType::Str, IrType::Str, _) => {
             let _ = writeln!(
@@ -2966,5 +4185,23 @@ fn main() {
         assert!(c1.contains("mora_gguf_meta("));
         assert!(c1.contains("mora_gguf_load("));
         assert!(c1.contains("mora_assert_tensor_shape("));
+        assert!(!c1.contains("mora_ag_"));
+        assert!(!c0.contains("mora_ag_"));
+    }
+
+    #[test]
+    fn emit_autograd_c99_for_xor_training() {
+        let code = include_str!("../examples/train_xor.mr");
+        let src = SourceFile::new("examples/train_xor.mr", code);
+        let chk = check_source("examples/train_xor.mr", code).unwrap();
+        let mut ir = lower_program(&src, &chk).unwrap();
+        let _ = plan_arenas(&mut ir);
+        let c = emit_c99(&ir);
+        assert!(c.contains("mora_ag_reset("));
+        assert!(c.contains("mora_ag_track("));
+        assert!(c.contains("mora_ag_backward("));
+        assert!(c.contains("mora_ag_grad("));
+        assert!(c.contains("mora_ag_detach("));
+        assert!(c.contains("mora_tensor_from_const("));
     }
 }

@@ -16,10 +16,11 @@ All three execution modes share the same parser, `import` module resolver, and s
 | Tensors `f32[...]`, `@`, broadcasting `+ - * /`, activations, losses | Yes | Yes | Yes (Auto-SIMD AVX2/NEON + `pthread`) |
 | 7 Transformer ops (`silu`, `rmsnorm`, `embed`, `rope`, `cache_write`, `kv_attention`, `causal_attention`) | Yes | Yes | Yes |
 | `env.get`, `env.get_or`, `env(key)` | Yes | Yes | Yes |
-| `gguf.meta`, `gguf.load` (`F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`) + `AssertTensorShape` (`E0402`) | Yes | Yes | Yes (conditional pure C99 runtime) |
+| `gguf.meta`, `gguf.load` (`F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K`/`Q6_K`) + `AssertTensorShape` (`E0402`) | Yes | Yes | Yes (conditional pure C99 runtime) |
+| `autograd.*` + constant `json.parse("<lit>", f32[...])` | Yes | Yes | Yes (conditional C99 autograd tape, 0 overhead if unused) |
 | `extern fn` + `--link` & C ABI shared exports (`--shared --emit-header`) | No | No | Yes |
 | `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `fs.*` | Yes | `E0501` | `E0501` |
-| `autograd.*`, `llm.*`, `http.*`, `json.*`, `py.*`, `spawn`/`join`, `try`/`catch`, `list[T]` | Yes | `E0501` | `E0501` |
+| `llm.*`, `http.*`, non-literal `json.*`, `py.*`, `spawn`/`join`, `try`/`catch`, `list[T]` | Yes | `E0501` | `E0501` |
 
 ---
 
@@ -68,10 +69,10 @@ For `examples/compare/compute/mora/mlp_compute.mr`, `--native` produces a standa
 
 ---
 
-## 4. Conditional Offline GGUF Runtime in Native & VM
+## 4. Conditional Offline GGUF & Autograd Runtimes in Native & VM
 
-Both `--vm` and `--native` support `gguf.meta(path, key)` and `gguf.load(path, tensor_name)` across `F32`, `F16`, `BF16`, `Q8_0`, and `Q4_0`:
-- Code generation emits the standalone `C99_GGUF_RUNTIME` parser **only** when the lowered IR actually uses `GgufMeta` or `GgufLoad` (zero binary bloat for pure compute kernels).
+Both `--vm` and `--native` support `gguf.meta(path, key)` and `gguf.load(path, tensor_name)` across `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K` (`Q4_K_M`/`Q4_K_S`), and `Q6_K`, as well as reverse-mode `autograd.*` loops:
+- Code generation emits `C99_GGUF_RUNTIME` only when the lowered IR actually uses `GgufMeta` or `GgufLoad`, and emits `C99_AUTOGRAD_RUNTIME` only when the IR uses `autograd.*` (zero binary bloat or C ABI changes for pure inference/compute kernels).
 - GGML dimension ordering is automatically reversed to Mora row-major `[rows, cols]`.
 - `AssertTensorShape` validates the loaded rank and literal/bound dimensions at runtime (`E0402` on mismatch).
 

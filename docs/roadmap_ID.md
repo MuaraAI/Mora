@@ -11,8 +11,8 @@ Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.1.0**, kap
 1. **AI Agent CLI Cepat, MCP Server, Ekstraktor JSON Ketat & Gateway Edge:**
    - Binary bundle tunggal (`mora build`) berukuran **`~4.24 MiB`** (`4,447,447 B` di Suite 3 lengkap dengan SQLite bawaan) dengan cold-start MCP IDE `6.03 ms` dan Peak RSS `~6.4 MiB` (`6.94 ms` di baseline Suite 1), jauh mengungguli `bun --compile` (`109.2 MB`), Node (`~79–104 MiB` RSS), serta Python (`~14–60 MiB` RSS).
    - Validasi JSON schema ketat + retry otomatis (`llm.ask(prompt, Schema)`), SSE token streaming (`llm.stream`), konkurensi tanpa `async`/`await` (`spawn`/`join`), pool koneksi HTTP/1.1 keep-alive, `http.serve` multi-worker, SQLite WAL + store vektor `f32` tersemat (`db.*`), serta MCP server `mcp.*` memangkas drastis boilerplate (`44–92 LOC` vs `166–366 LOC`) tanpa dependensi eksternal.
-2. **Binary Inferensi Tensor CPU & GGUF Offline (`--native`):**
-   - `mora build --native` mengkompilasi MLP & Transformer (termasuk loader `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0` GGUF) menjadi ELF mandiri **`~49.2 KiB`** yang hanya menautkan `libc`/`libm`/`libpthread` sistem.
+2. **Binary Inferensi Tensor, Autograd & GGUF Offline (`--native`):**
+   - `mora build --native` mengkompilasi MLP, Transformer, loop training autograd, serta loader `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K` (`Q4_K_M`)/`Q6_K` GGUF menjadi ELF mandiri **`~49.2–74 KiB`** yang hanya menautkan `libc`/`libm`/`libpthread` sistem.
    - Berkat GEMM *cache-blocked* multi-core `pthread` + AVX2/FMA (atau ARM NEON) serta reset Arena O(1) per iterasi, `--native` mengungguli Mojo 1.2 SIMD 1-thread, NumPy OpenBLAS, Julia cold JIT, dan PyTorch CPU pada komputasi MLP dense sambil menjaga jaminan shape compile-time (`E0301`–`E0304`).
 3. **Kernel Aman-Shape yang Diekspor ke C & Python (`--shared`):**
    - Tulis kernel matriks dan Transformer dengan pengecekan dimensi di `.mr`, lalu ekspor ke `.so` + `.h` (`--shared --emit-header`) untuk dipanggil langsung dari C, Rust, atau Python `ctypes`.
@@ -23,9 +23,9 @@ Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.1.0**, kap
 
 ## 2. Keterbatasan Jujur v0.1
 
-- **Eksekusi masih CPU-only:** Belum tersedia backend GPU CUDA, Vulkan, maupun Metal. Training model skala besar atau serving GPU throughput tinggi masih lebih tepat dijalankan di PyTorch, JAX, CUDA, atau engine GPU khusus sampai Fase 2 hadir.
-- **Pemisahan Interpreter vs Native (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `str.*`, `fs.*`, `time.*`, `io.*`, `json.*`, `py.*`, `autograd.*`, `gguf.save`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, `try`/`catch`, dan `list[T]` berjalan di Interpreter/Bundler; memakainya di `--vm` atau `--native` ditolak eksplisit saat lowering IR dengan `E0501`.
-- **Sisa pekerjaan ekosistem & pemaketan:** Walaupun SQLite tersemat (`db.*`), MCP server kelas satu (`mcp.*`), SSE streaming (`llm.stream`), pool keep-alive HTTP, dan `http.serve` multi-worker sudah hadir di Fase 1, Mora belum memiliki package manager (`mora.toml`), autograd native (`--native`), maupun binary runtime ramping `< 1 MB` `mora-rt` (dijadwalkan pada Fase 2 dan Fase 3).
+- **Eksekusi masih CPU-only:** Belum tersedia backend GPU CUDA, Vulkan, maupun Metal. Training model skala besar atau serving GPU throughput tinggi masih lebih tepat dijalankan di PyTorch, JAX, CUDA, atau engine GPU khusus sampai Fase 2 Sprint 2 GPU offloading hadir.
+- **Pemisahan Interpreter vs Native (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `str.*`, `fs.*`, `time.*`, `io.*`, `json.*` non-literal, `py.*`, `gguf.save`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, `try`/`catch`, dan `list[T]` berjalan di Interpreter/Bundler; memakainya di `--vm` atau `--native` ditolak eksplisit saat lowering IR dengan `E0501`.
+- **Sisa pekerjaan ekosistem & pemaketan:** Walaupun SQLite tersemat (`db.*`), MCP server kelas satu (`mcp.*`), SSE streaming (`llm.stream`), pool keep-alive HTTP, `http.serve` multi-worker, codec GGUF K-Quant (`Q4_K_M`, `Q6_K`), dan autograd terkompilasi (`--vm` & `--native`) sudah hadir, Mora belum memiliki GPU offloading, package manager (`mora.toml`), maupun binary runtime ramping `< 1 MB` `mora-rt` (dijadwalkan pada Fase 2 Sprint 2 dan Fase 3).
 
 ---
 
@@ -39,10 +39,10 @@ Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.1.0**, kap
 - **Selesai: SSE Token Streaming, Keep-Alive Pool HTTP & Server Multi-Worker:** Streaming inkremental `llm.stream` (stdout + callback + `spawn`/`join` + fallback `https://`), pool soket HTTP/1.1 keep-alive klien (`MAX_IDLE_PER_HOST = 8`, `TTL 30s`), serta multi-worker `http.serve` & `mcp.serve_http` (`workers: i64` atau `MORA_HTTP_WORKERS`) dengan loop keep-alive persisten (`src/runtime.rs`, `src/interpreter.rs`).
 - **Selesai: Benchmark Suite #3 (AI Second Brain + MCP Server):** Komparasi 5 bahasa / 8 target ([`examples/compare/mcp/README_ID.md`](../examples/compare/mcp/README_ID.md)) dengan cold-start `6.03 ms` dalam `92` baris kode dan paritas Top-K `100%`.
 
-### Fase 2: Backend Komputasi GPU via Mora IR
-- **GPU Offloading (CUDA / Vulkan / Metal):** Lowering subgraf tensor Mora IR ke kernel GPU sembari mempertahankan verifikasi shape compile-time dan lifetime memori host/device.
-- **Dukungan Kernel K-Quant GGUF Lebih Luas:** Penambahan kernel dekuantisasi & matmul native untuk format populer seperti `Q4_K_M` dan `Q6_K` melengkapi `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`.
-- **Autograd Terkompilasi Native:** Menurunkan loop forward+backward tertentu ke Mora IR dan backend `--native`.
+### Fase 2: GGUF K-Quant, Autograd Native & Backend GPU via Mora IR
+- **Selesai (Sprint 1): Kernel K-Quant GGUF (`Q4_K` / `Q4_K_M` & `Q6_K`):** Dekuantisasi dan encoding *super-block* 256-elemen akurat di Rust (`src/gguf.rs`), Bytecode VM (`--vm`), dan C99 AOT kondisional (`src/codegen_native.rs`).
+- **Selesai (Sprint 1): Autograd Terkompilasi (`--vm` & `--native`):** Menurunkan primitif `autograd.*` dan literal `json.parse("<lit>", f32[...])` ke Mora IR (`src/ir.rs`), Arena Planner (`src/arena_planner.rs`), Bytecode VM (`src/vm.rs`), dan `C99_AUTOGRAD_RUNTIME` kondisional (`src/codegen_native.rs`) dengan reset tape O(1) lintas epoch (`examples/train_xor.mr` konvergen identik di ketiga backend).
+- **Berikutnya (Sprint 2): GPU Offloading (Vulkan Compute / CUDA / Metal):** Lowering subgraf tensor Mora IR ke kernel GPU sembari mempertahankan verifikasi shape compile-time dan lifetime memori host/device.
 
 ### Fase 3: Pemisahan Runtime Ramping & Ekosistem Paket
 - **Binary Runtime Khusus `mora-rt` (`< 1 MB`):** Memisahkan `clap`, `lsp.rs`, `fmt.rs`, dan `codegen_native.rs` dari bundle executable (`mora build`) agar binary agent maupun MCP server menyusut di bawah `1 MB`.

@@ -111,7 +111,7 @@ let attn = kv_attention(q, k_cache, v_cache, pos + 1)
 
 ## 5. Reverse-Mode Autograd (`autograd.*`)
 
-Reverse-mode automatic differentiation runs in the **Interpreter** (`mora run` / `mora build`):
+Reverse-mode automatic differentiation runs identically across **Interpreter** (`mora run` / `mora build`), **Mora Bytecode VM (`--vm`)**, and **Native C99 AOT (`--native`)** (including compile-time constant `json.parse("<lit>", f32[...])` tensor initializers):
 
 - `autograd.reset()`: clear tape before each forward pass
 - `autograd.track(w) -> w`: register a parameter tensor on the tape
@@ -121,7 +121,7 @@ Reverse-mode automatic differentiation runs in the **Interpreter** (`mora run` /
 
 Differentiable ops supported on the tape: `relu`, `exp`, `log`, `sigmoid`, `silu`, `tanh`, `softmax`, `transpose`, `@`, `+`, `-`, `*`, `/`, `sum`, `mean`, `mse_loss`, and `cross_entropy`.
 
-Training loop pattern (verified in [`examples/train_xor.mr`](../examples/train_xor.mr)):
+Training loop pattern (verified in [`examples/train_xor.mr`](../examples/train_xor.mr) across Interpreter, `--vm`, and `--native`):
 
 ```text
 for step in 0..400 {
@@ -137,7 +137,7 @@ for step in 0..400 {
 
 ## 6. Offline GGUF v2/v3 Quantized Weights & Checkpointing
 
-Mora reads standard GGUF v2/v3 files offline with zero external dependencies across `F32`, `F16`, `BF16`, `Q8_0`, and `Q4_0`:
+Mora reads and writes standard GGUF v2/v3 files offline with zero external dependencies across `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K` (`Q4_K_M`/`Q4_K_S`), and `Q6_K`:
 
 | Function | Signature / Rule | Supported Backends |
 | --- | --- | --- |
@@ -145,6 +145,6 @@ Mora reads standard GGUF v2/v3 files offline with zero external dependencies acr
 | `gguf.load(path, name)` | `(str, str) -> f32[...]`; **must annotate** (`E0304`), runtime check via `AssertTensorShape` (`E0402`), GGML dimensions automatically reversed to row-major `[rows, cols]` | Interpreter, `--vm`, `--native` |
 | `gguf.tensors(path)` | `(str) -> list[str]` | Interpreter |
 | `gguf.set_meta(path, key, val_str)` | `(str, str, str) -> void` (upserts metadata while preserving file contents) | Interpreter |
-| `gguf.save(path, name, tensor, [quant])` | Optional `quant`: `"f32"`, `"f16"`, `"bf16"`, `"q8_0"`, `"q4_0"` (default `"f32"`); `q8_0`/`q4_0` require element count divisible by `32` | Interpreter |
+| `gguf.save(path, name, tensor, [quant])` | Optional `quant`: `"f32"`, `"f16"`, `"bf16"`, `"q8_0"`, `"q4_0"`, `"q4_k"` (`"q4_k_m"` / `"q4_k_s"`), `"q6_k"` (default `"f32"`); `q8_0`/`q4_0` require element count divisible by `32`, `q4_k`/`q6_k` divisible by `256` | Interpreter |
 
 See [`examples/local_gguf_inference.mr`](../examples/local_gguf_inference.mr) and [`examples/checkpoint_gguf.mr`](../examples/checkpoint_gguf.mr) for complete working examples.

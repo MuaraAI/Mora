@@ -80,19 +80,19 @@ fn main() {
 Mora v0.1 fits well if you are building:
 
 1. **CLI AI agents, MCP servers, and AI Second Brain tools:** compiles to a standalone binary (`~4.24 MiB` with bundled SQLite included) with `llm.ask` schema retries, `llm.stream` SSE streaming, cooperative `spawn`/`join`, persistent HTTP/1.1 keep-alive pooling, multi-worker `http.serve`, embedded SQLite + vector store (`db.*`), and first-class `mcp.*` stdio/HTTP MCP servers (`6.03 ms` IDE cold start in Suite 3 benchmarks).
-2. **Offline CPU inference and quantized GGUF tools:** `mora build --native` turns `.mr` tensor code and GGUF loaders (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`) into a `~49.2 KiB` dependency-free executable using multi-core `pthread` and AVX2/FMA or ARM NEON.
+2. **Offline CPU inference, training & quantized GGUF tools:** `mora build --native` turns `.mr` tensor code, reverse-mode autograd loops, and GGUF loaders (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`) into a `~49.4–74 KiB` dependency-free executable using multi-core `pthread` and AVX2/FMA or ARM NEON (`6.30 ms` min for 400-step XOR training in native C99).
 3. **Math kernels called from C or Python:** check tensor shapes in `.mr`, then export `.so` + `.h` headers via `mora build --shared --emit-header` for C, Rust, or Python `ctypes`.
 4. **Projects written with AI coding agents:** short `SKILL.md` rules, machine-readable `mora check --json` diagnostics, `mora fmt`, and `mora lsp` help coding agents verify tensor dimensions before running code.
 
 Keep these v0.1 limits in mind before picking Mora for a workload:
 
-- Execution in v0.1 is CPU-only. If you need CUDA, Vulkan, or Metal GPU training or high-throughput GPU serving today, keep those workloads on PyTorch, JAX, or dedicated GPU engines until Phase 2 lands.
-- Agent runtime modules (`llm.*`, `http.*`, `mcp.*`, `db.*`, `fs.*`, `str.*`, `time.*`, `io.*`, `py.*`, `autograd.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`) run in the Interpreter and `mora build` bundler; calling them under `--vm`, `--native`, or `--shared` stops cleanly at compile time with diagnostic `E0501`.
+- Execution is currently CPU-only until Phase 2 Sprint 2 GPU offloading lands. If you need CUDA, Vulkan, or Metal GPU training or high-throughput GPU serving today, keep those workloads on PyTorch, JAX, or dedicated GPU engines.
+- Agent runtime modules (`llm.*`, `http.*`, `mcp.*`, `db.*`, `fs.*`, `str.*`, `time.*`, `io.*`, non-literal `json.*`, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`) run in the Interpreter and `mora build` bundler; calling them under `--vm`, `--native`, or `--shared` stops cleanly at compile time with diagnostic `E0501`.
 - On Windows `x86_64`, the `mora.exe` CLI and runtime work natively, while C99 native compilation (`--native` / `--shared`) currently needs MinGW-w64, MSYS2, or WSL because emitted C code uses `<pthread.h>`.
 
 ## What Mora Is Built With
 
-The `mora` toolchain and runtime are written in **Rust (edition 2021)** (`src/`, 28 modules) compiled with `opt-level = "z"`, fat LTO, single codegen unit, `panic = "abort"`, and stripped symbols, yielding a **`4,443,776 B`** (`~4.24 MiB`) release binary including embedded SQLite ([`Cargo.toml`](Cargo.toml)).
+The `mora` toolchain and runtime are written in **Rust (edition 2021)** (`src/`, 28 modules) compiled with `opt-level = "z"`, fat LTO, single codegen unit, `panic = "abort"`, and stripped symbols, yielding a **`4,502,464 B`** (`~4.29 MiB`) release binary including embedded SQLite ([`Cargo.toml`](Cargo.toml)).
 
 Only 6 direct crate dependencies sit in [`Cargo.toml`](Cargo.toml):
 - `clap` (CLI argument parsing; `mora run` and bundled executables bypass `clap` on the hot startup path)
@@ -136,8 +136,8 @@ One frontend parser, transitive module resolver (`import "./path.mr"` with `file
 | Execution Path | Command | Best Used For | Unsupported Features |
 | --- | --- | --- | --- |
 | Interpreter & Bundler | `mora run`, `mora build` | AI agents, `llm.*`, `http.serve`, `autograd.*`, `py.*`, `gguf.save` | None (full language) |
-| Bytecode VM | `mora run --vm` | Fast startup for pure compute, Transformer, and GGUF inference without `cc` | Rejected at compile (`E0501`) |
-| Native C99 AOT | `mora build --native`, `--shared` | Peak CPU speed (`49 KiB` ELF) and exporting `.so` + `.h` C libraries | Rejected at compile (`E0501`) |
+| Bytecode VM | `mora run --vm` | Fast startup for tensors, Transformer ops, autograd, and GGUF without `cc` | Rejected at compile (`E0501`) |
+| Native C99 AOT | `mora build --native`, `--shared` | Peak CPU speed (`~49–74 KiB` ELF), native autograd, and exporting `.so` + `.h` | Rejected at compile (`E0501`) |
 
 ## Project Structure
 
@@ -153,12 +153,12 @@ Mora/
 |   |-- runtime.rs                `llm.*` (incl. SSE `llm.stream`), `http.*` keep-alive pool, `json`, `env`
 |   |-- db.rs, mcp.rs             Embedded WAL SQLite + `f32` vector BLOBs (`db.*`) and stdio/HTTP MCP server (`mcp.*`)
 |   |-- tensor.rs, autograd.rs    CPU f32 kernels, cosine/Top-K, 7 Transformer ops, reverse-mode autograd
-|   |-- gguf.rs, py_bridge.rs     GGUF v2/v3 loader/saver (`F32/F16/BF16/Q8_0/Q4_0`) and Python bridge
+|   |-- gguf.rs, py_bridge.rs     GGUF v2/v3 loader/saver (`F32/F16/BF16/Q8_0/Q4_0/Q4_K/Q6_K`) and Python bridge
 |   |-- ir.rs, arena_planner.rs   Register Mora IR lowering and O(1) loop-safe arena lifetimes
 |   |-- vm.rs, codegen_native.rs  Register Bytecode VM and multi-core SIMD C99 code generator
 |   |-- bundler.rs                Single-binary trailer packer for `mora build`
 |   `-- cli.rs, fmt.rs, lsp.rs    Zero-clap hot CLI dispatch, canonical formatter, LSP 3.17 server
-|-- tests/integration.rs          25 end-to-end compiler, VM, C99 AOT, SQLite, MCP, streaming, and agent tests
+|-- tests/integration.rs          28 end-to-end compiler, VM, C99 AOT, K-quant, autograd, SQLite, MCP, and agent tests
 |-- docs/                         Bilingual guides (`*.md` EN and `*_ID.md` ID, 9 pairs)
 |-- examples/                     Verified `.mr` programs, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, and `compare/` suites
 |-- editors/                      Extensions and setups for VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs

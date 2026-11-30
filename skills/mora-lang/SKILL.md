@@ -58,7 +58,7 @@ mora lsp                            # LSP 3.17 server over stdio (used by `edito
   - `cache_write(cache, pos, row) -> f32[MaxSeq, D]`: returns updated cache with row `pos: i64` set to `row: f32[D]`.
   - `kv_attention(q, k_cache, v_cache, kv_len)`: attention over `0..kv_len` (`q` `[D]`/`[M, D]`, `kv_len: i64`).
   - `causal_attention(q, k, v)`: masked prefill self-attention for `q, k, v: f32[S, D]`.
-- **Autograd (reverse-mode, Interpreter):** `autograd.reset()`, `autograd.track(w) -> w`, `autograd.detach(w) -> w`, `autograd.backward(loss: f32)`, `autograd.grad(w) -> dw`. Update rule: `w = autograd.detach(w) - lr * autograd.grad(w)`. Supports `relu`, `exp`, `log`, `sigmoid`, `silu`, `tanh`, `softmax`, `transpose`, `@`, `+ - * /`, `sum`, `mean`, `mse_loss`, `cross_entropy`.
+- **Autograd (reverse-mode, Interpreter, `--vm`, & `--native`):** `autograd.reset()`, `autograd.track(w) -> w`, `autograd.detach(w) -> w`, `autograd.backward(loss: f32)`, `autograd.grad(w) -> dw`. Update rule: `w = autograd.detach(w) - lr * autograd.grad(w)`. Supports `relu`, `exp`, `log`, `sigmoid`, `silu`, `tanh`, `softmax`, `transpose`, `@`, `+ - * /`, `sum`, `mean`, `mse_loss`, `cross_entropy`, and constant `json.parse("<lit>", f32[...])` tensors.
 
 ## Compact Example
 

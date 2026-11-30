@@ -8,6 +8,11 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ## [Unreleased]
 
+### Ditambahkan (Fase 2 Sprint 1: Kernel GGUF K-Quant & Autograd Native/VM)
+- **Codec GGUF K-Quant (`src/gguf.rs`, `src/codegen_native.rs`):** Penambahan codec *super-block* 256-elemen akurat untuk `Q4_K` (`Q4_K_M` / `Q4_K_S`, tipe GGML `12`, 144 byte/blok) dan `Q6_K` (tipe GGML `14`, 210 byte/blok) di `gguf.save` (Interpreter) serta `gguf.load` pada Interpreter, Bytecode VM (`--vm`), dan C99 AOT (`--native`).
+- **Kompilasi Autograd Native & VM (`src/ir.rs`, `src/arena_planner.rs`, `src/vm.rs`, `src/codegen_native.rs`):** Lowering `TensorConst` untuk literal konstanta `json.parse("<lit>", f32[...])` serta menurunkan `autograd.reset`, `track`, `detach`, `backward`, dan `grad` ke IR, Bytecode VM, dan `C99_AUTOGRAD_RUNTIME` kondisional di seluruh 19 operasi terdiferensialkan tanpa overhead maupun perubahan C ABI untuk build non-autograd (`examples/train_xor.mr` konvergen identik dalam `6.30 ms` di C99 native).
+- **Cache Thread Multi-Core (`src/codegen_native.rs`):** Menjaga pengecekan thread `mora_matmul_tensor` di belakang ambang `m >= 16 && work >= 262144` serta men-cache `sysconf(_SC_NPROCESSORS_ONLN)` sekali lewat `pthread_once`, menghilangkan overhead syscall per pemanggilan matmul kecil.
+
 ### Ditambahkan (Fase 1: AI Second Brain, First-Class MCP Server & Stdlib Produksi)
 - **Server MCP Kelas Satu (`src/mcp.rs`, `E0410`):** Builtin `mcp.tool(nama, deskripsi, handler)`, `mcp.serve_stdio(nama, ver)` (NDJSON + fallback `Content-Length`), dan `mcp.serve_http(addr, nama, ver, [workers])` (`GET /health`, `POST /mcp`, keep-alive + opsi multi-worker) dengan `inputSchema` JSON otomatis dari `schema` Mora.
 - **SQLite Tersemat & Store Vektor BLOB (`src/db.rs`, `E0409`):** Bundled `rusqlite 0.33.0` (mode `:memory:` & WAL file) lewat `db.exec`, `db.exec_params`, `db.query`, `db.query_params`, `db.put_vec`, `db.get_vec`, `db.load_vecs`, `db.vec_keys`, dan `db.delete_vec`.
@@ -17,7 +22,7 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 - **Benchmark Suite #3 & Contoh Program:** Menambahkan `examples/second_brain_mcp.mr`, `examples/streaming_agent.mr`, dan benchmark MCP stdio 8-target reproduksibel di `examples/compare/mcp/` (`mora_bundle`: cold start `6.03 ms`, `92` baris kode, `0` paket luar).
 
 Rencana pengembangan berikutnya di [`docs/roadmap_ID.md`](docs/roadmap_ID.md):
-- **Fase 2: Backend Komputasi GPU via Mora IR:** Offloading tensor ke CUDA / Vulkan / Metal, kernel GGUF K-quant lebih luas (`Q4_K_M`, `Q6_K`), dan autograd terkompilasi native.
+- **Fase 2 Sprint 2 (Backend Komputasi GPU via Mora IR):** Offloading tensor ke CUDA / Vulkan / Metal dari Mora IR beserta lifetime Arena host/device.
 - **Fase 3: Runtime Ramping & Ekosistem Paket:** Pemisahan runtime khusus `mora-rt` (`< 1 MB`), manajer paket/manifest, serta *code actions* LSP 3.17 lanjutan.
 
 ---

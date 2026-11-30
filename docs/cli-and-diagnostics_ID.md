@@ -2,7 +2,7 @@
 
 > Bahasa: [English](cli-and-diagnostics.md) | **Bahasa Indonesia**
 
-Seluruh kompiler, bundler, backend native AOT, formatter, test runner, dan server bahasa Mora tersedia dalam satu binary `mora` (`v0.1.0`, build rilis `4,443,776 B` termasuk SQLite bawaan).
+Seluruh kompiler, bundler, backend native AOT, formatter, test runner, dan server bahasa Mora tersedia dalam satu binary `mora` (`v0.1.0`, build rilis `4,502,464 B` termasuk SQLite bawaan).
 
 ---
 

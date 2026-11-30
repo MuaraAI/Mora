@@ -53,8 +53,8 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - examples/second_brain_mcp.mr: AI Second Brain + first-class `mcp.serve_stdio`/`mcp.serve_http` server backed by embedded SQLite (`db.*`) and `cosine_sim`/`topk`.
 - examples/streaming_agent.mr: Incremental SSE token streaming (`llm.stream` stdout & callback) plus multi-worker `http.serve`.
 - examples/mlp_bench.mr: 50-step 2-layer MLP loop showcasing Mora IR, Arena Memory Planner (`ARENA_MARK`/`ARENA_RESET`), and C99 native AOT (`--native`).
-- examples/local_gguf_inference.mr: 100% offline local inference loading quantized GGUF v2/v3 tensors (`F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`).
-- examples/train_xor.mr: 2-layer MLP trained on XOR from scratch via `autograd.reset/track/backward/grad/detach`, `tanh`, `sigmoid`, and `mse_loss`.
+- examples/local_gguf_inference.mr: 100% offline local inference loading quantized GGUF v2/v3 tensors (`F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K`/`Q6_K`).
+- examples/train_xor.mr: 2-layer MLP trained on XOR from scratch via `autograd.reset/track/backward/grad/detach`, `tanh`, `sigmoid`, and `mse_loss` across Interpreter, `--vm`, and `--native`.
 - examples/interop_python.mr: Mora <-> Python bridge (`py.call` / `py.eval`) with schema and `?N` tensor shape validation.
 - examples/native_kernel.mr: C ABI shared-library kernel exports (`mora build --shared --emit-header`) and native execution.
 - examples/checkpoint_gguf.mr: Quantized GGUF checkpoint export (`gguf.save` f32/q8_0/q4_0, `gguf.set_meta`), `fs.write`/`fs.exists`/`fs.read`, and reload roundtrip.

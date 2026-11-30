@@ -111,7 +111,7 @@ let attn = kv_attention(q, k_cache, v_cache, pos + 1)
 
 ## 5. Autograd Reverse-Mode (`autograd.*`)
 
-Diferensiasi otomatis *reverse-mode* berjalan di mode **Interpreter** (`mora run` / `mora build`):
+Diferensiasi otomatis *reverse-mode* berjalan identik di **Interpreter** (`mora run` / `mora build`), **Mora Bytecode VM (`--vm`)**, dan **Native C99 AOT (`--native`)** (termasuk inisialisasi literal konstanta `json.parse("<lit>", f32[...])`):
 
 - `autograd.reset()`: bersihkan tape sebelum setiap forward pass
 - `autograd.track(w) -> w`: daftarkan parameter tensor ke tape gradien
@@ -121,7 +121,7 @@ Diferensiasi otomatis *reverse-mode* berjalan di mode **Interpreter** (`mora run
 
 Operasi terdiferensialkan yang didukung: `relu`, `exp`, `log`, `sigmoid`, `silu`, `tanh`, `softmax`, `transpose`, `@`, `+`, `-`, `*`, `/`, `sum`, `mean`, `mse_loss`, dan `cross_entropy`.
 
-Pola loop training (terverifikasi pada [`examples/train_xor.mr`](../examples/train_xor.mr)):
+Pola loop training (terverifikasi pada [`examples/train_xor.mr`](../examples/train_xor.mr) di Interpreter, `--vm`, dan `--native`):
 
 ```text
 for step in 0..400 {
@@ -137,7 +137,7 @@ for step in 0..400 {
 
 ## 6. Bobot Terkuantisasi GGUF v2/v3 Offline & Checkpointing
 
-Mora membaca file GGUF v2/v3 lokal secara offline tanpa dependensi eksternal untuk tipe `F32`, `F16`, `BF16`, `Q8_0`, dan `Q4_0`:
+Mora membaca dan menulis file GGUF v2/v3 lokal secara offline tanpa dependensi eksternal untuk tipe `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K` (`Q4_K_M`/`Q4_K_S`), dan `Q6_K`:
 
 | Fungsi | Signature / Aturan | Backend Didukung |
 | --- | --- | --- |
@@ -145,6 +145,6 @@ Mora membaca file GGUF v2/v3 lokal secara offline tanpa dependensi eksternal unt
 | `gguf.load(path, name)` | `(str, str) -> f32[...]`; **wajib beranotasi** (`E0304`), verifikasi runtime lewat `AssertTensorShape` (`E0402`), dimensi GGML otomatis dibalik ke row-major `[rows, cols]` | Interpreter, `--vm`, `--native` |
 | `gguf.tensors(path)` | `(str) -> list[str]` | Interpreter |
 | `gguf.set_meta(path, key, val_str)` | `(str, str, str) -> void` (upsert metadata sambil mempertahankan isi file yang ada) | Interpreter |
-| `gguf.save(path, name, tensor, [quant])` | `quant` opsional: `"f32"`, `"f16"`, `"bf16"`, `"q8_0"`, `"q4_0"` (default `"f32"`); `q8_0`/`q4_0` butuh jumlah elemen kelipatan `32` | Interpreter |
+| `gguf.save(path, name, tensor, [quant])` | `quant` opsional: `"f32"`, `"f16"`, `"bf16"`, `"q8_0"`, `"q4_0"`, `"q4_k"` (`"q4_k_m"` / `"q4_k_s"`), `"q6_k"` (default `"f32"`); `q8_0`/`q4_0` butuh jumlah elemen kelipatan `32`, `q4_k`/`q6_k` kelipatan `256` | Interpreter |
 
 Lihat contoh kerja lengkap di [`examples/local_gguf_inference.mr`](../examples/local_gguf_inference.mr) dan [`examples/checkpoint_gguf.mr`](../examples/checkpoint_gguf.mr).

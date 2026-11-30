@@ -16,10 +16,11 @@ Ketiga mode eksekusi memakai parser, resolver `import`, dan static shape checker
 | Tensor `f32[...]`, `@`, broadcasting `+ - * /`, aktivasi, loss | Ya | Ya | Ya (Auto-SIMD AVX2/NEON + `pthread`) |
 | 7 op Transformer (`silu`, `rmsnorm`, `embed`, `rope`, `cache_write`, `kv_attention`, `causal_attention`) | Ya | Ya | Ya |
 | `env.get`, `env.get_or`, `env(key)` | Ya | Ya | Ya |
-| `gguf.meta`, `gguf.load` (`F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`) + `AssertTensorShape` (`E0402`) | Ya | Ya | Ya (runtime pure-C99 kondisional) |
+| `gguf.meta`, `gguf.load` (`F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K`/`Q6_K`) + `AssertTensorShape` (`E0402`) | Ya | Ya | Ya (runtime pure-C99 kondisional) |
+| `autograd.*` + literal konstanta `json.parse("<lit>", f32[...])` | Ya | Ya | Ya (tape autograd C99 kondisional, nol overhead jika tak dipakai) |
 | `extern fn` + `--link` & ekspor C ABI (`--shared --emit-header`) | Tidak | Tidak | Ya |
 | `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `fs.*` | Ya | `E0501` | `E0501` |
-| `autograd.*`, `llm.*`, `http.*`, `json.*`, `py.*`, `spawn`/`join`, `try`/`catch`, `list[T]` | Ya | `E0501` | `E0501` |
+| `llm.*`, `http.*`, `json.*` non-literal, `py.*`, `spawn`/`join`, `try`/`catch`, `list[T]` | Ya | `E0501` | `E0501` |
 
 ---
 
@@ -68,10 +69,10 @@ Pada `examples/compare/compute/mora/mlp_compute.mr`, mode `--native` menghasilka
 
 ---
 
-## 4. Runtime GGUF Offline Kondisional di Native & VM
+## 4. Runtime GGUF Offline & Autograd Kondisional di Native & VM
 
-Baik `--vm` maupun `--native` mendukung `gguf.meta(path, key)` dan `gguf.load(path, tensor_name)` untuk format `F32`, `F16`, `BF16`, `Q8_0`, dan `Q4_0`:
-- Generator kode C99 hanya menyertakan parser `C99_GGUF_RUNTIME` ketika IR benar-benar memakai instruksi `GgufMeta` atau `GgufLoad` (nol tambahan ukuran binary untuk kernel komputasi murni).
+Baik `--vm` maupun `--native` mendukung `gguf.meta(path, key)` dan `gguf.load(path, tensor_name)` untuk format `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K` (`Q4_K_M`/`Q4_K_S`), serta `Q6_K`, dan loop training `autograd.*`:
+- Generator kode C99 hanya menyertakan parser `C99_GGUF_RUNTIME` ketika IR memakai `GgufMeta`/`GgufLoad`, dan `C99_AUTOGRAD_RUNTIME` ketika IR memakai `autograd.*` (nol tambahan ukuran binary atau perubahan C ABI pada kernel inferensi/komputasi murni).
 - Urutan dimensi GGML otomatis dibalik ke format row-major Mora `[rows, cols]`.
 - `AssertTensorShape` memvalidasi rank serta dimensi aktual saat runtime (`E0402` bila tidak cocok).
 

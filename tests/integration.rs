@@ -2744,3 +2744,318 @@ fn main() {{
         elapsed
     );
 }
+
+fn parse_prefixed_f32(stdout: &str, prefix: &str) -> f32 {
+    let line = stdout
+        .lines()
+        .find(|l| l.starts_with(prefix))
+        .unwrap_or_else(|| panic!("missing prefix '{}' in stdout:\n{}", prefix, stdout));
+    line[prefix.len()..]
+        .trim()
+        .parse::<f32>()
+        .unwrap_or_else(|e| panic!("failed parsing float for '{}': {:?} ({})", prefix, e, line))
+}
+
+fn parse_tensor_preview_vals(stdout: &str) -> Vec<f32> {
+    let line = stdout
+        .lines()
+        .find(|l| l.starts_with("f32["))
+        .unwrap_or_else(|| panic!("missing f32 tensor line in stdout:\n{}", stdout));
+    let start = line.find("([").expect("tensor preview start") + 2;
+    let end = line[start..].find("])").expect("tensor preview end") + start;
+    line[start..end]
+        .split(',')
+        .map(|s| s.trim().parse::<f32>().expect("tensor elem float"))
+        .collect()
+}
+
+#[test]
+fn p7_gguf_k_quants_q4_k_and_q6_k_parity_across_interp_vm_and_native() {
+    let dir = TempDirGuard::new("p7_kquant");
+    let gguf_path = dir.file("kquant_model.gguf");
+    let save_mr = dir.file("save_kq.mr");
+    let infer_mr = dir.file("infer_kq.mr");
+    let native_bin = dir.file("infer_kq_native");
+
+    // 1. Create a GGUF file containing Q4_K_M (256 elems) and Q6_K (512 elems) via gguf.save
+    fs::write(
+        &save_mr,
+        r#"
+fn main() {
+    let p = env.get("MORA_TEST_KQ_GGUF")
+    gguf.set_meta(p, "general.architecture", "mora-kquant-e2e")
+    let base_q4 = (ones(8, 32) * 0.5) + (rand(8, 32) - 0.5) * 0.4
+    let base_q6 = (ones(16, 32) * -0.25) + (rand(16, 32) - 0.5) * 0.6
+    gguf.save(p, "w_q4k", base_q4, "q4_k_m")
+    gguf.save(p, "w_q6k", base_q6, "q6_k")
+    gguf.save(p, "w_q4_ref", base_q4, "f32")
+    gguf.save(p, "w_q6_ref", base_q6, "f32")
+    print("saved")
+}
+"#,
+    )
+    .unwrap();
+
+    let save_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&save_mr)
+        .env("MORA_TEST_KQ_GGUF", &gguf_path)
+        .output()
+        .unwrap();
+    assert!(
+        save_out.status.success(),
+        "save_kq failed: {}",
+        String::from_utf8_lossy(&save_out.stderr)
+    );
+
+    // Inspect binary GGUF header directly: type 12 (Q4_K) and type 14 (Q6_K)
+    let gf = mora::gguf::GgufFile::open(&gguf_path).unwrap();
+    let t4 = gf.tensors.iter().find(|t| t.name == "w_q4k").unwrap();
+    let t6 = gf.tensors.iter().find(|t| t.name == "w_q6k").unwrap();
+    assert_eq!(t4.ggml_type, 12);
+    assert_eq!(t6.ggml_type, 14);
+
+    fs::write(
+        &infer_mr,
+        r#"
+fn main() {
+    let p = env.get("MORA_TEST_KQ_GGUF")
+    let arch = gguf.meta(p, "general.architecture")
+    let w1: f32[8, 32] = gguf.load(p, "w_q4k")
+    let w2: f32[16, 32] = gguf.load(p, "w_q6k")
+    let ref1: f32[8, 32] = gguf.load(p, "w_q4_ref")
+    let ref2: f32[16, 32] = gguf.load(p, "w_q6_ref")
+    let x = ones(2, 8) * 0.5
+    let h = relu(x @ w1)
+    let out = h @ transpose(w2)
+    print("arch=" + arch)
+    print("out_mean=" + str(mean(out)))
+    print("q4_mse=" + str(mean((w1 - ref1) * (w1 - ref1))))
+    print("q6_mse=" + str(mean((w2 - ref2) * (w2 - ref2))))
+    print("sum=" + str(sum(out)))
+}
+"#,
+    )
+    .unwrap();
+
+    let build_out = Command::new(mora_bin())
+        .arg("build")
+        .arg(&infer_mr)
+        .arg("-o")
+        .arg(&native_bin)
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(
+        build_out.status.success(),
+        "native build for kquant failed: {}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+
+    let out_interp = Command::new(mora_bin())
+        .arg("run")
+        .arg(&infer_mr)
+        .env("MORA_TEST_KQ_GGUF", &gguf_path)
+        .output()
+        .unwrap();
+    let out_vm = Command::new(mora_bin())
+        .arg("run")
+        .arg("--vm")
+        .arg(&infer_mr)
+        .env("MORA_TEST_KQ_GGUF", &gguf_path)
+        .output()
+        .unwrap();
+    let out_native = Command::new(&native_bin)
+        .env("MORA_TEST_KQ_GGUF", &gguf_path)
+        .output()
+        .unwrap();
+
+    for (name, res) in [("interp", &out_interp), ("vm", &out_vm), ("native", &out_native)] {
+        assert!(
+            res.status.success(),
+            "{} kquant run failed: stderr={}",
+            name,
+            String::from_utf8_lossy(&res.stderr)
+        );
+    }
+
+    let s_interp = String::from_utf8_lossy(&out_interp.stdout);
+    let s_vm = String::from_utf8_lossy(&out_vm.stdout);
+    let s_nat = String::from_utf8_lossy(&out_native.stdout);
+
+    assert!(s_nat.contains("arch=mora-kquant-e2e"), "stdout={}", s_nat);
+    assert_eq!(s_interp, s_vm, "interp vs vm mismatch");
+
+    let q4_mse = parse_prefixed_f32(&s_nat, "q4_mse=");
+    let q6_mse = parse_prefixed_f32(&s_nat, "q6_mse=");
+    assert!(q4_mse < 0.005, "q4_mse too high: {}", q4_mse);
+    assert!(q6_mse < 0.0005, "q6_mse too high: {}", q6_mse);
+
+    for key in ["out_mean=", "q4_mse=", "q6_mse=", "sum="] {
+        let vi = parse_prefixed_f32(&s_interp, key);
+        let vv = parse_prefixed_f32(&s_vm, key);
+        let vn = parse_prefixed_f32(&s_nat, key);
+        assert!((vi - vv).abs() < 1e-4, "vm drift on {}: {} vs {}", key, vi, vv);
+        assert!((vi - vn).abs() < 1e-4, "native drift on {}: {} vs {}", key, vi, vn);
+    }
+}
+
+#[test]
+fn p7_native_and_vm_autograd_train_xor_parity() {
+    let dir = TempDirGuard::new("p7_xor_native");
+    let xor_mr = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/train_xor.mr");
+    let native_bin = dir.file("train_xor_native");
+
+    let build_out = Command::new(mora_bin())
+        .arg("build")
+        .arg(&xor_mr)
+        .arg("-o")
+        .arg(&native_bin)
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(
+        build_out.status.success(),
+        "native build for train_xor.mr failed: {}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+
+    let out_interp = Command::new(mora_bin()).arg("run").arg(&xor_mr).output().unwrap();
+    let out_vm = Command::new(mora_bin())
+        .arg("run")
+        .arg("--vm")
+        .arg(&xor_mr)
+        .output()
+        .unwrap();
+    let out_native = Command::new(&native_bin).output().unwrap();
+
+    for (name, res) in [("interp", &out_interp), ("vm", &out_vm), ("native", &out_native)] {
+        assert!(
+            res.status.success(),
+            "{} train_xor failed: stderr={}",
+            name,
+            String::from_utf8_lossy(&res.stderr)
+        );
+    }
+
+    let s_interp = String::from_utf8_lossy(&out_interp.stdout);
+    let s_vm = String::from_utf8_lossy(&out_vm.stdout);
+    let s_nat = String::from_utf8_lossy(&out_native.stdout);
+
+    assert_eq!(s_interp, s_vm, "interp vs vm stdout mismatch");
+
+    let init_i = parse_prefixed_f32(&s_interp, "initial_loss=");
+    let final_i = parse_prefixed_f32(&s_interp, "final_loss=");
+    let init_n = parse_prefixed_f32(&s_nat, "initial_loss=");
+    let final_n = parse_prefixed_f32(&s_nat, "final_loss=");
+    assert!(init_i > 0.20 && init_n > 0.20);
+    assert!(final_i < 0.01 && final_n < 0.01);
+    assert!((init_i - init_n).abs() < 1e-4, "{} vs {}", init_i, init_n);
+    assert!((final_i - final_n).abs() < 1e-4, "{} vs {}", final_i, final_n);
+
+    let preds_i = parse_tensor_preview_vals(&s_interp);
+    let preds_n = parse_tensor_preview_vals(&s_nat);
+    assert_eq!(preds_i.len(), 4);
+    assert_eq!(preds_n.len(), 4);
+    assert!(preds_n[0] < 0.12 && preds_n[1] > 0.88 && preds_n[2] > 0.88 && preds_n[3] < 0.12);
+    for (a, b) in preds_i.iter().zip(preds_n.iter()) {
+        assert!((a - b).abs() < 1e-4, "pred drift: {} vs {}", a, b);
+    }
+}
+
+#[test]
+fn p7_native_and_vm_autograd_all_ops_and_helper_fn_parity() {
+    let dir = TempDirGuard::new("p7_ag_all_ops");
+    let prog = dir.file("ag_all_ops.mr");
+    let native_bin = dir.file("ag_all_ops_native");
+
+    fs::write(
+        &prog,
+        r#"
+fn forward_hidden(x: f32[2, 3], w1: f32[3, 4], b1: f32[4]) -> f32[2, 4] {
+    let pre = x @ w1 + b1
+    let act = silu(relu(-(-pre))) + 0.05
+    return softmax(exp(log(act * 1.0)))
+}
+
+fn main() {
+    let x: f32[2, 3] = json.parse("[[0.4,-0.2,0.7],[0.1,0.8,-0.5]]", f32[2, 3])
+    let targets: f32[2, 2] = json.parse("[[1,0],[0,1]]", f32[2, 2])
+    var w1: f32[3, 4] = json.parse("[[0.2,-0.1,0.3,0.4],[-0.3,0.5,0.1,-0.2],[0.1,0.2,-0.4,0.3]]", f32[3, 4])
+    var b1: f32[4] = json.parse("[0.1,0.2,-0.1,0.0]", f32[4])
+    var w2: f32[2, 4] = json.parse("[[0.3,-0.2,0.4,0.1],[-0.1,0.5,-0.2,0.3]]", f32[2, 4])
+
+    autograd.reset()
+    w1 = autograd.track(w1)
+    b1 = autograd.track(b1)
+    w2 = autograd.track(w2)
+
+    let h = forward_hidden(x, w1, b1)
+    let logits = h @ transpose(w2)
+    let loss = cross_entropy(logits, targets) + (-(-mean(logits) * 0.01)) + 0.02 * sum(w2 * w2)
+    autograd.backward(loss)
+
+    let gw1 = autograd.grad(w1)
+    let gb1 = autograd.grad(b1)
+    let gw2 = autograd.grad(w2)
+
+    w1 = autograd.detach(w1) - 0.5 * gw1
+    b1 = autograd.detach(b1) - (gb1 / 2.0)
+    w2 = autograd.detach(w2) - 0.5 * gw2
+
+    print("loss=" + str(loss))
+    print("gw1_mean=" + str(mean(gw1)))
+    print("gb1_sum=" + str(sum(gb1)))
+    print("gw2_mean=" + str(mean(gw2)))
+    print("w1_after_sum=" + str(sum(w1)))
+}
+"#,
+    )
+    .unwrap();
+
+    let build_out = Command::new(mora_bin())
+        .arg("build")
+        .arg(&prog)
+        .arg("-o")
+        .arg(&native_bin)
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(
+        build_out.status.success(),
+        "native build for ag_all_ops failed: {}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+
+    let out_interp = Command::new(mora_bin()).arg("run").arg(&prog).output().unwrap();
+    let out_vm = Command::new(mora_bin())
+        .arg("run")
+        .arg("--vm")
+        .arg(&prog)
+        .output()
+        .unwrap();
+    let out_native = Command::new(&native_bin).output().unwrap();
+
+    for (name, res) in [("interp", &out_interp), ("vm", &out_vm), ("native", &out_native)] {
+        assert!(
+            res.status.success(),
+            "{} ag_all_ops failed: stderr={}",
+            name,
+            String::from_utf8_lossy(&res.stderr)
+        );
+    }
+
+    let s_interp = String::from_utf8_lossy(&out_interp.stdout);
+    let s_vm = String::from_utf8_lossy(&out_vm.stdout);
+    let s_nat = String::from_utf8_lossy(&out_native.stdout);
+
+    assert_eq!(s_interp, s_vm, "interp vs vm mismatch");
+    for key in ["loss=", "gw1_mean=", "gb1_sum=", "gw2_mean=", "w1_after_sum="] {
+        let vi = parse_prefixed_f32(&s_interp, key);
+        let vv = parse_prefixed_f32(&s_vm, key);
+        let vn = parse_prefixed_f32(&s_nat, key);
+        assert!(vi.is_finite() && vn.is_finite());
+        assert!((vi - vv).abs() < 1e-4, "vm drift on {}: {} vs {}", key, vi, vv);
+        assert!((vi - vn).abs() < 1e-4, "native drift on {}: {} vs {}", key, vi, vn);
+    }
+}

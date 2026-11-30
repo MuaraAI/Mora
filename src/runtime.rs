@@ -1916,6 +1916,19 @@ fn parse_json_tensor_rec(
     Ok(())
 }
 
+pub fn parse_json_tensor_literal(raw: &str, rank: usize) -> Result<Tensor, RuntimeError> {
+    let val: JsonValue = serde_json::from_str(raw)
+        .map_err(|e| RuntimeError::new("json", format!("gagal parse JSON: {}", e)))?;
+    let mut actual_shape = vec![None; rank];
+    let mut flat = Vec::new();
+    parse_json_tensor_rec(&val, rank, 0, &mut actual_shape, &mut flat)?;
+    let resolved_shape: Vec<usize> = actual_shape
+        .into_iter()
+        .map(|opt| opt.unwrap_or(0))
+        .collect();
+    Tensor::from_vec(resolved_shape, flat)
+}
+
 pub fn enforce_tensor_dims(
     tensor: &Tensor,
     expected_dims: &[Dim],

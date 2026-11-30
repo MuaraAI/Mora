@@ -80,19 +80,19 @@ fn main() {
 Mora v0.1 cocok dipilih jika Anda sedang membangun:
 
 1. **AI agent CLI, server MCP, dan AI Second Brain:** `mora build` menghasilkan satu executable mandiri (`~4.24 MiB` sudah termasuk SQLite tersemat) dengan retry skema `llm.ask`, SSE streaming `llm.stream`, `spawn`/`join`, pool HTTP/1.1 keep-alive, `http.serve` multi-worker, SQLite + vector store (`db.*`), serta MCP server `stdio`/HTTP (`mcp.*`) (`6.03 ms` IDE cold start di Suite 3).
-2. **Binary inferensi CPU offline dan model GGUF terkuantisasi:** `mora build --native` mengkompilasi logika tensor dan loader GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`) menjadi ELF mandiri `~49.2 KiB` bertenaga `pthread` multi-core serta AVX2/FMA atau ARM NEON tanpa Python maupun venv.
+2. **Binary inferensi CPU offline, autograd & model GGUF terkuantisasi:** `mora build --native` mengkompilasi logika tensor, loop training autograd, dan loader GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`) menjadi ELF mandiri `~49.4–74 KiB` bertenaga `pthread` multi-core serta AVX2/FMA atau ARM NEON tanpa Python maupun venv (`6.30 ms` min untuk 400 epoch XOR di C99 native).
 3. **Kernel matematika untuk dipanggil dari C atau Python:** cek dimensi matriks di `.mr`, lalu ekspor `.so` + header `.h` lewat `mora build --shared --emit-header` untuk C, Rust, atau Python `ctypes`.
 4. **Proyek yang ditulis bersama AI coding agent:** spesifikasi ringkas `SKILL.md`, output diagnostik `mora check --json`, `mora fmt`, dan `mora lsp` membantu coding agent memperbaiki bug tensor sebelum kode dijalankan.
 
 Pertimbangkan juga batasan v0.1 berikut sebelum memakai Mora di produksi:
 
-- Eksekusi v0.1 masih khusus CPU. Pelatihan model besar di GPU (CUDA, Vulkan, Metal) masih lebih tepat dijalankan di PyTorch, JAX, atau engine GPU lain sampai Fase 2 selesai dikerjakan.
-- Fitur runtime penuh agent (`llm.*`, `http.*`, `mcp.*`, `db.*`, `fs.*`, `str.*`, `time.*`, `io.*`, `py.*`, `autograd.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`) berjalan di mode Interpreter dan bundler `mora build`; memakainya bersama flag `--vm`, `--native`, atau `--shared` akan ditolak saat kompilasi dengan kode `E0501`.
+- Eksekusi saat ini masih khusus CPU sampai GPU offloading Fase 2 Sprint 2 hadir. Pelatihan model besar di GPU (CUDA, Vulkan, Metal) masih lebih tepat dijalankan di PyTorch, JAX, atau engine GPU lain.
+- Fitur runtime penuh agent (`llm.*`, `http.*`, `mcp.*`, `db.*`, `fs.*`, `str.*`, `time.*`, `io.*`, `json.*` non-literal, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`) berjalan di mode Interpreter dan bundler `mora build`; memakainya bersama flag `--vm`, `--native`, atau `--shared` akan ditolak saat kompilasi dengan kode `E0501`.
 - Di Windows `x86_64`, CLI dan runtime `mora.exe` berjalan native penuh, sementara kompilasi C99 `--native` / `--shared` saat ini memerlukan MinGW-w64, MSYS2, atau WSL karena kode C hasil emisi memakai `<pthread.h>`.
 
 ## Dibuat Menggunakan Teknologi Apa
 
-Seluruh compiler, checker, VM, formatter, test runner, dan server LSP 3.17 ditulis dengan **Rust (edisi 2021)** (`src/`, 28 modul) dan dikompilasi dengan profil `opt-level = "z"`, fat LTO, `codegen-units = 1`, `panic = "abort"`, dan `strip = "symbols"` hingga berukuran **`4,443,776 B`** (`~4.24 MiB`) termasuk SQLite tersemat ([`Cargo.toml`](Cargo.toml)).
+Seluruh compiler, checker, VM, formatter, test runner, dan server LSP 3.17 ditulis dengan **Rust (edisi 2021)** (`src/`, 28 modul) dan dikompilasi dengan profil `opt-level = "z"`, fat LTO, `codegen-units = 1`, `panic = "abort"`, dan `strip = "symbols"` hingga berukuran **`4,502,464 B`** (`~4.29 MiB`) termasuk SQLite tersemat ([`Cargo.toml`](Cargo.toml)).
 
 Hanya 6 crate dependensi langsung di [`Cargo.toml`](Cargo.toml):
 - `clap` (parser argumen CLI; `mora run` dan binary bundle melewati `clap` pada jalur eksekusi cepat)
@@ -136,8 +136,8 @@ File sumber .mr (import "./mod.mr")
 | Jalur Eksekusi | Perintah | Cocok Untuk | Fitur di Luar Cakupan |
 | --- | --- | --- | --- |
 | Interpreter & Bundler | `mora run`, `mora build` | AI agent, `llm.*`, `http.serve`, `autograd.*`, `py.*`, `gguf.save` | Tidak ada (bahasa penuh) |
-| Bytecode VM | `mora run --vm` | Startup ringan untuk tensor murni, Transformer, dan GGUF tanpa `cc` | Ditolak saat kompilasi (`E0501`) |
-| Native C99 AOT | `mora build --native`, `--shared` | Performa CPU maksimal (ELF `49 KiB`) dan ekspor library C `.so` + `.h` | Ditolak saat kompilasi (`E0501`) |
+| Bytecode VM | `mora run --vm` | Startup ringan untuk tensor, Transformer, autograd, dan GGUF tanpa `cc` | Ditolak saat kompilasi (`E0501`) |
+| Native C99 AOT | `mora build --native`, `--shared` | Performa CPU maksimal (ELF `~49–74 KiB`), autograd native, & `.so`/`.h` C | Ditolak saat kompilasi (`E0501`) |
 
 ## Struktur Proyek
 
@@ -153,12 +153,12 @@ Mora/
 |   |-- runtime.rs                `llm.*` (incl. SSE `llm.stream`), pool keep-alive `http.*`, `json`, `env`
 |   |-- db.rs, mcp.rs             SQLite WAL tersemat + vektor BLOB `f32` (`db.*`) & server MCP stdio/HTTP (`mcp.*`)
 |   |-- tensor.rs, autograd.rs    Kernel tensor CPU f32, cosine/Top-K, 7 op Transformer, autograd reverse-mode
-|   |-- gguf.rs, py_bridge.rs     Loader/checkpoint GGUF v2/v3 (`F32/F16/BF16/Q8_0/Q4_0`) & bridge Python
+|   |-- gguf.rs, py_bridge.rs     Loader/checkpoint GGUF v2/v3 (`F32/F16/BF16/Q8_0/Q4_0/Q4_K/Q6_K`) & bridge Python
 |   |-- ir.rs, arena_planner.rs   Lowering ke Mora IR dan manajemen memori arena O(1) aman-loop
 |   |-- vm.rs, codegen_native.rs  Register Bytecode VM dan generator C99 SIMD multi-core
 |   |-- bundler.rs                Pembungkus payload `.mr` + runtime menjadi satu file executable
 |   `-- cli.rs, fmt.rs, lsp.rs    Dispatch CLI tanpa `clap` di jalur cepat, formatter, dan server LSP 3.17
-|-- tests/integration.rs          25 integration test end-to-end (checker, VM, AOT, SQLite, MCP, streaming, agent)
+|-- tests/integration.rs          28 integration test end-to-end (checker, VM, AOT, K-quant, autograd, SQLite, MCP, agent)
 |-- docs/                         Panduan dwibahasa lengkap (`*.md` EN dan `*_ID.md` ID, 9 pasang)
 |-- examples/                     Program `.mr`, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, & `compare/`
 |-- editors/                      Paket ekstensi & setup VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs

@@ -8,6 +8,11 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ## [Unreleased]
 
+### Added (Phase 2 Sprint 1: GGUF K-Quant Kernels & Native/VM Autograd)
+- **GGUF K-Quant Codecs (`src/gguf.rs`, `src/codegen_native.rs`):** Added exact 256-element super-block codecs for `Q4_K` (`Q4_K_M` / `Q4_K_S`, GGML type `12`, 144 bytes/block) and `Q6_K` (GGML type `14`, 210 bytes/block) across `gguf.save` (Interpreter) and `gguf.load` across Interpreter, Bytecode VM (`--vm`), and C99 AOT (`--native`).
+- **Native & VM Autograd Compilation (`src/ir.rs`, `src/arena_planner.rs`, `src/vm.rs`, `src/codegen_native.rs`):** Added `TensorConst` lowering for constant `json.parse("<lit>", f32[...])` literals plus IR/VM/C99 lowering for `autograd.reset`, `track`, `detach`, `backward`, and `grad` across all 19 differentiable tensor/scalar ops. Conditional `C99_AUTOGRAD_RUNTIME` adds zero overhead or C ABI change to non-autograd `--native`/`--shared` builds (`examples/train_xor.mr` converges identically across all 3 runtimes in `6.30 ms` native C99).
+- **Multi-Core Thread Caching (`src/codegen_native.rs`):** Guarded `mora_matmul_tensor` thread-count lookup behind `m >= 16 && work >= 262144` and cached `sysconf(_SC_NPROCESSORS_ONLN)` once via `pthread_once`, eliminating per-call syscall latency on small matrix multiplies.
+
 ### Added (Phase 1: AI Second Brain, First-Class MCP Server & Production Stdlib)
 - **First-Class MCP Server (`src/mcp.rs`, `E0410`):** Built-in `mcp.tool(name, desc, handler)`, `mcp.serve_stdio(name, ver)` (NDJSON + `Content-Length` fallback), and `mcp.serve_http(addr, name, ver, [workers])` (`GET /health`, `POST /mcp`, persistent keep-alive + multi-worker option) with automatic JSON `inputSchema` generation from Mora `schema` definitions.
 - **Embedded SQLite & Vector BLOB Store (`src/db.rs`, `E0409`):** Bundled `rusqlite 0.33.0` (`MORA_BRAIN_DB` / `:memory:` / WAL mode) providing `db.exec`, `db.exec_params`, `db.query`, `db.query_params`, `db.put_vec`, `db.get_vec`, `db.load_vecs`, `db.vec_keys`, and `db.delete_vec`.
@@ -17,7 +22,7 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 - **Benchmark Suite #3 & Examples:** Added `examples/second_brain_mcp.mr`, `examples/streaming_agent.mr`, and reproducible 8-target stdio MCP benchmark in `examples/compare/mcp/` (`mora_bundle`: `6.03 ms` cold start, `92` code LOC, `0` external deps).
 
 Planned next upgrades tracked in [`docs/roadmap.md`](docs/roadmap.md):
-- **Phase 2: GPU Compute Backend via Mora IR:** CUDA / Vulkan / Metal tensor offloading, extended GGUF K-quant kernels (`Q4_K_M`, `Q6_K`), and native-compiled autograd.
+- **Phase 2 Sprint 2 (GPU Compute Backend via Mora IR):** CUDA / Vulkan / Metal tensor offloading from Mora IR with host/device Arena lifetimes.
 - **Phase 3: Ultra-Slim Runtime Split & Package Ecosystem:** Dedicated `< 1 MB` `mora-rt` bundle runtime separation, package manifest/registry tooling, and richer LSP 3.17 code actions.
 
 ---

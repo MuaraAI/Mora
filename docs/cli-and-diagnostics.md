@@ -2,7 +2,7 @@
 
 > Language: **English** | [Bahasa Indonesia](cli-and-diagnostics_ID.md)
 
-Every Mora compiler, bundler, AOT backend, formatter, test runner, and language server feature ships inside one `mora` binary (`v0.1.0`, `4,443,776 B` release build including bundled SQLite).
+Every Mora compiler, bundler, AOT backend, formatter, test runner, and language server feature ships inside one `mora` binary (`v0.1.0`, `4,502,464 B` release build including bundled SQLite).
 
 ---
 

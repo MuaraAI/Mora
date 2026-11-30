@@ -30,9 +30,10 @@ mora build app.mr -o app --native --link helper.c     # Link external C / .o / .
 | Tensors `@`, broadcasting, activations, losses, 7 Transformer primitives | Yes | Yes | Yes (SIMD AVX2/NEON + `pthread`) |
 | `env.get`, `env.get_or`, `env(key)` | Yes | Yes | Yes |
 | `gguf.meta`, `gguf.load` + runtime shape check (`E0402`) | Yes | Yes | Yes (conditional pure-C99) |
+| `autograd.*` + constant `json.parse("<lit>", f32[...])` | Yes | Yes | Yes (conditional C99 tape) |
 | `extern fn` + `--link` & `--shared` C ABI exports | No | No | Yes |
 | `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `fs.*` | Yes | `E0501` | `E0501` |
-| `autograd.*`, `llm.*`, `http.*`, `json.*`, `py.*`, `spawn`/`join`, `try`/`catch`, `list[T]` | Yes | `E0501` | `E0501` |
+| `llm.*`, `http.*`, non-literal `json.*`, `py.*`, `spawn`/`join`, `try`/`catch`, `list[T]` | Yes | `E0501` | `E0501` |
 
 ## Multi-Core `pthread` GEMM & Arena Memory Model
 
@@ -45,14 +46,14 @@ mora build app.mr -o app --native --link helper.c     # Link external C / .o / .
 - Allowed C ABI types in `extern fn` and exported non-`main` functions under `--shared`: `i64` (`int64_t`), `f32` (`float`), `bool`, `str` (`const char *`), `void`, and `f32[...]` (`MoraTensor`). `list[T]` / `schema` across `extern fn` fail `mora check` statically (`E0306`).
 - `--shared` exports runtime helpers `mora_tensor_view(...)` and `mora_free_tensor(...)` alongside user `mora_<fn_name>(...)` functions (full prototypes generated via `--emit-header`).
 
-## Local GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`)
+## Local GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`)
 
 - **Load & Metadata (`interpreter`, `--vm`, `--native`):**
   - `gguf.meta(path, key) -> str` reads GGUF v2/v3 metadata.
   - `let w: f32[32, 16] = gguf.load(path, "layer0.weight")` **MUST** carry a shape annotation (`E0304`). Native and VM backends verify actual tensor shapes at runtime via `AssertTensorShape` (`E0402`). GGML dimensions automatically reverse to row-major `[rows, cols]`.
-  - Native codegen emits the `C99_GGUF_RUNTIME` parser only when the lowered IR actually invokes `gguf.meta` or `gguf.load`.
+  - Native codegen emits the `C99_GGUF_RUNTIME` parser only when the lowered IR actually invokes `gguf.meta` or `gguf.load`, and emits `C99_AUTOGRAD_RUNTIME` only when `autograd.*` is used.
 - **Checkpoint Upsert (`interpreter` only):**
-  - `gguf.set_meta(path, key, value_str)` and `gguf.save(path, name, tensor, [quant])` (optional `"f32"`, `"f16"`, `"bf16"`, `"q8_0"`, `"q4_0"`; `q8_0`/`q4_0` require element count divisible by `32`). Upserts update/insert the target key or tensor while preserving all existing GGUF entries.
+  - `gguf.set_meta(path, key, value_str)` and `gguf.save(path, name, tensor, [quant])` (optional `"f32"`, `"f16"`, `"bf16"`, `"q8_0"`, `"q4_0"`, `"q4_k"`, `"q4_k_m"`, `"q4_k_s"`, `"q6_k"`; `q8_0`/`q4_0` require element count divisible by `32`, `q4_k`/`q6_k` divisible by `256`). Upserts update/insert the target key or tensor while preserving all existing GGUF entries.
 
 ## Short C ABI + GGUF Example
 

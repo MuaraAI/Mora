@@ -44,6 +44,10 @@ fn instr_allocates_frame(instr: &IrInstr) -> bool {
         | IrInstr::EnvGetOr { region, .. }
         | IrInstr::GgufMeta { region, .. }
         | IrInstr::GgufLoad { region, .. }
+        | IrInstr::TensorConst { region, .. }
+        | IrInstr::AutogradTrack { region, .. }
+        | IrInstr::AutogradDetach { region, .. }
+        | IrInstr::AutogradGrad { region, .. }
         | IrInstr::ToStr { region, .. } => *region == ArenaRegion::Frame,
         IrInstr::Unary { ty, region, .. } => {
             *region == ArenaRegion::Frame && matches!(ty, IrType::Tensor { .. })

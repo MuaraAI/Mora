@@ -55,7 +55,7 @@ Control flow:
    - `cache_write(cache, pos, row) -> f32[MaxSeq, D]`: returns updated cache with `row: f32[D]` written at row `pos: i64`.
    - `kv_attention(q, k_cache, v_cache, kv_len)`: scaled dot-product attention (`q` 1D `[D]` or 2D `[M, D]`, caches `[MaxSeq, D]`, `1 <= kv_len <= MaxSeq`).
    - `causal_attention(q, k, v)`: 2D `[S, D]` prefill masked self-attention across matching `q, k, v`.
-8. **Autograd (reverse-mode, interpreter)**: `autograd.reset()`, `autograd.track(w) -> w`, `autograd.detach(w) -> w`, `autograd.backward(loss: f32)`, `autograd.grad(w) -> dw` (update with `w = autograd.detach(w) - lr * autograd.grad(w)`; supports `relu`, `exp`, `log`, `sigmoid`, `silu`, `tanh`, `softmax`, `transpose`, `@`, `+ - * /`, `sum`, `mean`, `mse_loss`, `cross_entropy`).
+8. **Autograd (reverse-mode, Interpreter, `--vm`, & `--native`)**: `autograd.reset()`, `autograd.track(w) -> w`, `autograd.detach(w) -> w`, `autograd.backward(loss: f32)`, `autograd.grad(w) -> dw` (update with `w = autograd.detach(w) - lr * autograd.grad(w)`; supports `relu`, `exp`, `log`, `sigmoid`, `silu`, `tanh`, `softmax`, `transpose`, `@`, `+ - * /`, `sum`, `mean`, `mse_loss`, `cross_entropy`, plus constant `json.parse("<lit>", f32[...])` tensors).
 
 ## 4. Builtins, Agent & Concurrency Primitives
 - General: `print(v)`, `len(xs_or_s)` or `.len()`, `str(v)`, `int(v)`, `float(v)`, `append(xs, v)` -> new list, `xs.push(v)` (requires `var xs`).
@@ -71,9 +71,9 @@ Control flow:
   - Server: `http.serve(addr, handler_fn, [workers: i64])` (`handler_fn` MUST have signature `fn handle(req: Request) -> Response`; persistent keep-alive loop + optional `workers` 1..=32 or `MORA_HTTP_WORKERS`).
   - `Request` fields/methods: `.method`, `.path`, `.query`, `.body` (`str`), `.header(name) -> str`.
   - `Response` builders & fields: `http.text(status, body)`, `http.json(status, val)`, `http.response(status, content_type, body)` (fields `.status: i64`, `.body: str`, `.content_type: str`).
-- GGUF (offline local quantized weights `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`, no API key needed):
+- GGUF (offline local quantized weights `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K`/`Q4_K_M`/`Q6_K`, no API key needed):
   - Reading (`interpreter`, `--vm`, & `--native`): `gguf.meta(path: str, key: str) -> str`, `gguf.load(path: str, tensor_name: str)` -> MUST annotate `let w: f32[32, 16] = gguf.load(path, "layer0.weight")` (or `?N`; runtime `E0402` on shape mismatch). `gguf.tensors(path: str) -> list[str]` (interpreter).
-  - Checkpointing (interpreter): `gguf.save(path, name, tensor, [quant])` (upserts tensor while preserving existing metadata/tensors; optional `quant` in `"f32"|"f16"|"bf16"|"q8_0"|"q4_0"`, default `"f32"`), `gguf.set_meta(path, key, value_str)` (upserts metadata string).
+  - Checkpointing (interpreter): `gguf.save(path, name, tensor, [quant])` (upserts tensor while preserving existing metadata/tensors; optional `quant` in `"f32"|"f16"|"bf16"|"q8_0"|"q4_0"|"q4_k"|"q4_k_m"|"q6_k"`, default `"f32"`), `gguf.set_meta(path, key, value_str)` (upserts metadata string).
 - Python Bridge (persistent `python3` worker, JSON boundary validated, interpreter):
   - `py.eval(expr: str, TargetType) -> TargetType`, `py.call(module: str, func: str, [arg_val], TargetType) -> TargetType`.
 - LLM:

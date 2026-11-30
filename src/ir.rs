@@ -336,6 +336,31 @@ pub enum IrInstr {
         name: Reg,
         region: ArenaRegion,
     },
+    TensorConst {
+        dst: Reg,
+        shape: Vec<usize>,
+        data: Vec<f32>,
+        region: ArenaRegion,
+    },
+    AutogradReset,
+    AutogradTrack {
+        dst: Reg,
+        src: Reg,
+        region: ArenaRegion,
+    },
+    AutogradDetach {
+        dst: Reg,
+        src: Reg,
+        region: ArenaRegion,
+    },
+    AutogradBackward {
+        loss: Reg,
+    },
+    AutogradGrad {
+        dst: Reg,
+        src: Reg,
+        region: ArenaRegion,
+    },
     AssertTensorShape {
         src: Reg,
         expected_dims: Vec<Option<usize>>,
@@ -629,6 +654,35 @@ impl fmt::Display for IrInstr {
                 region,
             } => {
                 write!(f, "{} = GGUF_LOAD {}, {} [{}]", dst, path, name, region)
+            }
+            IrInstr::TensorConst {
+                dst,
+                shape,
+                data,
+                region,
+            } => {
+                let s: Vec<String> = shape.iter().map(|d| d.to_string()).collect();
+                write!(
+                    f,
+                    "{} = TENSOR_CONST [{}]({} elems) [{}]",
+                    dst,
+                    s.join(", "),
+                    data.len(),
+                    region
+                )
+            }
+            IrInstr::AutogradReset => write!(f, "AUTOGRAD_RESET"),
+            IrInstr::AutogradTrack { dst, src, region } => {
+                write!(f, "{} = AUTOGRAD_TRACK {} [{}]", dst, src, region)
+            }
+            IrInstr::AutogradDetach { dst, src, region } => {
+                write!(f, "{} = AUTOGRAD_DETACH {} [{}]", dst, src, region)
+            }
+            IrInstr::AutogradBackward { loss } => {
+                write!(f, "AUTOGRAD_BACKWARD {}", loss)
+            }
+            IrInstr::AutogradGrad { dst, src, region } => {
+                write!(f, "{} = AUTOGRAD_GRAD {} [{}]", dst, src, region)
             }
             IrInstr::AssertTensorShape { src, expected_dims } => {
                 let parts: Vec<String> = expected_dims
@@ -1557,6 +1611,122 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 },
                             );
                         }
+                        ("autograd", "reset") => {
+                            self.instrs.push(IrInstr::AutogradReset);
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("autograd", "track") => {
+                            let (src, ty) = self.lower_expr(&args[0]);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::AutogradTrack {
+                                dst,
+                                src,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, ty);
+                        }
+                        ("autograd", "detach") => {
+                            let (src, ty) = self.lower_expr(&args[0]);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::AutogradDetach {
+                                dst,
+                                src,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, ty);
+                        }
+                        ("autograd", "backward") => {
+                            let (loss, _) = self.lower_expr(&args[0]);
+                            self.instrs.push(IrInstr::AutogradBackward { loss });
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("autograd", "grad") => {
+                            let (src, ty) = self.lower_expr(&args[0]);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::AutogradGrad {
+                                dst,
+                                src,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, ty);
+                        }
+                        ("json", "parse") => {
+                            if args.len() == 2 {
+                                if let (
+                                    ExprKind::StrLit(raw),
+                                    ExprKind::TypeArg(TypeAnn::Tensor(dim_anns, _)),
+                                ) = (&args[0].kind, &args[1].kind)
+                                {
+                                    match crate::runtime::parse_json_tensor_literal(
+                                        raw,
+                                        dim_anns.len(),
+                                    ) {
+                                        Ok(tensor) => {
+                                            let mut shape_ok = true;
+                                            for (axis, (ann, &actual)) in
+                                                dim_anns.iter().zip(tensor.shape.iter()).enumerate()
+                                            {
+                                                if let DimAnn::Lit(expected, _) = ann {
+                                                    if actual != *expected {
+                                                        self.parent.errors.push(
+                                                            Diagnostic::from_source(
+                                                                codes::E0402_SHAPE_RUNTIME,
+                                                                "shape",
+                                                                format!(
+                                                                    "dimensi tensor literal json.parse pada axis {} tidak cocok: mengharapkan {}, ditemukan {}",
+                                                                    axis, expected, actual
+                                                                ),
+                                                                self.parent.source,
+                                                                args[0].span,
+                                                                None,
+                                                            ),
+                                                        );
+                                                        shape_ok = false;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            if !shape_ok {
+                                                return (self.alloc_reg(), Type::Void);
+                                            }
+                                            let out_ty = Type::Tensor(
+                                                tensor
+                                                    .shape
+                                                    .iter()
+                                                    .map(|&d| Dim::Lit(d))
+                                                    .collect(),
+                                            );
+                                            let dst = self.alloc_reg();
+                                            self.instrs.push(IrInstr::TensorConst {
+                                                dst,
+                                                shape: tensor.shape,
+                                                data: tensor.data,
+                                                region: ArenaRegion::Frame,
+                                            });
+                                            return (dst, out_ty);
+                                        }
+                                        Err(e) => {
+                                            let code = if e.kind == "shape" {
+                                                codes::E0402_SHAPE_RUNTIME
+                                            } else {
+                                                codes::E0403_JSON
+                                            };
+                                            self.parent.errors.push(Diagnostic::from_source(
+                                                code,
+                                                &e.kind,
+                                                e.message,
+                                                self.parent.source,
+                                                args[0].span,
+                                                None,
+                                            ));
+                                            return (self.alloc_reg(), Type::Void);
+                                        }
+                                    }
+                                }
+                            }
+                            self.parent.unsupported(span, "json.parse()");
+                            return (self.alloc_reg(), Type::Void);
+                        }
                         _ if matches!(
                             ns.as_str(),
                             "llm"
@@ -1565,7 +1735,6 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 | "env"
                                 | "fs"
                                 | "gguf"
-                                | "autograd"
                                 | "py"
                                 | "mcp"
                                 | "io"
