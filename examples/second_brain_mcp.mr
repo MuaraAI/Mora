@@ -1,0 +1,115 @@
+// AI Second Brain + First-Class MCP Server (SQLite + Cosine Top-K + stdio/HTTP MCP)
+schema NoteRow {
+    id: str
+    title: str
+    body: str
+    tags: str
+    created_ms: i64
+}
+
+schema SaveNoteInput {
+    id: str
+    title: str
+    body: str
+    tags: str
+}
+
+schema SaveNoteResult {
+    saved_id: str
+    total_notes: i64
+}
+
+schema SearchInput {
+    query: str
+    k: i64
+}
+
+schema SearchHit {
+    id: str
+    title: str
+    tags: str
+    score: f32
+}
+
+schema SearchResult {
+    hits: list[SearchHit]
+    top_title: str
+}
+
+fn db_path() -> str {
+    return env.get_or("MORA_BRAIN_DB", "./second_brain.db")
+}
+
+fn bit(lower: str, word: str) -> f32 {
+    if str.contains(lower, word) {
+        return 1.0
+    }
+    return 0.0
+}
+
+fn embed_local(text: str) -> f32[8] {
+    let lo = str.lower(text)
+    let d0 = bit(lo, "mora") + bit(lo, "rust") + bit(lo, "compiler")
+    let d1 = bit(lo, "sqlite") + bit(lo, "database") + bit(lo, "db") + bit(lo, "vector")
+    let d2 = bit(lo, "mcp") + bit(lo, "server") + bit(lo, "stdio") + bit(lo, "http")
+    let d3 = bit(lo, "agent") + bit(lo, "llm") + bit(lo, "rag")
+    let d4 = bit(lo, "tensor") + bit(lo, "simd") + bit(lo, "matmul")
+    let d5 = bit(lo, "deploy") + bit(lo, "linux") + bit(lo, "binary")
+    let d6 = bit(lo, "note") + bit(lo, "brain") + bit(lo, "memory") + bit(lo, "search")
+    let raw = "[" + str(d0) + "," + str(d1) + "," + str(d2) + "," + str(d3) + "," + str(d4) + "," + str(d5) + "," + str(d6) + ",0.05]"
+    let vec: f32[8] = json.parse(raw, f32[8])
+    return vec
+}
+
+fn save_note(input: SaveNoteInput) -> SaveNoteResult {
+    let p = db_path()
+    let _ddl = db.exec(p, "CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, tags TEXT NOT NULL, created_ms INTEGER NOT NULL);")
+    let now = str(time.now_ms())
+    let _n = db.exec_params(p, "INSERT OR REPLACE INTO notes (id, title, body, tags, created_ms) VALUES (?1, ?2, ?3, ?4, ?5)", [input.id, input.title, input.body, input.tags, now])
+    let vec = embed_local(input.title + " " + input.body + " " + input.tags)
+    db.put_vec(p, "note_vecs", input.id, vec)
+    let keys = db.vec_keys(p, "note_vecs")
+    return SaveNoteResult { saved_id: input.id, total_notes: keys.len() }
+}
+
+fn search_notes(input: SearchInput) -> SearchResult {
+    let p = db_path()
+    let keys = db.vec_keys(p, "note_vecs")
+    if keys.len() == 0 {
+        var empty_hits: list[SearchHit] = []
+        return SearchResult { hits: empty_hits, top_title: "" }
+    }
+    let mat: f32[?N, 8] = db.load_vecs(p, "note_vecs")
+    let q = embed_local(input.query)
+    let scores = cosine_sim(mat, q)
+    let idxs = topk(scores, input.k)
+    var hits: list[SearchHit] = []
+    for idx in idxs {
+        let key = keys[idx]
+        let rows = db.query_params(p, "SELECT id, title, body, tags, created_ms FROM notes WHERE id = ?1", [key], NoteRow)
+        if rows.len() > 0 {
+            let r = rows[0]
+            hits.push(SearchHit { id: r.id, title: r.title, tags: r.tags, score: scores[idx] })
+        }
+    }
+    var top_title = ""
+    if hits.len() > 0 {
+        top_title = hits[0].title
+    }
+    return SearchResult { hits: hits, top_title: top_title }
+}
+
+fn main() {
+    let p = db_path()
+    let _ddl = db.exec(p, "CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, tags TEXT NOT NULL, created_ms INTEGER NOT NULL);")
+    mcp.tool("save_note", "Save or update a note and its vector embedding in SQLite", save_note)
+    mcp.tool("search_notes", "Rank stored notes using cosine similarity and Top-K retrieval", search_notes)
+    let http_addr = env.get_or("MORA_MCP_HTTP_ADDR", "")
+    if http_addr == "" {
+        io.eprint("[mora-second-brain] serving MCP over stdio")
+        mcp.serve_stdio("mora-second-brain", "0.1.0")
+    } else {
+        io.eprint("[mora-second-brain] serving MCP over HTTP on " + http_addr)
+        mcp.serve_http(http_addr, "mora-second-brain", "0.1.0")
+    }
+}

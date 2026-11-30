@@ -2,7 +2,7 @@
 // Copyright 2026 MuaraAI
 
 use std::fs;
-use std::io::{BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -751,6 +751,7 @@ fn p1_while_loop_and_mora_fmt_cli() {
         "examples/tiny_llm/layers.mr",
         "examples/tiny_llm/main.mr",
         "examples/tests_demo.mr",
+        "examples/second_brain_mcp.mr",
     ] {
         let out = Command::new(mora_bin())
             .arg("fmt")
@@ -2086,4 +2087,340 @@ fn p5_mora_lsp_stdio_diagnostics_hover_definition_and_format() {
 
     let status = child.wait().expect("wait mora lsp");
     assert!(status.success(), "mora lsp exited with {:?}", status.code());
+}
+
+#[test]
+fn p6_vector_retrieval_and_vault_stdlib() {
+    let dir = TempDirGuard::new("p6_vault");
+    let vault_dir = dir.path.join("vault");
+    let vault_str = vault_dir.to_str().unwrap().replace('\\', "/");
+    let prog = dir.file("vault_ops.mr");
+
+    let code = format!(
+        r#"
+fn main() {{
+    let v: f32[2] = json.parse("[3.0, 4.0]", f32[2])
+    let n = l2_norm(v)
+    let docs: f32[3, 2] = json.parse("[[1.0, 0.0], [0.0, 1.0], [0.6, 0.8]]", f32[3, 2])
+    let q: f32[2] = json.parse("[0.6, 0.8]", f32[2])
+    let sims = cosine_sim(docs, q)
+    let idxs = topk(sims, 2)
+    print(n)
+    print(str(idxs[0]) + ":" + str(idxs[1]))
+    assert_near(sims[idxs[0]], 1.0, 0.001)
+
+    let sub = "{vault}/sub"
+    fs.mkdir(sub)
+    assert(fs.is_dir(sub))
+    fs.write(sub + "/b.md", "  Mora MCP SQLite  ")
+    fs.write(sub + "/a.md", "alpha,beta,gamma")
+    let listed = fs.list_dir(sub)
+    assert_eq(str.join(listed, "|"), "a.md|b.md")
+
+    let trimmed = str.trim(str.lower(fs.read(sub + "/b.md")))
+    assert_eq(trimmed, "mora mcp sqlite")
+    assert(str.contains(trimmed, "sqlite"))
+    assert(str.starts_with(trimmed, "mora"))
+    assert(str.ends_with(trimmed, "sqlite"))
+    assert_eq(str.replace(trimmed, "sqlite", "db"), "mora mcp db")
+    assert_eq(str.slice(trimmed, 0, 4), "mora")
+    assert_eq(str.upper(str.slice(trimmed, 5, 8)), "MCP")
+    let parts = str.split(fs.read(sub + "/a.md"), ",")
+    assert_eq(parts.len(), 3)
+    assert(time.now_ms() > 0)
+    io.eprint("[vault] stderr ok")
+    fs.remove(sub + "/a.md")
+    assert(!fs.exists(sub + "/a.md"))
+    print("OK")
+}}
+"#,
+        vault = vault_str
+    );
+    fs::write(&prog, code).unwrap();
+
+    let out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&prog)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "vault_ops failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stdout.contains("5\n"), "stdout={}", stdout);
+    assert!(stdout.contains("2:1\n"), "stdout={}", stdout);
+    assert!(stdout.ends_with("OK\n"), "stdout={}", stdout);
+    assert!(stderr.contains("[vault] stderr ok"), "stderr={}", stderr);
+}
+
+#[test]
+fn p6_embedded_sqlite_and_vector_store() {
+    let dir = TempDirGuard::new("p6_sqlite");
+    let db_path = dir.path.join("second_brain.db");
+    let db_str = db_path.to_str().unwrap().replace('\\', "/");
+
+    let writer = dir.file("write_db.mr");
+    let reader = dir.file("read_db.mr");
+
+    let write_code = format!(
+        r#"
+fn main() {{
+    let p = "{db}"
+    let _ddl = db.exec(p, "CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, score_hint REAL NOT NULL, active INTEGER NOT NULL);")
+    let n1 = db.exec_params(p, "INSERT OR REPLACE INTO notes (id, title, score_hint, active) VALUES (?1, ?2, ?3, ?4)", ["n1", "Mora MCP Notes", "1.0", "1"])
+    let n2 = db.exec_params(p, "INSERT OR REPLACE INTO notes (id, title, score_hint, active) VALUES (?1, ?2, ?3, ?4)", ["n2", "GPU Roadmap", "0.5", "1"])
+    assert_eq(n1 + n2, 2)
+    let v1: f32[4] = json.parse("[1.0, 0.0, 0.0, 0.0]", f32[4])
+    let v2: f32[4] = json.parse("[0.0, 1.0, 0.0, 0.0]", f32[4])
+    db.put_vec(p, "vecs", "n1", v1)
+    db.put_vec(p, "vecs", "n2", v2)
+    print("WRITTEN")
+}}
+"#,
+        db = db_str
+    );
+    fs::write(&writer, write_code).unwrap();
+
+    let wout = Command::new(mora_bin())
+        .arg("run")
+        .arg(&writer)
+        .output()
+        .unwrap();
+    assert!(
+        wout.status.success(),
+        "writer failed: {}",
+        String::from_utf8_lossy(&wout.stderr)
+    );
+
+    let read_code = format!(
+        r#"
+schema NoteMeta {{
+    id: str
+    title: str
+    score_hint: f32
+    active: bool
+}}
+fn main() {{
+    let p = "{db}"
+    let keys = db.vec_keys(p, "vecs")
+    let mat: f32[?N, 4] = db.load_vecs(p, "vecs")
+    let q: f32[4] = json.parse("[0.0, 1.0, 0.0, 0.0]", f32[4])
+    let sims = cosine_sim(mat, q)
+    let top = topk(sims, 1)
+    let best_id = keys[top[0]]
+    let rows = db.query_params(p, "SELECT id, title, score_hint, active FROM notes WHERE id = ?1", [best_id], NoteMeta)
+    assert_eq(rows.len(), 1)
+    assert(rows[0].active)
+    print(rows[0].id + ":" + rows[0].title)
+    let del_ok = db.delete_vec(p, "vecs", "n1")
+    assert(del_ok)
+    assert_eq(db.vec_keys(p, "vecs").len(), 1)
+}}
+"#,
+        db = db_str
+    );
+    fs::write(&reader, read_code).unwrap();
+
+    let rout = Command::new(mora_bin())
+        .arg("run")
+        .arg(&reader)
+        .output()
+        .unwrap();
+    assert!(
+        rout.status.success(),
+        "reader failed: {}",
+        String::from_utf8_lossy(&rout.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&rout.stdout).trim(), "n2:GPU Roadmap");
+}
+
+#[test]
+fn p6_mcp_stdio_and_http_second_brain_e2e() {
+    let dir = TempDirGuard::new("p6_mcp_e2e");
+    let db_path = dir.path.join("brain.db");
+    let example = repo_path("examples/second_brain_mcp.mr");
+
+    let chk = Command::new(mora_bin())
+        .arg("check")
+        .arg(&example)
+        .output()
+        .unwrap();
+    assert!(
+        chk.status.success(),
+        "check second_brain_mcp failed: {}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    // 1. stdio MCP transport: initialize -> notification -> tools/list -> save_note x2 -> search_notes
+    let mut stdio_child = Command::new(mora_bin())
+        .arg("run")
+        .arg(&example)
+        .env("MORA_BRAIN_DB", &db_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mora second_brain_mcp stdio");
+
+    let mut stdin = stdio_child.stdin.take().unwrap();
+    let mut reader = BufReader::new(stdio_child.stdout.take().unwrap());
+
+    let mut send_line = |v: &Value| {
+        writeln!(stdin, "{}", v).unwrap();
+        stdin.flush().unwrap();
+    };
+    let mut recv_line = || -> Value {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(!line.is_empty(), "unexpected EOF on MCP stdio");
+        serde_json::from_str(&line).expect("valid MCP JSON-RPC line")
+    };
+
+    send_line(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2025-03-26", "clientInfo": { "name": "test", "version": "1.0" } }
+    }));
+    let r1 = recv_line();
+    assert_eq!(r1["id"], 1);
+    assert_eq!(r1["result"]["serverInfo"]["name"], "mora-second-brain");
+
+    send_line(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+
+    send_line(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
+    let r2 = recv_line();
+    let tools = r2["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0]["name"], "save_note");
+    assert_eq!(tools[1]["name"], "search_notes");
+    assert_eq!(tools[1]["inputSchema"]["properties"]["query"]["type"], "string");
+
+    send_line(&json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "save_note",
+            "arguments": {
+                "id": "note-tensor",
+                "title": "SIMD Matrix Multiplication",
+                "body": "Tensor matmul kernel compiles to C99 SIMD",
+                "tags": "tensor,simd"
+            }
+        }
+    }));
+    let r3 = recv_line();
+    assert_eq!(r3["result"]["isError"], false);
+    assert_eq!(r3["result"]["structuredContent"]["total_notes"], 1);
+
+    send_line(&json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+            "name": "save_note",
+            "arguments": {
+                "id": "note-brain",
+                "title": "Embedded SQLite Vector MCP",
+                "body": "SQLite database and MCP stdio server run in one binary",
+                "tags": "sqlite,mcp,db"
+            }
+        }
+    }));
+    let r4 = recv_line();
+    assert_eq!(r4["result"]["structuredContent"]["total_notes"], 2);
+
+    send_line(&json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": {
+            "name": "search_notes",
+            "arguments": { "query": "sqlite mcp vector database", "k": 2 }
+        }
+    }));
+    let r5 = recv_line();
+    assert_eq!(r5["result"]["isError"], false);
+    assert_eq!(
+        r5["result"]["structuredContent"]["top_title"],
+        "Embedded SQLite Vector MCP"
+    );
+    assert_eq!(
+        r5["result"]["structuredContent"]["hits"].as_array().unwrap().len(),
+        2
+    );
+
+    drop(stdin);
+    let st = stdio_child.wait().unwrap();
+    assert!(st.success(), "mcp stdio exited cleanly: {:?}", st.code());
+
+    // 2. Streamable HTTP MCP transport reading the persisted SQLite DB from run #1
+    let port = free_port();
+    let _http_child = ChildGuard(
+        Command::new(mora_bin())
+            .arg("run")
+            .arg(&example)
+            .env("MORA_BRAIN_DB", &db_path)
+            .env("MORA_MCP_HTTP_ADDR", format!("127.0.0.1:{}", port))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn mora second_brain_mcp http"),
+    );
+    wait_for_port(port);
+
+    let (st_health, body_health) = send_sync_http(port, "GET", "/health", None);
+    assert_eq!(st_health, 200);
+    let j_health: Value = serde_json::from_str(&body_health).unwrap();
+    assert_eq!(j_health["server"], "mora-second-brain");
+    assert_eq!(j_health["tools"], 2);
+
+    let search_req = json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": {
+            "name": "search_notes",
+            "arguments": { "query": "tensor simd matmul", "k": 1 }
+        }
+    })
+    .to_string();
+    let (st_mcp, body_mcp) = send_sync_http(port, "POST", "/mcp", Some(&search_req));
+    assert_eq!(st_mcp, 200);
+    let j_mcp: Value = serde_json::from_str(&body_mcp).unwrap();
+    assert_eq!(
+        j_mcp["result"]["structuredContent"]["top_title"],
+        "SIMD Matrix Multiplication"
+    );
+}
+
+#[test]
+fn p6_phase1_interpreter_only_rejected_with_e0501() {
+    let dir = TempDirGuard::new("p6_e0501");
+    let prog = dir.file("bad_native_phase1.mr");
+    fs::write(
+        &prog,
+        r#"
+fn main() {
+    let _n = db.exec(":memory:", "SELECT 1;")
+}
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(mora_bin())
+        .arg("build")
+        .arg(&prog)
+        .arg("-o")
+        .arg(dir.file("out_bin"))
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("E0501"), "expected E0501, got: {}", stderr);
 }

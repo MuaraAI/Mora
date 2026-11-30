@@ -40,6 +40,8 @@ pub mod codes {
     pub const E0406_PYTHON: &str = "E0406";
     pub const E0407_AUTOGRAD: &str = "E0407";
     pub const E0408_ASSERTION: &str = "E0408";
+    pub const E0409_DB: &str = "E0409";
+    pub const E0410_MCP: &str = "E0410";
 
     // Native AOT Backend
     pub const E0501_NATIVE_UNSUPPORTED: &str = "E0501";
@@ -147,6 +149,8 @@ impl RuntimeError {
             "python" => codes::E0406_PYTHON,
             "autograd" => codes::E0407_AUTOGRAD,
             "assertion" => codes::E0408_ASSERTION,
+            "db" => codes::E0409_DB,
+            "mcp" => codes::E0410_MCP,
             _ => codes::E0401_RUNTIME,
         };
         Self {

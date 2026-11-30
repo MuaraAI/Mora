@@ -55,16 +55,18 @@ impl OutputSink for VecSink {
     }
 }
 
-struct SharedState {
-    fn_decls: HashMap<String, FnDecl>,
-    extern_fns: HashSet<String>,
-    fn_sigs: HashMap<String, FnSig>,
-    schemas: HashMap<String, SchemaDef>,
-    resolved_type_args: HashMap<(usize, usize), Type>,
-    client: RuntimeClient,
-    output: RefCell<Box<dyn OutputSink>>,
-    tape: RefCell<AutogradTape>,
-    py_bridge: RefCell<Option<PythonBridge>>,
+pub(crate) struct SharedState {
+    pub(crate) fn_decls: HashMap<String, FnDecl>,
+    pub(crate) extern_fns: HashSet<String>,
+    pub(crate) fn_sigs: HashMap<String, FnSig>,
+    pub(crate) schemas: HashMap<String, SchemaDef>,
+    pub(crate) resolved_type_args: HashMap<(usize, usize), Type>,
+    pub(crate) client: RuntimeClient,
+    pub(crate) output: RefCell<Box<dyn OutputSink>>,
+    pub(crate) tape: RefCell<AutogradTape>,
+    pub(crate) py_bridge: RefCell<Option<PythonBridge>>,
+    pub(crate) db_pool: RefCell<crate::db::DbPool>,
+    pub(crate) mcp_tools: RefCell<Vec<crate::mcp::McpToolDef>>,
 }
 
 struct Env {
@@ -166,7 +168,7 @@ pub async fn run_program_async(
     Ok(())
 }
 
-fn build_shared_state(
+pub(crate) fn build_shared_state(
     checked: &CheckedProgram,
     config: &RuntimeConfig,
     sink: Box<dyn OutputSink>,
@@ -196,10 +198,12 @@ fn build_shared_state(
         output: RefCell::new(sink),
         tape: RefCell::new(AutogradTape::new()),
         py_bridge: RefCell::new(None),
+        db_pool: RefCell::new(crate::db::DbPool::new()),
+        mcp_tools: RefCell::new(Vec::new()),
     }))
 }
 
-fn call_user_fn(
+pub(crate) fn call_user_fn(
     shared: Rc<SharedState>,
     name: &str,
     args: Vec<Value>,
@@ -795,22 +799,47 @@ fn eval_expr<'a>(
             ExprKind::Index { object, index } => {
                 let obj = eval_expr(shared.clone(), object, env).await?;
                 let idx_val = eval_expr(shared, index, env).await?;
-                let (Value::List(items), Value::Int(idx)) = (obj, idx_val) else {
-                    return Err(RuntimeError::new("runtime", "indexing tidak valid")
-                        .with_span(expr.span));
-                };
-                if idx < 0 || (idx as usize) >= items.len() {
-                    return Err(RuntimeError::new(
-                        "runtime",
-                        format!(
-                            "indeks list {} di luar batas untuk panjang {}",
-                            idx,
-                            items.len()
-                        ),
-                    )
-                    .with_span(expr.span));
+                match (obj, idx_val) {
+                    (Value::List(items), Value::Int(idx)) => {
+                        if idx < 0 || (idx as usize) >= items.len() {
+                            return Err(RuntimeError::new(
+                                "runtime",
+                                format!(
+                                    "indeks list {} di luar batas untuk panjang {}",
+                                    idx,
+                                    items.len()
+                                ),
+                            )
+                            .with_span(expr.span));
+                        }
+                        Ok(items[idx as usize].clone())
+                    }
+                    (Value::Tensor(t), Value::Int(idx)) => {
+                        if t.shape.len() != 1 {
+                            return Err(RuntimeError::new(
+                                "shape",
+                                format!(
+                                    "indexing tensor '[]' hanya mendukung tensor 1D, ditemukan shape {:?}",
+                                    t.shape
+                                ),
+                            )
+                            .with_span(expr.span));
+                        }
+                        if idx < 0 || (idx as usize) >= t.data.len() {
+                            return Err(RuntimeError::new(
+                                "shape",
+                                format!(
+                                    "indeks tensor {} di luar batas untuk panjang {}",
+                                    idx,
+                                    t.data.len()
+                                ),
+                            )
+                            .with_span(expr.span));
+                        }
+                        Ok(Value::float(t.data[idx as usize]))
+                    }
+                    _ => Err(RuntimeError::new("runtime", "indexing tidak valid").with_span(expr.span)),
                 }
-                Ok(items[idx as usize].clone())
             }
             ExprKind::Spawn(inner) => {
                 let ExprKind::Call { callee, args } = &inner.kind else {
@@ -1055,6 +1084,8 @@ async fn eval_spawn_call(
                         && ((ns_s == "llm" && method_s == "ask")
                             || (ns_s == "json" && method_s == "parse")
                             || (ns_s == "http" && method_s == "get_json")))
+                        || (ns_s == "db" && method_s == "query" && i == 2)
+                        || (ns_s == "db" && method_s == "query_params" && i == 3)
                         || (ns_s == "py" && method_s == "eval" && i == 1)
                         || (ns_s == "py" && method_s == "call" && i + 1 == args.len());
                     if is_type_arg {
@@ -1138,6 +1169,118 @@ async fn eval_call(
                     };
                     return serve_http(shared, addr.as_str(), handler_name, span).await;
                 }
+                if ns == "mcp" {
+                    match field.as_str() {
+                        "tool" => {
+                            let Value::Str(tool_name) =
+                                eval_expr(shared.clone(), &args[0], env).await?
+                            else {
+                                return Err(
+                                    RuntimeError::new("mcp", "nama mcp.tool harus str").with_span(span),
+                                );
+                            };
+                            let Value::Str(description) =
+                                eval_expr(shared.clone(), &args[1], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "deskripsi mcp.tool harus str",
+                                )
+                                .with_span(span));
+                            };
+                            let ExprKind::Ident(handler_name) = &args[2].kind else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "handler mcp.tool harus berupa nama fungsi",
+                                )
+                                .with_span(span));
+                            };
+                            let input_schema_name = shared
+                                .fn_sigs
+                                .get(handler_name)
+                                .and_then(|sig| sig.params.first())
+                                .and_then(|(_, pty)| match pty {
+                                    Type::Schema(sname) => Some(sname.clone()),
+                                    _ => None,
+                                });
+                            let def = crate::mcp::McpToolDef {
+                                name: tool_name.as_str().to_string(),
+                                description: description.as_str().to_string(),
+                                handler_name: handler_name.clone(),
+                                input_schema_name,
+                            };
+                            let mut tools = shared.mcp_tools.borrow_mut();
+                            if let Some(existing) = tools.iter_mut().find(|t| t.name == def.name) {
+                                *existing = def;
+                            } else {
+                                tools.push(def);
+                            }
+                            return Ok(Value::Void);
+                        }
+                        "serve_stdio" => {
+                            let Value::Str(name) = eval_expr(shared.clone(), &args[0], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "server_name mcp.serve_stdio harus str",
+                                )
+                                .with_span(span));
+                            };
+                            let Value::Str(version) =
+                                eval_expr(shared.clone(), &args[1], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "version mcp.serve_stdio harus str",
+                                )
+                                .with_span(span));
+                            };
+                            return crate::mcp::serve_mcp_stdio(
+                                shared,
+                                name.as_str(),
+                                version.as_str(),
+                                span,
+                            )
+                            .await;
+                        }
+                        "serve_http" => {
+                            let Value::Str(addr) = eval_expr(shared.clone(), &args[0], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "addr mcp.serve_http harus str",
+                                )
+                                .with_span(span));
+                            };
+                            let Value::Str(name) = eval_expr(shared.clone(), &args[1], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "server_name mcp.serve_http harus str",
+                                )
+                                .with_span(span));
+                            };
+                            let Value::Str(version) =
+                                eval_expr(shared.clone(), &args[2], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "version mcp.serve_http harus str",
+                                )
+                                .with_span(span));
+                            };
+                            return crate::mcp::serve_mcp_http(
+                                shared,
+                                addr.as_str(),
+                                name.as_str(),
+                                version.as_str(),
+                                span,
+                            )
+                            .await;
+                        }
+                        _ => {}
+                    }
+                }
 
                 let mut evaluated = Vec::with_capacity(args.len());
                 let mut type_arg = None;
@@ -1146,6 +1289,8 @@ async fn eval_call(
                         && ((ns == "llm" && field == "ask")
                             || (ns == "json" && field == "parse")
                             || (ns == "http" && field == "get_json")))
+                        || (ns == "db" && field == "query" && i == 2)
+                        || (ns == "db" && field == "query_params" && i == 3)
                         || (ns == "py" && field == "eval" && i == 1)
                         || (ns == "py" && field == "call" && i + 1 == args.len());
                     if is_type_arg {
@@ -1452,6 +1597,38 @@ async fn eval_call(
                 None
             };
             Ok(Value::Float(loss, out_g))
+        }
+        "l2_norm" => {
+            let Value::Tensor(t) = &arg_vals[0] else {
+                return Err(RuntimeError::new("runtime", "l2_norm mengharapkan tensor").with_span(span));
+            };
+            if t.shape.len() == 1 {
+                let n = t.l2_norm_scalar().map_err(|e| e.with_span(span))?;
+                Ok(Value::float(n))
+            } else {
+                let out = t.l2_norm_rows().map_err(|e| e.with_span(span))?;
+                Ok(Value::Tensor(Rc::new(out)))
+            }
+        }
+        "cosine_sim" => {
+            let (Value::Tensor(a), Value::Tensor(b)) = (&arg_vals[0], &arg_vals[1]) else {
+                return Err(
+                    RuntimeError::new("runtime", "cosine_sim mengharapkan dua tensor").with_span(span),
+                );
+            };
+            match a.cosine_sim(b).map_err(|e| e.with_span(span))? {
+                MatmulOut::Scalar(s) => Ok(Value::float(s)),
+                MatmulOut::Tensor(t) => Ok(Value::Tensor(Rc::new(t))),
+            }
+        }
+        "topk" => {
+            let (Value::Tensor(scores), Value::Int(k)) = (&arg_vals[0], &arg_vals[1]) else {
+                return Err(
+                    RuntimeError::new("runtime", "topk mengharapkan (f32[N], i64)").with_span(span),
+                );
+            };
+            let idxs = scores.topk(*k).map_err(|e| e.with_span(span))?;
+            Ok(Value::List(Rc::new(idxs.into_iter().map(Value::Int).collect())))
         }
         "rmsnorm" => {
             let (Value::Tensor(x), Value::Tensor(w), Value::Float(eps, _)) =
@@ -1935,6 +2112,330 @@ async fn call_namespace_eval(
             };
             Ok(Value::Bool(std::path::Path::new(path.as_str()).exists()))
         }
+        ("fs", "list_dir") => {
+            let Value::Str(path) = &args[0] else {
+                return Err(RuntimeError::new("runtime", "path fs.list_dir harus str").with_span(span));
+            };
+            let entries = std::fs::read_dir(path.as_str()).map_err(|e| {
+                RuntimeError::new(
+                    "runtime",
+                    format!("gagal membaca direktori '{}': {}", path, e),
+                )
+                .with_span(span)
+            })?;
+            let mut names = Vec::new();
+            for entry in entries {
+                let entry = entry.map_err(|e| {
+                    RuntimeError::new(
+                        "runtime",
+                        format!("gagal membaca entri direktori '{}': {}", path, e),
+                    )
+                    .with_span(span)
+                })?;
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+            names.sort();
+            Ok(Value::List(Rc::new(
+                names.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
+            )))
+        }
+        ("fs", "mkdir") => {
+            let Value::Str(path) = &args[0] else {
+                return Err(RuntimeError::new("runtime", "path fs.mkdir harus str").with_span(span));
+            };
+            std::fs::create_dir_all(path.as_str()).map_err(|e| {
+                RuntimeError::new(
+                    "runtime",
+                    format!("gagal membuat direktori '{}': {}", path, e),
+                )
+                .with_span(span)
+            })?;
+            Ok(Value::Void)
+        }
+        ("fs", "remove") => {
+            let Value::Str(path) = &args[0] else {
+                return Err(RuntimeError::new("runtime", "path fs.remove harus str").with_span(span));
+            };
+            let p = std::path::Path::new(path.as_str());
+            let res = if p.is_dir() {
+                std::fs::remove_dir_all(p)
+            } else {
+                std::fs::remove_file(p)
+            };
+            res.map_err(|e| {
+                RuntimeError::new("runtime", format!("gagal menghapus '{}': {}", path, e))
+                    .with_span(span)
+            })?;
+            Ok(Value::Void)
+        }
+        ("fs", "is_dir") => {
+            let Value::Str(path) = &args[0] else {
+                return Err(RuntimeError::new("runtime", "path fs.is_dir harus str").with_span(span));
+            };
+            Ok(Value::Bool(std::path::Path::new(path.as_str()).is_dir()))
+        }
+        ("str", "split") => {
+            let (Value::Str(text), Value::Str(sep)) = (&args[0], &args[1]) else {
+                return Err(RuntimeError::new("runtime", "argumen str.split harus (str, str)").with_span(span));
+            };
+            let parts: Vec<Value> = if sep.is_empty() {
+                text.chars()
+                    .map(|c| Value::Str(Rc::new(c.to_string())))
+                    .collect()
+            } else {
+                text.split(sep.as_str())
+                    .map(|p| Value::Str(Rc::new(p.to_string())))
+                    .collect()
+            };
+            Ok(Value::List(Rc::new(parts)))
+        }
+        ("str", "contains") => {
+            let (Value::Str(text), Value::Str(pat)) = (&args[0], &args[1]) else {
+                return Err(RuntimeError::new("runtime", "argumen str.contains harus (str, str)").with_span(span));
+            };
+            Ok(Value::Bool(text.contains(pat.as_str())))
+        }
+        ("str", "starts_with") => {
+            let (Value::Str(text), Value::Str(pat)) = (&args[0], &args[1]) else {
+                return Err(RuntimeError::new("runtime", "argumen str.starts_with harus (str, str)").with_span(span));
+            };
+            Ok(Value::Bool(text.starts_with(pat.as_str())))
+        }
+        ("str", "ends_with") => {
+            let (Value::Str(text), Value::Str(pat)) = (&args[0], &args[1]) else {
+                return Err(RuntimeError::new("runtime", "argumen str.ends_with harus (str, str)").with_span(span));
+            };
+            Ok(Value::Bool(text.ends_with(pat.as_str())))
+        }
+        ("str", "lower") => {
+            let Value::Str(text) = &args[0] else {
+                return Err(RuntimeError::new("runtime", "argumen str.lower harus str").with_span(span));
+            };
+            Ok(Value::Str(Rc::new(text.to_lowercase())))
+        }
+        ("str", "upper") => {
+            let Value::Str(text) = &args[0] else {
+                return Err(RuntimeError::new("runtime", "argumen str.upper harus str").with_span(span));
+            };
+            Ok(Value::Str(Rc::new(text.to_uppercase())))
+        }
+        ("str", "trim") => {
+            let Value::Str(text) = &args[0] else {
+                return Err(RuntimeError::new("runtime", "argumen str.trim harus str").with_span(span));
+            };
+            Ok(Value::Str(Rc::new(text.trim().to_string())))
+        }
+        ("str", "replace") => {
+            let (Value::Str(text), Value::Str(from), Value::Str(to)) =
+                (&args[0], &args[1], &args[2])
+            else {
+                return Err(RuntimeError::new("runtime", "argumen str.replace harus (str, str, str)").with_span(span));
+            };
+            Ok(Value::Str(Rc::new(text.replace(from.as_str(), to.as_str()))))
+        }
+        ("str", "slice") => {
+            let (Value::Str(text), Value::Int(start), Value::Int(end)) =
+                (&args[0], &args[1], &args[2])
+            else {
+                return Err(RuntimeError::new("runtime", "argumen str.slice harus (str, i64, i64)").with_span(span));
+            };
+            if *start < 0 || *end < *start {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!("rentang str.slice tidak valid: start={}, end={}", start, end),
+                )
+                .with_span(span));
+            }
+            let chars: Vec<char> = text.chars().collect();
+            let st = (*start as usize).min(chars.len());
+            let en = (*end as usize).min(chars.len());
+            let sliced: String = chars[st..en].iter().collect();
+            Ok(Value::Str(Rc::new(sliced)))
+        }
+        ("str", "join") => {
+            let (items, Value::Str(sep)) = (&args[0], &args[1]) else {
+                return Err(RuntimeError::new("runtime", "argumen str.join harus (list[str], str)").with_span(span));
+            };
+            let parts = extract_str_list(items, "str.join", span)?;
+            Ok(Value::Str(Rc::new(parts.join(sep.as_str()))))
+        }
+        ("time", "now_ms") => {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            Ok(Value::Int(ms))
+        }
+        ("time", "sleep_ms") => {
+            let Value::Int(ms) = &args[0] else {
+                return Err(RuntimeError::new("runtime", "argumen time.sleep_ms harus i64").with_span(span));
+            };
+            if *ms < 0 {
+                return Err(
+                    RuntimeError::new("runtime", format!("durasi time.sleep_ms negatif: {}", ms))
+                        .with_span(span),
+                );
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(*ms as u64)).await;
+            Ok(Value::Void)
+        }
+        ("io", "eprint") => {
+            eprintln!("{}", args[0]);
+            Ok(Value::Void)
+        }
+        ("io", "read_line") => {
+            let mut line = String::new();
+            let stdin = std::io::stdin();
+            let mut lock = stdin.lock();
+            std::io::BufRead::read_line(&mut lock, &mut line).map_err(|e| {
+                RuntimeError::new("runtime", format!("gagal membaca stdin io.read_line: {}", e))
+                    .with_span(span)
+            })?;
+            while line.ends_with('\n') || line.ends_with('\r') {
+                line.pop();
+            }
+            Ok(Value::Str(Rc::new(line)))
+        }
+        ("db", "exec") => {
+            let (Value::Str(path), Value::Str(sql)) = (&args[0], &args[1]) else {
+                return Err(RuntimeError::new("db", "argumen db.exec harus (str, str)").with_span(span));
+            };
+            let n = shared
+                .db_pool
+                .borrow_mut()
+                .exec(path.as_str(), sql.as_str())
+                .map_err(|e| e.with_span(span))?;
+            Ok(Value::Int(n))
+        }
+        ("db", "exec_params") => {
+            let (Value::Str(path), Value::Str(sql), pval) = (&args[0], &args[1], &args[2]) else {
+                return Err(
+                    RuntimeError::new("db", "argumen db.exec_params harus (str, str, list[str])")
+                        .with_span(span),
+                );
+            };
+            let params = extract_str_list(pval, "db.exec_params", span)?;
+            let n = shared
+                .db_pool
+                .borrow_mut()
+                .exec_params(path.as_str(), sql.as_str(), &params)
+                .map_err(|e| e.with_span(span))?;
+            Ok(Value::Int(n))
+        }
+        ("db", "query") => {
+            let (Value::Str(path), Value::Str(sql)) = (&args[0], &args[1]) else {
+                return Err(RuntimeError::new("db", "argumen db.query harus (str, str, Schema)").with_span(span));
+            };
+            let Some(Type::Schema(schema_name)) = type_arg else {
+                return Err(RuntimeError::new("db", "target schema db.query tidak ditemukan").with_span(span));
+            };
+            shared
+                .db_pool
+                .borrow_mut()
+                .query_schema(path.as_str(), sql.as_str(), &[], &schema_name, &shared.schemas)
+                .map_err(|e| e.with_span(span))
+        }
+        ("db", "query_params") => {
+            let (Value::Str(path), Value::Str(sql), pval) = (&args[0], &args[1], &args[2]) else {
+                return Err(RuntimeError::new(
+                    "db",
+                    "argumen db.query_params harus (str, str, list[str], Schema)",
+                )
+                .with_span(span));
+            };
+            let params = extract_str_list(pval, "db.query_params", span)?;
+            let Some(Type::Schema(schema_name)) = type_arg else {
+                return Err(
+                    RuntimeError::new("db", "target schema db.query_params tidak ditemukan")
+                        .with_span(span),
+                );
+            };
+            shared
+                .db_pool
+                .borrow_mut()
+                .query_schema(path.as_str(), sql.as_str(), &params, &schema_name, &shared.schemas)
+                .map_err(|e| e.with_span(span))
+        }
+        ("db", "put_vec") => {
+            let (Value::Str(path), Value::Str(table), Value::Str(key), Value::Tensor(vec)) =
+                (&args[0], &args[1], &args[2], &args[3])
+            else {
+                return Err(RuntimeError::new(
+                    "db",
+                    "argumen db.put_vec harus (str, str, str, tensor)",
+                )
+                .with_span(span));
+            };
+            shared
+                .db_pool
+                .borrow_mut()
+                .put_vec(path.as_str(), table.as_str(), key.as_str(), vec)
+                .map_err(|e| e.with_span(span))?;
+            Ok(Value::Void)
+        }
+        ("db", "get_vec") => {
+            let (Value::Str(path), Value::Str(table), Value::Str(key)) =
+                (&args[0], &args[1], &args[2])
+            else {
+                return Err(
+                    RuntimeError::new("db", "argumen db.get_vec harus (str, str, str)")
+                        .with_span(span),
+                );
+            };
+            let t = shared
+                .db_pool
+                .borrow_mut()
+                .get_vec(path.as_str(), table.as_str(), key.as_str())
+                .map_err(|e| e.with_span(span))?;
+            Ok(Value::Tensor(Rc::new(t)))
+        }
+        ("db", "load_vecs") => {
+            let (Value::Str(path), Value::Str(table)) = (&args[0], &args[1]) else {
+                return Err(
+                    RuntimeError::new("db", "argumen db.load_vecs harus (str, str)")
+                        .with_span(span),
+                );
+            };
+            let mat = shared
+                .db_pool
+                .borrow_mut()
+                .load_vecs(path.as_str(), table.as_str())
+                .map_err(|e| e.with_span(span))?;
+            Ok(Value::Tensor(Rc::new(mat)))
+        }
+        ("db", "vec_keys") => {
+            let (Value::Str(path), Value::Str(table)) = (&args[0], &args[1]) else {
+                return Err(
+                    RuntimeError::new("db", "argumen db.vec_keys harus (str, str)")
+                        .with_span(span),
+                );
+            };
+            let keys = shared
+                .db_pool
+                .borrow_mut()
+                .vec_keys(path.as_str(), table.as_str())
+                .map_err(|e| e.with_span(span))?;
+            Ok(Value::List(Rc::new(
+                keys.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
+            )))
+        }
+        ("db", "delete_vec") => {
+            let (Value::Str(path), Value::Str(table), Value::Str(key)) =
+                (&args[0], &args[1], &args[2])
+            else {
+                return Err(RuntimeError::new(
+                    "db",
+                    "argumen db.delete_vec harus (str, str, str)",
+                )
+                .with_span(span));
+            };
+            let deleted = shared
+                .db_pool
+                .borrow_mut()
+                .delete_vec(path.as_str(), table.as_str(), key.as_str())
+                .map_err(|e| e.with_span(span))?;
+            Ok(Value::Bool(deleted))
+        }
         ("autograd", "reset") => {
             shared.tape.borrow_mut().reset();
             Ok(Value::Void)
@@ -2036,6 +2537,27 @@ async fn call_namespace_eval(
                 .with_span(span),
         ),
     }
+}
+
+fn extract_str_list(val: &Value, fn_label: &str, span: Span) -> Result<Vec<String>, RuntimeError> {
+    let Value::List(items) = val else {
+        return Err(
+            RuntimeError::new("runtime", format!("argumen '{}' harus list[str]", fn_label))
+                .with_span(span),
+        );
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items.iter() {
+        let Value::Str(s) = item else {
+            return Err(RuntimeError::new(
+                "runtime",
+                format!("elemen list pada '{}' harus str", fn_label),
+            )
+            .with_span(span));
+        };
+        out.push(s.as_str().to_string());
+    }
+    Ok(out)
 }
 
 async fn serve_http(

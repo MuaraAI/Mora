@@ -754,6 +754,183 @@ impl Tensor {
         Ok(best_idx as i64)
     }
 
+    pub fn l2_norm_scalar(&self) -> Result<f32, RuntimeError> {
+        if self.shape.len() != 1 {
+            return Err(RuntimeError::new(
+                "shape",
+                format!(
+                    "l2_norm skalar membutuhkan tensor 1D, ditemukan shape {:?}",
+                    self.shape
+                ),
+            ));
+        }
+        let sum_sq: f64 = self.data.iter().map(|&v| (v as f64) * (v as f64)).sum();
+        Ok(sum_sq.sqrt() as f32)
+    }
+
+    pub fn l2_norm_rows(&self) -> Result<Self, RuntimeError> {
+        let [rows, cols] = *self.shape.as_slice() else {
+            return Err(RuntimeError::new(
+                "shape",
+                format!(
+                    "l2_norm baris membutuhkan tensor 2D [N, D], ditemukan shape {:?}",
+                    self.shape
+                ),
+            ));
+        };
+        let mut out = Vec::with_capacity(rows);
+        for r in 0..rows {
+            let row = &self.data[r * cols..(r + 1) * cols];
+            let sum_sq: f64 = row.iter().map(|&v| (v as f64) * (v as f64)).sum();
+            out.push(sum_sq.sqrt() as f32);
+        }
+        Self::from_vec(vec![rows], out)
+    }
+
+    pub fn cosine_sim(&self, rhs: &Self) -> Result<MatmulOut, RuntimeError> {
+        const EPS: f64 = 1e-12;
+        match (self.shape.as_slice(), rhs.shape.as_slice()) {
+            ([d1], [d2]) => {
+                if d1 != d2 {
+                    return Err(RuntimeError::new(
+                        "shape",
+                        format!(
+                            "dimensi cosine_sim 1D tidak cocok: {:?} vs {:?}",
+                            self.shape, rhs.shape
+                        ),
+                    ));
+                }
+                let mut dot = 0.0f64;
+                let mut na = 0.0f64;
+                let mut nb = 0.0f64;
+                for (&a, &b) in self.data.iter().zip(rhs.data.iter()) {
+                    let (af, bf) = (a as f64, b as f64);
+                    dot += af * bf;
+                    na += af * af;
+                    nb += bf * bf;
+                }
+                let denom = na.sqrt() * nb.sqrt();
+                let val = if denom <= EPS { 0.0 } else { (dot / denom) as f32 };
+                Ok(MatmulOut::Scalar(val))
+            }
+            ([rows, d1], [d2]) => {
+                if d1 != d2 {
+                    return Err(RuntimeError::new(
+                        "shape",
+                        format!(
+                            "dimensi cosine_sim [N, D] vs [D] tidak cocok: {:?} vs {:?}",
+                            self.shape, rhs.shape
+                        ),
+                    ));
+                }
+                let (rows, dim) = (*rows, *d1);
+                let mut norm_q = 0.0f64;
+                for &b in &rhs.data {
+                    let bf = b as f64;
+                    norm_q += bf * bf;
+                }
+                let norm_q = norm_q.sqrt();
+                let mut out = vec![0.0f32; rows];
+                if norm_q > EPS {
+                    for r in 0..rows {
+                        let row = &self.data[r * dim..(r + 1) * dim];
+                        let mut dot = 0.0f64;
+                        let mut nr = 0.0f64;
+                        for (&a, &b) in row.iter().zip(rhs.data.iter()) {
+                            let (af, bf) = (a as f64, b as f64);
+                            dot += af * bf;
+                            nr += af * af;
+                        }
+                        let denom = nr.sqrt() * norm_q;
+                        out[r] = if denom <= EPS { 0.0 } else { (dot / denom) as f32 };
+                    }
+                }
+                Ok(MatmulOut::Tensor(Self::from_vec(vec![rows], out)?))
+            }
+            ([m, d1], [n, d2]) => {
+                if d1 != d2 {
+                    return Err(RuntimeError::new(
+                        "shape",
+                        format!(
+                            "dimensi cosine_sim [M, D] vs [N, D] tidak cocok: {:?} vs {:?}",
+                            self.shape, rhs.shape
+                        ),
+                    ));
+                }
+                let (m, n, dim) = (*m, *n, *d1);
+                let mut norms_b = Vec::with_capacity(n);
+                for c in 0..n {
+                    let row = &rhs.data[c * dim..(c + 1) * dim];
+                    let sq: f64 = row.iter().map(|&v| (v as f64) * (v as f64)).sum();
+                    norms_b.push(sq.sqrt());
+                }
+                let mut out = vec![0.0f32; m * n];
+                for r in 0..m {
+                    let row_a = &self.data[r * dim..(r + 1) * dim];
+                    let sq_a: f64 = row_a.iter().map(|&v| (v as f64) * (v as f64)).sum();
+                    let na = sq_a.sqrt();
+                    if na <= EPS {
+                        continue;
+                    }
+                    for c in 0..n {
+                        let nb = norms_b[c];
+                        if nb <= EPS {
+                            continue;
+                        }
+                        let row_b = &rhs.data[c * dim..(c + 1) * dim];
+                        let mut dot = 0.0f64;
+                        for (&a, &b) in row_a.iter().zip(row_b.iter()) {
+                            dot += (a as f64) * (b as f64);
+                        }
+                        out[r * n + c] = (dot / (na * nb)) as f32;
+                    }
+                }
+                Ok(MatmulOut::Tensor(Self::from_vec(vec![m, n], out)?))
+            }
+            _ => Err(RuntimeError::new(
+                "shape",
+                format!(
+                    "cosine_sim tidak mendukung kombinasi shape {:?} dan {:?}",
+                    self.shape, rhs.shape
+                ),
+            )),
+        }
+    }
+
+    pub fn topk(&self, k: i64) -> Result<Vec<i64>, RuntimeError> {
+        if self.shape.len() != 1 {
+            return Err(RuntimeError::new(
+                "shape",
+                format!("topk membutuhkan tensor 1D, ditemukan shape {:?}", self.shape),
+            ));
+        }
+        if k < 0 {
+            return Err(RuntimeError::new(
+                "shape",
+                format!("nilai k topk tidak boleh negatif ({})", k),
+            ));
+        }
+        let take_n = (k as usize).min(self.data.len());
+        if take_n == 0 {
+            return Ok(Vec::new());
+        }
+        let mut indices: Vec<usize> = (0..self.data.len()).collect();
+        indices.sort_by(|&a, &b| {
+            let va = self.data[a];
+            let vb = self.data[b];
+            match (va.is_nan(), vb.is_nan()) {
+                (true, true) => a.cmp(&b),
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                (false, false) => vb
+                    .total_cmp(&va)
+                    .then_with(|| a.cmp(&b)),
+            }
+        });
+        indices.truncate(take_n);
+        Ok(indices.into_iter().map(|i| i as i64).collect())
+    }
+
     pub fn scalar_op(&self, scalar: f32, scalar_left: bool, op: ElementwiseOp) -> Self {
         let data = self
             .data
@@ -1087,5 +1264,63 @@ mod tests {
             assert!((step.data[0] - causal.data[pos * 2]).abs() < 1e-5);
             assert!((step.data[1] - causal.data[pos * 2 + 1]).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn tensor_l2_norm_cosine_sim_and_topk() {
+        let v = Tensor::from_vec(vec![2], vec![3.0, 4.0]).unwrap();
+        assert!((v.l2_norm_scalar().unwrap() - 5.0).abs() < 1e-5);
+
+        let mat = Tensor::from_vec(vec![3, 2], vec![3.0, 4.0, 0.0, 0.0, 1.0, 0.0]).unwrap();
+        let norms = mat.l2_norm_rows().unwrap();
+        assert_eq!(norms.shape, vec![3]);
+        assert!((norms.data[0] - 5.0).abs() < 1e-5);
+        assert_eq!(norms.data[1], 0.0);
+        assert!((norms.data[2] - 1.0).abs() < 1e-5);
+
+        let a = Tensor::from_vec(vec![2], vec![1.0, 0.0]).unwrap();
+        let b = Tensor::from_vec(vec![2], vec![0.0, 1.0]).unwrap();
+        let zero = Tensor::from_vec(vec![2], vec![0.0, 0.0]).unwrap();
+        match a.cosine_sim(&a).unwrap() {
+            MatmulOut::Scalar(s) => assert!((s - 1.0).abs() < 1e-5),
+            _ => panic!("expected scalar"),
+        }
+        match a.cosine_sim(&b).unwrap() {
+            MatmulOut::Scalar(s) => assert!(s.abs() < 1e-5),
+            _ => panic!("expected scalar"),
+        }
+        match a.cosine_sim(&zero).unwrap() {
+            MatmulOut::Scalar(s) => assert_eq!(s, 0.0),
+            _ => panic!("expected scalar"),
+        }
+
+        let q = Tensor::from_vec(vec![2], vec![1.0, 0.0]).unwrap();
+        match mat.cosine_sim(&q).unwrap() {
+            MatmulOut::Tensor(t) => {
+                assert_eq!(t.shape, vec![3]);
+                assert!((t.data[0] - 0.6).abs() < 1e-5);
+                assert_eq!(t.data[1], 0.0);
+                assert!((t.data[2] - 1.0).abs() < 1e-5);
+            }
+            _ => panic!("expected 1D tensor"),
+        }
+
+        let bank = Tensor::from_vec(vec![2, 2], vec![1.0, 0.0, 0.0, 1.0]).unwrap();
+        match mat.cosine_sim(&bank).unwrap() {
+            MatmulOut::Tensor(t) => {
+                assert_eq!(t.shape, vec![3, 2]);
+                assert!((t.data[0] - 0.6).abs() < 1e-5);
+                assert!((t.data[1] - 0.8).abs() < 1e-5);
+                assert_eq!(t.data[2], 0.0);
+                assert!((t.data[4] - 1.0).abs() < 1e-5);
+            }
+            _ => panic!("expected 2D tensor"),
+        }
+
+        let scores = Tensor::from_vec(vec![5], vec![0.2, 0.9, 0.9, f32::NAN, -0.5]).unwrap();
+        assert_eq!(scores.topk(3).unwrap(), vec![1, 2, 0]);
+        assert_eq!(scores.topk(10).unwrap(), vec![1, 2, 0, 4, 3]);
+        assert_eq!(scores.topk(0).unwrap(), Vec::<i64>::new());
+        assert!(scores.topk(-1).is_err());
     }
 }

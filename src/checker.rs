@@ -167,6 +167,9 @@ impl<'a> Checker<'a> {
                 | "mean"
                 | "mse_loss"
                 | "cross_entropy"
+                | "topk"
+                | "l2_norm"
+                | "cosine_sim"
                 | "autograd"
                 | "py"
                 | "llm"
@@ -175,6 +178,10 @@ impl<'a> Checker<'a> {
                 | "env"
                 | "fs"
                 | "gguf"
+                | "mcp"
+                | "io"
+                | "db"
+                | "time"
                 | "i64"
                 | "f32"
                 | "bool"
@@ -1717,11 +1724,25 @@ impl<'a> Checker<'a> {
                 }
                 match ot {
                     Type::List(elem) => Some(*elem),
+                    Type::Tensor(dims) if dims.len() == 1 => Some(Type::F32),
+                    Type::Tensor(dims) => {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            object.span,
+                            format!(
+                                "operator indeks '[]' pada tensor hanya mendukung rank 1 f32[N], ditemukan rank {} ({})",
+                                dims.len(),
+                                format_shape(&dims)
+                            ),
+                            None,
+                        );
+                        None
+                    }
                     other => {
                         self.error(
                             codes::E0306_TYPE_MISMATCH,
                             object.span,
-                            format!("operator indeks '[]' hanya berlaku pada 'list[T]', ditemukan {}", other),
+                            format!("operator indeks '[]' hanya berlaku pada 'list[T]' atau 'f32[N]', ditemukan {}", other),
                             None,
                         );
                         None
@@ -2801,6 +2822,122 @@ impl<'a> Checker<'a> {
                 );
                 return None;
             }
+            "l2_norm" => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'l2_norm' membutuhkan 1 argumen tensor, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let t = self.check_expr(&args[0], None, ctx)?;
+                match t {
+                    Type::Tensor(dims) if dims.len() == 1 => return Some(Type::F32),
+                    Type::Tensor(dims) if dims.len() == 2 => {
+                        return Some(Type::Tensor(vec![dims[0].clone()]))
+                    }
+                    other => {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("'l2_norm' mengharapkan tensor 1D atau 2D f32[...], ditemukan {}", other),
+                            None,
+                        );
+                        return None;
+                    }
+                }
+            }
+            "cosine_sim" => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'cosine_sim' membutuhkan 2 argumen tensor, ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                let lt = self.check_expr(&args[0], None, ctx)?;
+                let rt = self.check_expr(&args[1], None, ctx)?;
+                match (lt, rt) {
+                    (Type::Tensor(ld), Type::Tensor(rd)) => match (ld.as_slice(), rd.as_slice()) {
+                        ([d1], [d2]) => {
+                            self.check_dim_eq(span, "cosine_sim", d1, d2);
+                            return Some(Type::F32);
+                        }
+                        ([n, d1], [d2]) => {
+                            self.check_dim_eq(span, "cosine_sim", d1, d2);
+                            return Some(Type::Tensor(vec![n.clone()]));
+                        }
+                        ([m, d1], [n, d2]) => {
+                            self.check_dim_eq(span, "cosine_sim", d1, d2);
+                            return Some(Type::Tensor(vec![m.clone(), n.clone()]));
+                        }
+                        _ => {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                span,
+                                format!(
+                                    "'cosine_sim' hanya mendukung pasangan 1D/1D, 2D/1D, atau 2D/2D, ditemukan {} dan {}",
+                                    format_shape(&ld),
+                                    format_shape(&rd)
+                                ),
+                                None,
+                            );
+                            return None;
+                        }
+                    },
+                    (l, r) => {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            span,
+                            format!("'cosine_sim' mengharapkan dua tensor f32[...], ditemukan {} dan {}", l, r),
+                            None,
+                        );
+                        return None;
+                    }
+                }
+            }
+            "topk" => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'topk' membutuhkan 2 argumen (scores: f32[N], k: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let st = self.check_expr(&args[0], None, ctx)?;
+                let kt = self.check_expr(&args[1], Some(&Type::I64), ctx)?;
+                match st {
+                    Type::Tensor(dims) if dims.len() == 1 => {}
+                    other => {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("argumen pertama 'topk' harus tensor 1D f32[N], ditemukan {}", other),
+                            None,
+                        );
+                        return None;
+                    }
+                }
+                if kt != Type::I64 {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[1].span,
+                        format!("argumen 'k' pada 'topk' harus 'i64', ditemukan {}", kt),
+                        None,
+                    );
+                    return None;
+                }
+                return Some(Type::List(Box::new(Type::I64)));
+            }
             "sum" | "mean" => {
                 if args.len() != 1 {
                     self.error(
@@ -3608,17 +3745,421 @@ impl<'a> Checker<'a> {
                     );
                     return None;
                 }
-                if let Some(pt) = self.check_expr(&args[0], Some(&Type::Str), ctx) {
-                    if pt != Type::Str {
-                        self.error(
-                            codes::E0306_TYPE_MISMATCH,
-                            args[0].span,
-                            format!("path 'fs.exists' harus bertipe 'str', ditemukan {}", pt),
-                            None,
-                        );
+                self.expect_arg_type(&args[0], &Type::Str, "path 'fs.exists'", ctx);
+                Some(Type::Bool)
+            }
+            ("fs", "list_dir") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'fs.list_dir' membutuhkan 1 argumen dir_path (str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'fs.list_dir'", ctx);
+                Some(Type::List(Box::new(Type::Str)))
+            }
+            ("fs", "mkdir") | ("fs", "remove") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'fs.{}' membutuhkan 1 argumen path (str), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, &format!("path 'fs.{}'", method), ctx);
+                Some(Type::Void)
+            }
+            ("fs", "is_dir") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'fs.is_dir' membutuhkan 1 argumen path (str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'fs.is_dir'", ctx);
+                Some(Type::Bool)
+            }
+            ("str", "split") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'str.split' membutuhkan 2 argumen (text, sep), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "argumen 1 'str.split'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "separator 'str.split'", ctx);
+                Some(Type::List(Box::new(Type::Str)))
+            }
+            ("str", "contains") | ("str", "starts_with") | ("str", "ends_with") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'str.{}' membutuhkan 2 argumen (text, pat), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, &format!("argumen 1 'str.{}'", method), ctx);
+                self.expect_arg_type(&args[1], &Type::Str, &format!("argumen 2 'str.{}'", method), ctx);
+                Some(Type::Bool)
+            }
+            ("str", "lower") | ("str", "upper") | ("str", "trim") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'str.{}' membutuhkan 1 argumen text (str), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, &format!("argumen 'str.{}'", method), ctx);
+                Some(Type::Str)
+            }
+            ("str", "replace") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'str.replace' membutuhkan 3 argumen (text, from, to), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                for idx in 0..3 {
+                    self.expect_arg_type(&args[idx], &Type::Str, &format!("argumen {} 'str.replace'", idx + 1), ctx);
+                }
+                Some(Type::Str)
+            }
+            ("str", "slice") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'str.slice' membutuhkan 3 argumen (text, start, end), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "argumen 1 'str.slice'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "start 'str.slice'", ctx);
+                self.expect_arg_type(&args[2], &Type::I64, "end 'str.slice'", ctx);
+                Some(Type::Str)
+            }
+            ("str", "join") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'str.join' membutuhkan 2 argumen (items: list[str], sep: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::List(Box::new(Type::Str)), "items 'str.join'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "sep 'str.join'", ctx);
+                Some(Type::Str)
+            }
+            ("time", "now_ms") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'time.now_ms' tidak menerima argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::I64)
+            }
+            ("time", "sleep_ms") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'time.sleep_ms' membutuhkan 1 argumen ms (i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "durasi 'time.sleep_ms'", ctx);
+                Some(Type::Void)
+            }
+            ("io", "eprint") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'io.eprint' membutuhkan 1 argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.check_expr(&args[0], None, ctx)?;
+                Some(Type::Void)
+            }
+            ("io", "read_line") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'io.read_line' tidak menerima argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Str)
+            }
+            ("db", "exec") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.exec' membutuhkan 2 argumen (path, sql), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.exec'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "sql 'db.exec'", ctx);
+                Some(Type::I64)
+            }
+            ("db", "exec_params") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.exec_params' membutuhkan 3 argumen (path, sql, params: list[str]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.exec_params'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "sql 'db.exec_params'", ctx);
+                self.expect_arg_type(&args[2], &Type::List(Box::new(Type::Str)), "params 'db.exec_params'", ctx);
+                Some(Type::I64)
+            }
+            ("db", "query") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.query' membutuhkan 3 argumen (path, sql, RowSchema), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.query'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "sql 'db.query'", ctx);
+                self.check_db_query_schema_arg(&args[2], ctx)
+                    .map(|schema_ty| Type::List(Box::new(schema_ty)))
+            }
+            ("db", "query_params") => {
+                if args.len() != 4 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.query_params' membutuhkan 4 argumen (path, sql, params: list[str], RowSchema), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.query_params'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "sql 'db.query_params'", ctx);
+                self.expect_arg_type(&args[2], &Type::List(Box::new(Type::Str)), "params 'db.query_params'", ctx);
+                self.check_db_query_schema_arg(&args[3], ctx)
+                    .map(|schema_ty| Type::List(Box::new(schema_ty)))
+            }
+            ("db", "put_vec") => {
+                if args.len() != 4 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.put_vec' membutuhkan 4 argumen (path, table, key, vec), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.put_vec'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "table 'db.put_vec'", ctx);
+                self.expect_arg_type(&args[2], &Type::Str, "key 'db.put_vec'", ctx);
+                if let Some(vt) = self.check_expr(&args[3], None, ctx) {
+                    match vt {
+                        Type::Tensor(dims) if dims.len() == 1 => {}
+                        other => {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[3].span,
+                                format!("vektor 'db.put_vec' harus tensor 1D f32[D], ditemukan {}", other),
+                                None,
+                            );
+                        }
                     }
                 }
+                Some(Type::Void)
+            }
+            ("db", "get_vec") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.get_vec' membutuhkan 3 argumen (path, table, key), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.get_vec'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "table 'db.get_vec'", ctx);
+                self.expect_arg_type(&args[2], &Type::Str, "key 'db.get_vec'", ctx);
+                Some(Type::UncheckedTensor {
+                    rank: Some(1),
+                    source: "db.get_vec".to_string(),
+                })
+            }
+            ("db", "load_vecs") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.load_vecs' membutuhkan 2 argumen (path, table), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.load_vecs'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "table 'db.load_vecs'", ctx);
+                Some(Type::UncheckedTensor {
+                    rank: Some(2),
+                    source: "db.load_vecs".to_string(),
+                })
+            }
+            ("db", "vec_keys") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.vec_keys' membutuhkan 2 argumen (path, table), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.vec_keys'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "table 'db.vec_keys'", ctx);
+                Some(Type::List(Box::new(Type::Str)))
+            }
+            ("db", "delete_vec") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.delete_vec' membutuhkan 3 argumen (path, table, key), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.delete_vec'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "table 'db.delete_vec'", ctx);
+                self.expect_arg_type(&args[2], &Type::Str, "key 'db.delete_vec'", ctx);
                 Some(Type::Bool)
+            }
+            ("mcp", "tool") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'mcp.tool' membutuhkan 3 argumen (name, description, handler_fn), ditemukan {}", args.len()),
+                        Some("contoh handler: fn search_notes(input: SearchInput) -> SearchResult".to_string()),
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "nama tool 'mcp.tool'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "deskripsi 'mcp.tool'", ctx);
+                let ExprKind::Ident(handler_name) = &args[2].kind else {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[2].span,
+                        "argumen ketiga 'mcp.tool' harus berupa nama fungsi handler",
+                        Some("handler mcp.tool menerima 0 argumen atau 1 parameter schema".to_string()),
+                    );
+                    return None;
+                };
+                let Some(sig) = self.functions.get(handler_name).cloned() else {
+                    self.error(
+                        codes::E0307_UNDEFINED_SYMBOL,
+                        args[2].span,
+                        format!("fungsi handler MCP '{}' tidak ditemukan", handler_name),
+                        None,
+                    );
+                    return None;
+                };
+                let valid_params = sig.params.is_empty()
+                    || (sig.params.len() == 1 && matches!(sig.params[0].1, Type::Schema(_)));
+                if !valid_params {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[2].span,
+                        format!(
+                            "signature handler MCP '{}' tidak valid: harus 0 parameter atau 1 parameter schema",
+                            handler_name
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                if !Self::is_mcp_serializable_type(&sig.return_type) {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[2].span,
+                        format!(
+                            "return type '{}' pada handler MCP '{}' tidak dapat diserialisasi ke JSON",
+                            sig.return_type, handler_name
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Void)
+            }
+            ("mcp", "serve_stdio") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'mcp.serve_stdio' membutuhkan 2 argumen (server_name, version), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "server_name 'mcp.serve_stdio'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "version 'mcp.serve_stdio'", ctx);
+                Some(Type::Void)
+            }
+            ("mcp", "serve_http") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'mcp.serve_http' membutuhkan 3 argumen (addr, server_name, version), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "addr 'mcp.serve_http'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "server_name 'mcp.serve_http'", ctx);
+                self.expect_arg_type(&args[2], &Type::Str, "version 'mcp.serve_http'", ctx);
+                Some(Type::Void)
             }
             ("autograd", "reset") => {
                 if !args.is_empty() {
@@ -3810,6 +4351,64 @@ impl<'a> Checker<'a> {
         self.resolved_type_args
             .insert((expr.span.start, expr.span.end), resolved.clone());
         Some(resolved)
+    }
+
+    fn expect_arg_type(
+        &mut self,
+        expr: &Expr,
+        expected: &Type,
+        label: &str,
+        ctx: &mut FnCtx,
+    ) {
+        if let Some(actual) = self.check_expr(expr, Some(expected), ctx) {
+            if &actual != expected {
+                self.error(
+                    codes::E0306_TYPE_MISMATCH,
+                    expr.span,
+                    format!("{} harus bertipe '{}', ditemukan {}", label, expected, actual),
+                    None,
+                );
+            }
+        }
+    }
+
+    fn check_db_query_schema_arg(&mut self, expr: &Expr, ctx: &mut FnCtx) -> Option<Type> {
+        let resolved = self.resolve_type_arg_expr(expr, ctx)?;
+        let Type::Schema(schema_name) = resolved else {
+            self.error(
+                codes::E0306_TYPE_MISMATCH,
+                expr.span,
+                format!("argumen schema 'db.query' harus berupa nama schema, ditemukan {}", resolved),
+                None,
+            );
+            return None;
+        };
+        if let Some(def) = self.schemas.get(&schema_name) {
+            for (fname, fty) in &def.fields {
+                if !matches!(fty, Type::I64 | Type::F32 | Type::Bool | Type::Str) {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        expr.span,
+                        format!(
+                            "field '{}.{}' bertipe {} belum didukung untuk hasil query SQLite (gunakan i64, f32, bool, atau str)",
+                            schema_name, fname, fty
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+            }
+        }
+        Some(Type::Schema(schema_name))
+    }
+
+    fn is_mcp_serializable_type(ty: &Type) -> bool {
+        match ty {
+            Type::Void | Type::I64 | Type::F32 | Type::Bool | Type::Str | Type::Schema(_) => true,
+            Type::Tensor(_) => true,
+            Type::List(inner) => Self::is_mcp_serializable_type(inner),
+            _ => false,
+        }
     }
 
     fn unify_call_arg(
@@ -4344,5 +4943,76 @@ fn main() {
 }
 "#;
         assert_eq!(check_code(bad_causal).unwrap_err()[0].code, codes::E0302_BROADCAST_SHAPE);
+    }
+
+    #[test]
+    fn phase1_second_brain_and_mcp_checks() {
+        let ok = r#"
+schema NoteRow {
+    id: i64
+    title: str
+}
+schema AskIn {
+    query: str
+    k: i64
+}
+schema AskOut {
+    hits: list[NoteRow]
+    top_score: f32
+}
+fn handle_ask(inp: AskIn) -> AskOut {
+    let docs: f32[?N, ?D] = db.load_vecs(":memory:", "vecs")
+    let one: f32[?D] = db.get_vec(":memory:", "vecs", "k1")
+    let nrm = l2_norm(one)
+    let scores = cosine_sim(docs, one)
+    let idxs = topk(scores, inp.k)
+    let best = scores[idxs[0]]
+    let _parts = str.split(str.lower(inp.query), " ")
+    let _joined = str.join(_parts, "-")
+    let _now = time.now_ms()
+    io.eprint(nrm)
+    let rows = db.query_params(":memory:", "SELECT id, title FROM notes WHERE title = ?1", [str.trim(inp.query)], NoteRow)
+    return AskOut { hits: rows, top_score: best }
+}
+fn main() {
+    mcp.tool("ask", "Search notes", handle_ask)
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad_unannotated = r#"
+fn main() {
+    let m = db.load_vecs(":memory:", "vecs")
+    print(m)
+}
+"#;
+        assert_eq!(
+            check_code(bad_unannotated).unwrap_err()[0].code,
+            codes::E0304_UNANNOTATED_BOUNDARY
+        );
+
+        let bad_vec = r#"
+fn main() {
+    let v = db.get_vec(":memory:", "vecs", "k1")
+    print(v)
+}
+"#;
+        assert_eq!(
+            check_code(bad_vec).unwrap_err()[0].code,
+            codes::E0304_UNANNOTATED_BOUNDARY
+        );
+
+        let bad_mcp_sig = r#"
+fn wrong(a: str, b: str) -> str {
+    return a + b
+}
+fn main() {
+    mcp.tool("wrong", "Bad handler", wrong)
+}
+"#;
+        assert_eq!(
+            check_code(bad_mcp_sig).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
     }
 }

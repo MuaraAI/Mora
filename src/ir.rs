@@ -1559,7 +1559,19 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         }
                         _ if matches!(
                             ns.as_str(),
-                            "llm" | "http" | "json" | "env" | "fs" | "gguf" | "autograd" | "py"
+                            "llm"
+                                | "http"
+                                | "json"
+                                | "env"
+                                | "fs"
+                                | "gguf"
+                                | "autograd"
+                                | "py"
+                                | "mcp"
+                                | "io"
+                                | "db"
+                                | "str"
+                                | "time"
                         ) =>
                         {
                             self.parent
@@ -1882,7 +1894,14 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 });
                 (dst, Type::Str)
             }
-            "append" | "join" | "assert" | "assert_eq" | "assert_near" => {
+            "append"
+            | "join"
+            | "assert"
+            | "assert_eq"
+            | "assert_near"
+            | "topk"
+            | "l2_norm"
+            | "cosine_sim" => {
                 self.parent.unsupported(span, &format!("{}()", fn_name));
                 (self.alloc_reg(), Type::Void)
             }
