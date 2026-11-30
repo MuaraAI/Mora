@@ -3059,3 +3059,220 @@ fn main() {
         assert!((vi - vn).abs() < 1e-4, "native drift on {}: {} vs {}", key, vi, vn);
     }
 }
+
+#[test]
+fn p8_gpu_vulkan_live_compute_and_cpu_fallback_parity() {
+    let dir = TempDirGuard::new("p8_gpu_vulkan");
+    let mr = dir.file("gpu_parity.mr");
+    let cpu_bin = dir.file("gpu_parity_cpu");
+    let gpu_bin = dir.file("gpu_parity_vk");
+
+    fs::write(
+        &mr,
+        r#"
+fn mlp_fused(
+    x: f32[Batch, 128],
+    w1: f32[128, 128],
+    b1: f32[128],
+    w2: f32[128, 64],
+    b2: f32[64]
+) -> f32[Batch, 64] {
+    let h = silu(x @ w1 + b1)
+    return relu(h @ w2 + b2)
+}
+
+fn main() {
+    let x = ones(64, 128) * 0.02
+    let w1 = ones(128, 128) * 0.015
+    let b1 = ones(128) * 0.03
+    let w2 = ones(128, 64) * -0.01
+    let b2 = ones(64) * 0.25
+
+    let y = mlp_fused(x, w1, b1, w2, b2)
+
+    let sb = ones(1) * 0.5
+    let ys = sigmoid(y @ transpose(ones(16, 64)) + sb)
+
+    let big_a = ones(256, 256) * 0.25
+    let big_b = ones(256, 256) * 0.75
+    let big_sum = big_a + big_b
+
+    print("mlp_mean=" + str(mean(y)))
+    print("sigmoid_mean=" + str(mean(ys)))
+    print("elem_mean=" + str(mean(big_sum)))
+}
+"#,
+    )
+    .unwrap();
+
+    let b_cpu = Command::new(mora_bin())
+        .arg("build")
+        .arg(&mr)
+        .arg("-o")
+        .arg(&cpu_bin)
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(
+        b_cpu.status.success(),
+        "cpu build failed: {}",
+        String::from_utf8_lossy(&b_cpu.stderr)
+    );
+
+    let b_gpu = Command::new(mora_bin())
+        .arg("build")
+        .arg(&mr)
+        .arg("-o")
+        .arg(&gpu_bin)
+        .arg("--native")
+        .arg("--gpu=vulkan")
+        .output()
+        .unwrap();
+    assert!(
+        b_gpu.status.success(),
+        "vulkan gpu build failed: {}",
+        String::from_utf8_lossy(&b_gpu.stderr)
+    );
+
+    let out_cpu = Command::new(&cpu_bin).output().unwrap();
+    let out_gpu = Command::new(&gpu_bin)
+        .env("MORA_GPU_TRACE", "1")
+        .env("MORA_GPU_MIN_OPS", "1")
+        .output()
+        .unwrap();
+    let out_fallback = Command::new(&gpu_bin)
+        .env("MORA_GPU", "0")
+        .env("MORA_GPU_TRACE", "1")
+        .output()
+        .unwrap();
+
+    for (name, res) in [("cpu", &out_cpu), ("vulkan_gpu", &out_gpu), ("cpu_fallback", &out_fallback)] {
+        assert!(
+            res.status.success(),
+            "{} run failed: stderr={}",
+            name,
+            String::from_utf8_lossy(&res.stderr)
+        );
+    }
+
+    let s_cpu = String::from_utf8_lossy(&out_cpu.stdout);
+    let s_gpu = String::from_utf8_lossy(&out_gpu.stdout);
+    let s_fb = String::from_utf8_lossy(&out_fallback.stdout);
+    let err_gpu = String::from_utf8_lossy(&out_gpu.stderr);
+    let err_fb = String::from_utf8_lossy(&out_fallback.stderr);
+
+    assert_eq!(s_cpu, s_fb, "MORA_GPU=0 fallback mismatch vs native CPU");
+    assert!(err_fb.contains("disabled via MORA_GPU=0"));
+    assert!(err_gpu.contains("[mora-gpu] summary backend=vulkan"));
+
+    for key in ["mlp_mean=", "sigmoid_mean=", "elem_mean="] {
+        let vc = parse_prefixed_f32(&s_cpu, key);
+        let vg = parse_prefixed_f32(&s_gpu, key);
+        assert!(
+            (vc - vg).abs() < 1e-3,
+            "gpu parity drift on {}: cpu={} vs gpu={}",
+            key,
+            vc,
+            vg
+        );
+    }
+
+    if err_gpu.contains("available=1") {
+        assert!(
+            !err_gpu.contains("matmul_dispatches=0 "),
+            "expected live Vulkan matmul dispatch on host GPU: {}",
+            err_gpu
+        );
+        assert!(
+            !err_gpu.contains("elem_dispatches=0 "),
+            "expected live Vulkan elemwise dispatch on host GPU: {}",
+            err_gpu
+        );
+    }
+}
+
+#[test]
+fn p8_gpu_cuda_metal_shader_emission_and_ir_fusion() {
+    let dir = TempDirGuard::new("p8_gpu_emit");
+    let mr = dir.file("gpu_emit_test.mr");
+    fs::write(
+        &mr,
+        r#"
+fn step(x: f32[8, 16], w: f32[16, 8], b: f32[8]) -> f32[8, 8] {
+    return tanh(x @ w + b)
+}
+fn main() {
+    let y = step(ones(8, 16), ones(16, 8), ones(8))
+    print(mean(y))
+}
+"#,
+    )
+    .unwrap();
+
+    let ir_out = Command::new(mora_bin())
+        .arg("ir")
+        .arg(&mr)
+        .arg("--gpu=vulkan")
+        .output()
+        .unwrap();
+    assert!(
+        ir_out.status.success(),
+        "mora ir --gpu failed: {}",
+        String::from_utf8_lossy(&ir_out.stderr)
+    );
+    let ir_stdout = String::from_utf8_lossy(&ir_out.stdout);
+    let ir_stderr = String::from_utf8_lossy(&ir_out.stderr);
+    assert!(ir_stdout.contains("GPU_MATMUL_FUSED("));
+    assert!(ir_stdout.contains("act=tanh"));
+    assert!(ir_stderr.contains("GpuPlanStats: target=vulkan, fused_matmuls=1"));
+
+    let cu_host = dir.file("host_cuda.cu");
+    let cu_kern = dir.file("kernels.cu");
+    let b_cu = Command::new(mora_bin())
+        .arg("build")
+        .arg(&mr)
+        .arg("-o")
+        .arg(&cu_host)
+        .arg("--emit-c")
+        .arg("--gpu=cuda")
+        .arg("--emit-gpu")
+        .arg(&cu_kern)
+        .output()
+        .unwrap();
+    assert!(
+        b_cu.status.success(),
+        "cuda emit failed: {}",
+        String::from_utf8_lossy(&b_cu.stderr)
+    );
+    let cu_host_src = fs::read_to_string(&cu_host).unwrap();
+    let cu_kern_src = fs::read_to_string(&cu_kern).unwrap();
+    assert!(cu_host_src.contains("cudaMalloc"));
+    assert!(cu_host_src.contains("mora_gpu_matmul_fused"));
+    assert!(cu_kern_src.contains("__global__ void mora_cuda_matmul_fused_kernel"));
+    assert!(cu_kern_src.contains("__shared__ float tileA"));
+
+    let mtl_host = dir.file("host_metal.mm");
+    let mtl_kern = dir.file("kernels.metal");
+    let b_mtl = Command::new(mora_bin())
+        .arg("build")
+        .arg(&mr)
+        .arg("-o")
+        .arg(&mtl_host)
+        .arg("--emit-c")
+        .arg("--gpu=metal")
+        .arg("--emit-gpu")
+        .arg(&mtl_kern)
+        .output()
+        .unwrap();
+    assert!(
+        b_mtl.status.success(),
+        "metal emit failed: {}",
+        String::from_utf8_lossy(&b_mtl.stderr)
+    );
+    let mtl_host_src = fs::read_to_string(&mtl_host).unwrap();
+    let mtl_kern_src = fs::read_to_string(&mtl_kern).unwrap();
+    assert!(mtl_host_src.contains("MTLCreateSystemDefaultDevice"));
+    assert!(mtl_host_src.contains("mora_gpu_matmul_fused"));
+    assert!(mtl_kern_src.contains("#include <metal_stdlib>"));
+    assert!(mtl_kern_src.contains("kernel void mora_metal_matmul_fused"));
+}

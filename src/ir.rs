@@ -52,6 +52,39 @@ impl fmt::Display for ArenaRegion {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuActivation {
+    None,
+    Relu,
+    Silu,
+    Tanh,
+    Sigmoid,
+}
+
+impl GpuActivation {
+    pub fn code(self) -> u32 {
+        match self {
+            GpuActivation::None => 0,
+            GpuActivation::Relu => 1,
+            GpuActivation::Silu => 2,
+            GpuActivation::Tanh => 3,
+            GpuActivation::Sigmoid => 4,
+        }
+    }
+}
+
+impl fmt::Display for GpuActivation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GpuActivation::None => write!(f, "none"),
+            GpuActivation::Relu => write!(f, "relu"),
+            GpuActivation::Silu => write!(f, "silu"),
+            GpuActivation::Tanh => write!(f, "tanh"),
+            GpuActivation::Sigmoid => write!(f, "sigmoid"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IrType {
     I64,
@@ -230,6 +263,14 @@ pub enum IrInstr {
     TensorSilu {
         dst: Reg,
         src: Reg,
+        region: ArenaRegion,
+    },
+    GpuMatmulFused {
+        dst: Reg,
+        lhs: Reg,
+        rhs: Reg,
+        bias: Option<Reg>,
+        act: GpuActivation,
         region: ArenaRegion,
     },
     TensorRmsNorm {
@@ -536,6 +577,28 @@ impl fmt::Display for IrInstr {
             }
             IrInstr::TensorSilu { dst, src, region } => {
                 write!(f, "{} = TENSOR_SILU {} [{}]", dst, src, region)
+            }
+            IrInstr::GpuMatmulFused {
+                dst,
+                lhs,
+                rhs,
+                bias,
+                act,
+                region,
+            } => {
+                if let Some(b) = bias {
+                    write!(
+                        f,
+                        "{} = GPU_MATMUL_FUSED({} @ {} + {}, act={}) [{}]",
+                        dst, lhs, rhs, b, act, region
+                    )
+                } else {
+                    write!(
+                        f,
+                        "{} = GPU_MATMUL_FUSED({} @ {}, act={}) [{}]",
+                        dst, lhs, rhs, act, region
+                    )
+                }
             }
             IrInstr::TensorRmsNorm {
                 dst,

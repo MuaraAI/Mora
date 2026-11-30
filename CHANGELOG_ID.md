@@ -8,6 +8,11 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ## [Unreleased]
 
+### Ditambahkan (Fase 2 Sprint 2: Backend Komputasi GPU via Mora IR)
+- **Fusi Subgraf GPU & Modul Kernel (`src/gpu.rs`, `src/ir.rs`, `src/arena_planner.rs`, `src/vm.rs`):** Menambahkan `IrInstr::GpuMatmulFused`, `GpuActivation` (`none|relu|silu|tanh|sigmoid`), `GpuTarget` (`none|auto|vulkan|cuda|metal`), serta `plan_gpu_offload` yang memfusikan urutan `MatMul` 2D@2D + bias 1D opsional + aktivasi di Mora IR sembari menjaga verifikasi shape statis dan lifetime memori Arena O(1) (ketika autograd nonaktif), lengkap dengan eksekusi VM untuk `GpuMatmulFused`.
+- **Runtime Vulkan 1.0 Live Tanpa Header (`src/gpu.rs`, `src/codegen_native.rs`):** Menyematkan shader compute SPIR-V 1.0 tervalidasi `spirv-val` (`matmul_fused` tile 16x16 shared-memory dan `elem_bin` 256-thread) beserta runtime C99 mandiri yang memuat `libvulkan.so.1` / `libvulkan.1.dylib` via `dlopen` dengan buffer device *persistently mapped*, nol overhead saat `--gpu` tidak dipakai, dan kontrol runtime `MORA_GPU=0`, `MORA_GPU_TRACE=1`, serta `MORA_GPU_MIN_OPS`. Terverifikasi live di `Intel(R) HD Graphics 520 (SKL GT2)` pada `mlp_compute.mr` (`160` dispatch, paritas persis `checksum=22.6567`), `512x512`, dan `1024x1024` GEMM.
+- **Emitter CUDA & Metal serta Integrasi CLI (`src/cli.rs`, `src/gpu.rs`):** Menambahkan `--gpu [auto|vulkan|cuda|metal|none]` dan `--emit-gpu <path>` di `mora build` serta `--gpu` di `mora ir`, menghasilkan runtime dan kernel CUDA C++ (`.cu`) maupun Metal Shading Language (`.metal`/`.mm`) beserta `GpuPlanStats`.
+
 ### Ditambahkan (Fase 2 Sprint 1: Kernel GGUF K-Quant & Autograd Native/VM)
 - **Codec GGUF K-Quant (`src/gguf.rs`, `src/codegen_native.rs`):** Penambahan codec *super-block* 256-elemen akurat untuk `Q4_K` (`Q4_K_M` / `Q4_K_S`, tipe GGML `12`, 144 byte/blok) dan `Q6_K` (tipe GGML `14`, 210 byte/blok) di `gguf.save` (Interpreter) serta `gguf.load` pada Interpreter, Bytecode VM (`--vm`), dan C99 AOT (`--native`).
 - **Kompilasi Autograd Native & VM (`src/ir.rs`, `src/arena_planner.rs`, `src/vm.rs`, `src/codegen_native.rs`):** Lowering `TensorConst` untuk literal konstanta `json.parse("<lit>", f32[...])` serta menurunkan `autograd.reset`, `track`, `detach`, `backward`, dan `grad` ke IR, Bytecode VM, dan `C99_AUTOGRAD_RUNTIME` kondisional di seluruh 19 operasi terdiferensialkan tanpa overhead maupun perubahan C ABI untuk build non-autograd (`examples/train_xor.mr` konvergen identik dalam `6.30 ms` di C99 native).
@@ -22,7 +27,6 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 - **Benchmark Suite #3 & Contoh Program:** Menambahkan `examples/second_brain_mcp.mr`, `examples/streaming_agent.mr`, dan benchmark MCP stdio 8-target reproduksibel di `examples/compare/mcp/` (`mora_bundle`: cold start `6.03 ms`, `92` baris kode, `0` paket luar).
 
 Rencana pengembangan berikutnya di [`docs/roadmap_ID.md`](docs/roadmap_ID.md):
-- **Fase 2 Sprint 2 (Backend Komputasi GPU via Mora IR):** Offloading tensor ke CUDA / Vulkan / Metal dari Mora IR beserta lifetime Arena host/device.
 - **Fase 3: Runtime Ramping & Ekosistem Paket:** Pemisahan runtime khusus `mora-rt` (`< 1 MB`), manajer paket/manifest, serta *code actions* LSP 3.17 lanjutan.
 
 ---

@@ -1,8 +1,8 @@
-# Native C99 AOT, Bytecode VM, Arena IR & C FFI
+# Native C99 AOT, GPU Compute, Bytecode VM & C FFI
 
 > Language: **English** | [Bahasa Indonesia](native-aot-and-vm_ID.md)
 
-Mora compiles compute, Transformer, and local GGUF inference workloads through **Mora IR** and an **Automatic Arena Memory Planner** into either a dependency-free **register Bytecode VM (`--vm`)** or standalone **Native C99 Multi-Core Auto-SIMD machine code (`--native` / `--shared` / `--emit-c`)**.
+Mora compiles compute, Transformer, autograd, and local GGUF inference workloads through **Mora IR**, an optional **GPU Subgraph Fusion Pass (`--gpu`)**, and an **Automatic Arena Memory Planner** into either a dependency-free **register Bytecode VM (`--vm`)** or standalone **Native C99 Multi-Core Auto-SIMD / GPU machine code (`--native` / `--gpu` / `--shared` / `--emit-c`)**.
 
 ---
 
@@ -18,6 +18,7 @@ All three execution modes share the same parser, `import` module resolver, and s
 | `env.get`, `env.get_or`, `env(key)` | Yes | Yes | Yes |
 | `gguf.meta`, `gguf.load` (`F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K`/`Q6_K`) + `AssertTensorShape` (`E0402`) | Yes | Yes | Yes (conditional pure C99 runtime) |
 | `autograd.*` + constant `json.parse("<lit>", f32[...])` | Yes | Yes | Yes (conditional C99 autograd tape, 0 overhead if unused) |
+| GPU compute offloading (`--gpu`, `--emit-gpu`, `GPU_MATMUL_FUSED`) | No | `GPU_MATMUL_FUSED` CPU parity | Yes (Vulkan 1.0 live; CUDA `.cu` & Metal `.metal`/`.mm` codegen) |
 | `extern fn` + `--link` & C ABI shared exports (`--shared --emit-header`) | No | No | Yes |
 | `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `fs.*` | Yes | `E0501` | `E0501` |
 | `llm.*`, `http.*`, non-literal `json.*`, `py.*`, `spawn`/`join`, `try`/`catch`, `list[T]` | Yes | `E0501` | `E0501` |
@@ -65,11 +66,37 @@ MORA_NUM_THREADS=1 ./mlp_native
 MORA_NUM_THREADS=4 ./mlp_native
 ```
 
-For `examples/compare/compute/mora/mlp_compute.mr`, `--native` produces a standalone **`50,408 B` (~49.2 KiB)** Linux ELF linked only against `libc`/`libm`/`libpthread`.
+For `examples/compare/compute/mora/mlp_compute.mr`, `--native` produces a standalone **`50,600 B` (~49.4 KiB)** Linux ELF linked only against `libc`/`libm`/`libpthread`.
 
 ---
 
-## 4. Conditional Offline GGUF & Autograd Runtimes in Native & VM
+## 4. GPU Compute Backend via Mora IR (`--gpu`, `--emit-gpu`)
+
+Pass `--gpu` (`auto`, `vulkan`, `cuda`, `metal`) on `mora build` or `mora ir` to lower eligible tensor subgraphs onto GPU compute kernels while preserving static shape checking (`E0301`-`E0304`) and Arena memory lifetimes (`src/gpu.rs`):
+
+```bash
+# Inspect fused GPU IR subgraphs (`GPU_MATMUL_FUSED`) and statistics
+mora ir examples/compare/compute/mora/mlp_compute.mr --gpu=vulkan
+
+# Compile native executable with embedded SPIR-V 1.0 Vulkan Compute runtime (zero Vulkan SDK headers needed)
+mora build examples/compare/compute/mora/mlp_compute.mr -o ./mlp_gpu --native --gpu=vulkan
+
+# Emit standalone CUDA C++ (.cu) or Metal Shading Language (.metal) kernels
+mora build app.mr -o ./host_cuda.cu --emit-c --gpu=cuda --emit-gpu ./kernels.cu
+mora build app.mr -o ./host_metal.mm --emit-c --gpu=metal --emit-gpu ./kernels.metal
+```
+
+How GPU offloading works under the hood:
+- **Subgraph Fusion (`plan_gpu_offload`):** When autograd is inactive, single-use `2D @ 2D` `MatMul`, optional `1D` bias addition (`[M, N] + [N]` or `[1]`), and activation (`relu`, `silu`, `tanh`, `sigmoid`) collapse into one `IrInstr::GpuMatmulFused`, eliminating intermediate Arena allocations and host/device roundtrips. Standalone 2D@2D matmuls and matching-shape tensor elementwise ops (`+ - * /`) dispatch via `mora_gpu_matmul_tensor` and `mora_gpu_broadcast_op`.
+- **Zero-Header Live Vulkan 1.0 Runtime:** Non-GPU `--native` builds stay completely untouched (no `-ldl`, no GPU code). When `--gpu=vulkan` or `--gpu=auto` is passed, `mora` embeds pre-validated SPIR-V 1.0 compute shaders (`matmul_fused` 16x16 shared-memory tiled kernel and `elem_bin` 256-thread kernel) and loads `libvulkan.so.1` / `libvulkan.1.dylib` at runtime via `dlopen`, keeping persistently mapped growable device staging buffers (`HOST_VISIBLE | HOST_COHERENT`, preferring `DEVICE_LOCAL`) reused across loop iterations and freed cleanly via `mora_gpu_free()`.
+- **Automatic CPU Fallback & Runtime Tuning:**
+  - `MORA_GPU=0`: disables GPU initialization and runs exact CPU AVX2/NEON fallback kernels.
+  - `MORA_GPU_TRACE=1`: prints selected GPU device name and exit dispatch/fallback counters (`[mora-gpu] summary ...`).
+  - `MORA_GPU_MIN_OPS=<N>`: sets minimum FLOP/element threshold before dispatching to GPU (defaults to `131072` FLOPs for matmul, `65536` elements for elementwise; set `1` to force small tensors onto GPU).
+
+---
+
+## 5. Conditional Offline GGUF & Autograd Runtimes in Native & VM
 
 Both `--vm` and `--native` support `gguf.meta(path, key)` and `gguf.load(path, tensor_name)` across `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K` (`Q4_K_M`/`Q4_K_S`), and `Q6_K`, as well as reverse-mode `autograd.*` loops:
 - Code generation emits `C99_GGUF_RUNTIME` only when the lowered IR actually uses `GgufMeta` or `GgufLoad`, and emits `C99_AUTOGRAD_RUNTIME` only when the IR uses `autograd.*` (zero binary bloat or C ABI changes for pure inference/compute kernels).
@@ -82,7 +109,7 @@ MORA_TINY_LLM_GGUF=./weights.gguf ./tiny_llm_native
 
 ---
 
-## 5. Bidirectional C ABI FFI (`extern fn`, `--link`, `--shared`, `--emit-header`)
+## 6. Bidirectional C ABI FFI (`extern fn`, `--link`, `--shared`, `--emit-header`)
 
 ### Calling C Libraries from Mora (`extern fn` + `--link`)
 

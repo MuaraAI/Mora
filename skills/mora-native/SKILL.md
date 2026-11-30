@@ -13,14 +13,23 @@ Use this skill for Tokio-free execution via **Mora Bytecode VM (`--vm`)**, **Mul
 ## Build & Execution Targets
 
 ```bash
-mora ir app.mr                                        # Inspect IR + ARENA_MARK / PROMOTE_TO_CALLER / ARENA_RESET
+mora ir app.mr [--gpu=vulkan]                         # Inspect IR (+ GPU_MATMUL_FUSED fusion stats) + Arena Planner
 mora run app.mr --vm                                  # Run via register Bytecode VM
 mora build app.mr -o app --native                     # Native C99 binary (-O3 -march=native -pthread -lm)
+mora build app.mr -o app --native --gpu=vulkan        # Native + live zero-header Vulkan 1.0 SPIR-V GPU offload
+mora build app.mr -o app.cu --emit-c --gpu=cuda --emit-gpu k.cu     # CUDA C++ runtime & kernel emitter
+mora build app.mr -o app.mm --emit-c --gpu=metal --emit-gpu k.metal # Metal Shading Language runtime & kernel
 mora build app.mr -o app --native --portable          # Omit -march=native for cross-CPU distribution
 mora build app.mr -o app.c --emit-c                   # Emit standalone C99 source only
 mora build lib.mr -o libmora.so --shared --emit-header mora.h
 mora build app.mr -o app --native --link helper.c     # Link external C / .o / .a / .so / -l libraries
 ```
+
+## GPU Compute Offloading (`--gpu`, `src/gpu.rs`)
+
+- **Fusion Pass (`plan_gpu_offload`):** Lowers single-use `2D @ 2D` `MatMul + optional 1D bias + activation (relu|silu|tanh|sigmoid)` into `IrInstr::GpuMatmulFused` (disabled automatically when `autograd.*` is active).
+- **Zero-Header Vulkan 1.0 (`--gpu=vulkan` / `--gpu=auto`):** Dynamically loads `libvulkan.so.1` / `libvulkan.1.dylib` via `dlopen`, executes embedded validated SPIR-V 1.0 shaders over persistently mapped staging buffers, and falls back transparently to CPU AVX2/NEON if no Vulkan GPU is available or `MORA_GPU=0`.
+- **Runtime Knobs:** `MORA_GPU=0` (force CPU fallback), `MORA_GPU_TRACE=1` (stderr device + dispatch summary), `MORA_GPU_MIN_OPS=<N>` (default `131072` matmul FLOPs / `65536` elemwise length).
 
 ## Backend Compatibility Matrix (Avoid `E0501`)
 

@@ -80,19 +80,19 @@ fn main() {
 Mora v0.1 fits well if you are building:
 
 1. **CLI AI agents, MCP servers, and AI Second Brain tools:** compiles to a standalone binary (`~4.24 MiB` with bundled SQLite included) with `llm.ask` schema retries, `llm.stream` SSE streaming, cooperative `spawn`/`join`, persistent HTTP/1.1 keep-alive pooling, multi-worker `http.serve`, embedded SQLite + vector store (`db.*`), and first-class `mcp.*` stdio/HTTP MCP servers (`6.03 ms` IDE cold start in Suite 3 benchmarks).
-2. **Offline CPU inference, training & quantized GGUF tools:** `mora build --native` turns `.mr` tensor code, reverse-mode autograd loops, and GGUF loaders (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`) into a `~49.4–74 KiB` dependency-free executable using multi-core `pthread` and AVX2/FMA or ARM NEON (`6.30 ms` min for 400-step XOR training in native C99).
+2. **Offline CPU/GPU inference, training & quantized GGUF tools:** `mora build --native` turns `.mr` tensor code, reverse-mode autograd loops, and GGUF loaders (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`) into a `~49.4–74 KiB` dependency-free executable using multi-core `pthread` and AVX2/FMA or ARM NEON (`6.30 ms` min for 400-step XOR training in native C99), while `--gpu=vulkan` adds zero-header live Vulkan 1.0 SPIR-V GPU offloading (`63.2 KiB` ELF) and `--gpu=cuda`/`--gpu=metal` emit CUDA/Metal runtimes & kernels.
 3. **Math kernels called from C or Python:** check tensor shapes in `.mr`, then export `.so` + `.h` headers via `mora build --shared --emit-header` for C, Rust, or Python `ctypes`.
 4. **Projects written with AI coding agents:** short `SKILL.md` rules, machine-readable `mora check --json` diagnostics, `mora fmt`, and `mora lsp` help coding agents verify tensor dimensions before running code.
 
 Keep these v0.1 limits in mind before picking Mora for a workload:
 
-- Execution is currently CPU-only until Phase 2 Sprint 2 GPU offloading lands. If you need CUDA, Vulkan, or Metal GPU training or high-throughput GPU serving today, keep those workloads on PyTorch, JAX, or dedicated GPU engines.
+- `--gpu=vulkan` runs live Vulkan 1.0 SPIR-V compute kernels (with automatic `MORA_GPU=0` CPU fallback), and `--gpu=cuda`/`--gpu=metal` emit standalone `.cu`/`.mm` host+kernel code (compiling CUDA or Metal binaries requires `nvcc` or macOS Xcode SDK). Distributed multi-GPU training and high-throughput LLM GPU serving still belong in PyTorch, JAX, or dedicated inference engines.
 - Agent runtime modules (`llm.*`, `http.*`, `mcp.*`, `db.*`, `fs.*`, `str.*`, `time.*`, `io.*`, non-literal `json.*`, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`) run in the Interpreter and `mora build` bundler; calling them under `--vm`, `--native`, or `--shared` stops cleanly at compile time with diagnostic `E0501`.
 - On Windows `x86_64`, the `mora.exe` CLI and runtime work natively, while C99 native compilation (`--native` / `--shared`) currently needs MinGW-w64, MSYS2, or WSL because emitted C code uses `<pthread.h>`.
 
 ## What Mora Is Built With
 
-The `mora` toolchain and runtime are written in **Rust (edition 2021)** (`src/`, 28 modules) compiled with `opt-level = "z"`, fat LTO, single codegen unit, `panic = "abort"`, and stripped symbols, yielding a **`4,502,464 B`** (`~4.29 MiB`) release binary including embedded SQLite ([`Cargo.toml`](Cargo.toml)).
+The `mora` toolchain and runtime are written in **Rust (edition 2021)** (`src/`, 29 modules) compiled with `opt-level = "z"`, fat LTO, single codegen unit, `panic = "abort"`, and stripped symbols, yielding a **`4,588,320 B`** (`~4.38 MiB`) release binary including embedded SQLite and pre-validated SPIR-V 1.0 shaders ([`Cargo.toml`](Cargo.toml)).
 
 Only 6 direct crate dependencies sit in [`Cargo.toml`](Cargo.toml):
 - `clap` (CLI argument parsing; `mora run` and bundled executables bypass `clap` on the hot startup path)
@@ -126,9 +126,9 @@ One frontend parser, transitive module resolver (`import "./path.mr"` with `file
   |      ir.rs -> arena_planner.rs (O(1) ARENA_MARK / RESET) -> vm.rs
   |      Runs tensor, Transformer, env.*, and GGUF load without Tokio or a C compiler
   |
-  +--> [3. Native C99 AOT & FFI]   `mora build --native` / `--shared` / `--emit-c`
-  |      ir.rs -> arena_planner.rs -> codegen_native.rs -> cc (-O3 -march=native -pthread)
-  |      ~49 KiB native ELF (AVX2/FMA or ARM NEON) or C ABI .so + .h header
+  +--> [3. Native C99, GPU & FFI] `mora build --native` / `--gpu` / `--shared` / `--emit-c`
+  |      ir.rs -> gpu.rs -> arena_planner.rs -> codegen_native.rs -> cc / Vulkan / CUDA / Metal
+  |      ~49 KiB native ELF (AVX2/NEON), ~63 KiB Vulkan GPU ELF, or C ABI .so + .h header
   |
   +--> [Tooling]                   `mora fmt` (fmt.rs) | `mora test` (cli.rs) | `mora lsp` (lsp.rs)
 ```
@@ -137,7 +137,7 @@ One frontend parser, transitive module resolver (`import "./path.mr"` with `file
 | --- | --- | --- | --- |
 | Interpreter & Bundler | `mora run`, `mora build` | AI agents, `llm.*`, `http.serve`, `autograd.*`, `py.*`, `gguf.save` | None (full language) |
 | Bytecode VM | `mora run --vm` | Fast startup for tensors, Transformer ops, autograd, and GGUF without `cc` | Rejected at compile (`E0501`) |
-| Native C99 AOT | `mora build --native`, `--shared` | Peak CPU speed (`~49–74 KiB` ELF), native autograd, and exporting `.so` + `.h` | Rejected at compile (`E0501`) |
+| Native C99 & GPU AOT | `mora build --native`, `--gpu`, `--shared` | Peak CPU (`~49–74 KiB` ELF), Vulkan live GPU (`--gpu=vulkan`), `.so`/`.h` | Rejected at compile (`E0501`) |
 
 ## Project Structure
 
@@ -155,10 +155,11 @@ Mora/
 |   |-- tensor.rs, autograd.rs    CPU f32 kernels, cosine/Top-K, 7 Transformer ops, reverse-mode autograd
 |   |-- gguf.rs, py_bridge.rs     GGUF v2/v3 loader/saver (`F32/F16/BF16/Q8_0/Q4_0/Q4_K/Q6_K`) and Python bridge
 |   |-- ir.rs, arena_planner.rs   Register Mora IR lowering and O(1) loop-safe arena lifetimes
-|   |-- vm.rs, codegen_native.rs  Register Bytecode VM and multi-core SIMD C99 code generator
+|   |-- gpu.rs                    GPU subgraph fusion pass (`GPU_MATMUL_FUSED`), SPIR-V 1.0 Vulkan runtime, CUDA/Metal emitters
+|   |-- vm.rs, codegen_native.rs  Register Bytecode VM and multi-core SIMD/GPU C99 code generator
 |   |-- bundler.rs                Single-binary trailer packer for `mora build`
 |   `-- cli.rs, fmt.rs, lsp.rs    Zero-clap hot CLI dispatch, canonical formatter, LSP 3.17 server
-|-- tests/integration.rs          28 end-to-end compiler, VM, C99 AOT, K-quant, autograd, SQLite, MCP, and agent tests
+|-- tests/integration.rs          30 end-to-end compiler, VM, C99 AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, and agent tests
 |-- docs/                         Bilingual guides (`*.md` EN and `*_ID.md` ID, 9 pairs)
 |-- examples/                     Verified `.mr` programs, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, and `compare/` suites
 |-- editors/                      Extensions and setups for VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs
@@ -224,13 +225,14 @@ export MORA_EMBED_MODEL="text-embedding-3-small"
 ./target/release/mora build examples/linear_relu.mr -o ./linear_relu_app
 ./linear_relu_app
 
-# Native C99 Auto-SIMD AOT (--native), portable binary, and C shared library (--shared)
-./target/release/mora ir examples/mlp_bench.mr
+# Native C99 Auto-SIMD AOT (--native), live Vulkan GPU (--gpu=vulkan), portable binary, and C shared library (--shared)
+./target/release/mora ir examples/mlp_bench.mr --gpu=vulkan
 ./target/release/mora build examples/mlp_bench.mr -o ./mlp_native --native
+./target/release/mora build examples/mlp_bench.mr -o ./mlp_gpu --native --gpu=vulkan
 ./target/release/mora build examples/mlp_bench.mr -o ./mlp_portable --native --portable
 ./target/release/mora build examples/native_kernel.mr -o ./libkernel.so --shared --emit-header ./kernel.h
 ./target/release/mora build examples/linear_relu.mr -o ./linear_relu.c --emit-c
-./mlp_native
+MORA_GPU_TRACE=1 ./mlp_gpu
 
 # Offline GGUF inference & multi-file Tiny Transformer
 MORA_GGUF_PATH="./model.gguf" ./target/release/mora run examples/local_gguf_inference.mr
@@ -250,7 +252,7 @@ MORA_ADDR="127.0.0.1:8080" ./target/release/mora run examples/agent_api.mr
 
 ## Measured Benchmarks
 
-All numbers below were measured on `x86_64` Linux (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 cores / 4 threads, AVX2/FMA, GCC `16.2.1`) using a C `posix_spawnp` + `wait4` harness (`CLOCK_MONOTONIC` wall clock and child-only `ru_maxrss`). The current release `mora` binary (with embedded SQLite and MCP) measures **`4,443,776 B`** (`~4.24 MiB`), `cargo test --offline` passes **66 unit + 25 integration tests**, and blind AI agent evaluation passed **5/5** tasks using only `SKILL.md` ([`evals/tasks.md`](evals/tasks.md)). *(Suites 1 & 2 below retain the exact recorded `v0.1.0` baseline measurements; Suite 3 was measured on the current Phase 1 binary.)*
+All numbers below were measured on `x86_64` Linux (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 cores / 4 threads, AVX2/FMA, GCC `16.2.1`) using a C `posix_spawnp` + `wait4` harness (`CLOCK_MONOTONIC` wall clock and child-only `ru_maxrss`). The current Phase 2 release `mora` binary (with embedded SQLite, MCP, K-quants, autograd, and SPIR-V 1.0 shaders) measures **`4,588,320 B`** (`~4.38 MiB`), `cargo test --offline` passes **75 unit + 30 integration tests**, and blind AI agent evaluation passed **5/5** tasks using only `SKILL.md` ([`evals/tasks.md`](evals/tasks.md)). *(Suites 1 & 2 below retain the exact recorded `v0.1.0` baseline measurements; Suite 3 and live Vulkan GPU scaling in `docs/benchmarks.md` reflect subsequent releases.)*
 
 ### 1. AI Agent and Hybrid Tensor-RAG (5 Languages / 8 Targets)
 
@@ -320,10 +322,10 @@ Every guide ships in English and Bahasa Indonesia (`*_ID.md`). Agent Skills (`SK
 | Language Guide | [docs/language-guide.md](docs/language-guide.md) | [docs/language-guide_ID.md](docs/language-guide_ID.md) | `{ }` syntax, CoW semantics, `import`, `test`, `fmt` |
 | Tensors, Transformer & Autograd | [docs/tensors-and-autograd.md](docs/tensors-and-autograd.md) | [docs/tensors-and-autograd_ID.md](docs/tensors-and-autograd_ID.md) | Shape rules, `?N`, `@`, 7 Transformer ops, autograd, GGUF |
 | AI Agents & Stdlib | [docs/agents-and-stdlib.md](docs/agents-and-stdlib.md) | [docs/agents-and-stdlib_ID.md](docs/agents-and-stdlib_ID.md) | `llm.*` (`llm.stream`), `mcp.*`, `db.*`, keep-alive `http.*`, `str.*`, `fs.*`, `py.*` |
-| Native AOT, VM & C FFI | [docs/native-aot-and-vm.md](docs/native-aot-and-vm.md) | [docs/native-aot-and-vm_ID.md](docs/native-aot-and-vm_ID.md) | Mora IR, O(1) Arena Planner, `--vm`, `--native`, `--shared`, `extern fn` |
-| CLI, Diagnostics & LSP | [docs/cli-and-diagnostics.md](docs/cli-and-diagnostics.md) | [docs/cli-and-diagnostics_ID.md](docs/cli-and-diagnostics_ID.md) | Flags, `--json`, `--trace`, `E0101`–`E0501`, LSP 3.17 |
-| Benchmarks & Methodology | [docs/benchmarks.md](docs/benchmarks.md) | [docs/benchmarks_ID.md](docs/benchmarks_ID.md) | Suite 1 Agent, Suite 2 Compute, and Suite 3 MCP Server reports |
-| Scope & Roadmap | [docs/roadmap.md](docs/roadmap.md) | [docs/roadmap_ID.md](docs/roadmap_ID.md) | Phase 1 complete, honest limits, and Phase 2–3 GPU/slim runtime plan |
+| Native AOT, GPU, VM & C FFI | [docs/native-aot-and-vm.md](docs/native-aot-and-vm.md) | [docs/native-aot-and-vm_ID.md](docs/native-aot-and-vm_ID.md) | Mora IR, GPU fusion (`--gpu`), O(1) Arena Planner, `--vm`, `--native`, `--shared`, `extern fn` |
+| CLI, Diagnostics & LSP | [docs/cli-and-diagnostics.md](docs/cli-and-diagnostics.md) | [docs/cli-and-diagnostics_ID.md](docs/cli-and-diagnostics_ID.md) | Flags (`--gpu`, `--emit-gpu`), `--json`, `--trace`, `E0101`–`E0501`, LSP 3.17 |
+| Benchmarks & Methodology | [docs/benchmarks.md](docs/benchmarks.md) | [docs/benchmarks_ID.md](docs/benchmarks_ID.md) | Suite 1 Agent, Suite 2 Compute (+ Vulkan GPU), and Suite 3 MCP Server reports |
+| Scope & Roadmap | [docs/roadmap.md](docs/roadmap.md) | [docs/roadmap_ID.md](docs/roadmap_ID.md) | Phases 1-2 complete, honest limits, and Phase 3 `< 1 MB` `mora-rt` slim runtime plan |
 | Editor Integrations | [editors/README.md](editors/README.md) | [editors/README_ID.md](editors/README_ID.md) | VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs |
 | Brand & Design System | [DESIGN.md](DESIGN.md) | [DESIGN_ID.md](DESIGN_ID.md) | Graphite & Vermilion palette, WCAG 2.1 tokens, G1 logo specs |
 

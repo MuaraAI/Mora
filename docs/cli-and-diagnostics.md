@@ -2,7 +2,7 @@
 
 > Language: **English** | [Bahasa Indonesia](cli-and-diagnostics_ID.md)
 
-Every Mora compiler, bundler, AOT backend, formatter, test runner, and language server feature ships inside one `mora` binary (`v0.1.0`, `4,502,464 B` release build including bundled SQLite).
+Every Mora compiler, bundler, AOT backend, formatter, test runner, and language server feature ships inside one `mora` binary (`v0.1.0`, `4,588,320 B` release build including bundled SQLite & embedded SPIR-V 1.0 shaders).
 
 ---
 
@@ -14,8 +14,8 @@ Defined in [`src/cli.rs`](../src/cli.rs):
 | --- | --- | --- |
 | **`mora check`** | `mora check <file.mr> [--json]` | Parses, resolves transitive `import`s, and checks types + tensor shapes without running code. Exit `0` (`OK: <file>`) or `1`. |
 | **`mora run`** | `mora run <file.mr> [--trace] [--vm] [--json]` | Type/shape checks then executes in Interpreter (default) or register Bytecode VM (`--vm`). Uses zero-`clap` dispatch (`try_parse_fast_run_args`) on standard runs. |
-| **`mora build`** | `mora build <file.mr> -o <out> [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>...] [--json]` | Bundles interpreter + module graph (default) or lowers to Mora IR + Arena Planner + C99 (`--native`, `--emit-c`, `--shared`). `--link` is repeatable. |
-| **`mora ir`** | `mora ir <file.mr> [--json]` | Prints lowered Mora IR functions plus `ARENA_MARK`, `PROMOTE_TO_CALLER`, and `ARENA_RESET` annotations. |
+| **`mora build`** | `mora build <file.mr> -o <out> [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>...] [--gpu [auto\|vulkan\|cuda\|metal\|none]] [--emit-gpu <path>] [--json]` | Bundles interpreter + module graph (default) or lowers to Mora IR + optional GPU fusion (`--gpu`) + Arena Planner + C99/CUDA/Metal (`--native`, `--emit-c`, `--shared`, `--emit-gpu`). |
+| **`mora ir`** | `mora ir <file.mr> [--gpu [auto\|vulkan\|cuda\|metal\|none]] [--json]` | Prints lowered Mora IR functions plus `GPU_MATMUL_FUSED` (when `--gpu`), `ARENA_MARK`, `PROMOTE_TO_CALLER`, and `ARENA_RESET` annotations. |
 | **`mora fmt`** | `mora fmt <files...> [--check] [--stdout] [--json]` | Formats `.mr` files canonically while preserving comments. `--check` exits `1` if any file needs formatting; `--stdout` prints a single file to `stdout`. |
 | **`mora test`** | `mora test [paths...] [--filter <substr>] [--json]` | Discovers `.mr` files (defaults to `.`), isolates and runs `test "..." { ... }` blocks. `--json` prints a JSON test summary to `stdout`. |
 | **`mora lsp`** | `mora lsp` | Starts the pure-Rust Language Server Protocol (`LSP 3.17`) server over `stdio`. |
@@ -37,6 +37,9 @@ Running `./app` directly accepts `--trace` and `--json` via fast argument parsin
 | `MORA_HTTP_WORKERS` | `1` (max `32`) | Interpreter | Default OS worker threads for `http.serve` / `mcp.serve_http` |
 | `MORA_PYTHON_BIN` | `python3` | Interpreter | Python executable used by `py.eval` / `py.call` |
 | `MORA_NUM_THREADS` | Online CPUs (`1..=32`) | Native AOT | Maximum worker threads for multi-core `pthread` GEMM |
+| `MORA_GPU` | `1` (auto when compiled with `--gpu`) | Native GPU | Set to `0` to disable GPU init and force CPU AVX2/NEON fallback |
+| `MORA_GPU_TRACE` | `0` | Native GPU | Set to `1` to log selected Vulkan device and exit dispatch/fallback stats to `stderr` |
+| `MORA_GPU_MIN_OPS` | `131072` FLOPs / `65536` elems | Native GPU | Minimum matmul FLOP or elementwise length before offloading to GPU |
 
 `mora run` and `mora test` automatically load `<file_dir>/.env` and `./.env` without overwriting variables already exported in the caller's shell.
 

@@ -9,7 +9,7 @@ use std::rc::Rc;
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::autograd::{AutogradTape, GradRef, TapeOp};
 use crate::diagnostic::RuntimeError;
-use crate::ir::{IrInstr, IrProgram, IrType, LabelId, Reg, VarId};
+use crate::ir::{GpuActivation, IrInstr, IrProgram, IrType, LabelId, Reg, VarId};
 use crate::tensor::{ElementwiseOp, MatmulOut, Tensor};
 
 #[derive(Debug, Clone)]
@@ -193,6 +193,13 @@ pub enum VmOp {
     TensorSilu {
         dst: Reg,
         src: Reg,
+    },
+    GpuMatmulFused {
+        dst: Reg,
+        lhs: Reg,
+        rhs: Reg,
+        bias: Option<Reg>,
+        act: GpuActivation,
     },
     TensorRmsNorm {
         dst: Reg,
@@ -520,6 +527,22 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                     code.push(VmOp::TensorSilu {
                         dst: *dst,
                         src: *src,
+                    });
+                }
+                IrInstr::GpuMatmulFused {
+                    dst,
+                    lhs,
+                    rhs,
+                    bias,
+                    act,
+                    ..
+                } => {
+                    code.push(VmOp::GpuMatmulFused {
+                        dst: *dst,
+                        lhs: *lhs,
+                        rhs: *rhs,
+                        bias: *bias,
+                        act: *act,
                     });
                 }
                 IrInstr::TensorRmsNorm {
@@ -1001,6 +1024,43 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                     let gref = tape.record_tensor(out.shape.clone(), tape_op);
                     out.grad = Some(gref);
                 }
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
+            }
+            VmOp::GpuMatmulFused {
+                dst,
+                lhs,
+                rhs,
+                bias,
+                act,
+            } => {
+                let (VmVal::Tensor(ref lt), VmVal::Tensor(ref rt)) =
+                    (&frame.regs[lhs.0], &frame.regs[rhs.0])
+                else {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "gpu_matmul_fused VM butuh tensor lhs dan rhs",
+                    ));
+                };
+                let mut out = match lt.matmul(rt)? {
+                    MatmulOut::Tensor(t) => t,
+                    MatmulOut::Scalar(f) => Tensor::from_vec(vec![1], vec![f])?,
+                };
+                if let Some(b_reg) = bias {
+                    let VmVal::Tensor(ref bt) = frame.regs[b_reg.0] else {
+                        return Err(RuntimeError::new(
+                            "runtime",
+                            "gpu_matmul_fused VM butuh tensor bias",
+                        ));
+                    };
+                    out = out.broadcast_op(bt, ElementwiseOp::Add)?;
+                }
+                out = match act {
+                    GpuActivation::None => out,
+                    GpuActivation::Relu => out.relu(),
+                    GpuActivation::Silu => out.silu(),
+                    GpuActivation::Tanh => out.tanh(),
+                    GpuActivation::Sigmoid => out.sigmoid(),
+                };
                 frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
             }
             VmOp::TensorRmsNorm { dst, x, weight, eps } => {

@@ -14,6 +14,7 @@ use crate::bundler::{build_bundle, read_embedded_bundle, BuildError};
 use crate::codegen_native::{compile_native, NativeBuildOptions};
 use crate::diagnostic::{codes, Diagnostic, Severity};
 use crate::fmt::format_source;
+use crate::gpu::{plan_gpu_offload, GpuTarget};
 use crate::interpreter::{run_program, run_tests_for_file};
 use crate::ir::lower_program;
 use crate::lexer::lex;
@@ -82,6 +83,12 @@ pub enum Command {
         /// Extra C files, objects, static/shared libs, or library names (-l<name>) to link
         #[arg(long = "link")]
         link: Vec<String>,
+        /// Enable GPU compute offloading via Mora IR (auto, vulkan, cuda, metal, none)
+        #[arg(long, num_args = 0..=1, default_missing_value = "auto")]
+        gpu: Option<GpuTarget>,
+        /// Emit generated GPU compute kernel source (.comp, .cu, or .metal)
+        #[arg(long = "emit-gpu")]
+        emit_gpu: Option<PathBuf>,
         /// Emit diagnostics as one JSON object per line on stderr
         #[arg(long)]
         json: bool,
@@ -90,6 +97,9 @@ pub enum Command {
     Ir {
         /// Path to the .mr source file
         file: PathBuf,
+        /// Run the GPU compute offloading & fusion pass (auto, vulkan, cuda, metal, none)
+        #[arg(long, num_args = 0..=1, default_missing_value = "auto")]
+        gpu: Option<GpuTarget>,
         /// Emit diagnostics as one JSON object per line on stderr
         #[arg(long)]
         json: bool,
@@ -339,16 +349,32 @@ fn execute_clap_cli() -> ExitCode {
             portable,
             emit_header,
             link,
+            gpu,
+            emit_gpu,
             json,
         } => {
             let filename = file.to_string_lossy().into_owned();
-            let res = if native || emit_c || shared || emit_header.is_some() || !link.is_empty() {
+            let resolved_gpu = match (gpu, &emit_gpu) {
+                (Some(g), _) => g,
+                (None, Some(path)) => GpuTarget::from_output_path(path),
+                (None, None) => GpuTarget::None,
+            };
+            let use_native = native
+                || emit_c
+                || shared
+                || emit_header.is_some()
+                || !link.is_empty()
+                || gpu.is_some()
+                || emit_gpu.is_some();
+            let res = if use_native {
                 let opts = NativeBuildOptions {
                     emit_c_only: emit_c,
                     shared,
                     portable,
                     emit_header,
                     links: link,
+                    gpu: resolved_gpu,
+                    emit_gpu,
                 };
                 compile_native(&file, &output, &opts)
             } else {
@@ -357,12 +383,17 @@ fn execute_clap_cli() -> ExitCode {
             match res {
                 Ok(()) => {
                     if !json {
+                        let gpu_tag = if resolved_gpu.is_enabled() {
+                            format!(" (gpu={})", resolved_gpu)
+                        } else {
+                            String::new()
+                        };
                         if emit_c {
-                            println!("Emitted C99: {}", output.display());
+                            println!("Emitted C99{}: {}", gpu_tag, output.display());
                         } else if shared {
-                            println!("Built shared library: {}", output.display());
-                        } else if native {
-                            println!("Built native: {}", output.display());
+                            println!("Built shared library{}: {}", gpu_tag, output.display());
+                        } else if use_native {
+                            println!("Built native{}: {}", gpu_tag, output.display());
                         } else {
                             println!("Built: {}", output.display());
                         }
@@ -379,7 +410,7 @@ fn execute_clap_cli() -> ExitCode {
                 }
             }
         }
-        Command::Ir { file, json } => {
+        Command::Ir { file, gpu, json } => {
             let (src_file, checked) = match crate::check_file(&file) {
                 Ok(v) => v,
                 Err(diags) => {
@@ -389,8 +420,19 @@ fn execute_clap_cli() -> ExitCode {
             };
             match lower_program(&src_file, &checked) {
                 Ok(mut ir) => {
+                    let gpu_stats = gpu.filter(|g| g.is_enabled()).map(|g| plan_gpu_offload(&mut ir, g));
                     let stats = plan_arenas(&mut ir);
                     print!("{}", ir);
+                    if let Some(gs) = gpu_stats {
+                        eprintln!(
+                            "// GpuPlanStats: target={}, fused_matmuls={}, standalone_matmuls={}, elemwise_ops={}, total_gpu_ops={}",
+                            gs.target,
+                            gs.fused_matmuls,
+                            gs.standalone_matmuls,
+                            gs.elemwise_ops,
+                            gs.total_gpu_ops
+                        );
+                    }
                     eprintln!(
                         "// ArenaPlanStats: frame_allocs={}, caller_allocs={}, promoted_returns={}, loop_arena_resets={}",
                         stats.frame_allocs,

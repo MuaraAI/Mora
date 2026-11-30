@@ -2,7 +2,7 @@
 
 > Bahasa: [English](cli-and-diagnostics.md) | **Bahasa Indonesia**
 
-Seluruh kompiler, bundler, backend native AOT, formatter, test runner, dan server bahasa Mora tersedia dalam satu binary `mora` (`v0.1.0`, build rilis `4,502,464 B` termasuk SQLite bawaan).
+Seluruh kompiler, bundler, backend native AOT, formatter, test runner, dan server bahasa Mora tersedia dalam satu binary `mora` (`v0.1.0`, build rilis `4,588,320 B` termasuk SQLite bawaan & shader SPIR-V 1.0 tersemat).
 
 ---
 
@@ -14,8 +14,8 @@ Didefinisikan di [`src/cli.rs`](../src/cli.rs):
 | --- | --- | --- |
 | **`mora check`** | `mora check <file.mr> [--json]` | Mem-parse, menyelesaikan `import` transitif, serta mengecek tipe dan shape tensor tanpa mengeksekusi kode. Exit `0` (`OK: <file>`) atau `1`. |
 | **`mora run`** | `mora run <file.mr> [--trace] [--vm] [--json]` | Mengecek tipe/shape lalu menjalankan via Interpreter (default) atau register Bytecode VM (`--vm`). Memakai dispatch tanpa `clap` (`try_parse_fast_run_args`) pada jalur umum. |
-| **`mora build`** | `mora build <file.mr> -o <out> [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>...] [--json]` | Membundel interpreter + graf modul (default) atau menurunkan ke Mora IR + Arena Planner + C99 (`--native`, `--emit-c`, `--shared`). `--link` dapat diulang beberapa kali. |
-| **`mora ir`** | `mora ir <file.mr> [--json]` | Mencetak fungsi Mora IR beserta anotasi `ARENA_MARK`, `PROMOTE_TO_CALLER`, dan `ARENA_RESET`. |
+| **`mora build`** | `mora build <file.mr> -o <out> [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>...] [--gpu [auto\|vulkan\|cuda\|metal\|none]] [--emit-gpu <path>] [--json]` | Membundel interpreter + graf modul (default) atau menurunkan ke Mora IR + fusi GPU opsional (`--gpu`) + Arena Planner + C99/CUDA/Metal (`--native`, `--emit-c`, `--shared`, `--emit-gpu`). |
+| **`mora ir`** | `mora ir <file.mr> [--gpu [auto\|vulkan\|cuda\|metal\|none]] [--json]` | Mencetak fungsi Mora IR beserta anotasi `GPU_MATMUL_FUSED` (bila `--gpu`), `ARENA_MARK`, `PROMOTE_TO_CALLER`, dan `ARENA_RESET`. |
 | **`mora fmt`** | `mora fmt <files...> [--check] [--stdout] [--json]` | Memformat file `.mr` secara kanonik dengan menjaga komentar. `--check` exit `1` jika ada perubahan; `--stdout` mencetak 1 file ke `stdout`. |
 | **`mora test`** | `mora test [paths...] [--filter <substr>] [--json]` | Menemukan file `.mr` (default `.`) dan menjalankan setiap blok `test "..." { ... }` secara terisolasi. `--json` mencetak ringkasan JSON ke `stdout`. |
 | **`mora lsp`** | `mora lsp` | Menjalankan server Language Server Protocol (`LSP 3.17`) murni Rust lewat `stdio`. |
@@ -37,6 +37,9 @@ Menjalankan `./app` langsung mendukung `--trace` dan `--json` lewat parser cepat
 | `MORA_HTTP_WORKERS` | `1` (maks `32`) | Interpreter | Jumlah worker OS default untuk `http.serve` / `mcp.serve_http` |
 | `MORA_PYTHON_BIN` | `python3` | Interpreter | Path executable Python untuk `py.eval` / `py.call` |
 | `MORA_NUM_THREADS` | CPU online (`1..=32`) | Native AOT | Jumlah thread worker maksimum untuk GEMM `pthread` multi-core |
+| `MORA_GPU` | `1` (aktif saat dikompilasi `--gpu`) | Native GPU | Set ke `0` untuk menonaktifkan GPU dan memakai fallback CPU AVX2/NEON |
+| `MORA_GPU_TRACE` | `0` | Native GPU | Set ke `1` untuk mencetak info perangkat Vulkan serta statistik dispatch/fallback ke `stderr` |
+| `MORA_GPU_MIN_OPS` | `131072` FLOP / `65536` elemen | Native GPU | Ambang batas minimum FLOP matmul atau panjang tensor sebelum dikirim ke GPU |
 
 `mora run` dan `mora test` otomatis membaca `<file_dir>/.env` lalu `./.env` tanpa menimpa variabel yang sudah diekspor di shell pengguna.
 

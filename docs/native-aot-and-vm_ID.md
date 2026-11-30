@@ -1,8 +1,8 @@
-# Native C99 AOT, Bytecode VM, Arena IR & C FFI
+# Native C99 AOT, Komputasi GPU, Bytecode VM & C FFI
 
 > Bahasa: [English](native-aot-and-vm.md) | **Bahasa Indonesia**
 
-Mora mengkompilasi workload komputasi, Transformer, dan inferensi GGUF lokal melalui **Mora IR** serta **Automatic Arena Memory Planner** menjadi **register Bytecode VM (`--vm`)** bebas dependensi atau kode mesin **Native C99 Multi-Core Auto-SIMD (`--native` / `--shared` / `--emit-c`)**.
+Mora mengkompilasi workload komputasi, Transformer, autograd, dan inferensi GGUF lokal melalui **Mora IR**, **Pass Fusi Subgraf GPU opsional (`--gpu`)**, serta **Automatic Arena Memory Planner** menjadi **register Bytecode VM (`--vm`)** bebas dependensi atau kode mesin **Native C99 Multi-Core Auto-SIMD / GPU (`--native` / `--gpu` / `--shared` / `--emit-c`)**.
 
 ---
 
@@ -18,6 +18,7 @@ Ketiga mode eksekusi memakai parser, resolver `import`, dan static shape checker
 | `env.get`, `env.get_or`, `env(key)` | Ya | Ya | Ya |
 | `gguf.meta`, `gguf.load` (`F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K`/`Q6_K`) + `AssertTensorShape` (`E0402`) | Ya | Ya | Ya (runtime pure-C99 kondisional) |
 | `autograd.*` + literal konstanta `json.parse("<lit>", f32[...])` | Ya | Ya | Ya (tape autograd C99 kondisional, nol overhead jika tak dipakai) |
+| Offloading komputasi GPU (`--gpu`, `--emit-gpu`, `GPU_MATMUL_FUSED`) | Tidak | Paritas CPU `GPU_MATMUL_FUSED` | Ya (Vulkan 1.0 live; kodegen CUDA `.cu` & Metal `.metal`/`.mm`) |
 | `extern fn` + `--link` & ekspor C ABI (`--shared --emit-header`) | Tidak | Tidak | Ya |
 | `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `fs.*` | Ya | `E0501` | `E0501` |
 | `llm.*`, `http.*`, `json.*` non-literal, `py.*`, `spawn`/`join`, `try`/`catch`, `list[T]` | Ya | `E0501` | `E0501` |
@@ -65,11 +66,37 @@ MORA_NUM_THREADS=1 ./mlp_native
 MORA_NUM_THREADS=4 ./mlp_native
 ```
 
-Pada `examples/compare/compute/mora/mlp_compute.mr`, mode `--native` menghasilkan ELF Linux mandiri berukuran **`50,408 B` (~49.2 KiB)** yang hanya menautkan `libc`/`libm`/`libpthread`.
+Pada `examples/compare/compute/mora/mlp_compute.mr`, mode `--native` menghasilkan ELF Linux mandiri berukuran **`50,600 B` (~49.4 KiB)** yang hanya menautkan `libc`/`libm`/`libpthread`.
 
 ---
 
-## 4. Runtime GGUF Offline & Autograd Kondisional di Native & VM
+## 4. Backend Komputasi GPU via Mora IR (`--gpu`, `--emit-gpu`)
+
+Tambahkan `--gpu` (`auto`, `vulkan`, `cuda`, `metal`) pada `mora build` atau `mora ir` untuk menurunkan subgraf tensor yang memenuhi syarat ke kernel compute GPU sembari menjaga pengecekan shape statis (`E0301`-`E0304`) dan lifetime memori Arena (`src/gpu.rs`):
+
+```bash
+# Inspeksi subgraf GPU terfusi (`GPU_MATMUL_FUSED`) dan statistik offload
+mora ir examples/compare/compute/mora/mlp_compute.mr --gpu=vulkan
+
+# Kompilasi executable native dengan runtime Vulkan Compute SPIR-V 1.0 tersemat (tanpa header SDK Vulkan)
+mora build examples/compare/compute/mora/mlp_compute.mr -o ./mlp_gpu --native --gpu=vulkan
+
+# Hasilkan kernel CUDA C++ (.cu) atau Metal Shading Language (.metal) mandiri
+mora build app.mr -o ./host_cuda.cu --emit-c --gpu=cuda --emit-gpu ./kernels.cu
+mora build app.mr -o ./host_metal.mm --emit-c --gpu=metal --emit-gpu ./kernels.metal
+```
+
+Cara kerja GPU offloading di Mora IR:
+- **Fusi Subgraf (`plan_gpu_offload`):** Saat autograd tidak aktif, rangkaian `MatMul` 2D@2D tunggal, penambahan bias 1D opsional (`[M, N] + [N]` atau `[1]`), dan aktivasi (`relu`, `silu`, `tanh`, `sigmoid`) dilebur menjadi satu instruksi `IrInstr::GpuMatmulFused`, memangkas alokasi Arena perantara dan transfer host/device. Matmul 2D@2D mandiri serta operasi elemen berbentuk sama (`+ - * /`) diarahkan melalui `mora_gpu_matmul_tensor` dan `mora_gpu_broadcast_op`.
+- **Runtime Vulkan 1.0 Live Tanpa Header:** Build `--native` biasa tetap bebas `-ldl` dan bebas kode GPU. Saat `--gpu=vulkan` atau `--gpu=auto` dipakai, `mora` menyematkan biner shader SPIR-V 1.0 tervalidasi (`matmul_fused` tile 16x16 shared-memory dan `elem_bin` 256-thread) lalu memuat `libvulkan.so.1` / `libvulkan.1.dylib` secara dinamis lewat `dlopen`, dengan buffer device *persistently mapped* yang dipakai ulang lintas iterasi loop dan dibersihkan oleh `mora_gpu_free()`.
+- **Fallback CPU Otomatis & Kontrol Runtime:**
+  - `MORA_GPU=0`: menonaktifkan inisialisasi GPU dan langsung memakai kernel CPU AVX2/NEON.
+  - `MORA_GPU_TRACE=1`: mencetak nama perangkat GPU serta jumlah dispatch GPU dan fallback CPU saat keluar (`[mora-gpu] summary ...`).
+  - `MORA_GPU_MIN_OPS=<N>`: mengatur ambang minimum FLOP/elemen sebelum dikirim ke GPU (default `131072` FLOP matmul, `65536` elemen; set `1` untuk memaksa tensor kecil dieksekusi di GPU).
+
+---
+
+## 5. Runtime GGUF Offline & Autograd Kondisional di Native & VM
 
 Baik `--vm` maupun `--native` mendukung `gguf.meta(path, key)` dan `gguf.load(path, tensor_name)` untuk format `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K` (`Q4_K_M`/`Q4_K_S`), serta `Q6_K`, dan loop training `autograd.*`:
 - Generator kode C99 hanya menyertakan parser `C99_GGUF_RUNTIME` ketika IR memakai `GgufMeta`/`GgufLoad`, dan `C99_AUTOGRAD_RUNTIME` ketika IR memakai `autograd.*` (nol tambahan ukuran binary atau perubahan C ABI pada kernel inferensi/komputasi murni).
@@ -82,7 +109,7 @@ MORA_TINY_LLM_GGUF=./weights.gguf ./tiny_llm_native
 
 ---
 
-## 5. C ABI FFI Dua Arah (`extern fn`, `--link`, `--shared`, `--emit-header`)
+## 6. C ABI FFI Dua Arah (`extern fn`, `--link`, `--shared`, `--emit-header`)
 
 ### Memanggil Library C dari Mora (`extern fn` + `--link`)
 

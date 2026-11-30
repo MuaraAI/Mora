@@ -12,6 +12,10 @@ use crate::arena_planner::plan_arenas;
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::bundler::BuildError;
 use crate::diagnostic::{codes, Diagnostic, Severity};
+use crate::gpu::{
+    emit_c99_vulkan_runtime, emit_cuda_gpu_runtime, emit_gpu_kernels, emit_metal_gpu_runtime,
+    plan_gpu_offload, GpuTarget,
+};
 use crate::ir::{lower_program, ArenaRegion, IrFn, IrInstr, IrProgram, IrType};
 #[cfg(test)]
 use crate::span::SourceFile;
@@ -2615,6 +2619,9 @@ fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             | IrInstr::AutogradGrad { dst, src, .. } => {
                 types[dst.0] = types[src.0].clone();
             }
+            IrInstr::GpuMatmulFused { dst, .. } => {
+                types[dst.0] = IrType::Tensor { rank: 2 };
+            }
             IrInstr::TensorRmsNorm { dst, x, .. }
             | IrInstr::TensorRope { dst, x, .. } => {
                 types[dst.0] = types[x.0].clone();
@@ -2669,6 +2676,8 @@ pub struct NativeBuildOptions {
     pub portable: bool,
     pub emit_header: Option<PathBuf>,
     pub links: Vec<String>,
+    pub gpu: GpuTarget,
+    pub emit_gpu: Option<PathBuf>,
 }
 
 fn is_c_abi_type(ty: &IrType, allow_void: bool) -> bool {
@@ -2680,10 +2689,14 @@ fn is_c_abi_type(ty: &IrType, allow_void: bool) -> bool {
 }
 
 pub fn emit_c99(program: &IrProgram) -> String {
-    emit_c99_with_mode(program, false)
+    emit_c99_with_options(program, false, GpuTarget::None)
 }
 
 pub fn emit_c99_with_mode(program: &IrProgram, shared: bool) -> String {
+    emit_c99_with_options(program, shared, GpuTarget::None)
+}
+
+pub fn emit_c99_with_options(program: &IrProgram, shared: bool, gpu: GpuTarget) -> String {
     let mut out = String::with_capacity(8192);
     out.push_str(C99_RUNTIME_PREAMBLE);
     out.push('\n');
@@ -2694,6 +2707,16 @@ pub fn emit_c99_with_mode(program: &IrProgram, shared: bool) -> String {
     });
     if uses_gguf {
         out.push_str(C99_GGUF_RUNTIME);
+        out.push('\n');
+    }
+    if gpu.is_enabled() {
+        match gpu {
+            GpuTarget::Cuda => out.push_str(&emit_cuda_gpu_runtime()),
+            GpuTarget::Metal => out.push_str(&emit_metal_gpu_runtime()),
+            GpuTarget::Auto | GpuTarget::Vulkan | GpuTarget::None => {
+                out.push_str(&emit_c99_vulkan_runtime());
+            }
+        }
         out.push('\n');
     }
     let uses_autograd = program.functions.iter().any(|f| {
@@ -2709,7 +2732,13 @@ pub fn emit_c99_with_mode(program: &IrProgram, shared: bool) -> String {
         })
     });
     if uses_autograd {
-        out.push_str(C99_AUTOGRAD_RUNTIME);
+        if gpu.is_enabled() {
+            out.push_str(
+                &C99_AUTOGRAD_RUNTIME.replace("mora_matmul_tensor(", "mora_gpu_matmul_tensor("),
+            );
+        } else {
+            out.push_str(C99_AUTOGRAD_RUNTIME);
+        }
         out.push('\n');
     }
 
@@ -2761,7 +2790,7 @@ pub fn emit_c99_with_mode(program: &IrProgram, shared: bool) -> String {
 
     // Function definitions
     for func in &program.functions {
-        emit_fn(&mut out, func, uses_autograd);
+        emit_fn(&mut out, func, uses_autograd, gpu);
     }
 
     if shared {
@@ -2924,11 +2953,17 @@ MORA_EXPORT void mora_free_str(char *s) {
         }
     } else {
         // C main entry point
+        let gpu_cleanup = if gpu.is_enabled() {
+            "\n    mora_gpu_free();"
+        } else {
+            ""
+        };
         let ag_cleanup = if uses_autograd { "\n    mora_ag_free();" } else { "" };
         let _ = writeln!(
             out,
-            "int main(void) {{\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
-            ag_cleanup
+            "int main(void) {{\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
+            ag_cleanup,
+            gpu_cleanup
         );
     }
     out
@@ -3004,7 +3039,7 @@ void mora_free_str(char *s);
     out
 }
 
-fn emit_fn(out: &mut String, func: &IrFn, uses_autograd: bool) {
+fn emit_fn(out: &mut String, func: &IrFn, uses_autograd: bool, gpu: GpuTarget) {
     let mut sig = format!(
         "static {} mora_fn_{}(MoraArenaPool *pool, size_t depth",
         c_type_mode(&func.ret_ty, uses_autograd),
@@ -3198,6 +3233,7 @@ fn emit_fn(out: &mut String, func: &IrFn, uses_autograd: bool) {
                 out_ty,
                 arena_expr(*region),
                 uses_autograd,
+                gpu,
             ),
             IrInstr::TensorZeros { dst, dims, region } => {
                 let d_list: Vec<String> = dims.iter().map(|r| format!("r{}", r.0)).collect();
@@ -3347,6 +3383,28 @@ fn emit_fn(out: &mut String, func: &IrFn, uses_autograd: bool) {
                     arena_expr(*region),
                     src.0
                 );
+            }
+            IrInstr::GpuMatmulFused {
+                dst,
+                lhs,
+                rhs,
+                bias,
+                act,
+                region,
+            } => {
+                let bias_expr = match bias {
+                    Some(b) => format!("&{}", t_arg(*b)),
+                    None => "NULL".to_string(),
+                };
+                let call = format!(
+                    "mora_gpu_matmul_fused({}, {}, {}, {}, {}u)",
+                    arena_expr(*region),
+                    t_arg(*lhs),
+                    t_arg(*rhs),
+                    bias_expr,
+                    act.code()
+                );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
             }
             IrInstr::TensorRmsNorm {
                 dst,
@@ -3804,15 +3862,24 @@ fn emit_binary_c(
     out_ty: &IrType,
     arena: &str,
     uses_autograd: bool,
+    gpu: GpuTarget,
 ) {
     let ag = if uses_autograd { "mora_ag_" } else { "mora_" };
     match (op, lhs_ty, rhs_ty, out_ty) {
         (BinaryOp::MatMul, IrType::Tensor { .. }, IrType::Tensor { .. }, IrType::Tensor { .. }) => {
-            let _ = writeln!(
-                out,
-                "    r{} = {}matmul_tensor({}, r{}, r{});",
-                dst.0, ag, arena, lhs.0, rhs.0
-            );
+            if gpu.is_enabled() && !uses_autograd {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_gpu_matmul_tensor({}, r{}, r{});",
+                    dst.0, arena, lhs.0, rhs.0
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}matmul_tensor({}, r{}, r{});",
+                    dst.0, ag, arena, lhs.0, rhs.0
+                );
+            }
         }
         (BinaryOp::MatMul, IrType::Tensor { .. }, IrType::Tensor { .. }, IrType::F32) => {
             let _ = writeln!(
@@ -3828,11 +3895,19 @@ fn emit_binary_c(
                 BinaryOp::Mul => 2,
                 _ => 3,
             };
-            let _ = writeln!(
-                out,
-                "    r{} = {}broadcast_op({}, r{}, r{}, {});",
-                dst.0, ag, arena, lhs.0, rhs.0, op_id
-            );
+            if gpu.is_enabled() && !uses_autograd {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_gpu_broadcast_op({}, r{}, r{}, {});",
+                    dst.0, arena, lhs.0, rhs.0, op_id
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}broadcast_op({}, r{}, r{}, {});",
+                    dst.0, ag, arena, lhs.0, rhs.0, op_id
+                );
+            }
         }
         (op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div), IrType::Tensor { .. }, IrType::F32, _) => {
             let op_id = match op {
@@ -3965,8 +4040,36 @@ pub fn compile_native(
     }
 
     let mut ir = lower_program(&src_file, &checked).map_err(BuildError::Diagnostics)?;
+    if opts.gpu.is_enabled() {
+        let _gpu_stats = plan_gpu_offload(&mut ir, opts.gpu);
+    }
     let _stats = plan_arenas(&mut ir);
-    let c_code = emit_c99_with_mode(&ir, opts.shared);
+    if let Some(gpu_path) = &opts.emit_gpu {
+        if let Some(parent) = gpu_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    BuildError::Io(format!(
+                        "gagal membuat direktori GPU '{}': {}",
+                        parent.display(),
+                        e
+                    ))
+                })?;
+            }
+        }
+        let target = if opts.gpu.is_enabled() {
+            opts.gpu
+        } else {
+            GpuTarget::from_output_path(gpu_path)
+        };
+        fs::write(gpu_path, emit_gpu_kernels(&ir, target)).map_err(|e| {
+            BuildError::Io(format!(
+                "gagal menulis kernel GPU ke '{}': {}",
+                gpu_path.display(),
+                e
+            ))
+        })?;
+    }
+    let c_code = emit_c99_with_options(&ir, opts.shared, opts.gpu);
 
     if let Some(hdr_path) = &opts.emit_header {
         if let Some(parent) = hdr_path.parent() {
@@ -4013,18 +4116,50 @@ pub fn compile_native(
     }
 
     let seq = TMP_C_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_c = std::env::temp_dir().join(format!("mora_aot_{}_{}.c", std::process::id(), seq));
+    let ext = match opts.gpu {
+        GpuTarget::Cuda => "cu",
+        GpuTarget::Metal => "mm",
+        _ => "c",
+    };
+    let tmp_c =
+        std::env::temp_dir().join(format!("mora_aot_{}_{}.{}", std::process::id(), seq, ext));
     fs::write(&tmp_c, c_code)
         .map_err(|e| BuildError::Io(format!("gagal menulis file C sementara: {}", e)))?;
 
-    let mut cmd = Command::new("cc");
-    cmd.arg("-std=c99").arg("-O3").arg("-pthread");
-    if !opts.portable {
-        cmd.arg("-march=native");
-    }
-    if opts.shared {
-        cmd.arg("-shared").arg("-fPIC");
-    }
+    let mut cmd = match opts.gpu {
+        GpuTarget::Cuda => {
+            let mut c = Command::new("nvcc");
+            c.arg("-O3");
+            if opts.shared {
+                c.arg("-Xcompiler").arg("-fPIC").arg("-shared");
+            }
+            c
+        }
+        GpuTarget::Metal => {
+            let mut c = Command::new("clang++");
+            c.arg("-ObjC++")
+                .arg("-O3")
+                .arg("-framework")
+                .arg("Metal")
+                .arg("-framework")
+                .arg("Foundation");
+            if opts.shared {
+                c.arg("-shared").arg("-fPIC");
+            }
+            c
+        }
+        _ => {
+            let mut c = Command::new("cc");
+            c.arg("-std=c99").arg("-O3").arg("-pthread");
+            if !opts.portable {
+                c.arg("-march=native");
+            }
+            if opts.shared {
+                c.arg("-shared").arg("-fPIC");
+            }
+            c
+        }
+    };
     cmd.arg("-o").arg(output_path).arg(&tmp_c);
     for link in &opts.links {
         if link.starts_with('-')
@@ -4039,6 +4174,10 @@ pub fn compile_native(
         }
     }
     cmd.arg("-lm");
+    #[cfg(not(target_os = "windows"))]
+    if matches!(opts.gpu, GpuTarget::Auto | GpuTarget::Vulkan) {
+        cmd.arg("-ldl");
+    }
     let status = cmd.output();
 
     let _ = fs::remove_file(&tmp_c);
@@ -4046,14 +4185,29 @@ pub fn compile_native(
     match status {
         Ok(out) if out.status.success() => Ok(()),
         Ok(out) => Err(BuildError::Io(format!(
-            "kompilasi C99 gagal (exit {:?}): {}",
+            "kompilasi {} gagal (exit {:?}): {}",
+            if matches!(opts.gpu, GpuTarget::Cuda) {
+                "CUDA"
+            } else if matches!(opts.gpu, GpuTarget::Metal) {
+                "Metal"
+            } else {
+                "C99"
+            },
             out.status.code(),
             String::from_utf8_lossy(&out.stderr)
         ))),
-        Err(e) => Err(BuildError::Io(format!(
-            "gagal menjalankan compiler C (`cc`): {}",
-            e
-        ))),
+        Err(e) => {
+            let hint = match opts.gpu {
+                GpuTarget::Cuda => {
+                    "gagal menjalankan `nvcc` (gunakan `--emit-c --gpu=cuda` / `--emit-gpu out.cu` atau `--gpu=vulkan`)"
+                }
+                GpuTarget::Metal => {
+                    "gagal menjalankan `clang++` Metal SDK (gunakan `--emit-c --gpu=metal` / `--emit-gpu out.metal` di macOS, atau `--gpu=vulkan`)"
+                }
+                _ => "gagal menjalankan compiler C (`cc`)",
+            };
+            Err(BuildError::Io(format!("{}: {}", hint, e)))
+        }
     }
 }
 

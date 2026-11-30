@@ -12,6 +12,7 @@ pub mod db;
 pub mod diagnostic;
 pub mod fmt;
 pub mod gguf;
+pub mod gpu;
 pub mod interpreter;
 pub mod ir;
 pub mod lexer;

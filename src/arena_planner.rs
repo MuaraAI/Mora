@@ -34,6 +34,7 @@ fn instr_allocates_frame(instr: &IrInstr) -> bool {
         | IrInstr::TensorTanh { region, .. }
         | IrInstr::TensorSoftmax { region, .. }
         | IrInstr::TensorSilu { region, .. }
+        | IrInstr::GpuMatmulFused { region, .. }
         | IrInstr::TensorRmsNorm { region, .. }
         | IrInstr::TensorEmbed { region, .. }
         | IrInstr::TensorRope { region, .. }

@@ -80,19 +80,19 @@ fn main() {
 Mora v0.1 cocok dipilih jika Anda sedang membangun:
 
 1. **AI agent CLI, server MCP, dan AI Second Brain:** `mora build` menghasilkan satu executable mandiri (`~4.24 MiB` sudah termasuk SQLite tersemat) dengan retry skema `llm.ask`, SSE streaming `llm.stream`, `spawn`/`join`, pool HTTP/1.1 keep-alive, `http.serve` multi-worker, SQLite + vector store (`db.*`), serta MCP server `stdio`/HTTP (`mcp.*`) (`6.03 ms` IDE cold start di Suite 3).
-2. **Binary inferensi CPU offline, autograd & model GGUF terkuantisasi:** `mora build --native` mengkompilasi logika tensor, loop training autograd, dan loader GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`) menjadi ELF mandiri `~49.4–74 KiB` bertenaga `pthread` multi-core serta AVX2/FMA atau ARM NEON tanpa Python maupun venv (`6.30 ms` min untuk 400 epoch XOR di C99 native).
+2. **Binary inferensi CPU/GPU offline, autograd & model GGUF terkuantisasi:** `mora build --native` mengkompilasi logika tensor, loop training autograd, dan loader GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`) menjadi ELF mandiri `~49.4–74 KiB` bertenaga `pthread` multi-core serta AVX2/FMA atau ARM NEON (`6.30 ms` min untuk 400 epoch XOR di C99 native), sementara `--gpu=vulkan` menyematkan runtime GPU Vulkan 1.0 SPIR-V tanpa header (`63.2 KiB` ELF) dan `--gpu=cuda`/`--gpu=metal` menghasilkan runtime & kernel CUDA/Metal.
 3. **Kernel matematika untuk dipanggil dari C atau Python:** cek dimensi matriks di `.mr`, lalu ekspor `.so` + header `.h` lewat `mora build --shared --emit-header` untuk C, Rust, atau Python `ctypes`.
 4. **Proyek yang ditulis bersama AI coding agent:** spesifikasi ringkas `SKILL.md`, output diagnostik `mora check --json`, `mora fmt`, dan `mora lsp` membantu coding agent memperbaiki bug tensor sebelum kode dijalankan.
 
 Pertimbangkan juga batasan v0.1 berikut sebelum memakai Mora di produksi:
 
-- Eksekusi saat ini masih khusus CPU sampai GPU offloading Fase 2 Sprint 2 hadir. Pelatihan model besar di GPU (CUDA, Vulkan, Metal) masih lebih tepat dijalankan di PyTorch, JAX, atau engine GPU lain.
+- `--gpu=vulkan` mengeksekusi kernel SPIR-V Vulkan 1.0 secara live (dengan fallback CPU otomatis saat `MORA_GPU=0`), sedangkan `--gpu=cuda` dan `--gpu=metal` memancarkan kode `.cu`/`.mm` (kompilasi ke binary membutuhkan `nvcc` atau macOS Xcode SDK). Training multi-GPU terdistribusi dan serving GPU throughput tinggi masih lebih tepat di PyTorch, JAX, atau engine inferensi khusus.
 - Fitur runtime penuh agent (`llm.*`, `http.*`, `mcp.*`, `db.*`, `fs.*`, `str.*`, `time.*`, `io.*`, `json.*` non-literal, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`) berjalan di mode Interpreter dan bundler `mora build`; memakainya bersama flag `--vm`, `--native`, atau `--shared` akan ditolak saat kompilasi dengan kode `E0501`.
 - Di Windows `x86_64`, CLI dan runtime `mora.exe` berjalan native penuh, sementara kompilasi C99 `--native` / `--shared` saat ini memerlukan MinGW-w64, MSYS2, atau WSL karena kode C hasil emisi memakai `<pthread.h>`.
 
 ## Dibuat Menggunakan Teknologi Apa
 
-Seluruh compiler, checker, VM, formatter, test runner, dan server LSP 3.17 ditulis dengan **Rust (edisi 2021)** (`src/`, 28 modul) dan dikompilasi dengan profil `opt-level = "z"`, fat LTO, `codegen-units = 1`, `panic = "abort"`, dan `strip = "symbols"` hingga berukuran **`4,502,464 B`** (`~4.29 MiB`) termasuk SQLite tersemat ([`Cargo.toml`](Cargo.toml)).
+Seluruh compiler, checker, VM, formatter, test runner, dan server LSP 3.17 ditulis dengan **Rust (edisi 2021)** (`src/`, 29 modul) dan dikompilasi dengan profil `opt-level = "z"`, fat LTO, `codegen-units = 1`, `panic = "abort"`, dan `strip = "symbols"` hingga berukuran **`4,588,320 B`** (`~4.38 MiB`) termasuk SQLite tersemat dan shader SPIR-V 1.0 tervalidasi ([`Cargo.toml`](Cargo.toml)).
 
 Hanya 6 crate dependensi langsung di [`Cargo.toml`](Cargo.toml):
 - `clap` (parser argumen CLI; `mora run` dan binary bundle melewati `clap` pada jalur eksekusi cepat)
@@ -126,9 +126,9 @@ File sumber .mr (import "./mod.mr")
   |      ir.rs -> arena_planner.rs (O(1) ARENA_MARK / RESET) -> vm.rs
   |      Eksekusi tensor, Transformer, env.*, dan loader GGUF tanpa Tokio maupun kompiler C
   |
-  +--> [3. Native C99 AOT & FFI]   `mora build --native` / `--shared` / `--emit-c`
-  |      ir.rs -> arena_planner.rs -> codegen_native.rs -> cc (-O3 -march=native -pthread)
-  |      ELF native ~49 KiB (AVX2/FMA atau ARM NEON) atau library .so + header .h C ABI
+  +--> [3. Native C99, GPU & FFI]  `mora build --native` / `--gpu` / `--shared` / `--emit-c`
+  |      ir.rs -> gpu.rs -> arena_planner.rs -> codegen_native.rs -> cc / Vulkan / CUDA / Metal
+  |      ELF native ~49 KiB (AVX2/NEON), ELF Vulkan GPU ~63 KiB, atau .so + .h C ABI
   |
   +--> [Perkakas Developer]        `mora fmt` (fmt.rs) | `mora test` (cli.rs) | `mora lsp` (lsp.rs)
 ```
@@ -137,7 +137,7 @@ File sumber .mr (import "./mod.mr")
 | --- | --- | --- | --- |
 | Interpreter & Bundler | `mora run`, `mora build` | AI agent, `llm.*`, `http.serve`, `autograd.*`, `py.*`, `gguf.save` | Tidak ada (bahasa penuh) |
 | Bytecode VM | `mora run --vm` | Startup ringan untuk tensor, Transformer, autograd, dan GGUF tanpa `cc` | Ditolak saat kompilasi (`E0501`) |
-| Native C99 AOT | `mora build --native`, `--shared` | Performa CPU maksimal (ELF `~49–74 KiB`), autograd native, & `.so`/`.h` C | Ditolak saat kompilasi (`E0501`) |
+| Native C99 & GPU AOT | `mora build --native`, `--gpu`, `--shared` | Performa CPU (`~49–74 KiB` ELF), Vulkan live GPU (`--gpu=vulkan`), `.so`/`.h` | Ditolak saat kompilasi (`E0501`) |
 
 ## Struktur Proyek
 
@@ -155,10 +155,11 @@ Mora/
 |   |-- tensor.rs, autograd.rs    Kernel tensor CPU f32, cosine/Top-K, 7 op Transformer, autograd reverse-mode
 |   |-- gguf.rs, py_bridge.rs     Loader/checkpoint GGUF v2/v3 (`F32/F16/BF16/Q8_0/Q4_0/Q4_K/Q6_K`) & bridge Python
 |   |-- ir.rs, arena_planner.rs   Lowering ke Mora IR dan manajemen memori arena O(1) aman-loop
-|   |-- vm.rs, codegen_native.rs  Register Bytecode VM dan generator C99 SIMD multi-core
+|   |-- gpu.rs                    Pass fusi subgraf GPU (`GPU_MATMUL_FUSED`), runtime Vulkan SPIR-V 1.0, kodegen CUDA/Metal
+|   |-- vm.rs, codegen_native.rs  Register Bytecode VM dan generator C99 SIMD/GPU multi-core
 |   |-- bundler.rs                Pembungkus payload `.mr` + runtime menjadi satu file executable
 |   `-- cli.rs, fmt.rs, lsp.rs    Dispatch CLI tanpa `clap` di jalur cepat, formatter, dan server LSP 3.17
-|-- tests/integration.rs          28 integration test end-to-end (checker, VM, AOT, K-quant, autograd, SQLite, MCP, agent)
+|-- tests/integration.rs          30 integration test end-to-end (checker, VM, AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, agent)
 |-- docs/                         Panduan dwibahasa lengkap (`*.md` EN dan `*_ID.md` ID, 9 pasang)
 |-- examples/                     Program `.mr`, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, & `compare/`
 |-- editors/                      Paket ekstensi & setup VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs
@@ -224,13 +225,14 @@ export MORA_EMBED_MODEL="text-embedding-3-small"
 ./target/release/mora build examples/linear_relu.mr -o ./linear_relu_app
 ./linear_relu_app
 
-# Kompilasi C99 Auto-SIMD (--native), binary portabel, dan library C ABI (--shared)
-./target/release/mora ir examples/mlp_bench.mr
+# Kompilasi C99 Auto-SIMD (--native), GPU Vulkan live (--gpu=vulkan), binary portabel, & shared library (--shared)
+./target/release/mora ir examples/mlp_bench.mr --gpu=vulkan
 ./target/release/mora build examples/mlp_bench.mr -o ./mlp_native --native
+./target/release/mora build examples/mlp_bench.mr -o ./mlp_gpu --native --gpu=vulkan
 ./target/release/mora build examples/mlp_bench.mr -o ./mlp_portable --native --portable
 ./target/release/mora build examples/native_kernel.mr -o ./libkernel.so --shared --emit-header ./kernel.h
 ./target/release/mora build examples/linear_relu.mr -o ./linear_relu.c --emit-c
-./mlp_native
+MORA_GPU_TRACE=1 ./mlp_gpu
 
 # Inferensi GGUF terkuantisasi offline & Tiny Transformer multi-file
 MORA_GGUF_PATH="./model.gguf" ./target/release/mora run examples/local_gguf_inference.mr
@@ -250,7 +252,7 @@ MORA_ADDR="127.0.0.1:8080" ./target/release/mora run examples/agent_api.mr
 
 ## Benchmark Terukur
 
-Seluruh angka di bawah diukur di Linux `x86_64` (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 core / 4 thread, AVX2/FMA, GCC `16.2.1`) memakai harness C `posix_spawnp` + `wait4` (`CLOCK_MONOTONIC` dan `ru_maxrss` murni proses child). Binary rilis `mora` terbaru (dengan SQLite tersemat & MCP) berukuran **`4,443,776 B`** (`~4.24 MiB`), seluruh **66 unit test + 25 integration test** lulus dengan `cargo test --offline`, dan evaluasi buta AI coding agent lulus **5/5** tugas memakai `SKILL.md` ([`evals/tasks_ID.md`](evals/tasks_ID.md)). *(Suite 1 & 2 di bawah mempertahankan angka baseline terukur `v0.1.0`; Suite 3 diukur pada binary Fase 1 saat ini.)*
+Seluruh angka di bawah diukur di Linux `x86_64` (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 core / 4 thread, AVX2/FMA, GCC `16.2.1`) memakai harness C `posix_spawnp` + `wait4` (`CLOCK_MONOTONIC` dan `ru_maxrss` murni proses child). Binary rilis `mora` Fase 2 (dengan SQLite, MCP, K-quant, autograd, serta shader SPIR-V 1.0 tersemat) berukuran **`4,588,320 B`** (`~4.38 MiB`), seluruh **75 unit test + 30 integration test** lulus dengan `cargo test --offline`, dan evaluasi buta AI coding agent lulus **5/5** tugas memakai `SKILL.md` ([`evals/tasks_ID.md`](evals/tasks_ID.md)). *(Suite 1 & 2 di bawah mempertahankan angka baseline terukur `v0.1.0`; Suite 3 serta skala Vulkan GPU di `docs/benchmarks_ID.md` berasal dari rilis berikutnya.)*
 
 ### 1. AI Agent & Hybrid Tensor-RAG (5 Bahasa / 8 Target Eksekusi)
 
@@ -320,10 +322,10 @@ Seluruh panduan tersedia dalam Bahasa Indonesia (`*_ID.md`) dan Bahasa Inggris. 
 | Panduan Bahasa | [docs/language-guide_ID.md](docs/language-guide_ID.md) | [docs/language-guide.md](docs/language-guide.md) | Sintaks `{ }`, semantik CoW, `import`, `test`, `fmt` |
 | Tensor, Transformer & Autograd | [docs/tensors-and-autograd_ID.md](docs/tensors-and-autograd_ID.md) | [docs/tensors-and-autograd.md](docs/tensors-and-autograd.md) | Sistem shape, `?N`, `@`, 7 op Transformer, autograd, GGUF |
 | AI Agent & Stdlib | [docs/agents-and-stdlib_ID.md](docs/agents-and-stdlib_ID.md) | [docs/agents-and-stdlib.md](docs/agents-and-stdlib.md) | `llm.*` (`llm.stream`), `mcp.*`, `db.*`, keep-alive `http.*`, `str.*`, `fs.*`, `py.*` |
-| Native AOT, VM & C FFI | [docs/native-aot-and-vm_ID.md](docs/native-aot-and-vm_ID.md) | [docs/native-aot-and-vm.md](docs/native-aot-and-vm.md) | Mora IR, Arena Planner O(1), `--vm`, `--native`, `--shared`, `extern fn` |
-| CLI, Diagnostik & LSP | [docs/cli-and-diagnostics_ID.md](docs/cli-and-diagnostics_ID.md) | [docs/cli-and-diagnostics.md](docs/cli-and-diagnostics.md) | Flag CLI, `--json`, `--trace`, `E0101`–`E0501`, LSP 3.17 |
-| Benchmark & Metodologi | [docs/benchmarks_ID.md](docs/benchmarks_ID.md) | [docs/benchmarks.md](docs/benchmarks.md) | Laporan Suite 1 Agent, Suite 2 Compute, & Suite 3 MCP Server |
-| Cakupan v0.1 & Roadmap | [docs/roadmap_ID.md](docs/roadmap_ID.md) | [docs/roadmap.md](docs/roadmap.md) | Fase 1 selesai, batasan jujur, & rencana Fase 2–3 GPU/slim runtime |
+| Native AOT, GPU, VM & C FFI | [docs/native-aot-and-vm_ID.md](docs/native-aot-and-vm_ID.md) | [docs/native-aot-and-vm.md](docs/native-aot-and-vm.md) | Mora IR, fusi GPU (`--gpu`), Arena Planner O(1), `--vm`, `--native`, `--shared`, `extern fn` |
+| CLI, Diagnostik & LSP | [docs/cli-and-diagnostics_ID.md](docs/cli-and-diagnostics_ID.md) | [docs/cli-and-diagnostics.md](docs/cli-and-diagnostics.md) | Flag (`--gpu`, `--emit-gpu`), `--json`, `--trace`, `E0101`–`E0501`, LSP 3.17 |
+| Benchmark & Metodologi | [docs/benchmarks_ID.md](docs/benchmarks_ID.md) | [docs/benchmarks.md](docs/benchmarks.md) | Laporan Suite 1 Agent, Suite 2 Compute (+ Vulkan GPU), & Suite 3 MCP Server |
+| Cakupan v0.1 & Roadmap | [docs/roadmap_ID.md](docs/roadmap_ID.md) | [docs/roadmap.md](docs/roadmap.md) | Fase 1-2 selesai, batasan jujur, & rencana runtime ramping `< 1 MB` `mora-rt` Fase 3 |
 | Integrasi Editor | [editors/README_ID.md](editors/README_ID.md) | [editors/README.md](editors/README.md) | VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs |
 | Sistem Desain Visual | [DESIGN_ID.md](DESIGN_ID.md) | [DESIGN.md](DESIGN.md) | Palet Graphite & Vermilion, token WCAG 2.1, geometri logo G1 |
 

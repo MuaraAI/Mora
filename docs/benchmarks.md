@@ -5,7 +5,7 @@
 All performance, binary size, and memory figures in this repository come from reproducible harnesses executing child processes via a C wrapper around `posix_spawnp` + `wait4`, measuring `CLOCK_MONOTONIC` wall time and clean child-only `ru_maxrss` peak memory.
 
 - **Test host:** Linux `x86_64` (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 cores / 4 threads, AVX2/FMA), GCC `16.2.1`.
-- **Compiler binary size optimization:** `Cargo.toml` release profile (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`) shrank the `v0.1.0` baseline `target/release/mora` to `3,148,960 B` (`~3.00 MiB`); the current Phase 1 release binary (including bundled `rusqlite` SQLite + MCP server) measures **`4,443,776 B`** (`~4.24 MiB`).
+- **Compiler binary size optimization:** `Cargo.toml` release profile (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`) shrank the `v0.1.0` baseline `target/release/mora` to `3,148,960 B` (`~3.00 MiB`); the current Phase 2 release binary (including bundled `rusqlite` SQLite, MCP server, and embedded SPIR-V 1.0 shaders) measures **`4,588,320 B`** (`~4.38 MiB`).
 
 ---
 
@@ -98,6 +98,18 @@ Deterministic 80-step 2-layer `f32` MLP (`~4.03 GFLOPs` total: `x[64,512] -> 512
 | **`julia`** (`1.13.4` cold startup + JIT, 3 runs) | 3,218.25 ms (3,110.03 / 3,358.78) | 321,308 / 320,229 KiB | `22.657144` |
 | **`pytorch_cpu`** (`torch 2.15.0+cpu`) | 3,731.35 ms (3,457.35 / 4,132.20) | 254,612 / 254,493 KiB | `22.657185` |
 | **`mora_vm`** (`mora run --vm`, 1 run) | 11,571.36 ms | 8,596 KiB | `22.656294` |
+
+### Vulkan Compute GPU Parity & Scaling (`--native --gpu=vulkan`)
+
+Measured on the host integrated GPU **`Intel(R) HD Graphics 520 (SKL GT2)`** (24 EUs, unified host-coherent DDR4, Mesa Vulkan `1.4.363`) using warm standalone C99 binaries (`--native` vs `--native --gpu=vulkan`, `MORA_GPU_TRACE=1` confirming zero CPU fallbacks):
+
+| Workload | CPU `--native` Min / Med | Vulkan GPU `--gpu=vulkan` Min / Med | Checksum Parity (`MORA_GPU=0` Matches) |
+| --- | --- | --- | --- |
+| `mlp_compute.mr` (80 steps, `64x512->256`, 160 fused dispatches) | **221.4 ms** / 228.8 ms (`50,600 B` ELF) | 515.0 ms / 542.0 ms (`64,744 B` ELF) | `22.6567` == `22.6567` (`MORA_GPU=0`: `209.2 ms` min) |
+| Dense Fused GEMM `[512,512]@[512,512] + bias + silu` x 20 | **238.1 ms** / 239.1 ms | 335.6 ms / 337.9 ms (`20` GPU dispatches) | `0.6862597` == `0.6862597` |
+| Dense Fused GEMM `[1024,1024]@[1024,1024] + bias + silu` x 5 | **570.3 ms** / 596.7 ms | 659.9 ms / 720.3 ms (`5` GPU dispatches) | `0.07739893` == `0.07739893` (`1.15x` gap) |
+
+On a 24-EU Gen9 integrated GPU sharing host DDR4 memory, 4-core AVX2/FMA keeps small batches hot in CPU cache, while larger matrix dimensions amortize one-time Mesa SPIR-V pipeline compilation and close the wall-clock gap to `1.15x` at `1024x1024`.
 
 ---
 

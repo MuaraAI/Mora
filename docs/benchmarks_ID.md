@@ -5,7 +5,7 @@
 Seluruh angka kecepatan, ukuran binary, dan memori di repository ini dihasilkan oleh harness reproduksibel yang mengeksekusi proses child lewat wrapper C `posix_spawnp` + `wait4`, mengukur waktu dinding `CLOCK_MONOTONIC` serta memori puncak murni proses child (`ru_maxrss`).
 
 - **Mesin uji:** Linux `x86_64` (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 core / 4 thread, AVX2/FMA), GCC `16.2.1`.
-- **Optimasi ukuran binary compiler:** Profil rilis `Cargo.toml` (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`) memangkas baseline `v0.1.0` menjadi `3,148,960 B` (~`3.00 MiB`); binary rilis Fase 1 saat ini (sudah menyertakan `rusqlite` SQLite + server MCP) berukuran **`4,443,776 B`** (~`4.24 MiB`).
+- **Optimasi ukuran binary compiler:** Profil rilis `Cargo.toml` (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`) memangkas baseline `v0.1.0` menjadi `3,148,960 B` (~`3.00 MiB`); binary rilis Fase 2 saat ini (sudah menyertakan `rusqlite` SQLite, server MCP, serta shader SPIR-V 1.0 tersemat) berukuran **`4,588,320 B`** (~`4.38 MiB`).
 
 ---
 
@@ -98,6 +98,18 @@ Beban kerja 80-iterasi MLP 2-layer `f32` deterministik (`~4.03 GFLOPs` total: `x
 | **`julia`** (`1.13.4` cold startup + JIT, 3 run) | 3,218.25 ms (3,110.03 / 3,358.78) | 321,308 / 320,229 KiB | `22.657144` |
 | **`pytorch_cpu`** (`torch 2.15.0+cpu`) | 3,731.35 ms (3,457.35 / 4,132.20) | 254,612 / 254,493 KiB | `22.657185` |
 | **`mora_vm`** (`mora run --vm`, 1 run) | 11,571.36 ms | 8,596 KiB | `22.656294` |
+
+### Paritas & Skalabilitas GPU Vulkan Compute (`--native --gpu=vulkan`)
+
+Diukur pada GPU terintegrasi host **`Intel(R) HD Graphics 520 (SKL GT2)`** (24 EU, memori DDR4 terpadu, Mesa Vulkan `1.4.363`) memakai binary C99 terkompilasi (`--native` vs `--native --gpu=vulkan`, `MORA_GPU_TRACE=1` memverifikasi nol fallback CPU):
+
+| Beban Kerja | CPU `--native` Min / Med | Vulkan GPU `--gpu=vulkan` Min / Med | Paritas Checksum (`MORA_GPU=0` Identik) |
+| --- | --- | --- | --- |
+| `mlp_compute.mr` (80 langkah, `64x512->256`, 160 dispatch terfusi) | **221.4 ms** / 228.8 ms (`50,600 B` ELF) | 515.0 ms / 542.0 ms (`64,744 B` ELF) | `22.6567` == `22.6567` (`MORA_GPU=0`: `209.2 ms` min) |
+| Dense Fused GEMM `[512,512]@[512,512] + bias + silu` x 20 | **238.1 ms** / 239.1 ms | 335.6 ms / 337.9 ms (`20` dispatch GPU) | `0.6862597` == `0.6862597` |
+| Dense Fused GEMM `[1024,1024]@[1024,1024] + bias + silu` x 5 | **570.3 ms** / 596.7 ms | 659.9 ms / 720.3 ms (`5` dispatch GPU) | `0.07739893` == `0.07739893` (selisih `1.15x`) |
+
+Pada iGPU Gen9 24-EU dengan bandwidth memori terpadu, AVX2/FMA 4-thread unggul pada batch kecil di cache CPU, sementara ukuran matriks yang lebih besar meredam biaya kompilasi pipeline SPIR-V Mesa satu kali hingga selisih menyusut menjadi `1.15x` pada `1024x1024`.
 
 ---
 
