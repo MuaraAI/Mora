@@ -16,8 +16,8 @@ use crate::checker::{CheckedProgram, FnSig, SchemaDef};
 use crate::diagnostic::RuntimeError;
 use crate::py_bridge::PythonBridge;
 use crate::runtime::{
-    enforce_tensor_dims, json_value_to_mora_value, mora_value_to_json_value, read_http_request,
-    write_http_response, RuntimeClient, RuntimeConfig,
+    enforce_tensor_dims, json_value_to_mora_value, mora_value_to_json_value,
+    read_http_request_buffered, write_http_response_with_keep_alive, RuntimeClient, RuntimeConfig,
 };
 use crate::span::Span;
 use crate::tensor::{ElementwiseOp, MatmulOut, Tensor};
@@ -36,6 +36,7 @@ enum Flow {
 
 pub trait OutputSink {
     fn write_line(&mut self, line: &str);
+    fn write_chunk(&mut self, chunk: &str);
 }
 
 pub struct StdoutSink;
@@ -45,6 +46,12 @@ impl OutputSink for StdoutSink {
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{}", line);
     }
+
+    fn write_chunk(&mut self, chunk: &str) {
+        let mut out = std::io::stdout().lock();
+        let _ = write!(out, "{}", chunk);
+        let _ = out.flush();
+    }
 }
 
 pub struct VecSink(pub Vec<String>);
@@ -52,6 +59,52 @@ pub struct VecSink(pub Vec<String>);
 impl OutputSink for VecSink {
     fn write_line(&mut self, line: &str) {
         self.0.push(line.to_string());
+    }
+
+    fn write_chunk(&mut self, chunk: &str) {
+        self.0.push(chunk.to_string());
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct WorkerTemplate {
+    pub(crate) fn_decls: HashMap<String, FnDecl>,
+    pub(crate) extern_fns: HashSet<String>,
+    pub(crate) fn_sigs: HashMap<String, FnSig>,
+    pub(crate) schemas: HashMap<String, SchemaDef>,
+    pub(crate) resolved_type_args: HashMap<(usize, usize), Type>,
+    pub(crate) mcp_tools: Vec<crate::mcp::McpToolDef>,
+    pub(crate) trace: bool,
+}
+
+impl SharedState {
+    pub(crate) fn to_worker_template(&self) -> WorkerTemplate {
+        WorkerTemplate {
+            fn_decls: self.fn_decls.clone(),
+            extern_fns: self.extern_fns.clone(),
+            fn_sigs: self.fn_sigs.clone(),
+            schemas: self.schemas.clone(),
+            resolved_type_args: self.resolved_type_args.clone(),
+            mcp_tools: self.mcp_tools.borrow().clone(),
+            trace: self.client.trace,
+        }
+    }
+
+    pub(crate) fn from_worker_template(tpl: &WorkerTemplate) -> Result<Rc<SharedState>, RuntimeError> {
+        let client = RuntimeClient::new(&RuntimeConfig { trace: tpl.trace })?;
+        Ok(Rc::new(SharedState {
+            fn_decls: tpl.fn_decls.clone(),
+            extern_fns: tpl.extern_fns.clone(),
+            fn_sigs: tpl.fn_sigs.clone(),
+            schemas: tpl.schemas.clone(),
+            resolved_type_args: tpl.resolved_type_args.clone(),
+            client,
+            output: RefCell::new(Box::new(StdoutSink)),
+            tape: RefCell::new(AutogradTape::new()),
+            py_bridge: RefCell::new(None),
+            db_pool: RefCell::new(crate::db::DbPool::new()),
+            mcp_tools: RefCell::new(tpl.mcp_tools.clone()),
+        }))
     }
 }
 
@@ -130,6 +183,10 @@ pub fn run_program_capturing(
     impl OutputSink for SharedVecSink {
         fn write_line(&mut self, line: &str) {
             self.0.borrow_mut().push(line.to_string());
+        }
+
+        fn write_chunk(&mut self, chunk: &str) {
+            self.0.borrow_mut().push(chunk.to_string());
         }
     }
     run_program_with_sink(checked, config, Box::new(SharedVecSink(shared_lines.clone())))?;
@@ -1075,6 +1132,15 @@ async fn eval_spawn_call(
     if let ExprKind::Field { object, field, .. } = &callee.kind {
         if let ExprKind::Ident(ns) = &object.kind {
             if env.get(ns).is_none() {
+                if ns == "llm" && field == "stream" {
+                    let (prompt, handler_name) =
+                        eval_llm_stream_args(shared.clone(), args, env, span).await?;
+                    let sh = shared.clone();
+                    let handle = tokio::task::spawn_local(async move {
+                        run_llm_stream(sh, prompt, handler_name, span).await
+                    });
+                    return Ok(Value::Task(Rc::new(RefCell::new(Some(handle)))));
+                }
                 let ns_s = ns.clone();
                 let method_s = field.clone();
                 let mut evaluated = Vec::with_capacity(args.len());
@@ -1167,7 +1233,24 @@ async fn eval_call(
                         )
                         .with_span(span));
                     };
-                    return serve_http(shared, addr.as_str(), handler_name, span).await;
+                    let workers = if args.len() == 3 {
+                        let Value::Int(w) = eval_expr(shared.clone(), &args[2], env).await? else {
+                            return Err(RuntimeError::new(
+                                "http",
+                                "workers http.serve harus i64",
+                            )
+                            .with_span(span));
+                        };
+                        Some(w)
+                    } else {
+                        None
+                    };
+                    return serve_http(shared, addr.as_str(), handler_name, workers, span).await;
+                }
+                if ns == "llm" && field == "stream" {
+                    let (prompt, handler_name) =
+                        eval_llm_stream_args(shared.clone(), args, env, span).await?;
+                    return run_llm_stream(shared, prompt, handler_name, span).await;
                 }
                 if ns == "mcp" {
                     match field.as_str() {
@@ -1269,11 +1352,25 @@ async fn eval_call(
                                 )
                                 .with_span(span));
                             };
+                            let workers = if args.len() == 4 {
+                                let Value::Int(w) = eval_expr(shared.clone(), &args[3], env).await?
+                                else {
+                                    return Err(RuntimeError::new(
+                                        "mcp",
+                                        "workers mcp.serve_http harus i64",
+                                    )
+                                    .with_span(span));
+                                };
+                                Some(w)
+                            } else {
+                                None
+                            };
                             return crate::mcp::serve_mcp_http(
                                 shared,
                                 addr.as_str(),
                                 name.as_str(),
                                 version.as_str(),
+                                workers,
                                 span,
                             )
                             .await;
@@ -2560,12 +2657,230 @@ fn extract_str_list(val: &Value, fn_label: &str, span: Span) -> Result<Vec<Strin
     Ok(out)
 }
 
+async fn eval_llm_stream_args(
+    shared: Rc<SharedState>,
+    args: &[Expr],
+    env: &mut Env,
+    span: Span,
+) -> Result<(String, Option<String>), RuntimeError> {
+    let Value::Str(prompt) = eval_expr(shared, &args[0], env).await? else {
+        return Err(RuntimeError::new("llm", "prompt llm.stream harus str").with_span(span));
+    };
+    let handler_name = if args.len() == 2 {
+        let ExprKind::Ident(cb_name) = &args[1].kind else {
+            return Err(RuntimeError::new(
+                "llm",
+                "argumen kedua llm.stream harus berupa nama fungsi callback",
+            )
+            .with_span(span));
+        };
+        Some(cb_name.clone())
+    } else {
+        None
+    };
+    Ok((prompt.as_str().to_string(), handler_name))
+}
+
+async fn run_llm_stream(
+    shared: Rc<SharedState>,
+    prompt: String,
+    handler_name: Option<String>,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let sh_cb = shared.clone();
+    let full = shared
+        .client
+        .llm_stream(&prompt, move |delta| {
+            let sh = sh_cb.clone();
+            let cb_opt = handler_name.clone();
+            async move {
+                match cb_opt {
+                    Some(cb_name) => {
+                        call_user_fn(sh, &cb_name, vec![Value::Str(Rc::new(delta))], span).await?;
+                    }
+                    None => {
+                        sh.output.borrow_mut().write_chunk(&delta);
+                    }
+                }
+                Ok(())
+            }
+        })
+        .await
+        .map_err(|e| e.with_span(span))?;
+    Ok(Value::Str(Rc::new(full)))
+}
+
+pub(crate) fn resolve_http_workers(
+    explicit: Option<i64>,
+    err_kind: &'static str,
+    span: Span,
+) -> Result<usize, RuntimeError> {
+    let raw = match explicit {
+        Some(w) => w,
+        None => match std::env::var("MORA_HTTP_WORKERS") {
+            Ok(s) if !s.trim().is_empty() => s.trim().parse::<i64>().map_err(|_| {
+                RuntimeError::new(
+                    err_kind,
+                    format!("MORA_HTTP_WORKERS tidak valid: '{}'", s.trim()),
+                )
+                .with_span(span)
+            })?,
+            _ => 1,
+        },
+    };
+    if raw <= 0 {
+        return Err(RuntimeError::new(
+            err_kind,
+            format!("jumlah HTTP worker harus >= 1, ditemukan {}", raw),
+        )
+        .with_span(span));
+    }
+    Ok((raw as usize).min(32))
+}
+
+pub(crate) async fn dispatch_http_workers<F>(
+    listener: tokio::net::TcpListener,
+    workers: usize,
+    tpl: WorkerTemplate,
+    thread_prefix: &'static str,
+    err_kind: &'static str,
+    span: Span,
+    handle_conn: F,
+) -> Result<(), RuntimeError>
+where
+    F: Fn(Rc<SharedState>, tokio::net::TcpStream) -> BoxFut<'static, ()> + Clone + Send + 'static,
+{
+    let mut txs = Vec::with_capacity(workers);
+    for idx in 0..workers {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<std::net::TcpStream>();
+        let worker_tpl = tpl.clone();
+        let handler_fn = handle_conn.clone();
+        std::thread::Builder::new()
+            .name(format!("{}{}", thread_prefix, idx))
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                let local = LocalSet::new();
+                local.block_on(&rt, async move {
+                    let Ok(worker_shared) = SharedState::from_worker_template(&worker_tpl) else {
+                        return;
+                    };
+                    while let Some(std_stream) = rx.recv().await {
+                        let _ = std_stream.set_nonblocking(true);
+                        if let Ok(stream) = tokio::net::TcpStream::from_std(std_stream) {
+                            let sh = worker_shared.clone();
+                            tokio::task::spawn_local(handler_fn(sh, stream));
+                        }
+                    }
+                });
+            })
+            .map_err(|e| {
+                RuntimeError::new(err_kind, format!("gagal membuat worker thread HTTP: {}", e))
+                    .with_span(span)
+            })?;
+        txs.push(tx);
+    }
+
+    let mut next_worker = 0usize;
+    loop {
+        let (stream, _) = listener.accept().await.map_err(|e| {
+            RuntimeError::new(err_kind, format!("gagal menerima koneksi HTTP: {}", e))
+                .with_span(span)
+        })?;
+        let std_stream = stream.into_std().map_err(|e| {
+            RuntimeError::new(err_kind, format!("gagal mengonversi socket HTTP: {}", e))
+                .with_span(span)
+        })?;
+        let _ = txs[next_worker].send(std_stream);
+        next_worker = (next_worker + 1) % workers;
+    }
+}
+
+async fn serve_http_connection(
+    shared: Rc<SharedState>,
+    mut stream: tokio::net::TcpStream,
+    handler_name: String,
+    span: Span,
+) {
+    let mut pending = Vec::with_capacity(2048);
+    for _ in 0..1000usize {
+        let req_res = match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            read_http_request_buffered(&mut stream, &mut pending),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => break,
+        };
+        match req_res {
+            Ok(Some((req, keep_alive))) => {
+                if shared.client.trace {
+                    eprintln!(
+                        "[trace] <== {} {} (query={:?})",
+                        req.method, req.path, req.query
+                    );
+                }
+                let req_val = Value::Request(Rc::new(req));
+                let resp = match call_user_fn(shared.clone(), &handler_name, vec![req_val], span)
+                    .await
+                {
+                    Ok(Value::Response(resp)) => {
+                        if shared.client.trace {
+                            eprintln!("[trace] ==> HTTP {}", resp.status);
+                        }
+                        (*resp).clone()
+                    }
+                    Ok(other) => HttpResponse {
+                        status: 500,
+                        content_type: "text/plain; charset=utf-8".to_string(),
+                        body: format!("handler mengembalikan nilai non-Response: {}", other),
+                    },
+                    Err(err) => {
+                        eprintln!("[http.serve error] {}", err.message);
+                        HttpResponse {
+                            status: 500,
+                            content_type: "text/plain; charset=utf-8".to_string(),
+                            body: format!("Internal Server Error: {}", err.message),
+                        }
+                    }
+                };
+                if write_http_response_with_keep_alive(&mut stream, &resp, keep_alive)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                if !keep_alive {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(msg) => {
+                let resp = HttpResponse {
+                    status: 400,
+                    content_type: "text/plain; charset=utf-8".to_string(),
+                    body: format!("Bad Request: {}", msg),
+                };
+                let _ = write_http_response_with_keep_alive(&mut stream, &resp, false).await;
+                break;
+            }
+        }
+    }
+}
+
 async fn serve_http(
     shared: Rc<SharedState>,
     addr: &str,
     handler_name: &str,
+    workers: Option<i64>,
     span: Span,
 ) -> Result<Value, RuntimeError> {
+    let worker_count = resolve_http_workers(workers, "http", span)?;
     let bind_addr = if addr.starts_with(':') {
         format!("0.0.0.0{}", addr)
     } else {
@@ -2581,60 +2896,33 @@ async fn serve_http(
             .with_span(span)
         })?;
 
+    if worker_count > 1 {
+        let h_name = handler_name.to_string();
+        let tpl = shared.to_worker_template();
+        dispatch_http_workers(
+            listener,
+            worker_count,
+            tpl,
+            "mora-http-w",
+            "http",
+            span,
+            move |sh, stream| {
+                let h = h_name.clone();
+                Box::pin(serve_http_connection(sh, stream, h, span))
+            },
+        )
+        .await?;
+        return Ok(Value::Void);
+    }
+
     loop {
-        let (mut stream, _) = listener.accept().await.map_err(|e| {
+        let (stream, _) = listener.accept().await.map_err(|e| {
             RuntimeError::new("http", format!("gagal menerima koneksi HTTP: {}", e))
                 .with_span(span)
         })?;
         let sh = shared.clone();
         let h_name = handler_name.to_string();
-        tokio::task::spawn_local(async move {
-            match read_http_request(&mut stream).await {
-                Ok(Some(req)) => {
-                    if sh.client.trace {
-                        eprintln!(
-                            "[trace] <== {} {} (query={:?})",
-                            req.method, req.path, req.query
-                        );
-                    }
-                    let req_val = Value::Request(Rc::new(req));
-                    match call_user_fn(sh.clone(), &h_name, vec![req_val], span).await {
-                        Ok(Value::Response(resp)) => {
-                            if sh.client.trace {
-                                eprintln!("[trace] ==> HTTP {}", resp.status);
-                            }
-                            let _ = write_http_response(&mut stream, &resp).await;
-                        }
-                        Ok(other) => {
-                            let resp = HttpResponse {
-                                status: 500,
-                                content_type: "text/plain; charset=utf-8".to_string(),
-                                body: format!("handler mengembalikan nilai non-Response: {}", other),
-                            };
-                            let _ = write_http_response(&mut stream, &resp).await;
-                        }
-                        Err(err) => {
-                            eprintln!("[http.serve error] {}", err.message);
-                            let resp = HttpResponse {
-                                status: 500,
-                                content_type: "text/plain; charset=utf-8".to_string(),
-                                body: format!("Internal Server Error: {}", err.message),
-                            };
-                            let _ = write_http_response(&mut stream, &resp).await;
-                        }
-                    }
-                }
-                Ok(None) => {}
-                Err(msg) => {
-                    let resp = HttpResponse {
-                        status: 400,
-                        content_type: "text/plain; charset=utf-8".to_string(),
-                        body: format!("Bad Request: {}", msg),
-                    };
-                    let _ = write_http_response(&mut stream, &resp).await;
-                }
-            }
-        });
+        tokio::task::spawn_local(serve_http_connection(sh, stream, h_name, span));
     }
 }
 

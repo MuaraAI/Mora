@@ -2,7 +2,7 @@
 
 > Bahasa: [English](cli-and-diagnostics.md) | **Bahasa Indonesia**
 
-Seluruh kompiler, bundler, backend native AOT, formatter, test runner, dan server bahasa Mora tersedia dalam satu binary `mora` (`v0.1.0`, build rilis `3,148,960 B`).
+Seluruh kompiler, bundler, backend native AOT, formatter, test runner, dan server bahasa Mora tersedia dalam satu binary `mora` (`v0.1.0`, build rilis `4,443,776 B` termasuk SQLite bawaan).
 
 ---
 
@@ -34,6 +34,7 @@ Menjalankan `./app` langsung mendukung `--trace` dan `--json` lewat parser cepat
 | `MORA_LLM_MODEL` | `gpt-4o-mini` | Interpreter | Model chat default untuk `llm.ask` |
 | `MORA_EMBED_MODEL` | `text-embedding-3-small` | Interpreter | Model embedding default untuk `llm.embed*` |
 | `MORA_LLM_MAX_RETRIES` | `2` (maks `5`) | Interpreter | Batas retry otomatis saat validasi `Schema` ketat gagal |
+| `MORA_HTTP_WORKERS` | `1` (maks `32`) | Interpreter | Jumlah worker OS default untuk `http.serve` / `mcp.serve_http` |
 | `MORA_PYTHON_BIN` | `python3` | Interpreter | Path executable Python untuk `py.eval` / `py.call` |
 | `MORA_NUM_THREADS` | CPU online (`1..=32`) | Native AOT | Jumlah thread worker maksimum untuk GEMM `pthread` multi-core |
 
@@ -106,6 +107,8 @@ Konstanta persis dari [`src/diagnostic.rs`](../src/diagnostic.rs):
 | `E0406` | `E0406_PYTHON` | Runtime | Kegagalan subproses worker Python atau validasi output (`e.kind == "python"`) |
 | `E0407` | `E0407_AUTOGRAD` | Runtime | Kesalahan state tape autograd (`e.kind == "autograd"`) |
 | `E0408` | `E0408_ASSERTION` | Runtime | Kegagalan `assert`, `assert_eq`, atau `assert_near` (`e.kind == "assertion"`) |
+| `E0409` | `E0409_DB` | Runtime | Error SQLite tersemat, constraint, atau vektor BLOB `db.*` (`e.kind == "db"`) |
+| `E0410` | `E0410_MCP` | Runtime | Error transport JSON-RPC MCP stdio / HTTP (`e.kind == "mcp"`) |
 | `E0501` | `E0501_NATIVE_UNSUPPORTED` | Lowering IR | Fitur khusus Interpreter dipanggil lewat `--vm`, `--native`, `--shared`, atau `--emit-c` |
 
 ---
@@ -119,6 +122,6 @@ Konstanta persis dari [`src/diagnostic.rs`](../src/diagnostic.rs):
 - **`definitionProvider`:** lompat definisi antar binding lokal, simbol modul hasil `import`, dan path `import "./path.mr"`
 - **`documentFormattingProvider`:** pemformatan kanonik lewat `mora fmt`
 - **`documentSymbolProvider`:** daftar simbol `fn`, `extern fn`, `schema`, dan `test "..."`
-- **`completionProvider` (`triggerCharacters: ["."]`):** kata kunci, builtin, metode namespace (`llm.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`), & simbol user
+- **`completionProvider` (`triggerCharacters: ["."]`):** kata kunci, builtin (`l2_norm`, `cosine_sim`, `topk`), metode namespace (`llm.`, `mcp.`, `db.`, `str.`, `time.`, `io.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`), & simbol user
 
 Lihat [Pusat Integrasi Editor](../editors/README_ID.md) untuk pemasangan siap pakai di VS Code, Antigravity IDE, Zed, FluxCode, Neovim, Helix, Sublime Text, dan Emacs.

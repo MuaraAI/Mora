@@ -5,7 +5,7 @@
 Seluruh angka kecepatan, ukuran binary, dan memori di repository ini dihasilkan oleh harness reproduksibel yang mengeksekusi proses child lewat wrapper C `posix_spawnp` + `wait4`, mengukur waktu dinding `CLOCK_MONOTONIC` serta memori puncak murni proses child (`ru_maxrss`).
 
 - **Mesin uji:** Linux `x86_64` (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 core / 4 thread, AVX2/FMA), GCC `16.2.1`.
-- **Optimasi ukuran binary compiler:** Profil rilis `Cargo.toml` (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`) memangkas `target/release/mora` dari `7.53 MB` menjadi **`3,148,960 B`** (~`3.00 MiB`).
+- **Optimasi ukuran binary compiler:** Profil rilis `Cargo.toml` (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`) memangkas baseline `v0.1.0` menjadi `3,148,960 B` (~`3.00 MiB`); binary rilis Fase 1 saat ini (sudah menyertakan `rusqlite` SQLite + server MCP) berukuran **`4,443,776 B`** (~`4.24 MiB`).
 
 ---
 
@@ -101,6 +101,31 @@ Beban kerja 80-iterasi MLP 2-layer `f32` deterministik (`~4.03 GFLOPs` total: `x
 
 ---
 
+## Suite 3: AI Second Brain + MCP Server (5 Bahasa / 8 Target)
+
+Source dan harness lengkap: [`examples/compare/mcp/README_ID.md`](../examples/compare/mcp/README_ID.md) ([`bench_mcp.py`](../examples/compare/mcp/bench_mcp.py)).
+
+Beban kerja stdio MCP JSON-RPC 2.0 Second Brain identik berbasis persistensi SQLite WAL nyata, penyimpanan vektor BLOB `f32` 8-dimensi, cosine similarity, serta pencarian Top-K (`save_note` dan `search_notes`):
+1. **Skenario A (Cold-Start IDE, `5` run):** `initialize` -> `notifications/initialized` -> `tools/list` (verifikasi `2/2` tool).
+2. **Skenario B (Sesi Penuh 33-pesan, `5` run):** `initialize` -> `notifications/initialized` -> `tools/list` -> `20x save_note` -> `10x search_notes` (verifikasi `20/20` tulis SQLite dan `10/10` peringkat Top-K identik di setiap run).
+
+<p align="center">
+  <img src="../examples/compare/mcp/mcp_benchmark.svg" alt="Benchmark AI Second Brain MCP Mora vs Rust vs Go vs Bun vs Node vs Python" width="100%" />
+</p>
+
+| Target | LOC (kode / total) | Dependensi / Binary | Cold Start (`5` run avg) | Cold RSS Maks | Sesi Penuh (`5` run avg) | Session RSS Maks |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`mora_bundle`** (`mora build`) | **92 / 103** | **0** / `4,447,447 B` | **6.03 ms** (4.63 / 7.42) | 6,508 KiB | **24.93 ms** (20.79 / 34.41) | 7,536 KiB |
+| **`mora_run`** (`mora run`) | **92 / 103** | **0** / CLI `mora` bersama | **6.89 ms** (5.46 / 8.27) | 6,556 KiB | **32.94 ms** (24.54 / 53.61) | 7,400 KiB |
+| **`rust_release`** (`rusqlite`) | 343 / 366 | 3 crate / **`1,448,888 B`** | **3.50 ms** (2.77 / 4.63) | **3,548 KiB** | **6.62 ms** (5.72 / 8.15) | **3,476 KiB** |
+| **`go_release`** (CGo `libsqlite3`) | 327 / 363 | Link `.so` / `2,668,856 B` | 8.80 ms (6.50 / 13.20) | 10,728 KiB | 14.20 ms (11.89 / 18.91) | 10,984 KiB |
+| **`bun_compile`** (`bun:sqlite`) | 211 / 224 | **0** / `109,213,872 B` | 50.89 ms (46.84 / 54.95) | 35,144 KiB | 54.51 ms (49.98 / 60.28) | 40,776 KiB |
+| **`bun_ts`** (`bun run`) | 211 / 224 | Runtime Bun 1.4.5 | 94.53 ms (61.02 / 179.59) | 38,096 KiB | 69.08 ms (55.94 / 92.96) | 43,428 KiB |
+| **`python`** (stdlib `sqlite3`) | 166 / 190 | Runtime Python 3.14 | 113.40 ms (97.16 / 127.40) | 14,552 KiB | 132.17 ms (91.91 / 253.17) | 14,860 KiB |
+| **`node_ts`** (`node:sqlite`) | 211 / 224 | Runtime Node v26 | 312.81 ms (196.78 / 514.98) | 80,616 KiB | 327.96 ms (210.25 / 561.20) | 82,672 KiB |
+
+---
+
 ## Menjalankan Ulang di Mesin Lokal
 
 ```bash
@@ -111,4 +136,7 @@ python3 examples/compare/bench.py --live
 
 # Suite 2: Benchmark Native Compute
 python3 examples/compare/compute/bench_compute.py --runs 5
+
+# Suite 3: Benchmark AI Second Brain + MCP Server
+python3 examples/compare/mcp/bench_mcp.py --runs 5
 ```

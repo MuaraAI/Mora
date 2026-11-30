@@ -19,6 +19,7 @@ Never hardcode API tokens or credentials inside `.mr` source files. Configure en
 | `MORA_LLM_MODEL` | `gpt-4o-mini` | Chat model identifier used by `llm.ask` |
 | `MORA_EMBED_MODEL` | `text-embedding-3-small` | Embedding model identifier used by `llm.embed*` |
 | `MORA_LLM_MAX_RETRIES` | `2` (max `5`) | Automatic retries when strict `Schema` validation fails |
+| `MORA_HTTP_WORKERS` | `1` (max `32`) | Default OS worker threads for `http.serve` / `mcp.serve_http` when no explicit worker arg is passed |
 | `MORA_PYTHON_BIN` | `python3` | Python executable path used by `py.eval` / `py.call` |
 
 - **`.env` auto-loading:** `mora run` and `mora test` automatically load `<file_dir>/.env` and `./.env` without overwriting any variable already set in your shell environment.
@@ -33,6 +34,12 @@ Never hardcode API tokens or credentials inside `.mr` source files. Configure en
 - **Unstructured:** `llm.ask(prompt: str) -> str`
 - **Schema-validated:** `llm.ask(prompt: str, SchemaName) -> SchemaName`
   - Sends the target `schema` structure to the model, parses the JSON response, validates all field names and primitive/nested field types strictly, and retries up to `MORA_LLM_MAX_RETRIES` times on failure before raising `E0405` (`e.kind == "llm"`).
+
+### `llm.stream` (SSE Token Streaming)
+
+- **Stream directly to `stdout`:** `llm.stream(prompt: str) -> str`
+- **Per-token callback:** `llm.stream(prompt: str, on_chunk_fn) -> str` (`on_chunk_fn` must have signature `fn on_chunk(chunk: str)`)
+- Sends `POST {base_url}/chat/completions` with `"stream": true`, parses OpenAI/Anthropic-style SSE frames incrementally (including chunked transfer encoding on the fast HTTP path and `reqwest::Response::chunk` on HTTPS), and returns the full concatenated string. Works inside both `try/catch` and `spawn`/`join`.
 
 ### `llm.embed` & `llm.embed_one`
 
@@ -94,7 +101,7 @@ for t in tasks {
 
 ### HTTP Server (`http.serve`)
 
-`http.serve(addr, handler)` binds a TCP listener on `addr` (`"127.0.0.1:8080"`) and dispatches each request to `handler(req: Request) -> Response` (see [`examples/agent_api.mr`](../examples/agent_api.mr)).
+`http.serve(addr, handler, [workers])` binds a TCP listener on `addr` (`"127.0.0.1:8080"`) and dispatches each request to `handler(req: Request) -> Response` with persistent HTTP/1.1 keep-alive connections (`timeout=30, max=1000` requests/connection; see [`examples/agent_api.mr`](../examples/agent_api.mr) and [`examples/streaming_agent.mr`](../examples/streaming_agent.mr)). Passing optional `workers: i64` (`1..=32`, or setting `MORA_HTTP_WORKERS`) fans accepted connections round-robin across `N` OS worker threads, each running its own Tokio `LocalSet` and DB pool.
 
 - **`Request` members:** `.method: str`, `.path: str`, `.query: str`, `.body: str`, `.header(name: str) -> str`
 - **`Response` constructors & fields:**
@@ -114,20 +121,24 @@ Network, DNS, TLS, and HTTP status failures raise `E0404` (`e.kind == "http"`).
 ### Why Mora Agents Start & Run Fast (`src/runtime.rs` & `src/cli.rs`)
 
 Mora avoids heavy HTTP stack initialization when unnecessary:
-1. **Lazy TLS / `reqwest` initialization:** `RuntimeClient` stores `http: RefCell<Option<reqwest::Client>>` and isolates `reqwest_client` / `reqwest_send_boxed` as `#[cold] #[inline(never)]`. Offline programs and plain HTTP endpoints never pay TLS client construction cost.
-2. **Direct HTTP/1.1 fast path (`fast_http_request`):** Plain `http://` requests connect over `tokio::net::TcpStream` with `set_nodelay(true)`, write the full request buffer in a single `write_all`, and read responses with zero-copy `read_buf` (supporting `Content-Length`, chunked transfer encoding, and EOF termination).
-3. **Coalesced HTTP server responses:** `http.serve` writes response status, headers, and body in a coalesced write buffer.
+1. **Lazy TLS / `reqwest` initialization:** `RuntimeClient` stores `http: RefCell<Option<reqwest::Client>>` and isolates `reqwest_client` / `reqwest_send_boxed` / `reqwest_sse_stream` as `#[cold] #[inline(never)]`. Offline programs and plain HTTP endpoints never pay TLS client construction cost.
+2. **Direct HTTP/1.1 keep-alive pool (`fast_http_request` / `fast_http_sse_stream`):** Plain `http://` requests reuse up to `8` idle `TcpStream` connections per `(host, port)` (`30s` TTL, automatic 1-time stale socket retry), use `set_nodelay(true)`, write requests in a single `write_all`, and read chunked/`Content-Length` bodies and SSE token frames with zero-copy `read_buf`.
+3. **Coalesced HTTP server responses:** `http.serve` writes response status, headers, and body in a coalesced write buffer with persistent keep-alive connections.
 4. **Zero-`clap` hot dispatch (`src/cli.rs`):** `try_parse_fast_bundled_args` and `try_parse_fast_run_args` parse common `mora run` and bundled invocations before initializing full `clap` parser metadata.
 
 ---
 
-## 5. JSON, Environment, Filesystem & Python Bridge
+## 5. MCP Server (`mcp.*`), Embedded SQLite (`db.*`), JSON, Vault Strings, Filesystem & Python Bridge
 
 | Namespace | Functions | Behavior & Errors |
 | --- | --- | --- |
+| **`mcp`** | `mcp.tool(name, desc, handler_fn)`, `mcp.serve_stdio(name, ver)`, `mcp.serve_http(addr, name, ver, [workers])` | First-class Model Context Protocol server (`JSON-RPC 2.0` stdio NDJSON/`Content-Length` and Streamable HTTP `GET /health` + `POST /mcp` with keep-alive + optional multi-worker threads). Auto-generates strict `inputSchema` from Mora `schema` params; errors raise `E0410` (`e.kind == "mcp"`). |
+| **`db`** | `db.exec`, `db.exec_params`, `db.query(p, sql, RowSchema)`, `db.query_params`, `db.put_vec`, `db.get_vec`, `db.load_vecs`, `db.vec_keys`, `db.delete_vec` | Bundled `rusqlite` SQLite WAL + raw `f32` vector BLOB store (`db.get_vec` / `db.load_vecs` require annotation `E0304`). SQL/DB failures raise `E0409` (`e.kind == "db"`). |
+| **`str`** | `str.split`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.trim`, `str.replace`, `str.slice`, `str.join` | Text manipulation & chunking helpers in Interpreter (`str(val)` remains available for string conversion). |
+| **`fs`** | `fs.read`, `fs.write`, `fs.exists`, `fs.list_dir`, `fs.mkdir`, `fs.remove`, `fs.is_dir` | File and directory I/O in Interpreter; OS failures raise `E0401` (`e.kind == "runtime"`). |
+| **`time` & `io`** | `time.now_ms() -> i64`, `time.sleep_ms(ms: i64)`, `io.eprint(val)`, `io.read_line() -> str` | Epoch milliseconds, async task sleep, stderr logging (safe for MCP stdio servers), and line input. |
 | **`json`** | `json.parse(raw: str, TargetType) -> TargetType`, `json.stringify(val) -> str` | `TargetType` supports `Schema`, `list[Schema]`, `f32[?N, D]`, `i64`, `f32`, `bool`, `str`. Invalid JSON or schema mismatches raise `E0403` (`e.kind == "json"`). |
 | **`env`** | `env.get(key) -> str`, `env(key) -> str`, `env.get_or(key, default) -> str` | `env.get` / `env` raise `E0401` if unset. Also supported on `--vm` and `--native`. |
-| **`fs`** | `fs.read(path) -> str`, `fs.write(path, content)` (`void`), `fs.exists(path) -> bool` | File I/O in Interpreter; raises `E0401` (`e.kind == "runtime"`) on OS failures. |
-| **`py`** | `py.eval(expr: str, TargetType) -> TargetType`, `py.call(mod: str, func: str, arg_or_list, TargetType) -> TargetType` | Executes via isolated `MORA_PYTHON_BIN` (`python3`) worker and strictly validates the returned JSON payload against Mora `Schema` or `f32[...]` types (`E0406` / `e.kind == "python"`). |
+| **`py`** | `py.eval(expr: str, TargetType) -> TargetType`, `py.call(mod: str, func: str, arg_or_list, TargetType) -> TargetType` | Executes via isolated `MORA_PYTHON_BIN` (`python3`) worker and strictly validates returned JSON (`E0406` / `e.kind == "python"`). |
 
-See [`examples/interop_python.mr`](../examples/interop_python.mr) for Python bridge usage and [`examples/agent_api.mr`](../examples/agent_api.mr) for a complete `/health` + `/ask` + `/batch` microservice.
+See [`examples/second_brain_mcp.mr`](../examples/second_brain_mcp.mr) for a complete SQLite + cosine Top-K + `mcp.*` server, [`examples/streaming_agent.mr`](../examples/streaming_agent.mr) for SSE streaming + multi-worker HTTP, [`examples/interop_python.mr`](../examples/interop_python.mr) for Python bridge usage, and [`examples/agent_api.mr`](../examples/agent_api.mr) for `/health` + `/ask` + `/batch`.

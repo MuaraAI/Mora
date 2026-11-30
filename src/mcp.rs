@@ -8,10 +8,12 @@ use std::rc::Rc;
 use serde_json::{json, Value as JsonValue};
 
 use crate::diagnostic::RuntimeError;
-use crate::interpreter::{call_user_fn, SharedState};
+use crate::interpreter::{
+    call_user_fn, dispatch_http_workers, resolve_http_workers, SharedState,
+};
 use crate::runtime::{
-    json_value_to_mora_value, mora_value_to_json_value, read_http_request, schema_to_json_schema,
-    write_http_response,
+    json_value_to_mora_value, mora_value_to_json_value, read_http_request_buffered,
+    schema_to_json_schema, write_http_response_with_keep_alive,
 };
 use crate::span::Span;
 use crate::types::Type;
@@ -347,13 +349,119 @@ pub(crate) async fn serve_mcp_stdio(
     Ok(Value::Void)
 }
 
+async fn serve_mcp_http_connection(
+    shared: Rc<SharedState>,
+    mut stream: tokio::net::TcpStream,
+    server_name: String,
+    server_version: String,
+    span: Span,
+) {
+    let mut pending = Vec::with_capacity(2048);
+    for _ in 0..1000usize {
+        let req_res = match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            read_http_request_buffered(&mut stream, &mut pending),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => break,
+        };
+        match req_res {
+            Ok(Some((req, keep_alive))) => {
+                let resp = match (req.method.as_str(), req.path.as_str()) {
+                    ("GET", "/health") => HttpResponse {
+                        status: 200,
+                        content_type: "application/json".to_string(),
+                        body: json!({
+                            "status": "ok",
+                            "server": server_name,
+                            "version": server_version,
+                            "tools": shared.mcp_tools.borrow().len(),
+                        })
+                        .to_string(),
+                    },
+                    ("POST", "/mcp") | ("POST", "/") => {
+                        if shared.client.trace {
+                            eprintln!("[mcp-http] <== {} {}", req.method, req.path);
+                        }
+                        match serde_json::from_str::<JsonValue>(&req.body) {
+                            Ok(msg) => match handle_mcp_jsonrpc(
+                                shared.clone(),
+                                &server_name,
+                                &server_version,
+                                &msg,
+                                span,
+                            )
+                            .await
+                            {
+                                Some(rpc_resp) => HttpResponse {
+                                    status: 200,
+                                    content_type: "application/json".to_string(),
+                                    body: rpc_resp.to_string(),
+                                },
+                                None => HttpResponse {
+                                    status: 202,
+                                    content_type: "application/json".to_string(),
+                                    body: String::new(),
+                                },
+                            },
+                            Err(err) => HttpResponse {
+                                status: 400,
+                                content_type: "application/json".to_string(),
+                                body: jsonrpc_error(
+                                    JsonValue::Null,
+                                    -32700,
+                                    format!("Parse error: {}", err),
+                                )
+                                .to_string(),
+                            },
+                        }
+                    }
+                    ("GET", "/mcp") => HttpResponse {
+                        status: 405,
+                        content_type: "text/plain; charset=utf-8".to_string(),
+                        body: "Method Not Allowed: POST JSON-RPC 2.0 payloads to /mcp".to_string(),
+                    },
+                    _ => HttpResponse {
+                        status: 404,
+                        content_type: "text/plain; charset=utf-8".to_string(),
+                        body: "Not Found".to_string(),
+                    },
+                };
+                if write_http_response_with_keep_alive(&mut stream, &resp, keep_alive)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                if !keep_alive {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(msg) => {
+                let resp = HttpResponse {
+                    status: 400,
+                    content_type: "application/json".to_string(),
+                    body: jsonrpc_error(JsonValue::Null, -32700, msg).to_string(),
+                };
+                let _ = write_http_response_with_keep_alive(&mut stream, &resp, false).await;
+                break;
+            }
+        }
+    }
+}
+
 pub(crate) async fn serve_mcp_http(
     shared: Rc<SharedState>,
     addr: &str,
     server_name: &str,
     server_version: &str,
+    workers: Option<i64>,
     span: Span,
 ) -> Result<Value, RuntimeError> {
+    let worker_count = resolve_http_workers(workers, "mcp", span)?;
     let bind_addr = if addr.starts_with(':') {
         format!("0.0.0.0{}", addr)
     } else {
@@ -369,87 +477,40 @@ pub(crate) async fn serve_mcp_http(
             .with_span(span)
         })?;
 
+    if worker_count > 1 {
+        let sname = server_name.to_string();
+        let sver = server_version.to_string();
+        let tpl = shared.to_worker_template();
+        dispatch_http_workers(
+            listener,
+            worker_count,
+            tpl,
+            "mora-mcp-w",
+            "mcp",
+            span,
+            move |sh, stream| {
+                Box::pin(serve_mcp_http_connection(
+                    sh,
+                    stream,
+                    sname.clone(),
+                    sver.clone(),
+                    span,
+                ))
+            },
+        )
+        .await?;
+        return Ok(Value::Void);
+    }
+
     loop {
-        let (mut stream, _) = listener.accept().await.map_err(|e| {
+        let (stream, _) = listener.accept().await.map_err(|e| {
             RuntimeError::new("mcp", format!("gagal menerima koneksi MCP HTTP: {}", e))
                 .with_span(span)
         })?;
         let sh = shared.clone();
         let sname = server_name.to_string();
         let sver = server_version.to_string();
-        tokio::task::spawn_local(async move {
-            match read_http_request(&mut stream).await {
-                Ok(Some(req)) => {
-                    let resp = match (req.method.as_str(), req.path.as_str()) {
-                        ("GET", "/health") => HttpResponse {
-                            status: 200,
-                            content_type: "application/json".to_string(),
-                            body: json!({
-                                "status": "ok",
-                                "server": sname,
-                                "version": sver,
-                                "tools": sh.mcp_tools.borrow().len(),
-                            })
-                            .to_string(),
-                        },
-                        ("POST", "/mcp") | ("POST", "/") => {
-                            if sh.client.trace {
-                                eprintln!("[mcp-http] <== {} {}", req.method, req.path);
-                            }
-                            match serde_json::from_str::<JsonValue>(&req.body) {
-                                Ok(msg) => {
-                                    match handle_mcp_jsonrpc(sh.clone(), &sname, &sver, &msg, span)
-                                        .await
-                                    {
-                                        Some(rpc_resp) => HttpResponse {
-                                            status: 200,
-                                            content_type: "application/json".to_string(),
-                                            body: rpc_resp.to_string(),
-                                        },
-                                        None => HttpResponse {
-                                            status: 202,
-                                            content_type: "application/json".to_string(),
-                                            body: String::new(),
-                                        },
-                                    }
-                                }
-                                Err(err) => HttpResponse {
-                                    status: 400,
-                                    content_type: "application/json".to_string(),
-                                    body: jsonrpc_error(
-                                        JsonValue::Null,
-                                        -32700,
-                                        format!("Parse error: {}", err),
-                                    )
-                                    .to_string(),
-                                },
-                            }
-                        }
-                        ("GET", "/mcp") => HttpResponse {
-                            status: 405,
-                            content_type: "text/plain; charset=utf-8".to_string(),
-                            body: "Method Not Allowed: POST JSON-RPC 2.0 payloads to /mcp"
-                                .to_string(),
-                        },
-                        _ => HttpResponse {
-                            status: 404,
-                            content_type: "text/plain; charset=utf-8".to_string(),
-                            body: "Not Found".to_string(),
-                        },
-                    };
-                    let _ = write_http_response(&mut stream, &resp).await;
-                }
-                Ok(None) => {}
-                Err(msg) => {
-                    let resp = HttpResponse {
-                        status: 400,
-                        content_type: "application/json".to_string(),
-                        body: jsonrpc_error(JsonValue::Null, -32700, msg).to_string(),
-                    };
-                    let _ = write_http_response(&mut stream, &resp).await;
-                }
-            }
-        });
+        tokio::task::spawn_local(serve_mcp_http_connection(sh, stream, sname, sver, span));
     }
 }
 

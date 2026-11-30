@@ -69,9 +69,10 @@ Operasi elementwise disejajarkan dari **kanan** seperti NumPy:
 | Kategori | Builtin | Catatan |
 | --- | --- | --- |
 | **Konstruktor** | `zeros(d1, ...)`, `ones(d1, ...)`, `rand(d1, ...)` | Argumen literal menghasilkan shape statis; argumen non-literal wajib dianotasi (`E0304`) |
-| **Metadata** | `t.shape -> list[i64]` | Mengembalikan daftar dimensi runtime |
+| **Metadata & Indexing** | `t.shape -> list[i64]`, `v1d[idx] -> f32` | Membaca dimensi runtime atau mengakses elemen skalar tensor 1D |
 | **Transformasi** | `transpose(t2d)` | Menukar axis 2D `[R, C] -> [C, R]` |
 | **Aktivasi** | `relu(t)`, `exp(t)`, `log(t)`, `sigmoid(t)`, `silu(t)`, `tanh(t)`, `softmax(t)` | Elementwise (`softmax` mendukung 1D dan 2D per baris) |
+| **Retrieval Vektor (Interpreter)** | `l2_norm(t) -> f32 \| f32[N]`, `cosine_sim(a, b) -> f32 \| f32[N] \| f32[M, N]`, `topk(scores, k) -> list[i64]` | `cosine_sim` mendukung 1D/1D, `[N, D]`/`[D]`, `[M, D]`/`[N, D]` (aman zero-norm `0.0`); `topk` mengembalikan `min(k, N)` indeks terurut menurun |
 | **Reduksi** | `argmax(t) -> i64`, `sum(t) -> f32`, `mean(t) -> f32` | `argmax`/`mean` melempar error runtime pada tensor kosong |
 | **Loss** | `mse_loss(pred, target) -> f32`, `cross_entropy(logits, targets) -> f32` | `mse_loss` mewajibkan shape identik; `cross_entropy` mewajibkan shape 2D `[B, C]` identik |
 

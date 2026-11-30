@@ -752,6 +752,7 @@ fn p1_while_loop_and_mora_fmt_cli() {
         "examples/tiny_llm/main.mr",
         "examples/tests_demo.mr",
         "examples/second_brain_mcp.mr",
+        "examples/streaming_agent.mr",
     ] {
         let out = Command::new(mora_bin())
             .arg("fmt")
@@ -2423,4 +2424,323 @@ fn main() {
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("E0501"), "expected E0501, got: {}", stderr);
+}
+
+#[test]
+fn p6_llm_stream_sse_callback_spawn_and_error_redaction() {
+    let secret = "sk-stream-e2e-secret";
+    let srv_port = free_port();
+    let (tx_stop, mut rx_stop) = tokio::sync::oneshot::channel::<()>();
+    let srv_thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let listener = TcpListener::bind(("127.0.0.1", srv_port)).await.unwrap();
+            loop {
+                tokio::select! {
+                    _ = &mut rx_stop => break,
+                    acc = listener.accept() => {
+                        let Ok((mut stream, _)) = acc else { break; };
+                        tokio::spawn(async move {
+                            while let Some((method, path, auth, body)) = read_http_request(&mut stream).await {
+                                if method != "POST" || path != "/v1/chat/completions" || !auth.contains("sk-stream-e2e-secret") {
+                                    send_http_response(&mut stream, "401 Unauthorized", "text/plain", "unauthorized").await;
+                                    break;
+                                }
+                                if body.contains("TRIGGER_ERR") {
+                                    let err_body = format!("upstream failed for {}", secret);
+                                    send_http_response(&mut stream, "500 Internal Server Error", "text/plain", &err_body).await;
+                                    break;
+                                }
+                                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n";
+                                let _ = stream.write_all(head.as_bytes()).await;
+                                for frame in [
+                                    "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n",
+                                    "data: {\"choices\":[{\"delta\":{\"content\":\"Mora \"}}]}\n\n",
+                                    "data: {\"choices\":[{\"delta\":{\"content\":\"SSE\"}}]}\n\ndata: [DONE]\n\n",
+                                ] {
+                                    let pkt = format!("{:x}\r\n{}\r\n", frame.len(), frame);
+                                    let _ = stream.write_all(pkt.as_bytes()).await;
+                                    let _ = stream.flush().await;
+                                }
+                                let _ = stream.write_all(b"0\r\n\r\n").await;
+                                let _ = stream.flush().await;
+                            }
+                        });
+                    }
+                }
+            }
+        });
+    });
+
+    let dir = TempDirGuard::new("p6_stream");
+    let prog = dir.file("stream_test.mr");
+    fs::write(
+        &prog,
+        r#"
+fn on_tok(chunk: str) {
+    print("CB:" + chunk)
+}
+
+fn main() {
+    let s1 = llm.stream("test1")
+    print("")
+    print("OUT1:" + s1)
+
+    let s2 = llm.stream("test2", on_tok)
+    print("OUT2:" + s2)
+
+    let t1 = spawn llm.stream("test3a")
+    let t2 = spawn llm.stream("test3b", on_tok)
+    let j1 = join(t1)
+    let j2 = join(t2)
+    print("")
+    print("JOIN:" + j1 + "|" + j2)
+
+    try {
+        let _bad = llm.stream("TRIGGER_ERR")
+    } catch e {
+        print("ERR:" + e.kind + ":" + e.message)
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&prog)
+        .env("MORA_LLM_API_KEY", secret)
+        .env("MORA_LLM_BASE_URL", format!("http://127.0.0.1:{}/v1", srv_port))
+        .output()
+        .unwrap();
+    let _ = tx_stop.send(());
+    let _ = srv_thread.join();
+
+    assert!(
+        out.status.success(),
+        "stream test failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Hello Mora SSE"), "stdout={}", stdout);
+    assert!(stdout.contains("OUT1:Hello Mora SSE"), "stdout={}", stdout);
+    assert!(stdout.contains("CB:Hello "), "stdout={}", stdout);
+    assert!(stdout.contains("CB:Mora "), "stdout={}", stdout);
+    assert!(stdout.contains("CB:SSE"), "stdout={}", stdout);
+    assert!(stdout.contains("OUT2:Hello Mora SSE"), "stdout={}", stdout);
+    assert!(
+        stdout.contains("JOIN:Hello Mora SSE|Hello Mora SSE"),
+        "stdout={}",
+        stdout
+    );
+    assert!(stdout.contains("ERR:llm:"), "stdout={}", stdout);
+    assert!(!stdout.contains(secret), "secret leaked in stdout={}", stdout);
+    assert!(stdout.contains("***"), "expected redacted ***, got stdout={}", stdout);
+
+    let bad_nat = Command::new(mora_bin())
+        .arg("build")
+        .arg(&prog)
+        .arg("-o")
+        .arg(dir.file("bad_native"))
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(!bad_nat.status.success());
+    let nat_err = String::from_utf8_lossy(&bad_nat.stderr);
+    assert!(nat_err.contains("E0501"), "expected E0501, got: {}", nat_err);
+}
+
+#[test]
+fn p6_http_client_keep_alive_pool_reuses_connection() {
+    let port = free_port();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let accepts_srv = accepts.clone();
+    let (tx_stop, mut rx_stop) = tokio::sync::oneshot::channel::<()>();
+
+    let srv_thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+            loop {
+                tokio::select! {
+                    _ = &mut rx_stop => break,
+                    acc = listener.accept() => {
+                        let Ok((mut stream, _)) = acc else { break; };
+                        accepts_srv.fetch_add(1, Ordering::SeqCst);
+                        tokio::spawn(async move {
+                            while let Some((_m, path, _a, _b)) = read_http_request(&mut stream).await {
+                                let body = format!("hit:{}", path);
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                                if stream.write_all(resp.as_bytes()).await.is_err() {
+                                    break;
+                                }
+                                let _ = stream.flush().await;
+                            }
+                        });
+                    }
+                }
+            }
+        });
+    });
+
+    let dir = TempDirGuard::new("p6_keep_alive");
+    let prog = dir.file("keep_alive.mr");
+    fs::write(
+        &prog,
+        format!(
+            r#"
+fn main() {{
+    for i in 0..6 {{
+        let r = http.get("http://127.0.0.1:{}/item/" + str(i))
+        print(r)
+    }}
+}}
+"#,
+            port
+        ),
+    )
+    .unwrap();
+
+    let out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&prog)
+        .output()
+        .unwrap();
+    let _ = tx_stop.send(());
+    let _ = srv_thread.join();
+
+    assert!(
+        out.status.success(),
+        "keep_alive client failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for i in 0..6 {
+        assert!(stdout.contains(&format!("hit:/item/{}", i)), "stdout={}", stdout);
+    }
+    let total_accepts = accepts.load(Ordering::SeqCst);
+    assert!(
+        total_accepts <= 2,
+        "expected keep-alive connection reuse (<= 2 accepts for 6 requests), got {}",
+        total_accepts
+    );
+}
+
+#[test]
+fn p6_http_serve_multi_worker_and_keep_alive() {
+    let dir = TempDirGuard::new("p6_multi_worker");
+    let prog = dir.file("srv_workers.mr");
+    let port = free_port();
+    fs::write(
+        &prog,
+        format!(
+            r#"
+fn handle(req: Request) -> Response {{
+    if req.path == "/slow" {{
+        time.sleep_ms(60)
+        return http.text(200, "slow-ok")
+    }}
+    return http.text(200, "fast:" + req.path)
+}}
+
+fn main() {{
+    http.serve("127.0.0.1:{}", handle, 4)
+}}
+"#,
+            port
+        ),
+    )
+    .unwrap();
+
+    let _child = ChildGuard(
+        Command::new(mora_bin())
+            .arg("run")
+            .arg(&prog)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn multi-worker http.serve"),
+    );
+    wait_for_port(port);
+
+    // Part (a): 5 sequential HTTP/1.1 requests over ONE TCP socket verify server keep-alive
+    let mut sock = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 1024];
+    for idx in 0..5 {
+        let conn_hdr = if idx == 4 { "close" } else { "keep-alive" };
+        let req = format!(
+            "GET /a{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: {}\r\n\r\n",
+            idx, port, conn_hdr
+        );
+        sock.write_all(req.as_bytes()).unwrap();
+        let header_end = loop {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+            let n = sock.read(&mut tmp).unwrap();
+            assert!(n > 0, "unexpected EOF while waiting for response #{}", idx);
+            buf.extend_from_slice(&tmp[..n]);
+        };
+        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let cl: usize = head
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    v.trim().parse().ok()
+                } else {
+                    None
+                }
+            })
+            .expect("content-length header");
+        while buf.len() < header_end + cl {
+            let n = sock.read(&mut tmp).unwrap();
+            assert!(n > 0);
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        let body = String::from_utf8_lossy(&buf[header_end..header_end + cl]).into_owned();
+        buf.drain(..header_end + cl);
+        if idx < 4 {
+            assert!(
+                head.to_ascii_lowercase().contains("connection: keep-alive"),
+                "expected keep-alive header on req #{}: {}",
+                idx,
+                head
+            );
+        }
+        assert_eq!(body, format!("fast:/a{}", idx));
+    }
+
+    // Part (b): 4 concurrent /slow (60ms) requests must execute concurrently across workers (< 220ms)
+    let start = Instant::now();
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            std::thread::spawn(move || {
+                let (st, body) = send_sync_http(port, "GET", "/slow", None);
+                assert_eq!(st, 200);
+                assert_eq!(body, "slow-ok");
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(220),
+        "4 concurrent 60ms requests took too long ({:?}); workers not running concurrently?",
+        elapsed
+    );
 }

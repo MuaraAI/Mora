@@ -3145,6 +3145,58 @@ impl<'a> Checker<'a> {
                     None
                 }
             },
+            ("llm", "stream") => match args.len() {
+                1 => {
+                    self.expect_arg_type(&args[0], &Type::Str, "prompt 'llm.stream'", ctx);
+                    Some(Type::Str)
+                }
+                2 => {
+                    self.expect_arg_type(&args[0], &Type::Str, "prompt 'llm.stream'", ctx);
+                    let ExprKind::Ident(cb_name) = &args[1].kind else {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[1].span,
+                            "argumen kedua 'llm.stream' harus berupa nama fungsi callback",
+                            Some("contoh callback: fn on_chunk(chunk: str) { ... }".to_string()),
+                        );
+                        return None;
+                    };
+                    let Some(sig) = self.functions.get(cb_name).cloned() else {
+                        self.error(
+                            codes::E0307_UNDEFINED_SYMBOL,
+                            args[1].span,
+                            format!("fungsi callback '{}' tidak ditemukan", cb_name),
+                            None,
+                        );
+                        return None;
+                    };
+                    if sig.params.len() != 1
+                        || sig.params[0].1 != Type::Str
+                        || sig.return_type != Type::Void
+                    {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[1].span,
+                            format!(
+                                "signature callback '{}' tidak cocok untuk 'llm.stream'",
+                                cb_name
+                            ),
+                            Some("callback llm.stream harus bertanda tangan: fn on_chunk(chunk: str)".to_string()),
+                        );
+                        return None;
+                    }
+                    Some(Type::Str)
+                }
+                n => {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'llm.stream' menerima 1 atau 2 argumen, ditemukan {}", n),
+                        None,
+                    );
+                    None
+                }
+            },
             ("llm", "embed") => {
                 if args.len() != 1 {
                     self.error(
@@ -3425,11 +3477,11 @@ impl<'a> Checker<'a> {
                 Some(Type::Response)
             }
             ("http", "serve") => {
-                if args.len() != 2 {
+                if args.len() != 2 && args.len() != 3 {
                     self.error(
                         codes::E0311_INVALID_CALL,
                         span,
-                        format!("'http.serve' membutuhkan 2 argumen (addr: str, handler_fn), ditemukan {}", args.len()),
+                        format!("'http.serve' membutuhkan 2 atau 3 argumen (addr: str, handler_fn, [workers: i64]), ditemukan {}", args.len()),
                         Some("handler http.serve harus bertanda tangan: fn handle(req: Request) -> Response".to_string()),
                     );
                     return None;
@@ -3476,6 +3528,9 @@ impl<'a> Checker<'a> {
                         Some("handler http.serve harus bertanda tangan: fn handle(req: Request) -> Response".to_string()),
                     );
                     return None;
+                }
+                if args.len() == 3 {
+                    self.expect_arg_type(&args[2], &Type::I64, "workers 'http.serve'", ctx);
                 }
                 Some(Type::Void)
             }
@@ -4147,11 +4202,11 @@ impl<'a> Checker<'a> {
                 Some(Type::Void)
             }
             ("mcp", "serve_http") => {
-                if args.len() != 3 {
+                if args.len() != 3 && args.len() != 4 {
                     self.error(
                         codes::E0311_INVALID_CALL,
                         span,
-                        format!("'mcp.serve_http' membutuhkan 3 argumen (addr, server_name, version), ditemukan {}", args.len()),
+                        format!("'mcp.serve_http' membutuhkan 3 atau 4 argumen (addr, server_name, version, [workers: i64]), ditemukan {}", args.len()),
                         None,
                     );
                     return None;
@@ -4159,6 +4214,9 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[0], &Type::Str, "addr 'mcp.serve_http'", ctx);
                 self.expect_arg_type(&args[1], &Type::Str, "server_name 'mcp.serve_http'", ctx);
                 self.expect_arg_type(&args[2], &Type::Str, "version 'mcp.serve_http'", ctx);
+                if args.len() == 4 {
+                    self.expect_arg_type(&args[3], &Type::I64, "workers 'mcp.serve_http'", ctx);
+                }
                 Some(Type::Void)
             }
             ("autograd", "reset") => {
@@ -5012,6 +5070,64 @@ fn main() {
 "#;
         assert_eq!(
             check_code(bad_mcp_sig).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }
+
+    #[test]
+    fn phase1_sprint2_stream_and_multi_worker_checks() {
+        let ok = r#"
+fn on_tok(chunk: str) {
+    io.eprint(chunk)
+}
+fn handle(req: Request) -> Response {
+    return http.text(200, req.path)
+}
+fn main() {
+    let a: str = llm.stream("hi")
+    let b: str = llm.stream("hi", on_tok)
+    print(a + b)
+    if false {
+        http.serve("127.0.0.1:0", handle, 4)
+        mcp.serve_http("127.0.0.1:0", "srv", "0.1.0", 2)
+    }
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad_cb = r#"
+fn bad_tok(chunk: str) -> i64 {
+    return len(chunk)
+}
+fn main() {
+    let _s = llm.stream("hi", bad_tok)
+}
+"#;
+        assert_eq!(
+            check_code(bad_cb).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let bad_workers = r#"
+fn handle(req: Request) -> Response {
+    return http.text(200, "ok")
+}
+fn main() {
+    http.serve("127.0.0.1:0", handle, "four")
+}
+"#;
+        assert_eq!(
+            check_code(bad_workers).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let bad_mcp_workers = r#"
+fn main() {
+    mcp.serve_http("127.0.0.1:0", "srv", "0.1.0", true)
+}
+"#;
+        assert_eq!(
+            check_code(bad_mcp_workers).unwrap_err()[0].code,
             codes::E0306_TYPE_MISMATCH
         );
     }

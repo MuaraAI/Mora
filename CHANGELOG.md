@@ -8,8 +8,15 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ## [Unreleased]
 
+### Added (Phase 1: AI Second Brain, First-Class MCP Server & Production Stdlib)
+- **First-Class MCP Server (`src/mcp.rs`, `E0410`):** Built-in `mcp.tool(name, desc, handler)`, `mcp.serve_stdio(name, ver)` (NDJSON + `Content-Length` fallback), and `mcp.serve_http(addr, name, ver, [workers])` (`GET /health`, `POST /mcp`, persistent keep-alive + multi-worker option) with automatic JSON `inputSchema` generation from Mora `schema` definitions.
+- **Embedded SQLite & Vector BLOB Store (`src/db.rs`, `E0409`):** Bundled `rusqlite 0.33.0` (`MORA_BRAIN_DB` / `:memory:` / WAL mode) providing `db.exec`, `db.exec_params`, `db.query`, `db.query_params`, `db.put_vec`, `db.get_vec`, `db.load_vecs`, `db.vec_keys`, and `db.delete_vec`.
+- **Vector Retrieval & 1D Tensor Indexing (`src/tensor.rs`):** Builtins `l2_norm`, `cosine_sim` (1D/1D, `[N, D]`/`[D]`, `[M, D]`/`[N, D]`, zero-norm safe), `topk(scores, k) -> list[i64]`, and 1D indexing `scores[idx] -> f32`.
+- **Vault String, Directory, Time & IO Stdlib:** Added `str.{split, contains, starts_with, ends_with, lower, upper, trim, replace, slice, join}`, `fs.{list_dir, mkdir, remove, is_dir}`, `time.{now_ms, sleep_ms}`, and `io.{eprint, read_line}`.
+- **SSE Token Streaming, Keep-Alive Pool & Multi-Worker HTTP (`src/runtime.rs`, `src/interpreter.rs`):** Added `llm.stream(prompt, [on_chunk_fn])` incremental SSE streaming (works inside `try/catch` & `spawn`/`join`), HTTP/1.1 client keep-alive connection pooling (`MAX_IDLE_PER_HOST = 8`, `30s` TTL, stale-socket retry), server-side persistent keep-alive loops (`timeout=30, max=1000`), and optional multi-worker scaling (`workers: i64` or `MORA_HTTP_WORKERS`) for `http.serve` & `mcp.serve_http`.
+- **Benchmark Suite #3 & Examples:** Added `examples/second_brain_mcp.mr`, `examples/streaming_agent.mr`, and reproducible 8-target stdio MCP benchmark in `examples/compare/mcp/` (`mora_bundle`: `6.03 ms` cold start, `92` code LOC, `0` external deps).
+
 Planned next upgrades tracked in [`docs/roadmap.md`](docs/roadmap.md):
-- **Phase 1: AI Second Brain, First-Class MCP Server & Production Stdlib:** `mcp.*` (`stdio` + Streamable HTTP with auto JSON Schema generation from Mora `schema`) and `io.read_line`/`io.eprint`, `topk` / `l2_norm` / `cosine_sim`, embedded SQLite & vector store (`db.*`), vault string/directory/time helpers, SSE streaming (`llm.stream`), persistent HTTP keep-alive connection pooling, multi-worker `http.serve`, and Benchmark Suite #3 (AI Second Brain + MCP Server).
 - **Phase 2: GPU Compute Backend via Mora IR:** CUDA / Vulkan / Metal tensor offloading, extended GGUF K-quant kernels (`Q4_K_M`, `Q6_K`), and native-compiled autograd.
 - **Phase 3: Ultra-Slim Runtime Split & Package Ecosystem:** Dedicated `< 1 MB` `mora-rt` bundle runtime separation, package manifest/registry tooling, and richer LSP 3.17 code actions.
 

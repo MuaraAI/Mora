@@ -20,13 +20,13 @@ Engineering playbook for the **Mora** Rust compiler and runtime (no unnecessary 
 4. **Dependency Licenses & Secrets:** Permissive crates only (`MIT`/`Apache-2.0`/`BSD`, no GPL/AGPL). Never hardcode secrets or API keys.
 5. **Benchmark Honesty & `SKILL.md` Cap:** Published speed/memory claims must come solely from actual recorded measurements with documented methodology. Root `SKILL.md` MUST stay **`<= 400` lines**.
 
-## 26-Module Architecture (`src/`)
+## 28-Module Architecture (`src/`)
 
 | Layer | Key Modules | Responsibility |
 | --- | --- | --- |
 | **Frontend & Modules** | `token.rs`, `lexer.rs`, `span.rs`, `ast.rs`, `parser.rs`, `module_loader.rs`, `fmt.rs`, `diagnostic.rs` | Lexing, multi-file `SourceSegment` mapping, DFS post-order `import` + in-memory overrides, canonical formatter |
 | **Type & Shape** | `types.rs`, `checker.rs`, `value.rs` | `Dim::{Lit, Sym, Runtime}`, call-site unification, `extern fn` ABI check, `ident_types`/`ident_defs` IDE data, `test` & `assert*` |
-| **Tensor & Runtime** | `tensor.rs`, `autograd.rs`, `gguf.rs`, `runtime.rs`, `py_bridge.rs`, `interpreter.rs`, `bundler.rs` | Tensor + RoPE/RMSNorm/Attention, `TapeOp`, GGUF v2/v3 codec, HTTP/LLM/Python worker, `mora test` runner & interpreter |
+| **Tensor, Storage & Runtime** | `tensor.rs`, `autograd.rs`, `gguf.rs`, `db.rs`, `mcp.rs`, `runtime.rs`, `py_bridge.rs`, `interpreter.rs`, `bundler.rs` | Tensor + RoPE/RMSNorm/Attention + cosine/Top-K, `TapeOp`, GGUF v2/v3, WAL SQLite + `f32` BLOBs, stdio/HTTP MCP server, keep-alive HTTP/1.1 + SSE `llm.stream`, Python worker, `mora test` & interpreter |
 | **IR, Arena, VM, Native & DX** | `ir.rs`, `arena_planner.rs`, `vm.rs`, `codegen_native.rs`, `lsp.rs`, `cli.rs`, `lib.rs`, `main.rs` | Register IR, `ARENA_MARK`/`PROMOTE_TO_CALLER`/`ARENA_RESET`, Bytecode VM, C99 AVX2/NEON/`pthread` GEMM, stdio LSP 3.17 (`mora lsp`) |
 
 ## Vertical Checklist for Adding a Builtin / Tensor Op

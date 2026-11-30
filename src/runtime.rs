@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value as JsonValue};
@@ -19,6 +20,8 @@ use crate::value::{HttpRequest, HttpResponse, Value};
 
 const MAX_FAST_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const MAX_FAST_HTTP_BODY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_IDLE_PER_HOST: usize = 8;
+const IDLE_POOL_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
@@ -27,6 +30,8 @@ pub struct RuntimeConfig {
 
 pub struct RuntimeClient {
     http: RefCell<Option<reqwest::Client>>,
+    pool: RefCell<HashMap<(String, u16), Vec<(TcpStream, Instant)>>>,
+    reused_conns: Cell<usize>,
     pub trace: bool,
 }
 
@@ -116,7 +121,7 @@ fn parse_plain_http_url(url: &str) -> Option<(String, u16, String, String)> {
     }
 }
 
-fn decode_chunked_body(raw: &[u8]) -> Result<Option<Vec<u8>>, String> {
+fn decode_chunked_body_with_consumed(raw: &[u8]) -> Result<Option<(Vec<u8>, usize)>, String> {
     let mut pos = 0usize;
     let mut out = Vec::new();
     loop {
@@ -136,10 +141,10 @@ fn decode_chunked_body(raw: &[u8]) -> Result<Option<Vec<u8>>, String> {
 
         if chunk_size == 0 {
             if raw[pos..].starts_with(b"\r\n") {
-                return Ok(Some(out));
+                return Ok(Some((out, pos + 2)));
             }
-            if raw[pos..].windows(4).any(|w| w == b"\r\n\r\n") {
-                return Ok(Some(out));
+            if let Some(rel_end) = raw[pos..].windows(4).position(|w| w == b"\r\n\r\n") {
+                return Ok(Some((out, pos + rel_end + 4)));
             }
             return Ok(None);
         }
@@ -164,12 +169,562 @@ fn decode_chunked_body(raw: &[u8]) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+#[cfg(test)]
+fn decode_chunked_body(raw: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    Ok(decode_chunked_body_with_consumed(raw)?.map(|(body, _)| body))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChunkParseState {
+    SizeLine,
+    Data(usize),
+    DataCrlf,
+    Trailers,
+    Done,
+}
+
+struct ChunkedStreamDecoder {
+    buf: Vec<u8>,
+    state: ChunkParseState,
+    total_decoded: usize,
+}
+
+impl ChunkedStreamDecoder {
+    fn new(initial: &[u8]) -> Self {
+        let mut buf = Vec::with_capacity(initial.len().max(1024));
+        buf.extend_from_slice(initial);
+        Self {
+            buf,
+            state: ChunkParseState::SizeLine,
+            total_decoded: 0,
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        self.state == ChunkParseState::Done
+    }
+
+    fn has_leftover(&self) -> bool {
+        !self.buf.is_empty()
+    }
+
+    fn push(&mut self, incoming: &[u8]) -> Result<Vec<u8>, String> {
+        if !incoming.is_empty() {
+            self.buf.extend_from_slice(incoming);
+        }
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        loop {
+            match self.state {
+                ChunkParseState::SizeLine => {
+                    let Some(rel_crlf) = self.buf[pos..].windows(2).position(|w| w == b"\r\n")
+                    else {
+                        if self.buf.len().saturating_sub(pos) > MAX_FAST_HTTP_HEADER_BYTES {
+                            return Err("header chunk HTTP terlalu panjang".to_string());
+                        }
+                        break;
+                    };
+                    let size_line = std::str::from_utf8(&self.buf[pos..pos + rel_crlf])
+                        .map_err(|_| "header ukuran chunk HTTP bukan UTF-8 valid".to_string())?;
+                    let hex_part = size_line.split(';').next().unwrap_or("").trim();
+                    if hex_part.is_empty() {
+                        return Err("ukuran chunk HTTP kosong".to_string());
+                    }
+                    let chunk_size = usize::from_str_radix(hex_part, 16)
+                        .map_err(|_| format!("ukuran chunk HTTP tidak valid: '{}'", hex_part))?;
+                    pos += rel_crlf + 2;
+                    if chunk_size == 0 {
+                        self.state = ChunkParseState::Trailers;
+                    } else {
+                        if self.total_decoded.saturating_add(chunk_size) > MAX_FAST_HTTP_BODY_BYTES {
+                            return Err(
+                                "ukuran body response HTTP melebihi batas 64 MiB".to_string()
+                            );
+                        }
+                        self.state = ChunkParseState::Data(chunk_size);
+                    }
+                }
+                ChunkParseState::Data(rem) => {
+                    let avail = self.buf.len().saturating_sub(pos);
+                    if avail == 0 {
+                        break;
+                    }
+                    let take = rem.min(avail);
+                    out.extend_from_slice(&self.buf[pos..pos + take]);
+                    self.total_decoded += take;
+                    pos += take;
+                    if take == rem {
+                        self.state = ChunkParseState::DataCrlf;
+                    } else {
+                        self.state = ChunkParseState::Data(rem - take);
+                        break;
+                    }
+                }
+                ChunkParseState::DataCrlf => {
+                    if self.buf.len().saturating_sub(pos) < 2 {
+                        break;
+                    }
+                    if &self.buf[pos..pos + 2] != b"\r\n" {
+                        return Err("chunk HTTP tidak diakhiri CRLF".to_string());
+                    }
+                    pos += 2;
+                    self.state = ChunkParseState::SizeLine;
+                }
+                ChunkParseState::Trailers => {
+                    let Some(rel_crlf) = self.buf[pos..].windows(2).position(|w| w == b"\r\n")
+                    else {
+                        if self.buf.len().saturating_sub(pos) > MAX_FAST_HTTP_HEADER_BYTES {
+                            return Err("trailer chunk HTTP melebihi batas 64 KiB".to_string());
+                        }
+                        break;
+                    };
+                    pos += rel_crlf + 2;
+                    if rel_crlf == 0 {
+                        self.state = ChunkParseState::Done;
+                        break;
+                    }
+                }
+                ChunkParseState::Done => break,
+            }
+        }
+        if pos > 0 {
+            self.buf.drain(..pos);
+        }
+        Ok(out)
+    }
+}
+
+struct SseLineParser {
+    line_buf: Vec<u8>,
+    data_lines: Vec<String>,
+    done: bool,
+}
+
+impl SseLineParser {
+    fn new() -> Self {
+        Self {
+            line_buf: Vec::new(),
+            data_lines: Vec::new(),
+            done: false,
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        self.done
+    }
+
+    fn push_bytes(&mut self, bytes: &[u8]) -> Result<Vec<String>, RuntimeError> {
+        if self.done || bytes.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.line_buf.extend_from_slice(bytes);
+        let mut deltas = Vec::new();
+        while !self.done {
+            let Some(nl_pos) = self.line_buf.iter().position(|&b| b == b'\n') else {
+                break;
+            };
+            let raw_line: Vec<u8> = self.line_buf.drain(..=nl_pos).collect();
+            let line = String::from_utf8_lossy(&raw_line);
+            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+            self.process_line(trimmed, &mut deltas)?;
+        }
+        Ok(deltas)
+    }
+
+    fn finish(&mut self) -> Result<Vec<String>, RuntimeError> {
+        let mut deltas = Vec::new();
+        if !self.done && !self.line_buf.is_empty() {
+            let raw_line = std::mem::take(&mut self.line_buf);
+            let line = String::from_utf8_lossy(&raw_line);
+            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+            self.process_line(trimmed, &mut deltas)?;
+        }
+        if !self.done && !self.data_lines.is_empty() {
+            self.flush_event(&mut deltas)?;
+        }
+        Ok(deltas)
+    }
+
+    fn process_line(&mut self, line: &str, deltas: &mut Vec<String>) -> Result<(), RuntimeError> {
+        if line.is_empty() {
+            self.flush_event(deltas)?;
+            return Ok(());
+        }
+        if line.starts_with(':') {
+            return Ok(());
+        }
+        if let Some(rest) = line.strip_prefix("data:") {
+            let val = rest.strip_prefix(' ').unwrap_or(rest);
+            self.data_lines.push(val.to_string());
+        }
+        Ok(())
+    }
+
+    fn flush_event(&mut self, deltas: &mut Vec<String>) -> Result<(), RuntimeError> {
+        if self.data_lines.is_empty() {
+            return Ok(());
+        }
+        let payload = self.data_lines.join("\n");
+        self.data_lines.clear();
+        let trimmed = payload.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        if trimmed == "[DONE]" {
+            self.done = true;
+            return Ok(());
+        }
+        let val: JsonValue = serde_json::from_str(trimmed).map_err(|e| {
+            RuntimeError::new("llm", format!("event SSE LLM bukan JSON valid: {}", e))
+        })?;
+        if let Some(delta) = extract_sse_delta(&val)? {
+            if !delta.is_empty() {
+                deltas.push(delta);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn extract_sse_delta(v: &JsonValue) -> Result<Option<String>, RuntimeError> {
+    if let Some(err) = v.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(|m| m.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| err.to_string());
+        return Err(RuntimeError::new(
+            "llm",
+            format!("stream LLM mengembalikan error: {}", msg),
+        ));
+    }
+    if let Some(choice0) = v
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first())
+    {
+        if let Some(s) = choice0
+            .get("delta")
+            .and_then(|d| d.get("content"))
+            .and_then(|c| c.as_str())
+        {
+            return Ok(Some(s.to_string()));
+        }
+        if let Some(s) = choice0.get("text").and_then(|t| t.as_str()) {
+            return Ok(Some(s.to_string()));
+        }
+    }
+    if let Some(s) = v
+        .get("delta")
+        .and_then(|d| d.get("text"))
+        .and_then(|t| t.as_str())
+    {
+        return Ok(Some(s.to_string()));
+    }
+    Ok(None)
+}
+
+struct ParsedHttpHead {
+    status: u16,
+    is_chunked: bool,
+    content_length: Option<usize>,
+    content_type: String,
+    server_wants_close: bool,
+    header_end_pos: usize,
+}
+
+fn build_http1_request(
+    method: &str,
+    path_and_query: &str,
+    host_header: &str,
+    accept: Option<&str>,
+    content_type: Option<&str>,
+    bearer: Option<&str>,
+    body: Option<&str>,
+) -> Vec<u8> {
+    let body_bytes = body.map(str::as_bytes).unwrap_or(&[]);
+    let mut req_buf = Vec::with_capacity(280 + path_and_query.len() + body_bytes.len());
+    let _ = write!(
+        &mut req_buf,
+        "{} {} HTTP/1.1\r\nHost: {}\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n",
+        method, path_and_query, host_header
+    );
+    if let Some(acc) = accept {
+        let _ = write!(&mut req_buf, "Accept: {}\r\n", acc);
+    }
+    if let Some(token) = bearer {
+        let _ = write!(&mut req_buf, "Authorization: Bearer {}\r\n", token);
+    }
+    if let Some(ct) = content_type {
+        let _ = write!(&mut req_buf, "Content-Type: {}\r\n", ct);
+    }
+    if body.is_some() || method == "POST" {
+        let _ = write!(&mut req_buf, "Content-Length: {}\r\n", body_bytes.len());
+    }
+    req_buf.extend_from_slice(b"\r\n");
+    if !body_bytes.is_empty() {
+        req_buf.extend_from_slice(body_bytes);
+    }
+    req_buf
+}
+
+fn parse_http1_head(
+    buf: &[u8],
+    header_end_pos: usize,
+    err_kind: &'static str,
+    safe_url: &str,
+    secret: &str,
+) -> Result<Option<ParsedHttpHead>, RuntimeError> {
+    let redact = |msg: String| RuntimeClient::redact_secret(&msg, secret);
+    let header_str = std::str::from_utf8(&buf[..header_end_pos]).map_err(|_| {
+        RuntimeError::new(
+            err_kind,
+            redact(format!("header HTTP {} bukan UTF-8 valid", safe_url)),
+        )
+    })?;
+    let mut lines = header_str.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    let mut status_parts = status_line.split_whitespace();
+    let proto = status_parts.next().unwrap_or("");
+    let code_str = status_parts.next().unwrap_or("");
+    if !proto.starts_with("HTTP/1.") {
+        return Ok(None);
+    }
+    let status = code_str.parse::<u16>().map_err(|_| {
+        RuntimeError::new(
+            err_kind,
+            redact(format!(
+                "status HTTP tidak valid dari {}: '{}'",
+                safe_url, status_line
+            )),
+        )
+    })?;
+
+    if matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Ok(None);
+    }
+
+    let is_http10 = proto == "HTTP/1.0";
+    let mut has_conn_close = false;
+    let mut has_conn_keep_alive = false;
+    let mut is_chunked = false;
+    let mut content_length: Option<usize> = None;
+    let mut content_type = String::new();
+
+    for line in lines {
+        if let Some((name, val)) = line.split_once(':') {
+            let key = name.trim();
+            let val_trim = val.trim();
+            if key.eq_ignore_ascii_case("content-encoding") {
+                let ce = val_trim.to_ascii_lowercase();
+                if !ce.is_empty() && ce != "identity" {
+                    return Ok(None);
+                }
+            } else if key.eq_ignore_ascii_case("transfer-encoding") {
+                if val_trim.to_ascii_lowercase().contains("chunked") {
+                    is_chunked = true;
+                }
+            } else if key.eq_ignore_ascii_case("content-length") {
+                let parsed_cl = val_trim.parse::<usize>().map_err(|_| {
+                    RuntimeError::new(
+                        err_kind,
+                        redact(format!(
+                            "Content-Length response tidak valid: '{}'",
+                            val_trim
+                        )),
+                    )
+                })?;
+                if parsed_cl > MAX_FAST_HTTP_BODY_BYTES {
+                    return Err(RuntimeError::new(
+                        err_kind,
+                        "ukuran body response HTTP melebihi batas 64 MiB",
+                    ));
+                }
+                content_length = Some(parsed_cl);
+            } else if key.eq_ignore_ascii_case("content-type") {
+                content_type = val_trim.to_string();
+            } else if key.eq_ignore_ascii_case("connection") {
+                for tok in val_trim.split(',') {
+                    let t = tok.trim();
+                    if t.eq_ignore_ascii_case("close") {
+                        has_conn_close = true;
+                    } else if t.eq_ignore_ascii_case("keep-alive") {
+                        has_conn_keep_alive = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let server_wants_close = has_conn_close || (is_http10 && !has_conn_keep_alive);
+    Ok(Some(ParsedHttpHead {
+        status,
+        is_chunked,
+        content_length,
+        content_type,
+        server_wants_close,
+        header_end_pos,
+    }))
+}
+
+async fn read_fast_http_body(
+    stream: &mut TcpStream,
+    buf: &mut Vec<u8>,
+    head: &ParsedHttpHead,
+    method: &str,
+    err_kind: &'static str,
+    safe_url: &str,
+    secret: &str,
+) -> Result<(Vec<u8>, bool), RuntimeError> {
+    let redact = |msg: String| RuntimeClient::redact_secret(&msg, secret);
+    let body_start = head.header_end_pos + 4;
+    if matches!(head.status, 204 | 304) || method == "HEAD" {
+        let clean = buf.len() == body_start;
+        return Ok((Vec::new(), clean));
+    }
+    if head.is_chunked {
+        loop {
+            if let Some((decoded, consumed)) =
+                decode_chunked_body_with_consumed(&buf[body_start..]).map_err(|e| {
+                    RuntimeError::new(
+                        err_kind,
+                        redact(format!("response chunked {} tidak valid: {}", safe_url, e)),
+                    )
+                })?
+            {
+                let clean = body_start + consumed == buf.len();
+                return Ok((decoded, clean));
+            }
+            if buf.len().saturating_sub(body_start) > MAX_FAST_HTTP_BODY_BYTES {
+                return Err(RuntimeError::new(
+                    err_kind,
+                    "ukuran body response HTTP melebihi batas 64 MiB",
+                ));
+            }
+            if buf.capacity() - buf.len() < 4096 {
+                buf.reserve(4096);
+            }
+            let n = stream.read_buf(buf).await.map_err(|e| {
+                RuntimeError::new(
+                    err_kind,
+                    redact(format!("gagal membaca body response {}: {}", safe_url, e)),
+                )
+            })?;
+            if n == 0 {
+                return Err(RuntimeError::new(
+                    err_kind,
+                    redact(format!(
+                        "response chunked {} terpotong sebelum akhir stream",
+                        safe_url
+                    )),
+                ));
+            }
+        }
+    }
+    if let Some(cl) = head.content_length {
+        let needed = body_start
+            .checked_add(cl)
+            .ok_or_else(|| RuntimeError::new(err_kind, "ukuran body response HTTP overflow"))?;
+        if buf.len() < needed {
+            buf.reserve(needed - buf.len());
+        }
+        while buf.len() < needed {
+            let n = stream.read_buf(buf).await.map_err(|e| {
+                RuntimeError::new(
+                    err_kind,
+                    redact(format!("gagal membaca body response {}: {}", safe_url, e)),
+                )
+            })?;
+            if n == 0 {
+                return Err(RuntimeError::new(
+                    err_kind,
+                    redact(format!(
+                        "body response {} terpotong sebelum Content-Length terpenuhi",
+                        safe_url
+                    )),
+                ));
+            }
+        }
+        let clean = buf.len() == needed;
+        buf.truncate(needed);
+        buf.drain(..body_start);
+        return Ok((std::mem::take(buf), clean));
+    }
+    loop {
+        if buf.len().saturating_sub(body_start) > MAX_FAST_HTTP_BODY_BYTES {
+            return Err(RuntimeError::new(
+                err_kind,
+                "ukuran body response HTTP melebihi batas 64 MiB",
+            ));
+        }
+        if buf.capacity() - buf.len() < 4096 {
+            buf.reserve(4096);
+        }
+        let n = stream.read_buf(buf).await.map_err(|e| {
+            RuntimeError::new(
+                err_kind,
+                redact(format!("gagal membaca body response {}: {}", safe_url, e)),
+            )
+        })?;
+        if n == 0 {
+            break;
+        }
+    }
+    buf.drain(..body_start);
+    Ok((std::mem::take(buf), false))
+}
+
 impl RuntimeClient {
     pub fn new(config: &RuntimeConfig) -> Result<Self, RuntimeError> {
         Ok(Self {
             http: RefCell::new(None),
+            pool: RefCell::new(HashMap::new()),
+            reused_conns: Cell::new(0),
             trace: config.trace,
         })
+    }
+
+    pub fn pool_idle_count(&self) -> usize {
+        self.pool
+            .borrow()
+            .values()
+            .map(|conns| {
+                conns
+                    .iter()
+                    .filter(|(_, ts)| ts.elapsed() < IDLE_POOL_TTL)
+                    .count()
+            })
+            .sum()
+    }
+
+    pub fn reused_connections(&self) -> usize {
+        self.reused_conns.get()
+    }
+
+    fn take_pooled_stream(&self, host: &str, port: u16) -> Option<TcpStream> {
+        let mut pool = self.pool.borrow_mut();
+        let key = (host.to_string(), port);
+        let entries = pool.get_mut(&key)?;
+        while let Some((stream, inserted)) = entries.pop() {
+            if inserted.elapsed() < IDLE_POOL_TTL {
+                if entries.is_empty() {
+                    pool.remove(&key);
+                }
+                return Some(stream);
+            }
+        }
+        pool.remove(&key);
+        None
+    }
+
+    fn return_pooled_stream(&self, host: String, port: u16, stream: TcpStream) {
+        let mut pool = self.pool.borrow_mut();
+        let entries = pool.entry((host, port)).or_default();
+        entries.retain(|(_, ts)| ts.elapsed() < IDLE_POOL_TTL);
+        while entries.len() >= MAX_IDLE_PER_HOST {
+            entries.remove(0);
+        }
+        entries.push((stream, Instant::now()));
     }
 
     #[cold]
@@ -179,6 +734,8 @@ impl RuntimeClient {
             return Ok(client.clone());
         }
         let client = reqwest::Client::builder()
+            .pool_max_idle_per_host(MAX_IDLE_PER_HOST)
+            .pool_idle_timeout(IDLE_POOL_TTL)
             .build()
             .map_err(|e| RuntimeError::new("http", format!("gagal membuat HTTP client: {}", e)))?;
         *self.http.borrow_mut() = Some(client.clone());
@@ -236,6 +793,105 @@ impl RuntimeClient {
         })
     }
 
+    async fn send_and_read_head(
+        &self,
+        host: &str,
+        port: u16,
+        method: &str,
+        safe_url: &str,
+        req_buf: &[u8],
+        err_kind: &'static str,
+        secret: &str,
+    ) -> Result<(TcpStream, bool, Vec<u8>, usize), RuntimeError> {
+        let redact = |msg: String| Self::redact_secret(&msg, secret);
+        for attempt in 0..2 {
+            let (mut stream, reused) = if attempt == 0 {
+                if let Some(pooled) = self.take_pooled_stream(host, port) {
+                    (pooled, true)
+                } else {
+                    let fresh = TcpStream::connect((host, port)).await.map_err(|e| {
+                        RuntimeError::new(
+                            err_kind,
+                            redact(format!("{} {} gagal: {}", method, safe_url, e)),
+                        )
+                    })?;
+                    (fresh, false)
+                }
+            } else {
+                let fresh = TcpStream::connect((host, port)).await.map_err(|e| {
+                    RuntimeError::new(
+                        err_kind,
+                        redact(format!("{} {} gagal: {}", method, safe_url, e)),
+                    )
+                })?;
+                (fresh, false)
+            };
+            let _ = stream.set_nodelay(true);
+
+            if let Err(e) = stream.write_all(req_buf).await {
+                if reused {
+                    continue;
+                }
+                return Err(RuntimeError::new(
+                    err_kind,
+                    redact(format!("request ke {} gagal: {}", safe_url, e)),
+                ));
+            }
+
+            let mut buf = Vec::with_capacity(4096);
+            let mut retry_stale = false;
+            let header_end_pos = loop {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos;
+                }
+                if buf.len() > MAX_FAST_HTTP_HEADER_BYTES {
+                    return Err(RuntimeError::new(
+                        err_kind,
+                        redact(format!("header response {} melebihi batas 64 KiB", safe_url)),
+                    ));
+                }
+                if buf.capacity() - buf.len() < 4096 {
+                    buf.reserve(4096);
+                }
+                match stream.read_buf(&mut buf).await {
+                    Ok(0) => {
+                        if reused && buf.is_empty() {
+                            retry_stale = true;
+                            break 0;
+                        }
+                        return Err(RuntimeError::new(
+                            err_kind,
+                            redact(format!(
+                                "response {} terpotong sebelum header selesai",
+                                safe_url
+                            )),
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        if reused && buf.is_empty() {
+                            retry_stale = true;
+                            break 0;
+                        }
+                        return Err(RuntimeError::new(
+                            err_kind,
+                            redact(format!("gagal membaca response {}: {}", safe_url, e)),
+                        ));
+                    }
+                }
+            };
+            if retry_stale {
+                continue;
+            }
+            return Ok((stream, reused, buf, header_end_pos));
+        }
+
+        Err(RuntimeError::new(
+            err_kind,
+            redact(format!("{} {} gagal setelah retry koneksi", method, safe_url)),
+        ))
+    }
+
     async fn fast_http_request(
         &self,
         method: &str,
@@ -256,238 +912,37 @@ impl RuntimeClient {
 
         let secret = bearer.unwrap_or("");
         let safe_url = Self::redact_secret(url, secret);
-        let redact = |msg: String| Self::redact_secret(&msg, secret);
-
-        let mut stream = TcpStream::connect((host.as_str(), port))
-            .await
-            .map_err(|e| {
-                RuntimeError::new(
-                    err_kind,
-                    redact(format!("{} {} gagal: {}", method, safe_url, e)),
-                )
-            })?;
-        let _ = stream.set_nodelay(true);
-
-        let body_bytes = body.map(str::as_bytes).unwrap_or(&[]);
-        let mut req_buf = Vec::with_capacity(256 + path_and_query.len() + body_bytes.len());
-        let _ = write!(
-            &mut req_buf,
-            "{} {} HTTP/1.1\r\nHost: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
-            method, path_and_query, host_header
+        let req_buf = build_http1_request(
+            method,
+            &path_and_query,
+            &host_header,
+            None,
+            content_type,
+            bearer,
+            body,
         );
-        if let Some(token) = bearer {
-            let _ = write!(&mut req_buf, "Authorization: Bearer {}\r\n", token);
-        }
-        if let Some(ct) = content_type {
-            let _ = write!(&mut req_buf, "Content-Type: {}\r\n", ct);
-        }
-        if body.is_some() || method == "POST" {
-            let _ = write!(&mut req_buf, "Content-Length: {}\r\n", body_bytes.len());
-        }
-        req_buf.extend_from_slice(b"\r\n");
-        if !body_bytes.is_empty() {
-            req_buf.extend_from_slice(body_bytes);
-        }
+        let (mut stream, reused, mut buf, header_end_pos) = self
+            .send_and_read_head(&host, port, method, &safe_url, &req_buf, err_kind, secret)
+            .await?;
 
-        stream.write_all(&req_buf).await.map_err(|e| {
-            RuntimeError::new(
-                err_kind,
-                redact(format!("request ke {} gagal: {}", safe_url, e)),
-            )
-        })?;
-
-        let mut buf = Vec::with_capacity(4096);
-        let header_end_pos;
-        loop {
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                header_end_pos = pos;
-                break;
-            }
-            if buf.len() > MAX_FAST_HTTP_HEADER_BYTES {
-                return Err(RuntimeError::new(
-                    err_kind,
-                    redact(format!("header response {} melebihi batas 64 KiB", safe_url)),
-                ));
-            }
-            if buf.capacity() - buf.len() < 4096 {
-                buf.reserve(4096);
-            }
-            let n = stream.read_buf(&mut buf).await.map_err(|e| {
-                RuntimeError::new(
-                    err_kind,
-                    redact(format!("gagal membaca response {}: {}", safe_url, e)),
-                )
-            })?;
-            if n == 0 {
-                return Err(RuntimeError::new(
-                    err_kind,
-                    redact(format!(
-                        "response {} terpotong sebelum header selesai",
-                        safe_url
-                    )),
-                ));
-            }
-        }
-
-        let header_str = std::str::from_utf8(&buf[..header_end_pos]).map_err(|_| {
-            RuntimeError::new(
-                err_kind,
-                redact(format!("header HTTP {} bukan UTF-8 valid", safe_url)),
-            )
-        })?;
-        let mut lines = header_str.split("\r\n");
-        let status_line = lines.next().unwrap_or("");
-        let mut status_parts = status_line.split_whitespace();
-        let proto = status_parts.next().unwrap_or("");
-        let code_str = status_parts.next().unwrap_or("");
-        if !proto.starts_with("HTTP/1.") {
+        let Some(head) = parse_http1_head(&buf, header_end_pos, err_kind, &safe_url, secret)?
+        else {
             return Ok(None);
-        }
-        let status = code_str.parse::<u16>().map_err(|_| {
-            RuntimeError::new(
-                err_kind,
-                redact(format!(
-                    "status HTTP tidak valid dari {}: '{}'",
-                    safe_url, status_line
-                )),
-            )
-        })?;
-
-        if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            return Ok(None);
-        }
-
-        let mut is_chunked = false;
-        let mut content_length: Option<usize> = None;
-        for line in lines {
-            if let Some((name, val)) = line.split_once(':') {
-                let key = name.trim();
-                let val_trim = val.trim();
-                if key.eq_ignore_ascii_case("content-encoding") {
-                    let ce = val_trim.to_ascii_lowercase();
-                    if !ce.is_empty() && ce != "identity" {
-                        return Ok(None);
-                    }
-                } else if key.eq_ignore_ascii_case("transfer-encoding") {
-                    if val_trim.to_ascii_lowercase().contains("chunked") {
-                        is_chunked = true;
-                    }
-                } else if key.eq_ignore_ascii_case("content-length") {
-                    let parsed_cl = val_trim.parse::<usize>().map_err(|_| {
-                        RuntimeError::new(
-                            err_kind,
-                            redact(format!(
-                                "Content-Length response tidak valid: '{}'",
-                                val_trim
-                            )),
-                        )
-                    })?;
-                    if parsed_cl > MAX_FAST_HTTP_BODY_BYTES {
-                        return Err(RuntimeError::new(
-                            err_kind,
-                            "ukuran body response HTTP melebihi batas 64 MiB",
-                        ));
-                    }
-                    content_length = Some(parsed_cl);
-                }
-            }
-        }
-
-        let body_start = header_end_pos + 4;
-        let body_bytes: Vec<u8> = if matches!(status, 204 | 304) || method == "HEAD" {
-            Vec::new()
-        } else if is_chunked {
-            loop {
-                if let Some(decoded) =
-                    decode_chunked_body(&buf[body_start..]).map_err(|e| {
-                        RuntimeError::new(
-                            err_kind,
-                            redact(format!("response chunked {} tidak valid: {}", safe_url, e)),
-                        )
-                    })?
-                {
-                    break decoded;
-                }
-                if buf.len().saturating_sub(body_start) > MAX_FAST_HTTP_BODY_BYTES {
-                    return Err(RuntimeError::new(
-                        err_kind,
-                        "ukuran body response HTTP melebihi batas 64 MiB",
-                    ));
-                }
-                if buf.capacity() - buf.len() < 4096 {
-                    buf.reserve(4096);
-                }
-                let n = stream.read_buf(&mut buf).await.map_err(|e| {
-                    RuntimeError::new(
-                        err_kind,
-                        redact(format!("gagal membaca body response {}: {}", safe_url, e)),
-                    )
-                })?;
-                if n == 0 {
-                    return Err(RuntimeError::new(
-                        err_kind,
-                        redact(format!(
-                            "response chunked {} terpotong sebelum akhir stream",
-                            safe_url
-                        )),
-                    ));
-                }
-            }
-        } else if let Some(cl) = content_length {
-            let needed = body_start.checked_add(cl).ok_or_else(|| {
-                RuntimeError::new(err_kind, "ukuran body response HTTP overflow")
-            })?;
-            if buf.len() < needed {
-                buf.reserve(needed - buf.len());
-            }
-            while buf.len() < needed {
-                let n = stream.read_buf(&mut buf).await.map_err(|e| {
-                    RuntimeError::new(
-                        err_kind,
-                        redact(format!("gagal membaca body response {}: {}", safe_url, e)),
-                    )
-                })?;
-                if n == 0 {
-                    return Err(RuntimeError::new(
-                        err_kind,
-                        redact(format!(
-                            "body response {} terpotong sebelum Content-Length terpenuhi",
-                            safe_url
-                        )),
-                    ));
-                }
-            }
-            buf.truncate(needed);
-            buf.drain(..body_start);
-            buf
-        } else {
-            loop {
-                if buf.len().saturating_sub(body_start) > MAX_FAST_HTTP_BODY_BYTES {
-                    return Err(RuntimeError::new(
-                        err_kind,
-                        "ukuran body response HTTP melebihi batas 64 MiB",
-                    ));
-                }
-                if buf.capacity() - buf.len() < 4096 {
-                    buf.reserve(4096);
-                }
-                let n = stream.read_buf(&mut buf).await.map_err(|e| {
-                    RuntimeError::new(
-                        err_kind,
-                        redact(format!("gagal membaca body response {}: {}", safe_url, e)),
-                    )
-                })?;
-                if n == 0 {
-                    break;
-                }
-            }
-            buf.drain(..body_start);
-            buf
         };
+        if reused {
+            self.reused_conns.set(self.reused_conns.get() + 1);
+        }
+
+        let (body_bytes, clean_boundary) =
+            read_fast_http_body(&mut stream, &mut buf, &head, method, err_kind, &safe_url, secret)
+                .await?;
+        if !head.server_wants_close && clean_boundary {
+            self.return_pooled_stream(host, port, stream);
+        }
 
         let text = String::from_utf8(body_bytes)
             .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-        Ok(Some((status, text)))
+        Ok(Some((head.status, text)))
     }
 
     pub fn redact_secret(input: &str, secret: &str) -> String {
@@ -686,6 +1141,351 @@ impl RuntimeClient {
         });
         let resp_json = self.post_llm_json(&url, &api_key, &payload).await?;
         extract_chat_content(&resp_json)
+    }
+
+    pub async fn llm_stream<F, Fut>(
+        &self,
+        prompt: &str,
+        mut on_delta: F,
+    ) -> Result<String, RuntimeError>
+    where
+        F: FnMut(String) -> Fut,
+        Fut: std::future::Future<Output = Result<(), RuntimeError>>,
+    {
+        let (base_url, api_key, model, _, _) = self.llm_env()?;
+        let url = format!("{}/chat/completions", base_url);
+        let payload = json!({
+            "model": model,
+            "stream": true,
+            "messages": [
+                { "role": "user", "content": prompt }
+            ]
+        });
+        let body_str = serde_json::to_string(&payload).map_err(|e| {
+            RuntimeError::new("llm", format!("gagal serialisasi request JSON: {}", e))
+        })?;
+        self.trace_req("POST", &url, Some(&body_str), Some(&api_key));
+
+        let result = if let Some(full) = self
+            .fast_http_sse_stream(&url, &api_key, &body_str, &mut on_delta)
+            .await?
+        {
+            full
+        } else {
+            self.reqwest_sse_stream(&url, &api_key, &body_str, &mut on_delta)
+                .await?
+        };
+        self.trace_resp(200, &result, Some(&api_key));
+        Ok(result)
+    }
+
+    async fn fast_http_sse_stream<F, Fut>(
+        &self,
+        url: &str,
+        api_key: &str,
+        body_str: &str,
+        on_delta: &mut F,
+    ) -> Result<Option<String>, RuntimeError>
+    where
+        F: FnMut(String) -> Fut,
+        Fut: std::future::Future<Output = Result<(), RuntimeError>>,
+    {
+        let Some((host, port, host_header, path_and_query)) = parse_plain_http_url(url) else {
+            return Ok(None);
+        };
+        if api_key
+            .bytes()
+            .any(|b| matches!(b, b'\r' | b'\n'))
+        {
+            return Ok(None);
+        }
+
+        let safe_url = Self::redact_secret(url, api_key);
+        let redact = |msg: String| Self::redact_secret(&msg, api_key);
+        let req_buf = build_http1_request(
+            "POST",
+            &path_and_query,
+            &host_header,
+            Some("text/event-stream"),
+            Some("application/json"),
+            Some(api_key),
+            Some(body_str),
+        );
+        let (mut stream, reused, mut buf, header_end_pos) = self
+            .send_and_read_head(&host, port, "POST", &safe_url, &req_buf, "llm", api_key)
+            .await?;
+
+        let Some(head) = parse_http1_head(&buf, header_end_pos, "llm", &safe_url, api_key)?
+        else {
+            return Ok(None);
+        };
+        if reused {
+            self.reused_conns.set(self.reused_conns.get() + 1);
+        }
+
+        if !(200..300).contains(&head.status) {
+            let (err_bytes, clean) = read_fast_http_body(
+                &mut stream,
+                &mut buf,
+                &head,
+                "POST",
+                "llm",
+                &safe_url,
+                api_key,
+            )
+            .await?;
+            if !head.server_wants_close && clean {
+                self.return_pooled_stream(host, port, stream);
+            }
+            let err_text = String::from_utf8_lossy(&err_bytes).into_owned();
+            self.trace_resp(head.status, &err_text, Some(api_key));
+            return Err(RuntimeError::new(
+                "llm",
+                format!(
+                    "endpoint LLM mengembalikan status {}: {}",
+                    head.status,
+                    Self::redact_secret(&err_text, api_key)
+                ),
+            ));
+        }
+
+        if head.content_type.to_ascii_lowercase().contains("application/json") {
+            let (body_bytes, clean) = read_fast_http_body(
+                &mut stream,
+                &mut buf,
+                &head,
+                "POST",
+                "llm",
+                &safe_url,
+                api_key,
+            )
+            .await?;
+            if !head.server_wants_close && clean {
+                self.return_pooled_stream(host, port, stream);
+            }
+            let resp_text = String::from_utf8_lossy(&body_bytes).into_owned();
+            let parsed: JsonValue = serde_json::from_str(&resp_text).map_err(|e| {
+                RuntimeError::new("llm", format!("response LLM bukan JSON valid: {}", e))
+            })?;
+            let content = extract_chat_content(&parsed)?;
+            if !content.is_empty() {
+                on_delta(content.clone()).await?;
+            }
+            return Ok(Some(content));
+        }
+
+        let body_start = head.header_end_pos + 4;
+        let mut sse = SseLineParser::new();
+        let mut full_text = String::new();
+        let clean_boundary;
+
+        if head.is_chunked {
+            let mut dec = ChunkedStreamDecoder::new(&buf[body_start..]);
+            let initial = dec.push(&[]).map_err(|e| {
+                RuntimeError::new(
+                    "llm",
+                    redact(format!("stream chunked {} tidak valid: {}", safe_url, e)),
+                )
+            })?;
+            for d in sse.push_bytes(&initial)? {
+                full_text.push_str(&d);
+                on_delta(d).await?;
+            }
+            let mut tmp = [0u8; 4096];
+            while !dec.is_done() {
+                let n = if sse.is_done() {
+                    // Drain terminating 0\r\n\r\n chunk briefly so the socket stays pool-safe.
+                    match tokio::time::timeout(
+                        Duration::from_millis(200),
+                        stream.read(&mut tmp),
+                    )
+                    .await
+                    {
+                        Ok(Ok(n)) => n,
+                        Ok(Err(_)) | Err(_) => break,
+                    }
+                } else {
+                    stream.read(&mut tmp).await.map_err(|e| {
+                        RuntimeError::new(
+                            "llm",
+                            redact(format!("gagal membaca stream LLM {}: {}", safe_url, e)),
+                        )
+                    })?
+                };
+                if n == 0 {
+                    if !dec.is_done() && !sse.is_done() {
+                        return Err(RuntimeError::new(
+                            "llm",
+                            redact(format!(
+                                "stream chunked {} terpotong sebelum akhir stream",
+                                safe_url
+                            )),
+                        ));
+                    }
+                    break;
+                }
+                let decoded = dec.push(&tmp[..n]).map_err(|e| {
+                    RuntimeError::new(
+                        "llm",
+                        redact(format!("stream chunked {} tidak valid: {}", safe_url, e)),
+                    )
+                })?;
+                if !sse.is_done() {
+                    for d in sse.push_bytes(&decoded)? {
+                        full_text.push_str(&d);
+                        on_delta(d).await?;
+                    }
+                }
+            }
+            clean_boundary = dec.is_done() && !dec.has_leftover();
+        } else if let Some(cl) = head.content_length {
+            let avail_total = buf.len().saturating_sub(body_start);
+            let no_trailing = avail_total <= cl;
+            let take0 = avail_total.min(cl);
+            for d in sse.push_bytes(&buf[body_start..body_start + take0])? {
+                full_text.push_str(&d);
+                on_delta(d).await?;
+            }
+            let mut remaining = cl.saturating_sub(take0);
+            let mut tmp = [0u8; 4096];
+            while remaining > 0 && !sse.is_done() {
+                let want = remaining.min(tmp.len());
+                let n = stream.read(&mut tmp[..want]).await.map_err(|e| {
+                    RuntimeError::new(
+                        "llm",
+                        redact(format!("gagal membaca stream LLM {}: {}", safe_url, e)),
+                    )
+                })?;
+                if n == 0 {
+                    return Err(RuntimeError::new(
+                        "llm",
+                        redact(format!(
+                            "stream LLM {} terpotong sebelum Content-Length terpenuhi",
+                            safe_url
+                        )),
+                    ));
+                }
+                remaining -= n;
+                for d in sse.push_bytes(&tmp[..n])? {
+                    full_text.push_str(&d);
+                    on_delta(d).await?;
+                }
+            }
+            clean_boundary = remaining == 0 && no_trailing;
+        } else {
+            for d in sse.push_bytes(&buf[body_start..])? {
+                full_text.push_str(&d);
+                on_delta(d).await?;
+            }
+            let mut tmp = [0u8; 4096];
+            while !sse.is_done() {
+                let n = stream.read(&mut tmp).await.map_err(|e| {
+                    RuntimeError::new(
+                        "llm",
+                        redact(format!("gagal membaca stream LLM {}: {}", safe_url, e)),
+                    )
+                })?;
+                if n == 0 {
+                    break;
+                }
+                for d in sse.push_bytes(&tmp[..n])? {
+                    full_text.push_str(&d);
+                    on_delta(d).await?;
+                }
+            }
+            clean_boundary = false;
+        }
+
+        for d in sse.finish()? {
+            full_text.push_str(&d);
+            on_delta(d).await?;
+        }
+        if !head.server_wants_close && clean_boundary {
+            self.return_pooled_stream(host, port, stream);
+        }
+        Ok(Some(full_text))
+    }
+
+    #[cold]
+    #[inline(never)]
+    async fn reqwest_sse_stream<F, Fut>(
+        &self,
+        url: &str,
+        api_key: &str,
+        body_str: &str,
+        on_delta: &mut F,
+    ) -> Result<String, RuntimeError>
+    where
+        F: FnMut(String) -> Fut,
+        Fut: std::future::Future<Output = Result<(), RuntimeError>>,
+    {
+        let client = self.reqwest_client()?;
+        let mut resp = client
+            .post(url)
+            .bearer_auth(api_key)
+            .header("Accept", "text/event-stream")
+            .header("Content-Type", "application/json")
+            .body(body_str.to_string())
+            .send()
+            .await
+            .map_err(|e| {
+                let msg = format!("request stream ke {} gagal: {}", url, e);
+                RuntimeError::new("llm", Self::redact_secret(&msg, api_key))
+            })?;
+
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            let err_text = resp.text().await.unwrap_or_default();
+            self.trace_resp(status, &err_text, Some(api_key));
+            return Err(RuntimeError::new(
+                "llm",
+                format!(
+                    "endpoint LLM mengembalikan status {}: {}",
+                    status,
+                    Self::redact_secret(&err_text, api_key)
+                ),
+            ));
+        }
+
+        let is_json = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
+        if is_json {
+            let resp_text = resp.text().await.map_err(|e| {
+                let msg = format!("gagal membaca response LLM: {}", e);
+                RuntimeError::new("llm", Self::redact_secret(&msg, api_key))
+            })?;
+            let parsed: JsonValue = serde_json::from_str(&resp_text).map_err(|e| {
+                RuntimeError::new("llm", format!("response LLM bukan JSON valid: {}", e))
+            })?;
+            let content = extract_chat_content(&parsed)?;
+            if !content.is_empty() {
+                on_delta(content.clone()).await?;
+            }
+            return Ok(content);
+        }
+
+        let mut sse = SseLineParser::new();
+        let mut full_text = String::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| {
+            let msg = format!("gagal membaca chunk stream LLM: {}", e);
+            RuntimeError::new("llm", Self::redact_secret(&msg, api_key))
+        })? {
+            for d in sse.push_bytes(&chunk)? {
+                full_text.push_str(&d);
+                on_delta(d).await?;
+            }
+            if sse.is_done() {
+                break;
+            }
+        }
+        for d in sse.finish()? {
+            full_text.push_str(&d);
+            on_delta(d).await?;
+        }
+        Ok(full_text)
     }
 
     pub async fn llm_ask_schema(
@@ -1235,32 +2035,32 @@ fn tensor_to_json_rec(data: &[f32], shape: &[usize], axis: usize) -> Result<Json
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 10 * 1024 * 1024;
 
-pub async fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>, String> {
-    let mut buf = Vec::with_capacity(2048);
+pub async fn read_http_request_buffered(
+    stream: &mut TcpStream,
+    pending: &mut Vec<u8>,
+) -> Result<Option<(HttpRequest, bool)>, String> {
     let mut tmp = [0u8; 2048];
-    let header_end;
-    loop {
+    let header_end = loop {
+        if let Some(pos) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if pending.len() > MAX_HTTP_HEADER_BYTES {
+            return Err("ukuran header HTTP melebihi batas 64 KiB".to_string());
+        }
         let n = stream
             .read(&mut tmp)
             .await
             .map_err(|e| format!("gagal membaca socket HTTP: {}", e))?;
         if n == 0 {
-            if buf.is_empty() {
+            if pending.is_empty() {
                 return Ok(None);
             }
             return Err("koneksi HTTP ditutup sebelum header lengkap".to_string());
         }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-        if buf.len() > MAX_HTTP_HEADER_BYTES {
-            return Err("ukuran header HTTP melebihi batas 64 KiB".to_string());
-        }
-    }
+        pending.extend_from_slice(&tmp[..n]);
+    };
 
-    let header_text = String::from_utf8_lossy(&buf[..header_end]);
+    let header_text = String::from_utf8_lossy(&pending[..header_end]);
     let mut lines = header_text.split("\r\n");
     let req_line = lines.next().unwrap_or("").trim();
     if req_line.is_empty() {
@@ -1274,6 +2074,7 @@ pub async fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequ
     let target = parts
         .next()
         .ok_or_else(|| "target path HTTP tidak ditemukan".to_string())?;
+    let proto = parts.next().unwrap_or("HTTP/1.1");
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p.to_string(), q.to_string()),
         None => (target.to_string(), String::new()),
@@ -1281,6 +2082,8 @@ pub async fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequ
 
     let mut headers = BTreeMap::new();
     let mut content_length = 0usize;
+    let mut has_conn_close = false;
+    let mut has_conn_keep_alive = false;
     for line in lines {
         if line.is_empty() {
             continue;
@@ -1295,12 +2098,32 @@ pub async fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequ
                 if content_length > MAX_HTTP_BODY_BYTES {
                     return Err("ukuran body HTTP melebihi batas 10 MiB".to_string());
                 }
+            } else if key == "connection" {
+                for tok in val.split(',') {
+                    let t = tok.trim();
+                    if t.eq_ignore_ascii_case("close") {
+                        has_conn_close = true;
+                    } else if t.eq_ignore_ascii_case("keep-alive") {
+                        has_conn_keep_alive = true;
+                    }
+                }
             }
             headers.insert(key, val);
         }
     }
 
-    while buf.len() < header_end + content_length {
+    let keep_alive = if has_conn_close {
+        false
+    } else if proto == "HTTP/1.0" {
+        has_conn_keep_alive
+    } else {
+        true
+    };
+
+    let total_needed = header_end
+        .checked_add(content_length)
+        .ok_or_else(|| "ukuran body HTTP overflow".to_string())?;
+    while pending.len() < total_needed {
         let n = stream
             .read(&mut tmp)
             .await
@@ -1308,22 +2131,32 @@ pub async fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequ
         if n == 0 {
             return Err("body HTTP terpotong sebelum Content-Length terpenuhi".to_string());
         }
-        buf.extend_from_slice(&tmp[..n]);
-        if buf.len() - header_end > MAX_HTTP_BODY_BYTES {
+        pending.extend_from_slice(&tmp[..n]);
+        if pending.len() - header_end > MAX_HTTP_BODY_BYTES {
             return Err("ukuran body HTTP melebihi batas 10 MiB".to_string());
         }
     }
 
-    let body_slice = &buf[header_end..header_end + content_length];
-    let body = String::from_utf8_lossy(body_slice).into_owned();
+    let body = String::from_utf8_lossy(&pending[header_end..total_needed]).into_owned();
+    pending.drain(..total_needed);
 
-    Ok(Some(HttpRequest {
-        method,
-        path,
-        query,
-        body,
-        headers,
-    }))
+    Ok(Some((
+        HttpRequest {
+            method,
+            path,
+            query,
+            body,
+            headers,
+        },
+        keep_alive,
+    )))
+}
+
+pub async fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>, String> {
+    let mut pending = Vec::with_capacity(2048);
+    Ok(read_http_request_buffered(stream, &mut pending)
+        .await?
+        .map(|(req, _)| req))
 }
 
 pub fn http_status_reason(status: i64) -> &'static str {
@@ -1343,25 +2176,48 @@ pub fn http_status_reason(status: i64) -> &'static str {
     }
 }
 
+pub async fn write_http_response_with_keep_alive(
+    stream: &mut TcpStream,
+    resp: &HttpResponse,
+    keep_alive: bool,
+) -> std::io::Result<()> {
+    let _ = stream.set_nodelay(true);
+    let reason = http_status_reason(resp.status);
+    let mut wire = Vec::with_capacity(160 + resp.content_type.len() + resp.body.len());
+    if keep_alive {
+        let _ = write!(
+            &mut wire,
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: keep-alive\r\nKeep-Alive: timeout=30, max=1000\r\n\r\n",
+            resp.status,
+            reason,
+            resp.content_type,
+            resp.body.len()
+        );
+    } else {
+        let _ = write!(
+            &mut wire,
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            resp.status,
+            reason,
+            resp.content_type,
+            resp.body.len()
+        );
+    }
+    wire.extend_from_slice(resp.body.as_bytes());
+    stream.write_all(&wire).await?;
+    stream.flush().await?;
+    if keep_alive {
+        Ok(())
+    } else {
+        stream.shutdown().await
+    }
+}
+
 pub async fn write_http_response(
     stream: &mut TcpStream,
     resp: &HttpResponse,
 ) -> std::io::Result<()> {
-    let _ = stream.set_nodelay(true);
-    let reason = http_status_reason(resp.status);
-    let mut wire = Vec::with_capacity(128 + resp.content_type.len() + resp.body.len());
-    let _ = write!(
-        &mut wire,
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        resp.status,
-        reason,
-        resp.content_type,
-        resp.body.len()
-    );
-    wire.extend_from_slice(resp.body.as_bytes());
-    stream.write_all(&wire).await?;
-    stream.flush().await?;
-    stream.shutdown().await
+    write_http_response_with_keep_alive(stream, resp, false).await
 }
 
 #[cfg(test)]
@@ -1583,6 +2439,146 @@ mod tests {
         assert_eq!(chunk_resp, "{\"a\":2}");
 
         assert!(client.http.borrow().is_none());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fast_http_keep_alive_pool_reuses_and_recovers_stale_connection() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = accepts.clone();
+
+        let server = tokio::spawn(async move {
+            // Connection #1 handles 5 sequential keep-alive requests, then closes intentionally.
+            let (mut s1, _) = listener.accept().await.unwrap();
+            accepts_srv.fetch_add(1, Ordering::SeqCst);
+            let mut pending = Vec::new();
+            for idx in 0..5 {
+                let (req, keep_alive) = read_http_request_buffered(&mut s1, &mut pending)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(req.method, "GET");
+                assert!(keep_alive);
+                let body = format!("ok-{}", idx);
+                let resp = HttpResponse {
+                    status: 200,
+                    content_type: "text/plain".to_string(),
+                    body,
+                };
+                write_http_response_with_keep_alive(&mut s1, &resp, true)
+                    .await
+                    .unwrap();
+            }
+            let _ = s1.shutdown().await;
+            drop(s1);
+
+            // Connection #2 serves the 6th request after client retries stale pooled socket.
+            let (mut s2, _) = listener.accept().await.unwrap();
+            accepts_srv.fetch_add(1, Ordering::SeqCst);
+            let mut pending2 = Vec::new();
+            let (_req6, _) = read_http_request_buffered(&mut s2, &mut pending2)
+                .await
+                .unwrap()
+                .unwrap();
+            let resp6 = HttpResponse {
+                status: 200,
+                content_type: "text/plain".to_string(),
+                body: "recovered-6".to_string(),
+            };
+            write_http_response_with_keep_alive(&mut s2, &resp6, false)
+                .await
+                .unwrap();
+        });
+
+        let client = RuntimeClient::new(&RuntimeConfig { trace: false }).unwrap();
+        let url = format!("http://{}/ping", addr);
+        for idx in 0..5 {
+            let body = client.http_get(&url).await.unwrap();
+            assert_eq!(body, format!("ok-{}", idx));
+        }
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+        assert_eq!(client.reused_connections(), 4);
+        assert_eq!(client.pool_idle_count(), 1);
+
+        // Give server task a brief moment to close s1 so pooled socket becomes stale.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let body6 = client.http_get(&url).await.unwrap();
+        assert_eq!(body6, "recovered-6");
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn llm_stream_parses_chunked_sse_deltas_and_done() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut pending = Vec::new();
+            let (req, keep_alive) = read_http_request_buffered(&mut s, &mut pending)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(req.method, "POST");
+            assert_eq!(req.path, "/v1/chat/completions");
+            assert!(keep_alive);
+            assert!(req.body.contains("\"stream\":true"));
+
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n";
+            s.write_all(head.as_bytes()).await.unwrap();
+
+            let chunks = [
+                "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Halo \"}}]}\n\n: keepalive\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Mora\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"!\"}}]}\n\ndata: [DONE]\n\n",
+            ];
+            for ch in chunks {
+                let frame = format!("{:x}\r\n{}\r\n", ch.len(), ch);
+                s.write_all(frame.as_bytes()).await.unwrap();
+                s.flush().await.unwrap();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            s.write_all(b"0\r\n\r\n").await.unwrap();
+            s.flush().await.unwrap();
+        });
+
+        // Scope env mutation carefully inside a mutex if needed; restore afterward.
+        let prev_key = std::env::var("MORA_LLM_API_KEY").ok();
+        let prev_base = std::env::var("MORA_LLM_BASE_URL").ok();
+        std::env::set_var("MORA_LLM_API_KEY", "sk-stream-test-secret");
+        std::env::set_var("MORA_LLM_BASE_URL", format!("http://{}/v1", addr));
+
+        let client = RuntimeClient::new(&RuntimeConfig { trace: false }).unwrap();
+        let mut received = Vec::new();
+        let full = client
+            .llm_stream("Say hi", |delta| {
+                received.push(delta);
+                async { Ok(()) }
+            })
+            .await
+            .unwrap();
+
+        match prev_key {
+            Some(v) => std::env::set_var("MORA_LLM_API_KEY", v),
+            None => std::env::remove_var("MORA_LLM_API_KEY"),
+        }
+        match prev_base {
+            Some(v) => std::env::set_var("MORA_LLM_BASE_URL", v),
+            None => std::env::remove_var("MORA_LLM_BASE_URL"),
+        }
+
+        assert_eq!(received, vec!["Halo ", "Mora", "!"]);
+        assert_eq!(full, "Halo Mora!");
+        assert_eq!(client.pool_idle_count(), 1);
         server.await.unwrap();
     }
 }

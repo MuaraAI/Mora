@@ -319,7 +319,7 @@ fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "print" => Some("```mora\nfn print(value: any) -> void\n```\nPrints a formatted value line to stdout."),
         "len" => Some("```mora\nfn len(value: str | list[T] | f32[..]) -> i64\n```\nReturns string byte length, list length, or leading tensor dimension."),
         "spawn" | "join" => Some("```mora\nspawn call(..) -> Task[T]  |  join(task: Task[T]) -> T\n```\nStructured single-threaded async concurrency over Tokio `LocalSet`."),
-        "llm" => Some("`llm` namespace: `llm.ask`, `llm.embed`, `llm.embed_one`."),
+        "llm" => Some("`llm` namespace: `llm.ask`, `llm.stream`, `llm.embed`, `llm.embed_one`."),
         "http" => Some("`http` namespace: `http.get`, `http.post`, `http.get_json`, `http.serve`, `http.text`, `http.json`, `http.response`."),
         "json" => Some("`json` namespace: `json.parse(raw, Type)`, `json.stringify(val)`."),
         "fs" => Some("`fs` namespace: `fs.read`, `fs.write`, `fs.exists`, `fs.list_dir`, `fs.mkdir`, `fs.remove`, `fs.is_dir`."),
@@ -339,6 +339,7 @@ fn builtin_hover_doc(name: &str) -> Option<&'static str> {
 fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static str> {
     match (ns, member) {
         ("llm", "ask") => Some("```mora\nllm.ask(prompt: str, [Schema]) -> str | Schema\n```"),
+        ("llm", "stream") => Some("```mora\nllm.stream(prompt: str, [fn(str) -> void]) -> str\n```"),
         ("llm", "embed") => Some("```mora\nllm.embed(texts: list[str]) -> f32[?N, D]  (requires let/var annotation)\n```"),
         ("llm", "embed_one") => Some("```mora\nllm.embed_one(text: str) -> f32[D]  (requires let/var annotation)\n```"),
         ("gguf", "load") => Some("```mora\ngguf.load(path: str, name: str) -> f32[..]  (requires annotation; F32/F16/BF16/Q8_0/Q4_0)\n```"),
@@ -378,7 +379,7 @@ fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static str> {
         ("db", "delete_vec") => Some("```mora\ndb.delete_vec(path: str, table: str, key: str) -> bool\n```"),
         ("mcp", "tool") => Some("```mora\nmcp.tool(name: str, description: str, handler_fn) -> void\n```"),
         ("mcp", "serve_stdio") => Some("```mora\nmcp.serve_stdio(name: str, version: str) -> void\n```"),
-        ("mcp", "serve_http") => Some("```mora\nmcp.serve_http(addr: str, name: str, version: str) -> void\n```"),
+        ("mcp", "serve_http") => Some("```mora\nmcp.serve_http(addr: str, name: str, version: str, [workers: i64]) -> void\n```"),
         ("env", "get") => Some("```mora\nenv.get(key: str) -> str\n```"),
         ("env", "get_or") => Some("```mora\nenv.get_or(key: str, default: str) -> str\n```"),
         ("json", "parse") => Some("```mora\njson.parse(raw: str, TargetType) -> TargetType\n```"),
@@ -386,7 +387,7 @@ fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static str> {
         ("http", "get") => Some("```mora\nhttp.get(url: str) -> str\n```"),
         ("http", "post") => Some("```mora\nhttp.post(url: str, body: str) -> str\n```"),
         ("http", "get_json") => Some("```mora\nhttp.get_json(url: str, TargetType) -> TargetType\n```"),
-        ("http", "serve") => Some("```mora\nhttp.serve(addr: str, fn(Request) -> Response) -> void\n```"),
+        ("http", "serve") => Some("```mora\nhttp.serve(addr: str, fn(Request) -> Response, [workers: i64]) -> void\n```"),
         ("http", "text") => Some("```mora\nhttp.text(status: i64, body: str) -> Response\n```"),
         ("http", "json") => Some("```mora\nhttp.json(status: i64, value: any) -> Response\n```"),
         ("http", "response") => Some("```mora\nhttp.response(status: i64, content_type: str, body: str) -> Response\n```"),
@@ -405,6 +406,7 @@ fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
     let items: Vec<(&str, &str)> = match ns {
         "llm" => vec![
             ("ask", "llm.ask(prompt, [Schema]) -> str | Schema"),
+            ("stream", "llm.stream(prompt, [on_chunk]) -> str"),
             ("embed", "llm.embed(texts: list[str]) -> f32[?N, D]"),
             ("embed_one", "llm.embed_one(text: str) -> f32[D]"),
         ],
@@ -412,7 +414,7 @@ fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
             ("get", "http.get(url) -> str"),
             ("post", "http.post(url, body) -> str"),
             ("get_json", "http.get_json(url, TargetType) -> TargetType"),
-            ("serve", "http.serve(addr, handler) -> void"),
+            ("serve", "http.serve(addr, handler, [workers]) -> void"),
             ("text", "http.text(status, body) -> Response"),
             ("json", "http.json(status, value) -> Response"),
             ("response", "http.response(status, content_type, body) -> Response"),
@@ -464,7 +466,7 @@ fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
         "mcp" => vec![
             ("tool", "mcp.tool(name, description, handler_fn) -> void"),
             ("serve_stdio", "mcp.serve_stdio(name, version) -> void"),
-            ("serve_http", "mcp.serve_http(addr, name, version) -> void"),
+            ("serve_http", "mcp.serve_http(addr, name, version, [workers]) -> void"),
         ],
         "env" => vec![
             ("get", "env.get(key) -> str"),

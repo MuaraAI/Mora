@@ -2,7 +2,7 @@
 
 > Language: **English** | [Bahasa Indonesia](cli-and-diagnostics_ID.md)
 
-Every Mora compiler, bundler, AOT backend, formatter, test runner, and language server feature ships inside one `mora` binary (`v0.1.0`, `3,148,960 B` release build).
+Every Mora compiler, bundler, AOT backend, formatter, test runner, and language server feature ships inside one `mora` binary (`v0.1.0`, `4,443,776 B` release build including bundled SQLite).
 
 ---
 
@@ -34,6 +34,7 @@ Running `./app` directly accepts `--trace` and `--json` via fast argument parsin
 | `MORA_LLM_MODEL` | `gpt-4o-mini` | Interpreter | Default chat model for `llm.ask` |
 | `MORA_EMBED_MODEL` | `text-embedding-3-small` | Interpreter | Default embedding model for `llm.embed*` |
 | `MORA_LLM_MAX_RETRIES` | `2` (max `5`) | Interpreter | Retry limit on strict `Schema` validation failure |
+| `MORA_HTTP_WORKERS` | `1` (max `32`) | Interpreter | Default OS worker threads for `http.serve` / `mcp.serve_http` |
 | `MORA_PYTHON_BIN` | `python3` | Interpreter | Python executable used by `py.eval` / `py.call` |
 | `MORA_NUM_THREADS` | Online CPUs (`1..=32`) | Native AOT | Maximum worker threads for multi-core `pthread` GEMM |
 
@@ -106,6 +107,8 @@ Exact constants from [`src/diagnostic.rs`](../src/diagnostic.rs):
 | `E0406` | `E0406_PYTHON` | Runtime | Python worker subprocess or bridge schema failure (`e.kind == "python"`) |
 | `E0407` | `E0407_AUTOGRAD` | Runtime | Autograd tape error (`e.kind == "autograd"`) |
 | `E0408` | `E0408_ASSERTION` | Runtime | Failed `assert`, `assert_eq`, or `assert_near` (`e.kind == "assertion"`) |
+| `E0409` | `E0409_DB` | Runtime | Embedded SQLite query, constraint, or vector BLOB error (`e.kind == "db"`) |
+| `E0410` | `E0410_MCP` | Runtime | MCP stdio / Streamable HTTP JSON-RPC transport error (`e.kind == "mcp"`) |
 | `E0501` | `E0501_NATIVE_UNSUPPORTED` | IR Lowering | Interpreter-only feature invoked under `--vm`, `--native`, `--shared`, or `--emit-c` |
 
 ---
@@ -119,6 +122,6 @@ Exact constants from [`src/diagnostic.rs`](../src/diagnostic.rs):
 - **`definitionProvider`:** jumps across local bindings, imported symbols, and `import "./path.mr"` targets
 - **`documentFormattingProvider`:** canonical formatting via `mora fmt`
 - **`documentSymbolProvider`:** outlines `fn`, `extern fn`, `schema`, and `test "..."` blocks
-- **`completionProvider` (`triggerCharacters: ["."]`):** keywords, builtins, namespace methods (`llm.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`), and in-scope symbols
+- **`completionProvider` (`triggerCharacters: ["."]`):** keywords, builtins (`l2_norm`, `cosine_sim`, `topk`), namespace methods (`llm.`, `mcp.`, `db.`, `str.`, `time.`, `io.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`), and in-scope symbols
 
 See the [Editor Integrations Hub](../editors/README.md) for pre-packaged setup across VS Code, Antigravity IDE, Zed, FluxCode, Neovim, Helix, Sublime Text, and Emacs.

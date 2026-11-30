@@ -19,6 +19,7 @@ Jangan pernah menulis API token atau kredensial di dalam kode `.mr`. Atur endpoi
 | `MORA_LLM_MODEL` | `gpt-4o-mini` | Identifier model chat untuk `llm.ask` |
 | `MORA_EMBED_MODEL` | `text-embedding-3-small` | Identifier model embedding untuk `llm.embed*` |
 | `MORA_LLM_MAX_RETRIES` | `2` (maks `5`) | Jumlah retry otomatis saat validasi `Schema` gagal |
+| `MORA_HTTP_WORKERS` | `1` (maks `32`) | Jumlah worker OS default untuk `http.serve` / `mcp.serve_http` bila argumen worker tidak diisi |
 | `MORA_PYTHON_BIN` | `python3` | Path interpreter Python untuk `py.eval` / `py.call` |
 
 - **Auto-load `.env`:** `mora run` dan `mora test` otomatis memuat `<file_dir>/.env` lalu `./.env` tanpa menimpa variable yang sudah diekspor di shell.
@@ -33,6 +34,12 @@ Jangan pernah menulis API token atau kredensial di dalam kode `.mr`. Atur endpoi
 - **Teks bebas:** `llm.ask(prompt: str) -> str`
 - **Tervalidasi Skema:** `llm.ask(prompt: str, SchemaName) -> SchemaName`
   - Mengirim kontrak `schema` ke model, mem-parse output JSON, memeriksa seluruh nama & tipe field secara ketat, dan mencoba ulang hingga `MORA_LLM_MAX_RETRIES` kali sebelum melempar `E0405` (`e.kind == "llm"`).
+
+### `llm.stream` (SSE Token Streaming)
+
+- **Streaming langsung ke `stdout`:** `llm.stream(prompt: str) -> str`
+- **Callback per token:** `llm.stream(prompt: str, on_chunk_fn) -> str` (`on_chunk_fn` bertanda tangan `fn on_chunk(chunk: str)`)
+- Mengirim `POST {base_url}/chat/completions` dengan `"stream": true`, mem-parse event SSE format OpenAI/Anthropic secara inkremental (termasuk chunked transfer encoding di jalur HTTP cepat maupun `reqwest::Response::chunk` untuk HTTPS), dan mengembalikan seluruh teks gabungan. Mendukung `try/catch` serta `spawn`/`join`.
 
 ### `llm.embed` & `llm.embed_one`
 
@@ -94,7 +101,7 @@ for t in tasks {
 
 ### Server HTTP (`http.serve`)
 
-`http.serve(addr, handler)` mengikat TCP listener pada `addr` (misal `"127.0.0.1:8080"`) dan meneruskan setiap request ke `handler(req: Request) -> Response` (lihat [`examples/agent_api.mr`](../examples/agent_api.mr)).
+`http.serve(addr, handler, [workers])` mengikat TCP listener pada `addr` (misal `"127.0.0.1:8080"`) dan meneruskan setiap request ke `handler(req: Request) -> Response` dengan koneksi persistent HTTP/1.1 keep-alive (`timeout=30, max=1000` request/koneksi; lihat [`examples/agent_api.mr`](../examples/agent_api.mr) dan [`examples/streaming_agent.mr`](../examples/streaming_agent.mr)). Argumen opsional `workers: i64` (`1..=32`, atau `MORA_HTTP_WORKERS`) membagi koneksi secara round-robin ke `N` OS thread worker yang masing-masing menjalankan Tokio `LocalSet` & `DbPool` terpisah.
 
 - **Properti/metode `Request`:** `.method: str`, `.path: str`, `.query: str`, `.body: str`, `.header(name: str) -> str`
 - **Konstruktor & field `Response`:**
@@ -114,20 +121,24 @@ Kegagalan jaringan, DNS, TLS, atau status HTTP melempar `E0404` (`e.kind == "htt
 ### Mengapa Agent Mora Ber-Startup & Berjalan Cepat (`src/runtime.rs` & `src/cli.rs`)
 
 Mora menghindari beban inisialisasi stack HTTP yang tidak perlu:
-1. **Inisialisasi TLS / `reqwest` secara lazy:** `RuntimeClient` menyimpan `http: RefCell<Option<reqwest::Client>>` dan menempatkan `reqwest_client` / `reqwest_send_boxed` sebagai `#[cold] #[inline(never)]`. Eksekusi offline maupun endpoint `http://` polos tidak membayar biaya pembangunan TLS client.
-2. **Fast path HTTP/1.1 langsung (`fast_http_request`):** Request `http://` memakai `tokio::net::TcpStream` dengan `set_nodelay(true)`, menulis seluruh request dalam satu `write_all`, lalu membaca response dengan zero-copy `read_buf` (mendukung `Content-Length`, *chunked transfer encoding*, dan EOF).
-3. **Response server terkoalesensi:** `http.serve` menulis status line, header, dan body dalam buffer gabungan.
+1. **Inisialisasi TLS / `reqwest` secara lazy:** `RuntimeClient` menyimpan `http: RefCell<Option<reqwest::Client>>` dan menempatkan `reqwest_client`, `reqwest_send_boxed`, serta `reqwest_sse_stream` sebagai `#[cold] #[inline(never)]`. Eksekusi offline maupun endpoint `http://` polos tidak membayar biaya pembangunan TLS client.
+2. **Pool HTTP/1.1 keep-alive langsung (`fast_http_request` / `fast_http_sse_stream`):** Request `http://` memakai ulang hingga `8` soket idle per `(host, port)` (`TTL 30s`, otomatis retry 1x jika soket basi), memakai `set_nodelay(true)`, menulis request dalam satu `write_all`, lalu membaca *chunked* / `Content-Length` serta frame SSE token dengan zero-copy `read_buf`.
+3. **Response server terkoalesensi:** `http.serve` menulis status line, header, dan body dalam satu buffer tulisan dengan koneksi persistent keep-alive.
 4. **Dispatch CLI tanpa `clap` (`src/cli.rs`):** `try_parse_fast_bundled_args` dan `try_parse_fast_run_args` mem-parse invocation umum `mora run` serta bundle sebelum menyentuh tabel argumen `clap`.
 
 ---
 
-## 5. JSON, Environment, Filesystem & Python Bridge
+## 5. Server MCP (`mcp.*`), SQLite Tersemat (`db.*`), JSON, String Vault, Filesystem & Python Bridge
 
 | Namespace | Fungsi | Perilaku & Error |
 | --- | --- | --- |
+| **`mcp`** | `mcp.tool(name, desc, handler_fn)`, `mcp.serve_stdio(name, ver)`, `mcp.serve_http(addr, name, ver, [workers])` | Server *Model Context Protocol* kelas satu (`JSON-RPC 2.0` stdio NDJSON/`Content-Length` serta Streamable HTTP `GET /health` + `POST /mcp` dengan keep-alive & opsi multi-worker). Otomatis menyusun `inputSchema` dari parameter `schema` Mora; error memicu `E0410` (`e.kind == "mcp"`). |
+| **`db`** | `db.exec`, `db.exec_params`, `db.query(p, sql, RowSchema)`, `db.query_params`, `db.put_vec`, `db.get_vec`, `db.load_vecs`, `db.vec_keys`, `db.delete_vec` | SQLite WAL `rusqlite` bawaan + penyimpanan vektor BLOB `f32` (`db.get_vec` & `db.load_vecs` wajib anotasi `E0304`). Error DB memicu `E0409` (`e.kind == "db"`). |
+| **`str`** | `str.split`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.trim`, `str.replace`, `str.slice`, `str.join` | Helper manipulasi & pemotongan teks di Interpreter (`str(val)` tetap tersedia untuk konversi ke string). |
+| **`fs`** | `fs.read`, `fs.write`, `fs.exists`, `fs.list_dir`, `fs.mkdir`, `fs.remove`, `fs.is_dir` | I/O file & direktori pada Interpreter; error OS melempar `E0401` (`e.kind == "runtime"`). |
+| **`time` & `io`** | `time.now_ms() -> i64`, `time.sleep_ms(ms: i64)`, `io.eprint(val)`, `io.read_line() -> str` | Timestamp milidetik epoch, sleep task async, log `stderr` (aman untuk server MCP stdio), & baca baris stdin. |
 | **`json`** | `json.parse(raw: str, TargetType) -> TargetType`, `json.stringify(val) -> str` | `TargetType` mendukung `Schema`, `list[Schema]`, `f32[?N, D]`, `i64`, `f32`, `bool`, `str`. JSON tidak valid atau gagal skema memicu `E0403` (`e.kind == "json"`). |
 | **`env`** | `env.get(key) -> str`, `env(key) -> str`, `env.get_or(key, default) -> str` | `env.get` / `env` melempar `E0401` bila kosong. Juga didukung `--vm` & `--native`. |
-| **`fs`** | `fs.read(path) -> str`, `fs.write(path, content)` (`void`), `fs.exists(path) -> bool` | File I/O pada Interpreter; error OS melempar `E0401` (`e.kind == "runtime"`). |
-| **`py`** | `py.eval(expr: str, TargetType) -> TargetType`, `py.call(mod: str, func: str, arg_or_list, TargetType) -> TargetType` | Dijalankan lewat worker `MORA_PYTHON_BIN` (`python3`) terisolasi dan divalidasi ketat terhadap tipe `Schema` atau `f32[...]` (`E0406` / `e.kind == "python"`). |
+| **`py`** | `py.eval(expr: str, TargetType) -> TargetType`, `py.call(mod: str, func: str, arg_or_list, TargetType) -> TargetType` | Dijalankan lewat worker `MORA_PYTHON_BIN` (`python3`) terisolasi dan divalidasi ketat (`E0406` / `e.kind == "python"`). |
 
-Lihat [`examples/interop_python.mr`](../examples/interop_python.mr) untuk penggunaan Python bridge dan [`examples/agent_api.mr`](../examples/agent_api.mr) untuk microservice `/health` + `/ask` + `/batch`.
+Lihat [`examples/second_brain_mcp.mr`](../examples/second_brain_mcp.mr) untuk contoh lengkap server `mcp.*` + SQLite + cosine Top-K, [`examples/streaming_agent.mr`](../examples/streaming_agent.mr) untuk SSE streaming + multi-worker HTTP, [`examples/interop_python.mr`](../examples/interop_python.mr) untuk Python bridge, dan [`examples/agent_api.mr`](../examples/agent_api.mr) untuk `/health` + `/ask` + `/batch`.

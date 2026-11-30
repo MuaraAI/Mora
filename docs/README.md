@@ -35,11 +35,11 @@ Welcome to the complete technical documentation for **Mora (`.mr`)**, the AI-fir
 | **Getting Started** | [getting-started.md](getting-started.md) | [getting-started_ID.md](getting-started_ID.md) | Building `mora` from source, first check/run/test/build/native workflow, `.env` loading |
 | **Language Guide** | [language-guide.md](language-guide.md) | [language-guide_ID.md](language-guide_ID.md) | `{ }` syntax, multi-file `import`, types, Copy-on-Write `let`/`var`, control flow, `test`, `fmt` |
 | **Tensors, Transformer & Autograd** | [tensors-and-autograd.md](tensors-and-autograd.md) | [tensors-and-autograd_ID.md](tensors-and-autograd_ID.md) | Literal/symbolic/`?N` shapes, `@` & broadcasting, activations/losses, 7 Transformer ops, `autograd.*`, GGUF |
-| **AI Agents & Stdlib** | [agents-and-stdlib.md](agents-and-stdlib.md) | [agents-and-stdlib_ID.md](agents-and-stdlib_ID.md) | `llm.ask`/`embed`, `spawn`/`join`, `http.serve`, HTTP/1.1 fast path, `json`, `env`, `fs`, `py.*`, `--trace` |
+| **AI Agents & Stdlib** | [agents-and-stdlib.md](agents-and-stdlib.md) | [agents-and-stdlib_ID.md](agents-and-stdlib_ID.md) | `llm.ask`/`stream`/`embed`, `mcp.*`, `db.*`, keep-alive `http.*`, `spawn`/`join`, `str.*`, `fs.*`, `py.*` |
 | **Native AOT, VM & C FFI** | [native-aot-and-vm.md](native-aot-and-vm.md) | [native-aot-and-vm_ID.md](native-aot-and-vm_ID.md) | Backend compatibility (`E0501`), Mora IR, O(1) Arena Planner, `--vm`, `--native`/`--shared`, `extern fn`, GGUF C99 |
-| **CLI, Diagnostics & LSP** | [cli-and-diagnostics.md](cli-and-diagnostics.md) | [cli-and-diagnostics_ID.md](cli-and-diagnostics_ID.md) | All subcommands/flags, env vars, `E0101`–`E0501` diagnostic reference, `--json`, LSP 3.17 |
-| **Benchmarks & Methodology** | [benchmarks.md](benchmarks.md) | [benchmarks_ID.md](benchmarks_ID.md) | 8-target AI Agent & 8-target Native Compute suites, harness design, binary size & RSS numbers |
-| **Scope & Roadmap** | [roadmap.md](roadmap.md) | [roadmap_ID.md](roadmap_ID.md) | Honest v0.1 boundaries, best-fit workloads, GPU backend, SSE/pooling/SQLite & slim runtime roadmap |
+| **CLI, Diagnostics & LSP** | [cli-and-diagnostics.md](cli-and-diagnostics.md) | [cli-and-diagnostics_ID.md](cli-and-diagnostics_ID.md) | All subcommands/flags, env vars, `E0101`–`E0501`, `--json`, LSP 3.17 |
+| **Benchmarks & Methodology** | [benchmarks.md](benchmarks.md) | [benchmarks_ID.md](benchmarks_ID.md) | Suite 1 AI Agent, Suite 2 Native Compute, and Suite 3 MCP Server reports |
+| **Scope & Roadmap** | [roadmap.md](roadmap.md) | [roadmap_ID.md](roadmap_ID.md) | Phase 1 complete, honest v0.1 limits, and Phase 2–3 GPU/slim runtime plan |
 
 ---
 
@@ -50,6 +50,7 @@ Welcome to the complete technical documentation for **Mora (`.mr`)**, the AI-fir
 - [Brand & Visual Design System (`DESIGN.md`)](../DESIGN.md) ([Bahasa Indonesia](../DESIGN_ID.md))
 - [AI Agent Benchmark Suite (`examples/compare/README.md`)](../examples/compare/README.md) ([Bahasa Indonesia](../examples/compare/README_ID.md))
 - [Compute Benchmark Suite (`examples/compare/compute/README.md`)](../examples/compare/compute/README.md) ([Bahasa Indonesia](../examples/compare/compute/README_ID.md))
+- [AI Second Brain MCP Benchmark Suite (`examples/compare/mcp/README.md`)](../examples/compare/mcp/README.md) ([Bahasa Indonesia](../examples/compare/mcp/README_ID.md))
 - [AI Agent Evaluation Tasks (`evals/tasks.md`)](../evals/tasks.md) ([Bahasa Indonesia](../evals/tasks_ID.md))
 - **English-only Agent & Machine Indexes:** [`SKILL.md`](../SKILL.md), [`skills/mora/SKILL.md`](../skills/mora/SKILL.md), [`llms.txt`](../llms.txt)
 - **Licensing & Governance:** [`LICENSE`](../LICENSE), [`NOTICE`](../NOTICE), [`TRADEMARK.md`](../TRADEMARK.md), [`CONTRIBUTING.md`](../CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md), [`SECURITY.md`](../SECURITY.md), [`CHANGELOG.md`](../CHANGELOG.md)

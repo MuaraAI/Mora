@@ -13,9 +13,9 @@ license: Apache-2.0
 | Your Task | Skill | When to Load |
 | --- | --- | --- |
 | Write `.mr` code, `import` modules, tests, LSP, tensors & autograd | `mora-lang` | `{ }` syntax, `f32[Batch, D]` / `?N` shape rules, `test "..."`, `assert*`, `mora test`, `mora lsp`, `editors/`, `E0301`–`E0305`, Transformer ops, `autograd.*` |
-| Build AI agents, RAG, HTTP APIs, file I/O & Python interop | `mora-agents` | `schema` + `llm.ask`, `llm.embed`, `spawn`/`join`, `http.serve`, `json`, `fs`, `env`, `py.call`/`py.eval`, `--trace` |
+| Build AI agents, RAG, HTTP APIs, MCP, SQLite & Python | `mora-agents` | `schema` + `llm.ask`/`llm.stream`, `mcp.*`, `db.*`, `topk`/`cosine_sim`, `spawn`/`join`, `http.serve`, `str.*`, `fs.*`, `env`, `py.*` |
 | Run `--vm`, compile `--native`/`--shared`, C FFI & local GGUF | `mora-native` | `mora ir`, arena memory, `extern fn`, `--link`, `MORA_NUM_THREADS`, `gguf.load`/`meta`/`save`/`set_meta`, `E0501` boundaries |
-| Develop compiler, VM, LSP, or C99 backend (`src/*.rs`) | `mora-compiler` | 26-module Rust compiler architecture, `lsp.rs`, `mora test`, vertical op/builtin checklist, error codes `E01xx`–`E05xx`, `arena_planner`, contribution rules |
+| Develop compiler, VM, LSP, or C99 backend (`src/*.rs`) | `mora-compiler` | 28-module Rust compiler architecture (`db.rs`, `mcp.rs`), `lsp.rs`, `mora test`, vertical op/builtin checklist, error codes `E01xx`–`E05xx`, `arena_planner` |
 
 ## Repository Reference Map
 

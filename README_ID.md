@@ -6,7 +6,7 @@
 
 > Bahasa: [English](README.md) | **Bahasa Indonesia**
 
-Mora adalah bahasa pemrograman dari MuaraAI (`v0.1.0`, Apache-2.0) untuk menulis program AI agent dan komputasi tensor CPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur (`schema` dan `llm.ask`) serta konkurensi (`spawn` dan `join`) langsung di inti bahasa, lalu mengkompilasinya menjadi binary aplikasi tunggal ~3.15 MB atau executable C99 native ~49 KiB.
+Mora adalah bahasa pemrograman dari MuaraAI (`v0.1.0`, Apache-2.0) untuk menulis program AI agent, MCP server, dan komputasi tensor CPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur (`schema`, `llm.ask`, `llm.stream`), konkurensi (`spawn` dan `join`), SQLite + vector store tersemat (`db.*`), serta MCP server (`mcp.*`) langsung di inti bahasa, lalu mengkompilasinya menjadi binary aplikasi tunggal (`~4.24 MiB`) atau executable C99 native `~49 KiB`.
 
 ## Masalah yang Dipecahkan & Cara Kerja Mora
 
@@ -79,7 +79,7 @@ fn main() {
 
 Mora v0.1 cocok dipilih jika Anda sedang membangun:
 
-1. **AI agent CLI, ekstraktor JSON ketat, dan proxy HTTP agent:** `mora build` menghasilkan satu file executable `3.15 MB` dengan waktu start lokal `~6.94 ms` dan RSS `~5 MiB`, lengkap dengan retry skema `llm.ask`, `spawn`/`join`, dan server `http.serve`.
+1. **AI agent CLI, server MCP, dan AI Second Brain:** `mora build` menghasilkan satu executable mandiri (`~4.24 MiB` sudah termasuk SQLite tersemat) dengan retry skema `llm.ask`, SSE streaming `llm.stream`, `spawn`/`join`, pool HTTP/1.1 keep-alive, `http.serve` multi-worker, SQLite + vector store (`db.*`), serta MCP server `stdio`/HTTP (`mcp.*`) (`6.03 ms` IDE cold start di Suite 3).
 2. **Binary inferensi CPU offline dan model GGUF terkuantisasi:** `mora build --native` mengkompilasi logika tensor dan loader GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`) menjadi ELF mandiri `~49.2 KiB` bertenaga `pthread` multi-core serta AVX2/FMA atau ARM NEON tanpa Python maupun venv.
 3. **Kernel matematika untuk dipanggil dari C atau Python:** cek dimensi matriks di `.mr`, lalu ekspor `.so` + header `.h` lewat `mora build --shared --emit-header` untuk C, Rust, atau Python `ctypes`.
 4. **Proyek yang ditulis bersama AI coding agent:** spesifikasi ringkas `SKILL.md`, output diagnostik `mora check --json`, `mora fmt`, dan `mora lsp` membantu coding agent memperbaiki bug tensor sebelum kode dijalankan.
@@ -87,18 +87,19 @@ Mora v0.1 cocok dipilih jika Anda sedang membangun:
 Pertimbangkan juga batasan v0.1 berikut sebelum memakai Mora di produksi:
 
 - Eksekusi v0.1 masih khusus CPU. Pelatihan model besar di GPU (CUDA, Vulkan, Metal) masih lebih tepat dijalankan di PyTorch, JAX, atau engine GPU lain sampai Fase 2 selesai dikerjakan.
-- Fitur runtime penuh agent (`llm.*`, `http.*`, `fs.*`, `py.*`, `autograd.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`) berjalan di mode Interpreter dan bundler `mora build`; memakainya bersama flag `--vm`, `--native`, atau `--shared` akan ditolak saat kompilasi dengan kode `E0501`.
+- Fitur runtime penuh agent (`llm.*`, `http.*`, `mcp.*`, `db.*`, `fs.*`, `str.*`, `time.*`, `io.*`, `py.*`, `autograd.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`) berjalan di mode Interpreter dan bundler `mora build`; memakainya bersama flag `--vm`, `--native`, atau `--shared` akan ditolak saat kompilasi dengan kode `E0501`.
 - Di Windows `x86_64`, CLI dan runtime `mora.exe` berjalan native penuh, sementara kompilasi C99 `--native` / `--shared` saat ini memerlukan MinGW-w64, MSYS2, atau WSL karena kode C hasil emisi memakai `<pthread.h>`.
 
 ## Dibuat Menggunakan Teknologi Apa
 
-Seluruh compiler, checker, VM, formatter, test runner, dan server LSP 3.17 ditulis dengan **Rust (edisi 2021)** (`src/`, 26 modul) dan dikompilasi dengan profil `opt-level = "z"`, fat LTO, `codegen-units = 1`, `panic = "abort"`, dan `strip = "symbols"` hingga berukuran **`3,148,960 B`** (`~3.00 MiB`) ([`Cargo.toml`](Cargo.toml)).
+Seluruh compiler, checker, VM, formatter, test runner, dan server LSP 3.17 ditulis dengan **Rust (edisi 2021)** (`src/`, 28 modul) dan dikompilasi dengan profil `opt-level = "z"`, fat LTO, `codegen-units = 1`, `panic = "abort"`, dan `strip = "symbols"` hingga berukuran **`4,443,776 B`** (`~4.24 MiB`) termasuk SQLite tersemat ([`Cargo.toml`](Cargo.toml)).
 
-Hanya 5 crate dependensi langsung di [`Cargo.toml`](Cargo.toml):
+Hanya 6 crate dependensi langsung di [`Cargo.toml`](Cargo.toml):
 - `clap` (parser argumen CLI; `mora run` dan binary bundle melewati `clap` pada jalur eksekusi cepat)
-- `serde` dan `serde_json` (serialisasi JSON, output `--json`, validasi schema LLM, dan framing JSON-RPC LSP 3.17)
-- `tokio` (runtime async single-thread `LocalSet` yang menggerakkan `spawn`/`join` dan `http.serve` tanpa kata kunci `async`/`await` di kode `.mr`)
-- `reqwest` dengan `rustls-tls` (TLS murni Rust untuk `https://` tanpa ketergantungan OpenSSL sistem; alamat `http://` memakai jalur langsung `TcpStream`)
+- `serde` dan `serde_json` (serialisasi JSON, output `--json`, validasi schema LLM, MCP JSON-RPC, dan framing LSP 3.17)
+- `tokio` (runtime async `LocalSet` yang menggerakkan `spawn`/`join` serta `http.serve` / `mcp.serve_http` multi-worker)
+- `reqwest` dengan `rustls-tls` (TLS murni Rust + connection pooling untuk `https://` tanpa ketergantungan OpenSSL; alamat `http://` memakai pool koneksi keep-alive `TcpStream` langsung)
+- `rusqlite` fitur `bundled` (database WAL SQLite lokal & store BLOB vektor `f32` `db.*` tanpa perlu server database terpisah)
 
 Dependensi eksternal opsional (hanya dipakai jika fitur dipanggil):
 - Kompiler C99 (`cc`, `gcc`, atau `clang`) khusus untuk `mora build --native` dan `--shared`
@@ -148,17 +149,18 @@ Mora/
 |   |-- span.rs, module_loader.rs Resolver `import` multi-file dengan deduplikasi & pemetaan baris
 |   |-- types.rs, checker.rs      Pengecekan shape simbolik, batas ?N, dan aturan tipe statis
 |   |-- diagnostic.rs             Pemformat pesan error manusia & `--json` (E0101..E0501)
-|   |-- interpreter.rs            Evaluator AST dan koordinator konkurensi Tokio LocalSet
-|   |-- runtime.rs                `llm.*`, `http.*`, jalur cepat TcpStream HTTP/1.1, `json`, `fs`, `env`
-|   |-- tensor.rs, autograd.rs    Kernel tensor CPU f32, 7 op Transformer, dan autograd reverse-mode
+|   |-- interpreter.rs            Evaluator AST dan koordinator Tokio LocalSet / HTTP worker
+|   |-- runtime.rs                `llm.*` (incl. SSE `llm.stream`), pool keep-alive `http.*`, `json`, `env`
+|   |-- db.rs, mcp.rs             SQLite WAL tersemat + vektor BLOB `f32` (`db.*`) & server MCP stdio/HTTP (`mcp.*`)
+|   |-- tensor.rs, autograd.rs    Kernel tensor CPU f32, cosine/Top-K, 7 op Transformer, autograd reverse-mode
 |   |-- gguf.rs, py_bridge.rs     Loader/checkpoint GGUF v2/v3 (`F32/F16/BF16/Q8_0/Q4_0`) & bridge Python
 |   |-- ir.rs, arena_planner.rs   Lowering ke Mora IR dan manajemen memori arena O(1) aman-loop
 |   |-- vm.rs, codegen_native.rs  Register Bytecode VM dan generator C99 SIMD multi-core
 |   |-- bundler.rs                Pembungkus payload `.mr` + runtime menjadi satu file executable
 |   `-- cli.rs, fmt.rs, lsp.rs    Dispatch CLI tanpa `clap` di jalur cepat, formatter, dan server LSP 3.17
-|-- tests/integration.rs          18 integration test end-to-end (checker, VM, AOT C99, dan agent)
+|-- tests/integration.rs          25 integration test end-to-end (checker, VM, AOT, SQLite, MCP, streaming, agent)
 |-- docs/                         Panduan dwibahasa lengkap (`*.md` EN dan `*_ID.md` ID, 9 pasang)
-|-- examples/                     Program contoh `.mr`, `tiny_llm/`, dan suite benchmark `compare/`
+|-- examples/                     Program `.mr`, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, & `compare/`
 |-- editors/                      Paket ekstensi & setup VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs
 |-- packaging/                    Skrip `.deb`, Arch `pacman`, AUR `PKGBUILD`, installer Inno Setup `.iss`, templat Homebrew
 |-- skills/ & SKILL.md            5 modul Agent Skills (`mora`, `mora-lang`, `mora-agents`, `mora-native`, `mora-compiler`)
@@ -218,7 +220,7 @@ export MORA_EMBED_MODEL="text-embedding-3-small"
 ./target/release/mora run examples/mini_rag.mr --trace
 ./target/release/mora run examples/parallel_agents.mr
 
-# Bundel modul + runtime menjadi satu file executable ~3.15 MB
+# Bundel modul + runtime menjadi satu file executable mandiri
 ./target/release/mora build examples/linear_relu.mr -o ./linear_relu_app
 ./linear_relu_app
 
@@ -248,7 +250,7 @@ MORA_ADDR="127.0.0.1:8080" ./target/release/mora run examples/agent_api.mr
 
 ## Benchmark Terukur
 
-Seluruh angka di bawah diukur di Linux `x86_64` (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 core / 4 thread, AVX2/FMA, GCC `16.2.1`) memakai harness C `posix_spawnp` + `wait4` (`CLOCK_MONOTONIC` dan `ru_maxrss` murni proses child). Binary rilis `mora` berukuran **`3,148,960 B`** (`~3.00 MiB`), seluruh **58 unit test + 18 integration test** lulus dengan `cargo test --offline`, dan evaluasi buta AI coding agent lulus **5/5** tugas memakai `SKILL.md` ([`evals/tasks_ID.md`](evals/tasks_ID.md)).
+Seluruh angka di bawah diukur di Linux `x86_64` (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 core / 4 thread, AVX2/FMA, GCC `16.2.1`) memakai harness C `posix_spawnp` + `wait4` (`CLOCK_MONOTONIC` dan `ru_maxrss` murni proses child). Binary rilis `mora` terbaru (dengan SQLite tersemat & MCP) berukuran **`4,443,776 B`** (`~4.24 MiB`), seluruh **66 unit test + 25 integration test** lulus dengan `cargo test --offline`, dan evaluasi buta AI coding agent lulus **5/5** tugas memakai `SKILL.md` ([`evals/tasks_ID.md`](evals/tasks_ID.md)). *(Suite 1 & 2 di bawah mempertahankan angka baseline terukur `v0.1.0`; Suite 3 diukur pada binary Fase 1 saat ini.)*
 
 ### 1. AI Agent & Hybrid Tensor-RAG (5 Bahasa / 8 Target Eksekusi)
 
@@ -288,6 +290,25 @@ Beban kerja: 80 iterasi MLP 2-layer deterministik (`64x512 -> 512x512 SiLU -> 51
 | `pytorch_cpu` (`2.15.0+cpu`) | 27 / 38 | Python + Torch CPU | Error runtime | 3,731.35 ms | 254,612 KiB | `22.657185` |
 | `mora_vm` (`mora run --vm`, 1 run) | **26 / 28** | CLI `mora` bersama | **Compile-time (`E0301`)** | 11,571.36 ms | 8,596 KiB | `22.656294` |
 
+### 3. AI Second Brain + MCP Server (5 Bahasa / 8 Target Eksekusi)
+
+Beban kerja: server MCP stdio JSON-RPC 2.0 berbasis persistensi WAL SQLite nyata + penyimpanan vektor BLOB `f32` 8-dimensi + pencarian Top-K cosine similarity (`save_note` dan `search_notes`). Skenario A mengukur cold-start MCP IDE (`initialize` + `tools/list`), sedangkan Skenario B menjalankan sesi penuh 33 pesan JSON-RPC (`20x save_note` + `10x search_notes` dengan verifikasi kesamaan Top-K ketat di setiap run). Laporan lengkap: [examples/compare/mcp/README_ID.md](examples/compare/mcp/README_ID.md) dan [docs/benchmarks_ID.md](docs/benchmarks_ID.md).
+
+<p align="center">
+  <img src="examples/compare/mcp/mcp_benchmark.svg" alt="Benchmark AI Second Brain MCP Mora vs Rust vs Go vs Bun vs Node vs Python" width="100%" />
+</p>
+
+| Target | LOC (kode / total) | Binary / Dependensi | Cold Start (`5` run) | Cold RSS Maks | Sesi 33-msg | Session RSS Maks |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`mora_bundle`** (`mora build`) | **92 / 103** | `4,447,447 B` (0 paket) | **6.03 ms** | 6,508 KiB | **24.93 ms** | 7,536 KiB |
+| **`mora_run`** (`mora run`) | **92 / 103** | CLI `mora` bersama | **6.89 ms** | 6,556 KiB | **32.94 ms** | 7,400 KiB |
+| `rust_release` (`rusqlite`) | 343 / 366 | **`1,448,888 B`** (3 crate) | **3.50 ms** | **3,548 KiB** | **6.62 ms** | **3,476 KiB** |
+| `go_release` (CGo `libsqlite3`) | 327 / 363 | `2,668,856 B` (link `.so`) | 8.80 ms | 10,728 KiB | 14.20 ms | 10,984 KiB |
+| `bun_compile` (`bun:sqlite`) | 211 / 224 | `109,213,872 B` (0 paket) | 50.89 ms | 35,144 KiB | 54.51 ms | 40,776 KiB |
+| `bun_ts` (`bun run`) | 211 / 224 | Runtime Bun 1.4.5 | 94.53 ms | 38,096 KiB | 69.08 ms | 43,428 KiB |
+| `python` (stdlib `sqlite3`) | 166 / 190 | Runtime Python 3.14 | 113.40 ms | 14,552 KiB | 132.17 ms | 14,860 KiB |
+| `node_ts` (`node:sqlite`) | 211 / 224 | Runtime Node v26 | 312.81 ms | 80,616 KiB | 327.96 ms | 82,672 KiB |
+
 ## Pusat Dokumentasi
 
 Seluruh panduan tersedia dalam Bahasa Indonesia (`*_ID.md`) dan Bahasa Inggris. File Agent Skills (`SKILL.md`, `skills/*/SKILL.md`) tetap berbahasa Inggris agar konsisten dibaca berbagai model AI.
@@ -298,11 +319,11 @@ Seluruh panduan tersedia dalam Bahasa Indonesia (`*_ID.md`) dan Bahasa Inggris. 
 | Memulai Cepat | [docs/getting-started_ID.md](docs/getting-started_ID.md) | [docs/getting-started.md](docs/getting-started.md) | Build dari source, tur 5 menit, setup `.env` |
 | Panduan Bahasa | [docs/language-guide_ID.md](docs/language-guide_ID.md) | [docs/language-guide.md](docs/language-guide.md) | Sintaks `{ }`, semantik CoW, `import`, `test`, `fmt` |
 | Tensor, Transformer & Autograd | [docs/tensors-and-autograd_ID.md](docs/tensors-and-autograd_ID.md) | [docs/tensors-and-autograd.md](docs/tensors-and-autograd.md) | Sistem shape, `?N`, `@`, 7 op Transformer, autograd, GGUF |
-| AI Agent & Stdlib | [docs/agents-and-stdlib_ID.md](docs/agents-and-stdlib_ID.md) | [docs/agents-and-stdlib.md](docs/agents-and-stdlib.md) | `llm.*`, `spawn`/`join`, `http.serve`, fast path HTTP/1.1, `json`, `fs`, `py.*` |
+| AI Agent & Stdlib | [docs/agents-and-stdlib_ID.md](docs/agents-and-stdlib_ID.md) | [docs/agents-and-stdlib.md](docs/agents-and-stdlib.md) | `llm.*` (`llm.stream`), `mcp.*`, `db.*`, keep-alive `http.*`, `str.*`, `fs.*`, `py.*` |
 | Native AOT, VM & C FFI | [docs/native-aot-and-vm_ID.md](docs/native-aot-and-vm_ID.md) | [docs/native-aot-and-vm.md](docs/native-aot-and-vm.md) | Mora IR, Arena Planner O(1), `--vm`, `--native`, `--shared`, `extern fn` |
 | CLI, Diagnostik & LSP | [docs/cli-and-diagnostics_ID.md](docs/cli-and-diagnostics_ID.md) | [docs/cli-and-diagnostics.md](docs/cli-and-diagnostics.md) | Flag CLI, `--json`, `--trace`, `E0101`–`E0501`, LSP 3.17 |
-| Benchmark & Metodologi | [docs/benchmarks_ID.md](docs/benchmarks_ID.md) | [docs/benchmarks.md](docs/benchmarks.md) | Laporan lengkap 8 target Agent & 8 target Compute |
-| Cakupan v0.1 & Roadmap | [docs/roadmap_ID.md](docs/roadmap_ID.md) | [docs/roadmap.md](docs/roadmap.md) | Batasan v0.1 serta rencana Fase 1–3 (MCP, SQLite, GPU) |
+| Benchmark & Metodologi | [docs/benchmarks_ID.md](docs/benchmarks_ID.md) | [docs/benchmarks.md](docs/benchmarks.md) | Laporan Suite 1 Agent, Suite 2 Compute, & Suite 3 MCP Server |
+| Cakupan v0.1 & Roadmap | [docs/roadmap_ID.md](docs/roadmap_ID.md) | [docs/roadmap.md](docs/roadmap.md) | Fase 1 selesai, batasan jujur, & rencana Fase 2–3 GPU/slim runtime |
 | Integrasi Editor | [editors/README_ID.md](editors/README_ID.md) | [editors/README.md](editors/README.md) | VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs |
 | Sistem Desain Visual | [DESIGN_ID.md](DESIGN_ID.md) | [DESIGN.md](DESIGN.md) | Palet Graphite & Vermilion, token WCAG 2.1, geometri logo G1 |
 
@@ -323,7 +344,9 @@ Seluruh panduan tersedia dalam Bahasa Indonesia (`*_ID.md`) dan Bahasa Inggris. 
 | [`examples/mini_rag.mr`](examples/mini_rag.mr) | Batch embedding, retrieval vektor (`vecs @ q`), dan output tervalidasi `llm.ask(..., Answer)` |
 | [`examples/parallel_agents.mr`](examples/parallel_agents.mr) | 50 panggilan `llm.ask` bersamaan memakai `spawn` dan `join` |
 | [`examples/agent_api.mr`](examples/agent_api.mr) | Server HTTP API (`/health`, `/ask`, `/batch`) berbasis `http.serve` |
-| [`examples/compare/`](examples/compare/README_ID.md) & [`compare/compute/`](examples/compare/compute/README_ID.md) | Harness reproduksibel untuk kedua suite benchmark 8 target |
+| [`examples/second_brain_mcp.mr`](examples/second_brain_mcp.mr) | AI Second Brain + server MCP `stdio`/HTTP berbasis SQLite `db.*` & cosine `topk` |
+| [`examples/streaming_agent.mr`](examples/streaming_agent.mr) | SSE token streaming (`llm.stream` stdout & callback) + `http.serve` multi-worker |
+| [`examples/compare/`](examples/compare/README_ID.md), [`compute/`](examples/compare/compute/README_ID.md) & [`mcp/`](examples/compare/mcp/README_ID.md) | Harness reproduksibel untuk ketiga suite benchmark 8 target |
 
 ## Aset Logo, Berkas AI Agent & Tata Kelola
 

@@ -17,21 +17,21 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - install.ps1: One-line PowerShell installer for Windows (`x86_64`) with SHA-256 verification and PATH registration.
 - packaging/README.md / packaging/README_ID.md: Multi-platform packaging scripts (`.deb`, Arch `pacman` `.pkg.tar.zst`, AUR `PKGBUILD`, Inno Setup `.exe`, Homebrew tap).
 
-## Documentation Hub (`docs/` — EN + `*_ID.md` Indonesian mirrors)
+## Documentation Hub (`docs/`: EN + `*_ID.md` Indonesian mirrors)
 - docs/README.md / docs/README_ID.md: Documentation hub and role-based reading paths.
 - docs/getting-started.md / docs/getting-started_ID.md: Building `mora` from source, 5-minute check/run/test/build/native tour, and `.env` setup.
 - docs/language-guide.md / docs/language-guide_ID.md: `{ }` syntax, multi-file `import`, types, Copy-on-Write `let`/`var`, control flow, `try/catch`, `mora test`, and `mora fmt`.
 - docs/tensors-and-autograd.md / docs/tensors-and-autograd_ID.md: Static/symbolic/`?N` shape rules, `@` & broadcasting, activations/losses, 7 Transformer primitives, reverse-mode `autograd.*`, and local GGUF v2/v3 codecs.
-- docs/agents-and-stdlib.md / docs/agents-and-stdlib_ID.md: Structured `llm.ask`, `llm.embed*`, `spawn`/`join` Tokio `LocalSet`, `http.serve`, direct HTTP/1.1 fast path, `json`, `env`, `fs`, `py.*`, and `--trace` secret redaction.
+- docs/agents-and-stdlib.md / docs/agents-and-stdlib_ID.md: Structured `llm.ask`, `llm.stream` SSE, `llm.embed*`, `mcp.*`, `db.*` SQLite/vectors, `str.*`/`fs.*`/`time.*`/`io.*`, `spawn`/`join` Tokio `LocalSet`, multi-worker `http.serve` & keep-alive pooling, `json`, `env`, `py.*`, and `--trace` secret redaction.
 - docs/native-aot-and-vm.md / docs/native-aot-and-vm_ID.md: Backend support matrix (`E0501`), Mora IR, O(1) Arena Memory Planner, Bytecode VM (`--vm`), C99 multi-core AVX2/NEON `pthread` AOT (`--native`/`--portable`), `extern fn`, `--shared`, and conditional GGUF C99 runtime.
-- docs/cli-and-diagnostics.md / docs/cli-and-diagnostics_ID.md: Complete CLI command/flag reference, env vars, `--json` format, `E0101`–`E0501` diagnostic reference, and LSP 3.17 capabilities.
-- docs/benchmarks.md / docs/benchmarks_ID.md: Methodology and full verified numbers for 8-target AI Agent & 8-target Native Compute benchmark suites.
-- docs/roadmap.md / docs/roadmap_ID.md: Honest v0.1 boundaries, ideal workloads, and roadmap (first-class `mcp.*` stdio/HTTP server, Top-K/cosine vector retrieval, SQLite + text/dir/time stdlib & AI Second Brain benchmark, GPU backend, SSE streaming + HTTP keep-alive pool, `< 1 MB` `mora-rt` split, package ecosystem).
+- docs/cli-and-diagnostics.md / docs/cli-and-diagnostics_ID.md: Complete CLI command/flag reference, env vars (`MORA_HTTP_WORKERS`), `E0101`–`E0501` (`E0409` SQLite, `E0410` MCP), and LSP 3.17 capabilities.
+- docs/benchmarks.md / docs/benchmarks_ID.md: Methodology and full verified numbers for Suite 1 AI Agent, Suite 2 Native Compute, and Suite 3 AI Second Brain MCP benchmarks.
+- docs/roadmap.md / docs/roadmap_ID.md: Honest scope, completed Phase 1 summary, and remaining Phase 2–3 GPU backend + `< 1 MB` `mora-rt` slim runtime split roadmap.
 
-## Agent Skills (`skills/` — English-only)
+## Agent Skills (`skills/`, English-only)
 - skills/mora/SKILL.md: Skill router & selective installer (`npx skills add MuaraAI/Mora`) for AI agents and developers.
 - skills/mora-lang/SKILL.md: Core `.mr` syntax, multi-file `import` (`E0204`), shape rules, 7 Transformer ops, and reverse-mode `autograd.*`.
-- skills/mora-agents/SKILL.md: `llm.ask`/`embed`, `spawn`/`join`, `http.serve`, `json`, `fs.*`, `env.*`, and Python interop (`py.*`).
+- skills/mora-agents/SKILL.md: `llm.ask`/`stream`/`embed`, `mcp.*`, `db.*` SQLite/vectors, `topk`/`cosine_sim`, `spawn`/`join`, multi-worker `http.serve`, `str.*`/`fs.*`/`time.*`/`io.*`, `env.*`, and Python interop (`py.*`).
 - skills/mora-native/SKILL.md: Bytecode VM (`--vm`), C99 multi-core AOT (`--native`/`--shared`, `MORA_NUM_THREADS`), `extern fn`, Arena IR, and GGUF.
 - skills/mora-compiler/SKILL.md: Core Team Rust compiler playbook (`src/` architecture, vertical feature checklist, diagnostics `E01xx`–`E05xx`).
 
@@ -50,6 +50,8 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - examples/mini_rag.mr: Mini-RAG demo combining `llm.embed`, compile-time checked `top_doc`, and typed `llm.ask(..., Answer)`.
 - examples/parallel_agents.mr: 50 concurrent `llm.ask` tasks using `spawn` and `join`.
 - examples/agent_api.mr: Concurrent HTTP Agent API server (`http.serve`, `Request`/`Response`, `while`, `spawn`/`join`, `llm.ask`).
+- examples/second_brain_mcp.mr: AI Second Brain + first-class `mcp.serve_stdio`/`mcp.serve_http` server backed by embedded SQLite (`db.*`) and `cosine_sim`/`topk`.
+- examples/streaming_agent.mr: Incremental SSE token streaming (`llm.stream` stdout & callback) plus multi-worker `http.serve`.
 - examples/mlp_bench.mr: 50-step 2-layer MLP loop showcasing Mora IR, Arena Memory Planner (`ARENA_MARK`/`ARENA_RESET`), and C99 native AOT (`--native`).
 - examples/local_gguf_inference.mr: 100% offline local inference loading quantized GGUF v2/v3 tensors (`F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`).
 - examples/train_xor.mr: 2-layer MLP trained on XOR from scratch via `autograd.reset/track/backward/grad/detach`, `tanh`, `sigmoid`, and `mse_loss`.
@@ -61,6 +63,7 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - examples/tests_demo.mr: Built-in `test "..." { ... }` suite exercising `assert`, `assert_eq`, and `assert_near` across `./tiny_llm/layers.mr`.
 - examples/compare/README.md / README_ID.md: Head-to-head 5-language / 8-target Hybrid Tensor-RAG & concurrent structured AI agent comparison (`Mora vs Bun vs Go vs Rust vs Node vs Python`, `bench.py` offline & live, `benchmark.svg`).
 - examples/compare/compute/README.md / README_ID.md: 8-target local tensor compute benchmark (`mora --native` vs Mojo 1.2, Julia 1.13, C99 `-O3`, NumPy, PyTorch CPU, `mora --vm`, `bench_compute.py`, `compute_benchmark.svg`).
+- examples/compare/mcp/README.md / README_ID.md: 8-target AI Second Brain + stdio MCP server benchmark (`Mora vs Rust rusqlite vs Go libsqlite3 vs Bun/Node TS vs Python`, `bench_mcp.py`, `mcp_benchmark.svg`).
 - evals/tasks.md / evals/tasks_ID.md: 5-task blind AI coding agent evaluation suite using `SKILL.md`.
 - editors/README.md / editors/README_ID.md: Multi-editor integration hub (all 8 editor guides bilingual: `vscode`, `antigravity`, `zed`, `fluxcode`, `neovim`, `helix`, `sublime`, `emacs`).
 - editors/vscode/: Zero-dependency VS Code extension (syntax grammar, `Mora Graphite Dark` palette theme, `.mr` icon theme, and `mora lsp` LSP 3.17 client).
@@ -92,5 +95,5 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - E0309: Duplicate declaration or field.
 - E0310: Control flow error (`break`/`continue` outside loop, missing return path).
 - E0311: Invalid call arity or builtin arguments.
-- E0401..E0408: Runtime & assertion errors (`runtime`, `shape`, `json`, `http`, `llm`, `python`, `autograd`, `assertion`).
+- E0401..E0410: Runtime & assertion errors (`runtime`, `shape`, `json`, `http`, `llm`, `python`, `autograd`, `assertion`, `db`, `mcp`).
 - E0501: Feature not yet supported by native AOT / Bytecode VM (`--native` / `--emit-c` / `--shared` / `--vm`); use `mora run`.

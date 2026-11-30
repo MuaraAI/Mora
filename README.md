@@ -6,7 +6,7 @@
 
 > Language: **English** | [Bahasa Indonesia](README_ID.md)
 
-Mora is a programming language by MuaraAI (`v0.1.0`, Apache-2.0) built for writing AI agents and CPU tensor programs in plain `.mr` files. It catches matrix shape mismatches before your code runs, builds structured LLM outputs (`schema` and `llm.ask`) plus concurrency (`spawn` and `join`) directly into the language, and compiles either to a ~3.15 MB standalone app binary or a ~49 KiB native C99 executable.
+Mora is a programming language by MuaraAI (`v0.1.0`, Apache-2.0) built for writing AI agents, MCP servers, and CPU tensor programs in plain `.mr` files. It catches matrix shape mismatches before your code runs, builds structured LLM outputs (`schema` and `llm.ask` / `llm.stream`), concurrency (`spawn` and `join`), embedded SQLite + vector store (`db.*`), and MCP servers (`mcp.*`) directly into the language, compiling either to a standalone app binary (`~4.24 MiB`) or a `~49 KiB` native C99 executable.
 
 ## Why Mora Exists: Problem and Solution
 
@@ -79,7 +79,7 @@ fn main() {
 
 Mora v0.1 fits well if you are building:
 
-1. **CLI AI agents, structured extractors, and local agent API servers:** compiles to a standalone `3.15 MB` binary (`~6.94 ms` local cold execution, `~5 MiB` RSS) with `llm.ask` schema retries, cooperative `spawn`/`join`, and `http.serve`.
+1. **CLI AI agents, MCP servers, and AI Second Brain tools:** compiles to a standalone binary (`~4.24 MiB` with bundled SQLite included) with `llm.ask` schema retries, `llm.stream` SSE streaming, cooperative `spawn`/`join`, persistent HTTP/1.1 keep-alive pooling, multi-worker `http.serve`, embedded SQLite + vector store (`db.*`), and first-class `mcp.*` stdio/HTTP MCP servers (`6.03 ms` IDE cold start in Suite 3 benchmarks).
 2. **Offline CPU inference and quantized GGUF tools:** `mora build --native` turns `.mr` tensor code and GGUF loaders (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`) into a `~49.2 KiB` dependency-free executable using multi-core `pthread` and AVX2/FMA or ARM NEON.
 3. **Math kernels called from C or Python:** check tensor shapes in `.mr`, then export `.so` + `.h` headers via `mora build --shared --emit-header` for C, Rust, or Python `ctypes`.
 4. **Projects written with AI coding agents:** short `SKILL.md` rules, machine-readable `mora check --json` diagnostics, `mora fmt`, and `mora lsp` help coding agents verify tensor dimensions before running code.
@@ -87,18 +87,19 @@ Mora v0.1 fits well if you are building:
 Keep these v0.1 limits in mind before picking Mora for a workload:
 
 - Execution in v0.1 is CPU-only. If you need CUDA, Vulkan, or Metal GPU training or high-throughput GPU serving today, keep those workloads on PyTorch, JAX, or dedicated GPU engines until Phase 2 lands.
-- Agent runtime modules (`llm.*`, `http.*`, `fs.*`, `py.*`, `autograd.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`) run in the Interpreter and `mora build` bundler; calling them under `--vm`, `--native`, or `--shared` stops cleanly at compile time with diagnostic `E0501`.
+- Agent runtime modules (`llm.*`, `http.*`, `mcp.*`, `db.*`, `fs.*`, `str.*`, `time.*`, `io.*`, `py.*`, `autograd.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`) run in the Interpreter and `mora build` bundler; calling them under `--vm`, `--native`, or `--shared` stops cleanly at compile time with diagnostic `E0501`.
 - On Windows `x86_64`, the `mora.exe` CLI and runtime work natively, while C99 native compilation (`--native` / `--shared`) currently needs MinGW-w64, MSYS2, or WSL because emitted C code uses `<pthread.h>`.
 
 ## What Mora Is Built With
 
-The `mora` toolchain and runtime are written in **Rust (edition 2021)** (`src/`, 26 modules) compiled with `opt-level = "z"`, fat LTO, single codegen unit, `panic = "abort"`, and stripped symbols, yielding a **`3,148,960 B`** (`~3.00 MiB`) release binary ([`Cargo.toml`](Cargo.toml)).
+The `mora` toolchain and runtime are written in **Rust (edition 2021)** (`src/`, 28 modules) compiled with `opt-level = "z"`, fat LTO, single codegen unit, `panic = "abort"`, and stripped symbols, yielding a **`4,443,776 B`** (`~4.24 MiB`) release binary including embedded SQLite ([`Cargo.toml`](Cargo.toml)).
 
-Only 5 direct crate dependencies sit in [`Cargo.toml`](Cargo.toml):
+Only 6 direct crate dependencies sit in [`Cargo.toml`](Cargo.toml):
 - `clap` (CLI argument parsing; `mora run` and bundled executables bypass `clap` on the hot startup path)
-- `serde` and `serde_json` (JSON serialization, structured `--json` diagnostics, schema checking, and LSP 3.17 protocol framing)
-- `tokio` (single-threaded `LocalSet` async I/O runtime driving `spawn`/`join` and `http.serve` without `async`/`await` syntax in user code)
-- `reqwest` with `rustls-tls` (pure-Rust TLS for `https://`, zero OpenSSL system dependency; plain `http://` uses a direct `TcpStream` HTTP/1.1 path)
+- `serde` and `serde_json` (JSON serialization, structured `--json` diagnostics, schema checking, MCP JSON-RPC, and LSP 3.17 framing)
+- `tokio` (single-threaded `LocalSet` async I/O runtime driving `spawn`/`join` and optional multi-worker `http.serve` / `mcp.serve_http`)
+- `reqwest` with `rustls-tls` (pure-Rust TLS + connection pooling for `https://`, zero OpenSSL system dependency; plain `http://` uses a direct keep-alive `TcpStream` pool)
+- `rusqlite` with `bundled` SQLite (`db.*` embedded WAL persistence and raw `f32` vector BLOB storage with zero external DB server)
 
 Optional external tools used only when requested:
 - A C99 compiler (`cc`, `gcc`, or `clang`) when running `mora build --native` or `--shared`
@@ -148,17 +149,18 @@ Mora/
 |   |-- span.rs, module_loader.rs Multi-file `import` resolver with DFS deduplication & source maps
 |   |-- types.rs, checker.rs      Tensor shape unifier, ?N boundary rules, diagnostic checks
 |   |-- diagnostic.rs             Human and `--json` error formatter (E0101..E0501)
-|   |-- interpreter.rs            Tree-walking evaluator and Tokio LocalSet task coordinator
-|   |-- runtime.rs                `llm.*`, `http.*`, fast TcpStream HTTP/1.1 path, `json`, `fs`, `env`
-|   |-- tensor.rs, autograd.rs    CPU f32 tensor kernels, 7 Transformer ops, reverse-mode autograd
+|   |-- interpreter.rs            Tree-walking evaluator and Tokio LocalSet / HTTP worker coordinator
+|   |-- runtime.rs                `llm.*` (incl. SSE `llm.stream`), `http.*` keep-alive pool, `json`, `env`
+|   |-- db.rs, mcp.rs             Embedded WAL SQLite + `f32` vector BLOBs (`db.*`) and stdio/HTTP MCP server (`mcp.*`)
+|   |-- tensor.rs, autograd.rs    CPU f32 kernels, cosine/Top-K, 7 Transformer ops, reverse-mode autograd
 |   |-- gguf.rs, py_bridge.rs     GGUF v2/v3 loader/saver (`F32/F16/BF16/Q8_0/Q4_0`) and Python bridge
 |   |-- ir.rs, arena_planner.rs   Register Mora IR lowering and O(1) loop-safe arena lifetimes
 |   |-- vm.rs, codegen_native.rs  Register Bytecode VM and multi-core SIMD C99 code generator
 |   |-- bundler.rs                Single-binary trailer packer for `mora build`
 |   `-- cli.rs, fmt.rs, lsp.rs    Zero-clap hot CLI dispatch, canonical formatter, LSP 3.17 server
-|-- tests/integration.rs          18 end-to-end compiler, VM, C99 AOT, and agent integration tests
+|-- tests/integration.rs          25 end-to-end compiler, VM, C99 AOT, SQLite, MCP, streaming, and agent tests
 |-- docs/                         Bilingual guides (`*.md` EN and `*_ID.md` ID, 9 pairs)
-|-- examples/                     Verified `.mr` programs, `tiny_llm/`, and 8-target `compare/` suites
+|-- examples/                     Verified `.mr` programs, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, and `compare/` suites
 |-- editors/                      Extensions and setups for VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs
 |-- packaging/                    `.deb`, Arch `pacman`, AUR `PKGBUILD`, Inno Setup `.iss`, Homebrew tap template
 |-- skills/ & SKILL.md            Agent Skills modules (`mora`, `mora-lang`, `mora-agents`, `mora-native`, `mora-compiler`)
@@ -218,7 +220,7 @@ export MORA_EMBED_MODEL="text-embedding-3-small"
 ./target/release/mora run examples/mini_rag.mr --trace
 ./target/release/mora run examples/parallel_agents.mr
 
-# Bundle modules + runtime into one ~3.15 MB executable
+# Bundle modules + runtime into one standalone executable
 ./target/release/mora build examples/linear_relu.mr -o ./linear_relu_app
 ./linear_relu_app
 
@@ -248,7 +250,7 @@ MORA_ADDR="127.0.0.1:8080" ./target/release/mora run examples/agent_api.mr
 
 ## Measured Benchmarks
 
-All numbers below were measured on `x86_64` Linux (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 cores / 4 threads, AVX2/FMA, GCC `16.2.1`) using a C `posix_spawnp` + `wait4` harness (`CLOCK_MONOTONIC` wall clock and child-only `ru_maxrss`). The release `mora` binary measures **`3,148,960 B`** (`~3.00 MiB`), `cargo test --offline` passes **58 unit + 18 integration tests**, and blind AI agent evaluation passed **5/5** tasks using only `SKILL.md` ([`evals/tasks.md`](evals/tasks.md)).
+All numbers below were measured on `x86_64` Linux (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 cores / 4 threads, AVX2/FMA, GCC `16.2.1`) using a C `posix_spawnp` + `wait4` harness (`CLOCK_MONOTONIC` wall clock and child-only `ru_maxrss`). The current release `mora` binary (with embedded SQLite and MCP) measures **`4,443,776 B`** (`~4.24 MiB`), `cargo test --offline` passes **66 unit + 25 integration tests**, and blind AI agent evaluation passed **5/5** tasks using only `SKILL.md` ([`evals/tasks.md`](evals/tasks.md)). *(Suites 1 & 2 below retain the exact recorded `v0.1.0` baseline measurements; Suite 3 was measured on the current Phase 1 binary.)*
 
 ### 1. AI Agent and Hybrid Tensor-RAG (5 Languages / 8 Targets)
 
@@ -288,6 +290,25 @@ Workload: deterministic 80-step 2-layer MLP (`64x512 -> 512x512 SiLU -> 512x256 
 | `pytorch_cpu` (`2.15.0+cpu`) | 27 / 38 | Python + Torch CPU | Runtime error | 3,731.35 ms | 254,612 KiB | `22.657185` |
 | `mora_vm` (`mora run --vm`, 1 run) | **26 / 28** | Shared `mora` CLI | **Compile-time (`E0301`)** | 11,571.36 ms | 8,596 KiB | `22.656294` |
 
+### 3. AI Second Brain + MCP Server (5 Languages / 8 Targets)
+
+Workload: stdio MCP JSON-RPC 2.0 server backed by real SQLite WAL persistence + 8-dim `f32` vector BLOB storage + cosine similarity Top-K search (`save_note` and `search_notes`). Scenario A measures IDE MCP cold-start (`initialize` + `tools/list`), and Scenario B executes 33 JSON-RPC messages (`20x save_note` + `10x search_notes` with strict Top-K parity verified on every run). Full report: [examples/compare/mcp/README.md](examples/compare/mcp/README.md) and [docs/benchmarks.md](docs/benchmarks.md).
+
+<p align="center">
+  <img src="examples/compare/mcp/mcp_benchmark.svg" alt="Mora vs Rust vs Go vs Bun vs Node vs Python AI Second Brain MCP Benchmark" width="100%" />
+</p>
+
+| Target | LOC (code / total) | Binary / External Deps | Cold Start (`5` runs) | Cold RSS Max | Full 33-msg Session | Session RSS Max |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`mora_bundle`** (`mora build`) | **92 / 103** | `4,447,447 B` (0 pkgs) | **6.03 ms** | 6,508 KiB | **24.93 ms** | 7,536 KiB |
+| **`mora_run`** (`mora run`) | **92 / 103** | Shared `mora` CLI | **6.89 ms** | 6,556 KiB | **32.94 ms** | 7,400 KiB |
+| `rust_release` (`rusqlite`) | 343 / 366 | **`1,448,888 B`** (3 crates) | **3.50 ms** | **3,548 KiB** | **6.62 ms** | **3,476 KiB** |
+| `go_release` (CGo `libsqlite3`) | 327 / 363 | `2,668,856 B` (links `.so`) | 8.80 ms | 10,728 KiB | 14.20 ms | 10,984 KiB |
+| `bun_compile` (`bun:sqlite`) | 211 / 224 | `109,213,872 B` (0 pkgs) | 50.89 ms | 35,144 KiB | 54.51 ms | 40,776 KiB |
+| `bun_ts` (`bun run`) | 211 / 224 | Bun 1.4.5 runtime | 94.53 ms | 38,096 KiB | 69.08 ms | 43,428 KiB |
+| `python` (stdlib `sqlite3`) | 166 / 190 | Python 3.14 runtime | 113.40 ms | 14,552 KiB | 132.17 ms | 14,860 KiB |
+| `node_ts` (`node:sqlite`) | 211 / 224 | Node v26 runtime | 312.81 ms | 80,616 KiB | 327.96 ms | 82,672 KiB |
+
 ## Documentation Hub
 
 Every guide ships in English and Bahasa Indonesia (`*_ID.md`). Agent Skills (`SKILL.md`, `skills/*/SKILL.md`) stay in English for cross-model compatibility.
@@ -298,11 +319,11 @@ Every guide ships in English and Bahasa Indonesia (`*_ID.md`). Agent Skills (`SK
 | Getting Started | [docs/getting-started.md](docs/getting-started.md) | [docs/getting-started_ID.md](docs/getting-started_ID.md) | Source build, 5-minute tour, `.env` setup |
 | Language Guide | [docs/language-guide.md](docs/language-guide.md) | [docs/language-guide_ID.md](docs/language-guide_ID.md) | `{ }` syntax, CoW semantics, `import`, `test`, `fmt` |
 | Tensors, Transformer & Autograd | [docs/tensors-and-autograd.md](docs/tensors-and-autograd.md) | [docs/tensors-and-autograd_ID.md](docs/tensors-and-autograd_ID.md) | Shape rules, `?N`, `@`, 7 Transformer ops, autograd, GGUF |
-| AI Agents & Stdlib | [docs/agents-and-stdlib.md](docs/agents-and-stdlib.md) | [docs/agents-and-stdlib_ID.md](docs/agents-and-stdlib_ID.md) | `llm.*`, `spawn`/`join`, `http.serve`, HTTP/1.1 path, `json`, `fs`, `py.*` |
+| AI Agents & Stdlib | [docs/agents-and-stdlib.md](docs/agents-and-stdlib.md) | [docs/agents-and-stdlib_ID.md](docs/agents-and-stdlib_ID.md) | `llm.*` (`llm.stream`), `mcp.*`, `db.*`, keep-alive `http.*`, `str.*`, `fs.*`, `py.*` |
 | Native AOT, VM & C FFI | [docs/native-aot-and-vm.md](docs/native-aot-and-vm.md) | [docs/native-aot-and-vm_ID.md](docs/native-aot-and-vm_ID.md) | Mora IR, O(1) Arena Planner, `--vm`, `--native`, `--shared`, `extern fn` |
 | CLI, Diagnostics & LSP | [docs/cli-and-diagnostics.md](docs/cli-and-diagnostics.md) | [docs/cli-and-diagnostics_ID.md](docs/cli-and-diagnostics_ID.md) | Flags, `--json`, `--trace`, `E0101`–`E0501`, LSP 3.17 |
-| Benchmarks & Methodology | [docs/benchmarks.md](docs/benchmarks.md) | [docs/benchmarks_ID.md](docs/benchmarks_ID.md) | Full 8-target Agent & 8-target Compute reports |
-| Scope & Roadmap | [docs/roadmap.md](docs/roadmap.md) | [docs/roadmap_ID.md](docs/roadmap_ID.md) | v0.1 limits and Phase 1–3 upgrade plan (MCP, SQLite, GPU) |
+| Benchmarks & Methodology | [docs/benchmarks.md](docs/benchmarks.md) | [docs/benchmarks_ID.md](docs/benchmarks_ID.md) | Suite 1 Agent, Suite 2 Compute, and Suite 3 MCP Server reports |
+| Scope & Roadmap | [docs/roadmap.md](docs/roadmap.md) | [docs/roadmap_ID.md](docs/roadmap_ID.md) | Phase 1 complete, honest limits, and Phase 2–3 GPU/slim runtime plan |
 | Editor Integrations | [editors/README.md](editors/README.md) | [editors/README_ID.md](editors/README_ID.md) | VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs |
 | Brand & Design System | [DESIGN.md](DESIGN.md) | [DESIGN_ID.md](DESIGN_ID.md) | Graphite & Vermilion palette, WCAG 2.1 tokens, G1 logo specs |
 
@@ -323,7 +344,9 @@ Every guide ships in English and Bahasa Indonesia (`*_ID.md`). Agent Skills (`SK
 | [`examples/mini_rag.mr`](examples/mini_rag.mr) | Batch embedding, vector retrieval (`vecs @ q`), and structured `llm.ask(..., Answer)` |
 | [`examples/parallel_agents.mr`](examples/parallel_agents.mr) | 50 concurrent `llm.ask` tasks coordinated with `spawn` and `join` |
 | [`examples/agent_api.mr`](examples/agent_api.mr) | Concurrent HTTP API server (`/health`, `/ask`, `/batch`) built on `http.serve` |
-| [`examples/compare/`](examples/compare/README.md) & [`compare/compute/`](examples/compare/compute/README.md) | Reproducible harnesses for both 8-target benchmark suites |
+| [`examples/second_brain_mcp.mr`](examples/second_brain_mcp.mr) | AI Second Brain + first-class `stdio`/HTTP MCP server backed by `db.*` SQLite + cosine `topk` |
+| [`examples/streaming_agent.mr`](examples/streaming_agent.mr) | SSE token streaming (`llm.stream` stdout & callback) and multi-worker `http.serve` |
+| [`examples/compare/`](examples/compare/README.md), [`compute/`](examples/compare/compute/README.md) & [`mcp/`](examples/compare/mcp/README.md) | Reproducible harnesses for all three 8-target benchmark suites |
 
 ## Brand Marks, Agent Files, and Governance
 

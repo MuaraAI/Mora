@@ -5,7 +5,7 @@
 All performance, binary size, and memory figures in this repository come from reproducible harnesses executing child processes via a C wrapper around `posix_spawnp` + `wait4`, measuring `CLOCK_MONOTONIC` wall time and clean child-only `ru_maxrss` peak memory.
 
 - **Test host:** Linux `x86_64` (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 cores / 4 threads, AVX2/FMA), GCC `16.2.1`.
-- **Compiler binary size optimization:** `Cargo.toml` release profile (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`) reduced `target/release/mora` from `7.53 MB` to **`3,148,960 B`** (~`3.00 MiB`).
+- **Compiler binary size optimization:** `Cargo.toml` release profile (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`) shrank the `v0.1.0` baseline `target/release/mora` to `3,148,960 B` (`~3.00 MiB`); the current Phase 1 release binary (including bundled `rusqlite` SQLite + MCP server) measures **`4,443,776 B`** (`~4.24 MiB`).
 
 ---
 
@@ -101,6 +101,31 @@ Deterministic 80-step 2-layer `f32` MLP (`~4.03 GFLOPs` total: `x[64,512] -> 512
 
 ---
 
+## Suite 3: AI Second Brain + MCP Server (5 Languages / 8 Targets)
+
+Full source and harness: [`examples/compare/mcp/README.md`](../examples/compare/mcp/README.md) ([`bench_mcp.py`](../examples/compare/mcp/bench_mcp.py)).
+
+Identical stdio MCP JSON-RPC 2.0 Second Brain workload backed by real SQLite WAL persistence, 8-dim raw `f32` vector BLOB storage, cosine similarity, and Top-K retrieval (`save_note` and `search_notes`):
+1. **Scenario A (IDE Cold-Start, `5` runs):** `initialize` -> `notifications/initialized` -> `tools/list` (`2/2` tools verified).
+2. **Scenario B (Full 33-msg Session, `5` runs):** `initialize` -> `notifications/initialized` -> `tools/list` -> `20x save_note` -> `10x search_notes` (`20/20` DB saves and `10/10` exact Top-K matches verified per run).
+
+<p align="center">
+  <img src="../examples/compare/mcp/mcp_benchmark.svg" alt="Mora vs Rust vs Go vs Bun vs Node vs Python AI Second Brain MCP Benchmark" width="100%" />
+</p>
+
+| Target | LOC (code / total) | External Deps / Binary | Cold Start (`5` runs avg) | Cold RSS Max | Full Session (`5` runs avg) | Session RSS Max |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`mora_bundle`** (`mora build`) | **92 / 103** | **0** / `4,447,447 B` | **6.03 ms** (4.63 / 7.42) | 6,508 KiB | **24.93 ms** (20.79 / 34.41) | 7,536 KiB |
+| **`mora_run`** (`mora run`) | **92 / 103** | **0** / Shared `mora` CLI | **6.89 ms** (5.46 / 8.27) | 6,556 KiB | **32.94 ms** (24.54 / 53.61) | 7,400 KiB |
+| **`rust_release`** (`rusqlite`) | 343 / 366 | 3 crates / **`1,448,888 B`** | **3.50 ms** (2.77 / 4.63) | **3,548 KiB** | **6.62 ms** (5.72 / 8.15) | **3,476 KiB** |
+| **`go_release`** (CGo `libsqlite3`) | 327 / 363 | Links `.so` / `2,668,856 B` | 8.80 ms (6.50 / 13.20) | 10,728 KiB | 14.20 ms (11.89 / 18.91) | 10,984 KiB |
+| **`bun_compile`** (`bun:sqlite`) | 211 / 224 | **0** / `109,213,872 B` | 50.89 ms (46.84 / 54.95) | 35,144 KiB | 54.51 ms (49.98 / 60.28) | 40,776 KiB |
+| **`bun_ts`** (`bun run`) | 211 / 224 | Bun 1.4.5 runtime | 94.53 ms (61.02 / 179.59) | 38,096 KiB | 69.08 ms (55.94 / 92.96) | 43,428 KiB |
+| **`python`** (stdlib `sqlite3`) | 166 / 190 | Python 3.14 runtime | 113.40 ms (97.16 / 127.40) | 14,552 KiB | 132.17 ms (91.91 / 253.17) | 14,860 KiB |
+| **`node_ts`** (`node:sqlite`) | 211 / 224 | Node v26 runtime | 312.81 ms (196.78 / 514.98) | 80,616 KiB | 327.96 ms (210.25 / 561.20) | 82,672 KiB |
+
+---
+
 ## Reproducing Locally
 
 ```bash
@@ -111,4 +136,7 @@ python3 examples/compare/bench.py --live
 
 # Suite 2: Native Compute benchmark
 python3 examples/compare/compute/bench_compute.py --runs 5
+
+# Suite 3: AI Second Brain + MCP Server benchmark
+python3 examples/compare/mcp/bench_mcp.py --runs 5
 ```

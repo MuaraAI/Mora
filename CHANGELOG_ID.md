@@ -8,8 +8,15 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ## [Unreleased]
 
+### Ditambahkan (Fase 1: AI Second Brain, First-Class MCP Server & Stdlib Produksi)
+- **Server MCP Kelas Satu (`src/mcp.rs`, `E0410`):** Builtin `mcp.tool(nama, deskripsi, handler)`, `mcp.serve_stdio(nama, ver)` (NDJSON + fallback `Content-Length`), dan `mcp.serve_http(addr, nama, ver, [workers])` (`GET /health`, `POST /mcp`, keep-alive + opsi multi-worker) dengan `inputSchema` JSON otomatis dari `schema` Mora.
+- **SQLite Tersemat & Store Vektor BLOB (`src/db.rs`, `E0409`):** Bundled `rusqlite 0.33.0` (mode `:memory:` & WAL file) lewat `db.exec`, `db.exec_params`, `db.query`, `db.query_params`, `db.put_vec`, `db.get_vec`, `db.load_vecs`, `db.vec_keys`, dan `db.delete_vec`.
+- **Retrieval Vektor & Indexing 1D (`src/tensor.rs`):** Builtin `l2_norm`, `cosine_sim` (1D/1D, `[N, D]`/`[D]`, `[M, D]`/`[N, D]`, aman zero-norm), `topk(scores, k) -> list[i64]`, serta indexing `scores[idx] -> f32`.
+- **Stdlib String Vault, Direktori, Waktu & IO:** Tambahan `str.{split, contains, starts_with, ends_with, lower, upper, trim, replace, slice, join}`, `fs.{list_dir, mkdir, remove, is_dir}`, `time.{now_ms, sleep_ms}`, dan `io.{eprint, read_line}`.
+- **SSE Token Streaming, Keep-Alive Pool & Multi-Worker HTTP (`src/runtime.rs`, `src/interpreter.rs`):** Streaming inkremental `llm.stream(prompt, [on_chunk_fn])` (mendukung `try/catch` & `spawn`/`join`), pool keep-alive HTTP/1.1 klien (`MAX_IDLE_PER_HOST = 8`, `TTL 30s`, auto-retry soket basi), loop keep-alive server persisten (`timeout=30, max=1000`), serta scaling multi-worker (`workers: i64` atau `MORA_HTTP_WORKERS`) pada `http.serve` & `mcp.serve_http`.
+- **Benchmark Suite #3 & Contoh Program:** Menambahkan `examples/second_brain_mcp.mr`, `examples/streaming_agent.mr`, dan benchmark MCP stdio 8-target reproduksibel di `examples/compare/mcp/` (`mora_bundle`: cold start `6.03 ms`, `92` baris kode, `0` paket luar).
+
 Rencana pengembangan berikutnya di [`docs/roadmap_ID.md`](docs/roadmap_ID.md):
-- **Fase 1: AI Second Brain, MCP Server Kelas Satu & Stdlib Produksi Agent:** `mcp.*` (`stdio` + Streamable HTTP dengan auto-generate JSON Schema dari `schema` Mora) serta `io.read_line`/`io.eprint`, `topk` / `l2_norm` / `cosine_sim`, embedded SQLite & store vektor (`db.*`), helper teks/direktori/waktu vault, SSE streaming (`llm.stream`), HTTP keep-alive connection pool, `http.serve` multi-worker, serta Benchmark Suite #3 (AI Second Brain + MCP Server).
 - **Fase 2: Backend Komputasi GPU via Mora IR:** Offloading tensor ke CUDA / Vulkan / Metal, kernel GGUF K-quant lebih luas (`Q4_K_M`, `Q6_K`), dan autograd terkompilasi native.
 - **Fase 3: Runtime Ramping & Ekosistem Paket:** Pemisahan runtime khusus `mora-rt` (`< 1 MB`), manajer paket/manifest, serta *code actions* LSP 3.17 lanjutan.
 

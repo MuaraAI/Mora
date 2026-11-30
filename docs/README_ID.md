@@ -35,11 +35,11 @@ Selamat datang di dokumentasi teknis lengkap **Mora (`.mr`)**, bahasa pemrograma
 | **Memulai Cepat** | [getting-started_ID.md](getting-started_ID.md) | [getting-started.md](getting-started.md) | Build dari source, tur 5 menit check/run/test/build/native, setup `.env` |
 | **Panduan Bahasa** | [language-guide_ID.md](language-guide_ID.md) | [language-guide.md](language-guide.md) | Sintaks `{ }`, modul `import`, tipe, semantik CoW `let`/`var`, kontrol alur, `test`, `fmt` |
 | **Tensor, Transformer & Autograd** | [tensors-and-autograd_ID.md](tensors-and-autograd_ID.md) | [tensors-and-autograd.md](tensors-and-autograd.md) | Shape literal/simbolik/`?N`, `@` & broadcasting, aktivasi/loss, 7 op Transformer, `autograd.*`, GGUF |
-| **AI Agent & Stdlib** | [agents-and-stdlib_ID.md](agents-and-stdlib_ID.md) | [agents-and-stdlib.md](agents-and-stdlib.md) | `llm.ask`/`embed`, `spawn`/`join`, `http.serve`, fast path HTTP/1.1, `json`, `env`, `fs`, `py.*`, `--trace` |
+| **AI Agent & Stdlib** | [agents-and-stdlib_ID.md](agents-and-stdlib_ID.md) | [agents-and-stdlib.md](agents-and-stdlib.md) | `llm.ask`/`stream`/`embed`, `mcp.*`, `db.*`, keep-alive `http.*`, `spawn`/`join`, `str.*`, `fs.*`, `py.*` |
 | **Native AOT, VM & C FFI** | [native-aot-and-vm_ID.md](native-aot-and-vm_ID.md) | [native-aot-and-vm.md](native-aot-and-vm.md) | Matriks backend (`E0501`), Mora IR, Arena Planner O(1), `--vm`, `--native`/`--shared`, `extern fn`, GGUF C99 |
 | **CLI, Diagnostik & LSP** | [cli-and-diagnostics_ID.md](cli-and-diagnostics_ID.md) | [cli-and-diagnostics.md](cli-and-diagnostics.md) | Semua subperintah/flag, env var, tabel kode `E0101`–`E0501`, `--json`, LSP 3.17 |
-| **Benchmark & Metodologi** | [benchmarks_ID.md](benchmarks_ID.md) | [benchmarks.md](benchmarks.md) | Suite 8 target AI Agent & 8 target Native Compute, desain harness, ukuran binary & RSS |
-| **Cakupan & Roadmap** | [roadmap_ID.md](roadmap_ID.md) | [roadmap.md](roadmap.md) | Keterbatasan jujur v0.1, skenario paling cocok, roadmap GPU, SSE/pool/SQLite & runtime ramping |
+| **Benchmark & Metodologi** | [benchmarks_ID.md](benchmarks_ID.md) | [benchmarks.md](benchmarks.md) | Suite 1 AI Agent, Suite 2 Compute Native, dan Suite 3 MCP Server |
+| **Cakupan & Roadmap** | [roadmap_ID.md](roadmap_ID.md) | [roadmap.md](roadmap.md) | Fase 1 selesai, batasan jujur, dan rencana Fase 2–3 GPU/runtime ramping |
 
 ---
 
@@ -50,6 +50,7 @@ Selamat datang di dokumentasi teknis lengkap **Mora (`.mr`)**, bahasa pemrograma
 - [Sistem Desain Visual (`DESIGN_ID.md`)](../DESIGN_ID.md) ([English](../DESIGN.md))
 - [Suite Benchmark AI Agent (`examples/compare/README_ID.md`)](../examples/compare/README_ID.md) ([English](../examples/compare/README.md))
 - [Suite Benchmark Compute (`examples/compare/compute/README_ID.md`)](../examples/compare/compute/README_ID.md) ([English](../examples/compare/compute/README.md))
+- [Suite Benchmark AI Second Brain MCP (`examples/compare/mcp/README_ID.md`)](../examples/compare/mcp/README_ID.md) ([English](../examples/compare/mcp/README.md))
 - [Tugas Evaluasi AI Agent (`evals/tasks_ID.md`)](../evals/tasks_ID.md) ([English](../evals/tasks.md))
 - **Referensi Agent & Indeks Mesin (Khusus Bahasa Inggris):** [`SKILL.md`](../SKILL.md), [`skills/mora/SKILL.md`](../skills/mora/SKILL.md), [`llms.txt`](../llms.txt)
 - **Lisensi & Tata Kelola:** [`LICENSE`](../LICENSE), [`NOTICE`](../NOTICE), [`TRADEMARK.md`](../TRADEMARK.md), [`CONTRIBUTING.md`](../CONTRIBUTING.md), [`CODE_OF_CONDUCT_ID.md`](../CODE_OF_CONDUCT_ID.md), [`SECURITY_ID.md`](../SECURITY_ID.md), [`CHANGELOG_ID.md`](../CHANGELOG_ID.md)

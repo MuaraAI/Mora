@@ -11,7 +11,7 @@ Mora is an AI-first language with compile-time tensor shape checking and native 
 - `mora test [paths...] [--filter substr] [--json]`: Discover and run `test "name" { ... }` blocks (isolated per test; files with only `test` blocks do not require `fn main()`).
 - `mora lsp`: Start the pure-Rust LSP 3.17 server over stdio (`publishDiagnostics`, `hover`, `definition`, `formatting`, `documentSymbol`, `completion`; see `editors/README.md`).
 
-Env vars (never hardcode keys; `mora run`/`test` auto-loads `<file_dir>/.env` then `./.env` without overwriting shell env): `MORA_LLM_API_KEY`, `MORA_LLM_BASE_URL` (default `https://api.openai.com/v1`), `MORA_LLM_MODEL` (`gpt-4o-mini`), `MORA_EMBED_MODEL` (`text-embedding-3-small`), `MORA_LLM_MAX_RETRIES` (`2`, max `5`), `MORA_PYTHON_BIN` (default `python3`), `MORA_NUM_THREADS` (1..=32, native `pthread` GEMM thread cap; defaults to online CPUs).
+Env vars (never hardcode keys; `mora run`/`test` auto-loads `<file_dir>/.env` then `./.env` without overwriting shell env): `MORA_LLM_API_KEY`, `MORA_LLM_BASE_URL` (default `https://api.openai.com/v1`), `MORA_LLM_MODEL` (`gpt-4o-mini`), `MORA_EMBED_MODEL` (`text-embedding-3-small`), `MORA_LLM_MAX_RETRIES` (`2`, max `5`), `MORA_HTTP_WORKERS` (`1`, max `32`), `MORA_PYTHON_BIN` (default `python3`), `MORA_NUM_THREADS` (1..=32, native `pthread` GEMM thread cap; defaults to online CPUs).
 
 ## 2. Syntax & Core Types
 Top-level items may ONLY be `import "..."`, `schema`, `fn`, `extern fn`, or `test "name" { ... }` (no top-level statements). Comments: `// line` and `/* block */`.
@@ -34,12 +34,12 @@ Control flow:
 - `for item in list_val { ... }`
 - `for i in 0..50 { ... }` (half-open range `0` to `49`)
 - `break`, `continue`, `return expr`
-- `try { ... } catch e { ... }` (`e.kind`: `"llm"`, `"http"`, `"json"`, `"shape"`, `"python"`, `"autograd"`, `"assertion"`, `"runtime"`)
+- `try { ... } catch e { ... }` (`e.kind`: `"llm"`, `"http"`, `"json"`, `"shape"`, `"python"`, `"autograd"`, `"assertion"`, `"db"`, `"mcp"`, `"runtime"`)
 
 ## 3. Tensor Types & Shape Checking Rules (CRITICAL)
 1. **Literal dims** (`f32[4, 512]`): `zeros(4, 512)` and `rand(512, 256)` produce compile-time known shapes.
 2. **Boundary & non-literal tensors REQUIRE explicit annotation on `let`/`var`**:
-   - `llm.embed(docs)` (rank 2), `llm.embed_one(text)` (rank 1), `gguf.load(path, name)` (any rank), and non-literal `zeros(n, 128)` / `rand(n, 128)` MUST be assigned to an annotated `let`/`var`, otherwise compile fails (`E0304`).
+   - `llm.embed(docs)` (rank 2), `llm.embed_one(text)` (rank 1), `gguf.load(path, name)` (any rank), `db.load_vecs(path, table)` (rank 2), `db.get_vec(path, table, key)` (rank 1), and non-literal `zeros(n, 128)` / `rand(n, 128)` MUST be assigned to an annotated `let`/`var`, otherwise compile fails (`E0304`).
 3. **Signature symbols (`N`, `D`, `Batch`) vs Runtime dims (`?N`)**:
    - In `fn f(x: f32[N, D], q: f32[D]) -> f32[N]`: bare `N`, `D` are compile-time symbolic dimensions unified per call site. Two different symbols (`A` vs `B`) in the same function cannot match in `@` or elementwise ops unless one is literal `1`.
    - NEVER put `?N` inside `fn` parameters or return types.
@@ -47,7 +47,7 @@ Control flow:
    - First `?N` binds `N` at runtime; subsequent `?N` in the same function asserts the dimension matches the bound value (error `kind == "shape"` if not).
 4. **Matmul `@`**: `[M, K] @ [K, N] -> [M, N]`, `[M, K] @ [K] -> [M]`, `[K] @ [K] -> f32`, `[K] @ [K, N] -> [N]`. Mismatched `K` fails at compile time (`E0301` / `E0303`).
 5. **Elementwise `+ - * /` & broadcasting**: NumPy right-aligned broadcasting (`[Batch, 256] + [256] -> [Batch, 256]`) or scalar `f32`.
-6. **Tensor helpers & losses**: `zeros(d1, ...)`, `ones(d1, ...)`, `rand(d1, ...)`, `relu(t)`, `transpose(t2d)`, `exp(t)`, `log(t)`, `sigmoid(t)`, `silu(t)`, `tanh(t)`, `softmax(t)` (1D/2D), `argmax(t) -> i64`, `sum(t) -> f32`, `mean(t) -> f32`, `mse_loss(pred, target) -> f32` (exact same shape), `cross_entropy(logits, targets) -> f32` (exact same 2D `[B, C]` shape), `t.shape -> list[i64]`. `argmax`/`mean` on empty tensors raise runtime errors.
+6. **Tensor helpers, indexing & retrieval**: `zeros(d1, ...)`, `ones(d1, ...)`, `rand(d1, ...)`, `relu(t)`, `transpose(t2d)`, `exp(t)`, `log(t)`, `sigmoid(t)`, `silu(t)`, `tanh(t)`, `softmax(t)` (1D/2D), `argmax(t) -> i64`, `sum(t) -> f32`, `mean(t) -> f32`, `mse_loss(pred, target) -> f32` (exact same shape), `cross_entropy(logits, targets) -> f32` (exact same 2D `[B, C]` shape), `v1d[idx] -> f32`, `t.shape -> list[i64]`, plus Interpreter retrieval `l2_norm(t) -> f32|f32[N]`, `cosine_sim(a, b) -> f32|f32[N]|f32[M, N]`, `topk(scores: f32[N], k: i64) -> list[i64]`. `argmax`/`mean` on empty tensors raise runtime errors.
 7. **Transformer primitives (Interpreter, `--vm`, `--native`)**:
    - `rmsnorm(x, weight, eps)`: 1D `[D]` or 2D `[S, D]` `x`, 1D `[D]` `weight`, `eps: f32`.
    - `embed(table, token_id) -> f32[D]`: looks up row `token_id: i64` from 2D `table: f32[V, D]`.
@@ -62,11 +62,13 @@ Control flow:
 - Testing assertions (`mora test`, raise `E0408` / `kind == "assertion"`): `assert(cond[, msg])`, `assert_eq(left, right)`, `assert_near(a, b, tol)`.
 - Editor integration: `editors/` (`vscode`/Cursor/Windsurf + `package-vsix.py`, `antigravity`, `zed`, `fluxcode`, `neovim`, `helix`, `sublime`, `emacs`; powered by `mora lsp`).
 - Env (`--vm` & `--native` supported): `env.get(key) -> str`, `env(key) -> str` (errors if missing), `env.get_or(key, default) -> str`.
-- Filesystem (interpreter): `fs.read(path) -> str`, `fs.write(path, content)` (`void`), `fs.exists(path) -> bool`.
+- Filesystem & Vault/Time/IO (interpreter): `fs.{read, write, exists, list_dir, mkdir, remove, is_dir}`, `str.{split, contains, starts_with, ends_with, lower, upper, trim, replace, slice, join}`, `time.{now_ms, sleep_ms}`, `io.{eprint, read_line}`.
+- SQLite & Vectors (`E0409`, interpreter): `db.{exec, exec_params, query(p, sql, Row), query_params, put_vec, get_vec, load_vecs, vec_keys, delete_vec}` (`get_vec`/`load_vecs` require annotation).
+- MCP Server (`E0410`, interpreter): `mcp.tool(name, desc, handler)` (`0` or `1 Schema` param; auto `inputSchema`), `mcp.serve_stdio(name, ver)`, `mcp.serve_http(addr, name, ver, [workers: i64])`.
 - JSON: `json.parse(raw_str, TargetType) -> TargetType` (`TargetType` = `Schema`, `list[Schema]`, `f32[?N, 2]`, `i64`, `f32`, `bool`, `str`), `json.stringify(val) -> str`.
 - HTTP client & server:
   - Client: `http.get(url) -> str`, `http.post(url, body_str) -> str`, `http.get_json(url, TargetType) -> TargetType`.
-  - Server: `http.serve(addr, handler_fn)` (`handler_fn` MUST have signature `fn handle(req: Request) -> Response`).
+  - Server: `http.serve(addr, handler_fn, [workers: i64])` (`handler_fn` MUST have signature `fn handle(req: Request) -> Response`; persistent keep-alive loop + optional `workers` 1..=32 or `MORA_HTTP_WORKERS`).
   - `Request` fields/methods: `.method`, `.path`, `.query`, `.body` (`str`), `.header(name) -> str`.
   - `Response` builders & fields: `http.text(status, body)`, `http.json(status, val)`, `http.response(status, content_type, body)` (fields `.status: i64`, `.body: str`, `.content_type: str`).
 - GGUF (offline local quantized weights `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`, no API key needed):
@@ -75,8 +77,8 @@ Control flow:
 - Python Bridge (persistent `python3` worker, JSON boundary validated, interpreter):
   - `py.eval(expr: str, TargetType) -> TargetType`, `py.call(module: str, func: str, [arg_val], TargetType) -> TargetType`.
 - LLM:
-  - `llm.ask(prompt) -> str`
-  - `llm.ask(prompt, SchemaName) -> SchemaName` (strictly validated; retries up to `MORA_LLM_MAX_RETRIES`, default 2, on validation failure then raises `kind == "llm"`).
+  - `llm.ask(prompt) -> str`, `llm.ask(prompt, SchemaName) -> SchemaName` (strictly validated; retries up to `MORA_LLM_MAX_RETRIES`, default 2, on validation failure then raises `kind == "llm"`).
+  - `llm.stream(prompt, [on_chunk_fn]) -> str` (SSE streaming to stdout or `fn(str)` callback; works in `try/catch` and `spawn`/`join`).
   - `llm.embed(texts: list[str])` -> annotate `let m: f32[?N, 1536] = llm.embed(texts)`.
   - `llm.embed_one(text: str)` -> annotate `let v: f32[1536] = llm.embed_one(text)`.
 - Concurrency (single-threaded async `LocalSet`, no `async/await` keywords):

@@ -1,0 +1,49 @@
+schema StreamReply {
+    mode: str
+    text: str
+    elapsed_ms: i64
+}
+
+fn on_chunk(chunk: str) {
+    io.eprint("[delta] " + chunk)
+}
+
+fn handle(req: Request) -> Response {
+    if req.method == "GET" && req.path == "/health" {
+        return http.json(200, StreamReply { mode: "http", text: "ok", elapsed_ms: 0 })
+    }
+    if req.method == "POST" && req.path == "/stream" {
+        let t0 = time.now_ms()
+        try {
+            let full = llm.stream(req.body, on_chunk)
+            return http.json(200, StreamReply { mode: "callback", text: full, elapsed_ms: time.now_ms() - t0 })
+        } catch e {
+            return http.json(502, StreamReply { mode: e.kind, text: e.message, elapsed_ms: time.now_ms() - t0 })
+        }
+    }
+    return http.text(404, "not found")
+}
+
+fn main() {
+    let http_addr = env.get_or("MORA_HTTP_ADDR", "")
+    if len(http_addr) > 0 {
+        let workers = int(env.get_or("MORA_HTTP_WORKERS", "2"))
+        http.serve(http_addr, handle, workers)
+        return
+    }
+
+    let mode = env.get_or("MORA_STREAM_MODE", "callback")
+    let prompt = env.get_or("MORA_PROMPT", "Explain Mora in one short sentence.")
+    try {
+        if mode == "stdout" {
+            let out = llm.stream(prompt)
+            print("")
+            print("[done] bytes=" + str(len(out)))
+        } else {
+            let out = llm.stream(prompt, on_chunk)
+            print("[callback-done] " + out)
+        }
+    } catch e {
+        io.eprint("[stream-error] " + e.kind + ": " + e.message)
+    }
+}

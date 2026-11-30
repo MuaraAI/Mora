@@ -69,9 +69,10 @@ Elementwise arithmetic aligns dimensions from the **right** (NumPy-style):
 | Category | Builtins | Notes |
 | --- | --- | --- |
 | **Constructors** | `zeros(d1, ...)`, `ones(d1, ...)`, `rand(d1, ...)` | Literal args produce known static shapes; non-literal args require annotation (`E0304`) |
-| **Metadata** | `t.shape -> list[i64]` | Inspect runtime dimensions |
+| **Metadata & Indexing** | `t.shape -> list[i64]`, `v1d[idx] -> f32` | Inspect runtime dimensions or read scalar element from 1D tensors |
 | **Transform** | `transpose(t2d)` | Swaps 2D `[R, C] -> [C, R]` |
 | **Activations** | `relu(t)`, `exp(t)`, `log(t)`, `sigmoid(t)`, `silu(t)`, `tanh(t)`, `softmax(t)` | Elementwise (`softmax` supports 1D and row-wise 2D) |
+| **Vector Retrieval (Interpreter)** | `l2_norm(t) -> f32 \| f32[N]`, `cosine_sim(a, b) -> f32 \| f32[N] \| f32[M, N]`, `topk(scores, k) -> list[i64]` | `cosine_sim` supports 1D/1D, `[N, D]`/`[D]`, `[M, D]`/`[N, D]` (0.0 for zero vectors); `topk` returns top `min(k, N)` indices sorted descending |
 | **Reductions** | `argmax(t) -> i64`, `sum(t) -> f32`, `mean(t) -> f32` | `argmax`/`mean` raise runtime error on empty tensors |
 | **Losses** | `mse_loss(pred, target) -> f32`, `cross_entropy(logits, targets) -> f32` | `mse_loss` requires identical shapes; `cross_entropy` requires matching 2D `[B, C]` shapes |
 

@@ -8,9 +8,9 @@ This document states what **Mora v0.1.0** already delivers reliably today, where
 
 ## 1. Where Mora v0.1.0 Shines Today
 
-1. **Fast-Starting CLI AI Agents, Structured Extractors & Edge Gateways:**
-   - Single-binary bundles (`mora build`) measure **`~3.15 MB`** with `~6.9 ms` cold execution and `~4.9–5.1 MiB` Peak RSS locally, beating Go (`6.77 MB`), Bun compiled (`109.2 MB`), Node (`~104 MiB` RSS), and Python (`~60 MiB` RSS).
-   - Built-in strict JSON schema validation + automatic retries (`llm.ask(prompt, Schema)`), cooperative concurrency (`spawn`/`join` without `async`/`await`), and HTTP server (`http.serve`) require 4–7x fewer lines of code (`44 LOC` vs `228–316 LOC`) with zero external dependencies.
+1. **Fast-Starting CLI AI Agents, MCP Servers, Structured Extractors & Edge Gateways:**
+   - Single-binary bundles (`mora build`) measure **`~4.24 MiB`** (`4,447,447 B` in Suite 3 with bundled SQLite included) with `6.03 ms` IDE MCP cold-start and `~6.4 MiB` Peak RSS (`6.94 ms` on Suite 1 baseline), outperforming `bun --compile` (`109.2 MB`), Node (`~79–104 MiB` RSS), and Python (`~14–60 MiB` RSS).
+   - Built-in strict JSON schema validation + automatic retries (`llm.ask(prompt, Schema)`), SSE token streaming (`llm.stream`), cooperative concurrency (`spawn`/`join` without `async`/`await`), persistent HTTP/1.1 keep-alive connection pooling, multi-worker HTTP server (`http.serve`), embedded WAL SQLite + `f32` vector BLOB store (`db.*`), and first-class `mcp.*` stdio/HTTP MCP servers drastically shrink boilerplate (`44–92 LOC` vs `166–366 LOC`) with zero external dependencies.
 2. **Offline CPU Tensor & Quantized GGUF Inference Binaries (`--native`):**
    - `mora build --native` compiles `.mr` MLPs and Transformers (including `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0` GGUF loaders) down to standalone **`~49.2 KiB`** ELF executables linking only system `libc`/`libm`/`libpthread`.
    - With multi-core `pthread` cache-blocked GEMM + AVX2/FMA (or ARM NEON) and O(1) Arena loop resets, `--native` outperforms Mojo 1.2 single-thread SIMD, NumPy OpenBLAS, Julia cold JIT, and PyTorch CPU on local dense MLP compute while preserving compile-time tensor shape guarantees (`E0301`–`E0304`).
@@ -23,26 +23,21 @@ This document states what **Mora v0.1.0** already delivers reliably today, where
 
 ## 2. Honest v0.1 Limitations
 
-- **CPU-only execution:** No CUDA, Vulkan, or Metal GPU backend exists in v0.1. Large-scale training or high-throughput GPU LLM serving belongs in PyTorch, JAX, CUDA, or dedicated inference engines today.
-- **Interpreter/Native split (`E0501`):** `llm.*`, `http.*`, `json.*`, `fs.*`, `py.*`, `autograd.*`, `gguf.save`, `spawn`/`join`, `try`/`catch`, and `list[T]` only execute in the Interpreter / Bundler; calling them under `--vm` or `--native` is rejected at IR lowering (`E0501`).
-- **Missing MCP Server & AI Second Brain primitives in v0.1:** Building a pure-`.mr` IDE MCP server or long-lived AI Second Brain requires several missing stdlib blocks today: no `stdin`/`stderr` or built-in `mcp.*` JSON-RPC transport yet, no `topk` / cosine similarity beyond `argmax`, no mutable cross-request persistence store (`db.*` / SQLite) between `http.serve` requests, and minimal text/directory/time helpers (`fs.*` currently supports `read`, `write`, and `exists` only).
-- **Missing production server/network primitives in stdlib:**
-  - `llm.*` performs standard request/response calls today; built-in **SSE token streaming** (`llm.stream`) is not yet exposed in stdlib.
-  - Plain HTTP requests currently use single-shot `Connection: close` TCP connections rather than a persistent keep-alive connection pool.
-  - HTTP serving (`http.serve`) runs on a single-threaded Tokio `LocalSet` event loop (ideal for I/O-bound agent orchestration, not CPU-bound multi-worker web scale).
-- **Limited general-purpose stdlib & ecosystem:** No built-in SQLite/database client, no package registry/lockfile manager, and autograd is currently Interpreter-only.
+- **CPU-only execution:** No CUDA, Vulkan, or Metal GPU backend exists yet. Large-scale training or high-throughput GPU LLM serving belongs in PyTorch, JAX, CUDA, or dedicated inference engines until Phase 2 lands.
+- **Interpreter/Native split (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `str.*`, `fs.*`, `time.*`, `io.*`, `json.*`, `py.*`, `autograd.*`, `gguf.save`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, `try`/`catch`, and `list[T]` only execute in the Interpreter / Bundler; calling them under `--vm` or `--native` is rejected cleanly at IR lowering (`E0501`).
+- **Remaining ecosystem & packaging work:** While embedded SQLite (`db.*`), first-class MCP servers (`mcp.*`), SSE streaming (`llm.stream`), HTTP keep-alive connection pooling, and multi-worker `http.serve` shipped in Phase 1, Mora still does not ship a package manager/registry (`mora.toml`), native-compiled autograd (`--native`), or a sub-`1 MB` stripped `mora-rt` bundle binary (planned for Phases 2 and 3).
 
 ---
 
-## 3. Planned Upgrade Roadmap
+## 3. Roadmap Status & Next Upgrades
 
-### Phase 1: AI Second Brain, First-Class MCP Server & Production Agent Stdlib
-- **First-Class MCP Server Primitives (`mcp.*` & `io.*`):** Built-in Model Context Protocol server over **`stdio`** and **Streamable HTTP** (`mcp.tool(...)`, `mcp.serve_stdio()`, `mcp.serve_http(...)`) that automatically generates MCP tool input/output JSON Schemas directly from Mora `schema` definitions (building on the JSON-RPC stdio framing pattern already implemented in [`src/lsp.rs`](../src/lsp.rs)), plus `io.read_line` / `io.eprint` primitives.
-- **Top-K Vector Retrieval & Cosine Similarity:** Native `topk(scores, k)`, `l2_norm`, and `cosine_sim` builtins alongside existing `@` and `argmax` so semantic memory retrieval returns ranked Top-K hits instead of only Top-1.
-- **Embedded SQLite & Hybrid Vector/Metadata Store (`db.*`):** Built-in local persistence for AI Second Brain notes, tags, timestamps, audit logs, and embedding matrices, enabling durable state across stateless `http.serve` and MCP tool requests with zero external DB server.
-- **Knowledge-Vault Text, Directory & Time Stdlib:** Text chunking/manipulation (`str.split`, `str.contains`, `str.slice`, `str.lower`), directory scanning (`fs.list_dir`, `fs.mkdir`), and timestamps (`time.now_ms`).
-- **Built-in SSE Token Streaming, Persistent HTTP Keep-Alive Pool & Multi-Worker HTTP Server:** Streaming chat completions (`llm.stream` inside `try/catch` and `spawn`/`join`), shared HTTP/HTTPS keep-alive connection pooling in [`src/runtime.rs`](../src/runtime.rs), and optional `SO_REUSEPORT` / multi-worker scaling for `http.serve`.
-- **Planned Benchmark Suite #3: AI Second Brain + MCP Server:** Cross-language head-to-head comparison (**Mora** vs **Python `fastmcp`** vs **TypeScript/Bun `@modelcontextprotocol/sdk`** vs **Go `mcp-go`** vs **Rust `rmcp`**) measuring IDE cold-start latency, idle background Peak RSS, standalone binary size, Top-K hybrid search speed, and LOC.
+### Phase 1: AI Second Brain, First-Class MCP Server & Production Agent Stdlib (Complete)
+- **Completed: First-Class MCP Server Primitives (`mcp.*` & `io.*`):** Built-in `mcp.tool`, `mcp.serve_stdio`, and `mcp.serve_http` (`src/mcp.rs`) with automatic JSON `inputSchema` generation from Mora `schema` definitions, plus `io.read_line` and `io.eprint`.
+- **Completed: Top-K Vector Retrieval & Cosine Similarity:** Builtins `topk(scores, k)`, `l2_norm`, and `cosine_sim` (`src/tensor.rs`) plus 1D tensor indexing `scores[idx]`.
+- **Completed: Embedded SQLite & Hybrid Vector/Metadata Store (`db.*`):** Built-in bundled `rusqlite` WAL database and raw `f32` vector BLOB store (`db.exec`, `db.exec_params`, `db.query`, `db.query_params`, `db.put_vec`, `db.get_vec`, `db.load_vecs`, `db.vec_keys`, `db.delete_vec` in `src/db.rs`).
+- **Completed: Knowledge-Vault Text, Directory & Time Stdlib:** `str.*` (`split`, `contains`, `starts_with`, `ends_with`, `lower`, `upper`, `trim`, `replace`, `slice`, `join`), `fs.{list_dir, mkdir, remove, is_dir}`, and `time.{now_ms, sleep_ms}`.
+- **Completed: SSE Token Streaming, Persistent HTTP Keep-Alive Pool & Multi-Worker HTTP Server:** `llm.stream` SSE incremental streaming (stdout + per-token callbacks + `spawn`/`join` + `https://` fallback), shared client keep-alive socket pooling (`MAX_IDLE_PER_HOST = 8`, `30s` TTL), and multi-worker `http.serve` / `mcp.serve_http` (`workers: i64` or `MORA_HTTP_WORKERS`) with persistent keep-alive loops (`src/runtime.rs`, `src/interpreter.rs`).
+- **Completed: Benchmark Suite #3 (AI Second Brain + MCP Server):** Cross-language 5-language / 8-target comparison ([`examples/compare/mcp/README.md`](../examples/compare/mcp/README.md)) proving `6.03 ms` cold start in `92` code LOC with `100%` Top-K parity.
 
 ### Phase 2: GPU Compute Backend via Mora IR
 - **GPU Offloading (CUDA / Vulkan / Metal):** Lower annotated tensor subgraphs from Mora IR onto GPU kernels while retaining exact compile-time shape checking and Arena memory lifetimes on host & device.

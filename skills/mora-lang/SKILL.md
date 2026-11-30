@@ -40,7 +40,7 @@ mora lsp                            # LSP 3.17 server over stdio (used by `edito
 
 1. **Literal dims** (`zeros(4, 32)`, `ones(2, 8)`, `rand(32, 16)`): known at compile time.
 2. **Boundary / non-literal tensors MUST carry explicit declaration annotations (`E0304`):**
-   - `llm.embed(...)`, `llm.embed_one(...)`, `gguf.load(...)`, `json.parse(..., f32[...])`, and non-literal `zeros(n, 32)` MUST be assigned as `let w: f32[4, 32] = ...` or use `?N`.
+   - `llm.embed(...)`, `llm.embed_one(...)`, `gguf.load(...)`, `db.load_vecs(...)`, `db.get_vec(...)`, `json.parse(..., f32[...])`, and non-literal `zeros(n, 32)` MUST be assigned as `let w: f32[4, 32] = ...` or use `?N`.
 3. **Signature symbols vs runtime `?N` dims:**
    - In function params/returns, use bare symbols: `fn block(x: f32[Batch, D], w: f32[D, H]) -> f32[Batch, H]`. **Never** put `?N` in an `fn` signature.
    - Distinct symbols in one function (`A` vs `B`) never unify automatically (`E0303`).
@@ -50,7 +50,7 @@ mora lsp                            # LSP 3.17 server over stdio (used by `edito
 
 ## Tensor, Transformer & Autograd Primitives
 
-- **Core & Activations:** `zeros(...)`, `ones(...)`, `rand(...)`, `transpose(t2d)`, `relu(t)`, `exp(t)`, `log(t)`, `sigmoid(t)`, `silu(t)`, `tanh(t)`, `softmax(t)` (1D/2D), `argmax(t) -> i64`, `sum(t) -> f32`, `mean(t) -> f32`, `mse_loss(p, t) -> f32`, `cross_entropy(logits2d, targets2d) -> f32`, `t.shape -> list[i64]`.
+- **Core & Activations:** `zeros(...)`, `ones(...)`, `rand(...)`, `transpose(t2d)`, `relu(t)`, `exp(t)`, `log(t)`, `sigmoid(t)`, `silu(t)`, `tanh(t)`, `softmax(t)` (1D/2D), `argmax(t) -> i64`, `sum(t) -> f32`, `mean(t) -> f32`, `mse_loss(p, t) -> f32`, `cross_entropy(logits2d, targets2d) -> f32`, `v1d[idx] -> f32`, `t.shape -> list[i64]`, plus Interpreter retrieval `l2_norm`, `cosine_sim`, `topk`.
 - **Transformer (runs on Interpreter, `--vm`, & `--native`):**
   - `rmsnorm(x, weight, eps)`: 1D `[D]` or 2D `[S, D]` `x`, 1D `[D]` `weight`, `eps: f32`.
   - `embed(table, token_id) -> f32[D]`: fetches row `token_id: i64` from `table: f32[Vocab, D]`.
