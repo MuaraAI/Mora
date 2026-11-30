@@ -37,14 +37,14 @@ jobs:
             pkg_arch: aarch64
             ext: ""
             cross: "false"
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             archive: tar.gz
             deb_arch: ""
             pkg_arch: ""
             ext: ""
             cross: "false"
-          - os: macos-14
+          - os: macos-latest
             target: x86_64-apple-darwin
             archive: tar.gz
             deb_arch: ""
