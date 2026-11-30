@@ -341,7 +341,7 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
 
     let mut functions = Vec::with_capacity(ir.functions.len());
     for func in &ir.functions {
-        // Pass 1: resolve LabelId -> target bytecode pc
+        // Pre-resolve label targets to bytecode offsets before lowering jump instructions.
         let mut label_pcs: HashMap<LabelId, usize> = HashMap::new();
         let mut pc = 0usize;
         for instr in &func.instrs {
@@ -356,7 +356,6 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
             }
         }
 
-        // Pass 2: lower IR instructions into resolved VmOp
         let mut code = Vec::with_capacity(pc);
         for instr in &func.instrs {
             match instr {

@@ -15,7 +15,7 @@ This document states what **Mora v0.1.0** already delivers reliably today, where
    - `mora build --native` compiles `.mr` MLPs and Transformers (including `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0` GGUF loaders) down to standalone **`~49.2 KiB`** ELF executables linking only system `libc`/`libm`/`libpthread`.
    - With multi-core `pthread` cache-blocked GEMM + AVX2/FMA (or ARM NEON) and O(1) Arena loop resets, `--native` outperforms Mojo 1.2 single-thread SIMD, NumPy OpenBLAS, Julia cold JIT, and PyTorch CPU on local dense MLP compute while preserving compile-time tensor shape guarantees (`E0301`–`E0304`).
 3. **Compile-Time Shape-Verified Kernels Exported to C & Python (`--shared`):**
-   - Write matrix and Transformer kernels with shape checks in `.mr`, then export `.so` + `.h` (`--shared --emit-header`) for seamless invocation from C, Rust, or Python `ctypes`.
+   - Write matrix and Transformer kernels with shape checks in `.mr`, then export `.so` + `.h` (`--shared --emit-header`) for direct invocation from C, Rust, or Python `ctypes`.
 4. **AI-Coding-Agent-First Engineering Workflows:**
    - Short context (`SKILL.md`), machine-readable `--json` diagnostics (`E0101`–`E0501`), and LSP 3.17 (`mora lsp`) allow AI coding agents to catch tensor mismatches at `mora check` time (5/5 tasks passing in blind agent evals).
 
@@ -42,7 +42,7 @@ This document states what **Mora v0.1.0** already delivers reliably today, where
 - **Embedded SQLite & Hybrid Vector/Metadata Store (`db.*`):** Built-in local persistence for AI Second Brain notes, tags, timestamps, audit logs, and embedding matrices, enabling durable state across stateless `http.serve` and MCP tool requests with zero external DB server.
 - **Knowledge-Vault Text, Directory & Time Stdlib:** Text chunking/manipulation (`str.split`, `str.contains`, `str.slice`, `str.lower`), directory scanning (`fs.list_dir`, `fs.mkdir`), and timestamps (`time.now_ms`).
 - **Built-in SSE Token Streaming, Persistent HTTP Keep-Alive Pool & Multi-Worker HTTP Server:** Streaming chat completions (`llm.stream` inside `try/catch` and `spawn`/`join`), shared HTTP/HTTPS keep-alive connection pooling in [`src/runtime.rs`](../src/runtime.rs), and optional `SO_REUSEPORT` / multi-worker scaling for `http.serve`.
-- **Planned Benchmark Suite #3 — AI Second Brain + MCP Server:** Cross-language head-to-head comparison (**Mora** vs **Python `fastmcp`** vs **TypeScript/Bun `@modelcontextprotocol/sdk`** vs **Go `mcp-go`** vs **Rust `rmcp`**) measuring IDE cold-start latency, idle background Peak RSS, standalone binary size, Top-K hybrid search speed, and LOC.
+- **Planned Benchmark Suite #3: AI Second Brain + MCP Server:** Cross-language head-to-head comparison (**Mora** vs **Python `fastmcp`** vs **TypeScript/Bun `@modelcontextprotocol/sdk`** vs **Go `mcp-go`** vs **Rust `rmcp`**) measuring IDE cold-start latency, idle background Peak RSS, standalone binary size, Top-K hybrid search speed, and LOC.
 
 ### Phase 2: GPU Compute Backend via Mora IR
 - **GPU Offloading (CUDA / Vulkan / Metal):** Lower annotated tensor subgraphs from Mora IR onto GPU kernels while retaining exact compile-time shape checking and Arena memory lifetimes on host & device.

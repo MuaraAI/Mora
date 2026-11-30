@@ -1,4 +1,4 @@
-// Interop Mora <-> Python dengan validasi schema & shape boundary
+// Mora <-> Python bridge with schema and ?R tensor boundary checks
 schema PyStats {
     rows: i64
     hyp: f32

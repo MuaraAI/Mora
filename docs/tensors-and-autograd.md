@@ -112,11 +112,11 @@ let attn = kv_attention(q, k_cache, v_cache, pos + 1)
 
 Reverse-mode automatic differentiation runs in the **Interpreter** (`mora run` / `mora build`):
 
-- `autograd.reset()` — clear tape before each forward pass
-- `autograd.track(w) -> w` — register a parameter tensor on the tape
-- `autograd.detach(w) -> w` — stop gradient flow for parameter updates
-- `autograd.backward(loss: f32)` — backpropagate scalar loss through the tape
-- `autograd.grad(w) -> dw` — read accumulated gradient matching `w`'s shape
+- `autograd.reset()`: clear tape before each forward pass
+- `autograd.track(w) -> w`: register a parameter tensor on the tape
+- `autograd.detach(w) -> w`: stop gradient flow for parameter updates
+- `autograd.backward(loss: f32)`: backpropagate scalar loss through the tape
+- `autograd.grad(w) -> dw`: read accumulated gradient matching `w`'s shape
 
 Differentiable ops supported on the tape: `relu`, `exp`, `log`, `sigmoid`, `silu`, `tanh`, `softmax`, `transpose`, `@`, `+`, `-`, `*`, `/`, `sum`, `mean`, `mse_loss`, and `cross_entropy`.
 

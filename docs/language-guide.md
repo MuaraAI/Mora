@@ -152,14 +152,14 @@ try {
 ```
 
 Guaranteed values of `e.kind`:
-- `"runtime"` (`E0401`) — general runtime, filesystem (`fs.*`), or missing `env` key
-- `"shape"` (`E0402`) — runtime tensor `?N` mismatch or invalid runtime shape/axis
-- `"json"` (`E0403`) — invalid JSON payload or schema field mismatch in `json.parse`
-- `"http"` (`E0404`) — network, DNS, TLS, or HTTP error in `http.*`
-- `"llm"` (`E0405`) — missing `MORA_LLM_API_KEY`, upstream API failure, or retries exhausted
-- `"python"` (`E0406`) — Python subprocess or bridge schema validation failure
-- `"autograd"` (`E0407`) — invalid autograd tape state, untracked grad, or non-scalar backward
-- `"assertion"` (`E0408`) — failed `assert`, `assert_eq`, or `assert_near`
+- `"runtime"` (`E0401`): general runtime, filesystem (`fs.*`), or missing `env` key
+- `"shape"` (`E0402`): runtime tensor `?N` mismatch or invalid runtime shape/axis
+- `"json"` (`E0403`): invalid JSON payload or schema field mismatch in `json.parse`
+- `"http"` (`E0404`): network, DNS, TLS, or HTTP error in `http.*`
+- `"llm"` (`E0405`): missing `MORA_LLM_API_KEY`, upstream API failure, or retries exhausted
+- `"python"` (`E0406`): Python subprocess or bridge schema validation failure
+- `"autograd"` (`E0407`): invalid autograd tape state, untracked grad, or non-scalar backward
+- `"assertion"` (`E0408`): failed `assert`, `assert_eq`, or `assert_near`
 
 *(See [Native AOT, VM & C FFI](native-aot-and-vm.md) regarding `try/catch` and `--vm`/`--native`.)*
 

@@ -9,9 +9,9 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 ## [Unreleased]
 
 Planned next upgrades tracked in [`docs/roadmap.md`](docs/roadmap.md):
-- **Phase 1 — AI Second Brain, First-Class MCP Server & Production Stdlib:** `mcp.*` (`stdio` + Streamable HTTP with auto JSON Schema generation from Mora `schema`) and `io.read_line`/`io.eprint`, `topk` / `l2_norm` / `cosine_sim`, embedded SQLite & vector store (`db.*`), vault string/directory/time helpers, SSE streaming (`llm.stream`), persistent HTTP keep-alive connection pooling, multi-worker `http.serve`, and Benchmark Suite #3 (AI Second Brain + MCP Server).
-- **Phase 2 — GPU Compute Backend via Mora IR:** CUDA / Vulkan / Metal tensor offloading, extended GGUF K-quant kernels (`Q4_K_M`, `Q6_K`), and native-compiled autograd.
-- **Phase 3 — Ultra-Slim Runtime Split & Package Ecosystem:** Dedicated `< 1 MB` `mora-rt` bundle runtime separation, package manifest/registry tooling, and richer LSP 3.17 code actions.
+- **Phase 1: AI Second Brain, First-Class MCP Server & Production Stdlib:** `mcp.*` (`stdio` + Streamable HTTP with auto JSON Schema generation from Mora `schema`) and `io.read_line`/`io.eprint`, `topk` / `l2_norm` / `cosine_sim`, embedded SQLite & vector store (`db.*`), vault string/directory/time helpers, SSE streaming (`llm.stream`), persistent HTTP keep-alive connection pooling, multi-worker `http.serve`, and Benchmark Suite #3 (AI Second Brain + MCP Server).
+- **Phase 2: GPU Compute Backend via Mora IR:** CUDA / Vulkan / Metal tensor offloading, extended GGUF K-quant kernels (`Q4_K_M`, `Q6_K`), and native-compiled autograd.
+- **Phase 3: Ultra-Slim Runtime Split & Package Ecosystem:** Dedicated `< 1 MB` `mora-rt` bundle runtime separation, package manifest/registry tooling, and richer LSP 3.17 code actions.
 
 ---
 
@@ -29,7 +29,7 @@ Planned next upgrades tracked in [`docs/roadmap.md`](docs/roadmap.md):
   - Offline GGUF v2/v3 weight loading (`gguf.meta`, `gguf.load` for `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`) across Interpreter, `--vm`, and `--native`, plus `gguf.tensors`, `gguf.set_meta`, and `gguf.save` upsert checkpointing in Interpreter.
 - **AI Agent Primitives, Concurrency, HTTP & Python Interop (`src/runtime.rs`, `src/interpreter.rs`, `src/py_bridge.rs`):**
   - Structured `llm.ask(prompt, Schema)` with strict schema validation and retries (`MORA_LLM_MAX_RETRIES`), `llm.embed` / `llm.embed_one`, cooperative `spawn`/`join` over Tokio `LocalSet`, HTTP server `http.serve` (`Request`/`Response`, `http.text`/`json`/`response`), HTTP client (`http.get`/`post`/`get_json`), `json`, `env`, `fs`, and isolated `py.eval` / `py.call`.
-  - Lazy boxed `reqwest::Client` (`#[cold]`), direct `TcpStream` `TCP_NODELAY` + zero-copy `read_buf` HTTP/1.1 fast path for plain `http://`, direct `Vec<f32>` embedding deserialization, and zero-`clap` hot dispatch in `src/cli.rs` — shrinking release `mora` to **`3,148,960 B`** (`~3.00 MiB`).
+  - Lazy boxed `reqwest::Client` (`#[cold]`), direct `TcpStream` `TCP_NODELAY` + zero-copy `read_buf` HTTP/1.1 fast path for plain `http://`, direct `Vec<f32>` embedding deserialization, and zero-`clap` hot dispatch in `src/cli.rs`, shrinking release `mora` to **`3,148,960 B`** (`~3.00 MiB`).
 - **Mora IR, Arena Memory Planner, Bytecode VM & Native C99 AOT (`src/ir.rs`, `src/arena_planner.rs`, `src/vm.rs`, `src/codegen_native.rs`):**
   - `mora ir` inspecting lowered register IR and O(1) `ARENA_MARK`, `PROMOTE_TO_CALLER`, and loop-safe `ARENA_RESET` plans.
   - Register Bytecode VM (`mora run --vm`) and multi-core `pthread` (`MORA_NUM_THREADS`) cache-blocked AVX2/FMA & ARM NEON C99 AOT (`mora build --native`, `--portable`, `--emit-c`), bidirectional `extern fn` + `--link`, C ABI shared exports (`--shared --emit-header`), conditional `C99_GGUF_RUNTIME`, and explicit `E0501` boundary reporting.

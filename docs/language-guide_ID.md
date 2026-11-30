@@ -152,14 +152,14 @@ try {
 ```
 
 Nilai `e.kind` yang valid:
-- `"runtime"` (`E0401`) — error runtime umum, filesystem (`fs.*`), atau env var hilang
-- `"shape"` (`E0402`) — mismatch dimensi runtime `?N` atau bentuk/axis tensor tidak valid
-- `"json"` (`E0403`) — payload JSON rusak atau tidak cocok dengan skema di `json.parse`
-- `"http"` (`E0404`) — kegagalan jaringan, DNS, TLS, atau HTTP di `http.*`
-- `"llm"` (`E0405`) — `MORA_LLM_API_KEY` tidak diset, API gagal, atau batas retry habis
-- `"python"` (`E0406`) — kegagalan worker Python atau validasi skema `py.*`
-- `"autograd"` (`E0407`) — state tape autograd tidak valid, grad tidak terlacak, atau loss non-skalar
-- `"assertion"` (`E0408`) — kegagalan `assert`, `assert_eq`, atau `assert_near`
+- `"runtime"` (`E0401`): error runtime umum, filesystem (`fs.*`), atau env var hilang
+- `"shape"` (`E0402`): mismatch dimensi runtime `?N` atau bentuk/axis tensor tidak valid
+- `"json"` (`E0403`): payload JSON rusak atau tidak cocok dengan skema di `json.parse`
+- `"http"` (`E0404`): kegagalan jaringan, DNS, TLS, atau HTTP di `http.*`
+- `"llm"` (`E0405`): `MORA_LLM_API_KEY` tidak diset, API gagal, atau batas retry habis
+- `"python"` (`E0406`): kegagalan worker Python atau validasi skema `py.*`
+- `"autograd"` (`E0407`): state tape autograd tidak valid, grad tidak terlacak, atau loss non-skalar
+- `"assertion"` (`E0408`): kegagalan `assert`, `assert_eq`, atau `assert_near`
 
 *(Lihat [Native AOT, VM & C FFI](native-aot-and-vm_ID.md) untuk perilaku `try/catch` di `--vm`/`--native`.)*
 

@@ -3,13 +3,13 @@
 Mora is an AI-first language with compile-time tensor shape checking and native structured LLM/agent primitives. Syntax uses braces `{ }` without semicolons (`;`). Programs can be single-file or multi-file (`import "./mod.mr"`) with entry point `fn main()`. Full documentation hub: `docs/README.md` (English & Indonesian `*_ID.md`).
 
 ## 1. CLI Commands
-- `mora check file.mr [--json]` — Parse (resolving transitive `import`s) + static type/shape check only. Exit 0 on success (`OK: file.mr`), exit 1 on errors (diagnostics mapped to original `file:line` on `stderr`; `--json` emits one JSON object per line on `stderr`).
-- `mora run file.mr [--trace] [--vm] [--json]` — Type/shape check and run in the interpreter (default) or Mora Bytecode VM (`--vm`, computes pure tensor/transformer/GGUF/`env` IR with arena tracking). `--trace` prints HTTP/LLM requests and responses to `stderr` with `MORA_LLM_API_KEY` redacted as `***`.
-- `mora build file.mr -o app [--native] [--emit-c] [--shared] [--portable] [--emit-header path.h] [--link item] [--json]` — Bundle interpreter+source (default), or compile compute/transformer/GGUF code via Mora IR + Arena Planner + C99 AOT (`--native` uses `-march=native` AVX2/NEON auto-SIMD + `-pthread` multi-core GEMM; `--portable` omits `-march=native`; `--shared` emits `-shared -fPIC` C ABI library; `--emit-header` generates C `.h`; `--link` links extra `.c`/`.o`/`.a`/`.so`/`lib`; `--emit-c` writes C99 source).
-- `mora ir file.mr [--json]` — Lower to Mora IR and print Arena Memory Planner output (`ARENA_MARK`, `PROMOTE_TO_CALLER`, `ARENA_RESET`).
-- `mora fmt file.mr... [--check] [--stdout] [--json]` — Format `.mr` files canonically (preserving comments); `--check` exits `1` if formatting differs.
-- `mora test [paths...] [--filter substr] [--json]` — Discover and run `test "name" { ... }` blocks (isolated per test; files with only `test` blocks do not require `fn main()`).
-- `mora lsp` — Start the pure-Rust LSP 3.17 server over stdio (`publishDiagnostics`, `hover`, `definition`, `formatting`, `documentSymbol`, `completion`; see `editors/README.md`).
+- `mora check file.mr [--json]`: Parse (resolving transitive `import`s) + static type/shape check only. Exit 0 on success (`OK: file.mr`), exit 1 on errors (diagnostics mapped to original `file:line` on `stderr`; `--json` emits one JSON object per line on `stderr`).
+- `mora run file.mr [--trace] [--vm] [--json]`: Type/shape check and run in the interpreter (default) or Mora Bytecode VM (`--vm`, computes pure tensor/transformer/GGUF/`env` IR with arena tracking). `--trace` prints HTTP/LLM requests and responses to `stderr` with `MORA_LLM_API_KEY` redacted as `***`.
+- `mora build file.mr -o app [--native] [--emit-c] [--shared] [--portable] [--emit-header path.h] [--link item] [--json]`: Bundle interpreter+source (default), or compile compute/transformer/GGUF code via Mora IR + Arena Planner + C99 AOT (`--native` uses `-march=native` AVX2/NEON auto-SIMD + `-pthread` multi-core GEMM; `--portable` omits `-march=native`; `--shared` emits `-shared -fPIC` C ABI library; `--emit-header` generates C `.h`; `--link` links extra `.c`/`.o`/`.a`/`.so`/`lib`; `--emit-c` writes C99 source).
+- `mora ir file.mr [--json]`: Lower to Mora IR and print Arena Memory Planner output (`ARENA_MARK`, `PROMOTE_TO_CALLER`, `ARENA_RESET`).
+- `mora fmt file.mr... [--check] [--stdout] [--json]`: Format `.mr` files canonically (preserving comments); `--check` exits `1` if formatting differs.
+- `mora test [paths...] [--filter substr] [--json]`: Discover and run `test "name" { ... }` blocks (isolated per test; files with only `test` blocks do not require `fn main()`).
+- `mora lsp`: Start the pure-Rust LSP 3.17 server over stdio (`publishDiagnostics`, `hover`, `definition`, `formatting`, `documentSymbol`, `completion`; see `editors/README.md`).
 
 Env vars (never hardcode keys; `mora run`/`test` auto-loads `<file_dir>/.env` then `./.env` without overwriting shell env): `MORA_LLM_API_KEY`, `MORA_LLM_BASE_URL` (default `https://api.openai.com/v1`), `MORA_LLM_MODEL` (`gpt-4o-mini`), `MORA_EMBED_MODEL` (`text-embedding-3-small`), `MORA_LLM_MAX_RETRIES` (`2`, max `5`), `MORA_PYTHON_BIN` (default `python3`), `MORA_NUM_THREADS` (1..=32, native `pthread` GEMM thread cap; defaults to online CPUs).
 
@@ -22,8 +22,8 @@ Primitive types: `i64`, `f32`, `bool`, `str`, `error` (fields: `.kind: str`, `.m
 Compound types: `list[T]`, `Task[T]`, named `schema`, tensor `f32[d1, d2, ...]`.
 
 Variables and mutability (value semantics / copy-on-write):
-- `let x = 10` — immutable.
-- `var x = 10` — mutable (`x = 20`, `xs[0] = "a"`, `xs.push("b")`, `s.field = val`).
+- `let x = 10`: immutable.
+- `var x = 10`: mutable (`x = 20`, `xs[0] = "a"`, `xs.push("b")`, `s.field = val`).
 - Empty lists MUST have an explicit element type: `var items: list[str] = []`.
 - Function parameters are immutable; copy to `var copy = param` to mutate inside a function.
 - Struct literals: `Answer { text: "ok", confidence: 0.9 }`.

@@ -52,7 +52,7 @@ Beban kerja identik (`~4.03 GFLOPs` total, tipe `f32`, input & hasil determinist
 | **`mora_vm`** (`mora run --vm`, 1 run) | 11,571.36 ms | 8,596 KiB (~8.4 MiB) | `22.656294` |
 
 Ringkasan jujur:
-- **#1 Tercepat secara End-to-End:** `mora build --native` (**356.56 ms**) unggul di atas **Mojo 1.2** (`416.81 ms`), **NumPy OpenBLAS** (`785.05 ms`), **C99 `-O3 -march=native`** (`1,089.77 ms`), **Julia 1.13 cold JIT** (`3,218.25 ms`, **9.0x lebih cepat**), **PyTorch CPU** (`3,731.35 ms`, **10.5x lebih cepat**), serta **32.5x lebih cepat dibanding Mora Bytecode VM (`--vm`)**—dalam **26 baris kode bertipe aman** dan binary mandiri **49.2 KiB** (tanpa `.so` eksternal).
+- **#1 Tercepat secara End-to-End:** `mora build --native` (**356.56 ms**) unggul di atas **Mojo 1.2** (`416.81 ms`), **NumPy OpenBLAS** (`785.05 ms`), **C99 `-O3 -march=native`** (`1,089.77 ms`), **Julia 1.13 cold JIT** (`3,218.25 ms`, **9.0x lebih cepat**), **PyTorch CPU** (`3,731.35 ms`, **10.5x lebih cepat**), serta **32.5x lebih cepat dibanding Mora Bytecode VM (`--vm`)**, dalam **26 baris kode bertipe aman** dan binary mandiri **49.2 KiB** (tanpa `.so` eksternal).
 - **Memori:** Peak RSS `mora_native` (**~8.4 MiB**) **2.2x lebih irit daripada binary Mojo (`~17.4 MiB`)**, **4.6x lebih irit daripada NumPy (`~39.0 MiB`)**, **29.4x lebih irit daripada PyTorch (`~248.5 MiB`)**, dan **37.1x lebih irit daripada Julia (`~312.7 MiB`)**. C99 murni tetap lebih kecil (`~4.0 MiB`) karena binary Mora mengalokasikan arena slab default berukuran tetap untuk reset temporer O(1).
 
 ## Menjalankan Ulang

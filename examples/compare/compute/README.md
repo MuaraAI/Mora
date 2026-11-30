@@ -52,7 +52,7 @@ Identical deterministic workload (`~4.03 GFLOPs` total, `f32`):
 | **`mora_vm`** (`mora run --vm`, 1 run) | 11,571.36 ms | 8,596 KiB (~8.4 MiB) | `22.656294` |
 
 Honest summary:
-- **#1 Fastest End-to-End:** `mora build --native` (**356.56 ms**) leads **Mojo 1.2** (`416.81 ms`), **NumPy OpenBLAS** (`785.05 ms`), **C99 `-O3 -march=native`** (`1,089.77 ms`), **Julia 1.13 cold JIT** (`3,218.25 ms`, **9.0x faster**), **PyTorch CPU** (`3,731.35 ms`, **10.5x faster**), and runs **32.5x faster than Mora Bytecode VM (`--vm`)**—all from **26 lines of shape-checked code** and a **49.2 KiB** standalone ELF binary.
+- **#1 Fastest End-to-End:** `mora build --native` (**356.56 ms**) leads **Mojo 1.2** (`416.81 ms`), **NumPy OpenBLAS** (`785.05 ms`), **C99 `-O3 -march=native`** (`1,089.77 ms`), **Julia 1.13 cold JIT** (`3,218.25 ms`, **9.0x faster**), **PyTorch CPU** (`3,731.35 ms`, **10.5x faster**), and runs **32.5x faster than Mora Bytecode VM (`--vm`)**, all from **26 lines of shape-checked code** and a **49.2 KiB** standalone ELF binary.
 - **Memory:** `mora_native` Peak RSS (**~8.4 MiB**) uses **2.2x less memory than Mojo (`~17.4 MiB`)**, **4.6x less than NumPy (`~39.0 MiB`)**, **29.4x less than PyTorch (`~248.5 MiB`)**, and **37.1x less than Julia (`~312.7 MiB`)**. Plain C99 stays smaller (`~4.0 MiB`) because Mora pre-allocates a fixed default arena slab for O(1) temporary resets.
 
 ## Reproducing

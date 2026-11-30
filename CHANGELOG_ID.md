@@ -9,9 +9,9 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 ## [Unreleased]
 
 Rencana pengembangan berikutnya di [`docs/roadmap_ID.md`](docs/roadmap_ID.md):
-- **Fase 1 — AI Second Brain, MCP Server Kelas Satu & Stdlib Produksi Agent:** `mcp.*` (`stdio` + Streamable HTTP dengan auto-generate JSON Schema dari `schema` Mora) serta `io.read_line`/`io.eprint`, `topk` / `l2_norm` / `cosine_sim`, embedded SQLite & store vektor (`db.*`), helper teks/direktori/waktu vault, SSE streaming (`llm.stream`), HTTP keep-alive connection pool, `http.serve` multi-worker, serta Benchmark Suite #3 (AI Second Brain + MCP Server).
-- **Fase 2 — Backend Komputasi GPU via Mora IR:** Offloading tensor ke CUDA / Vulkan / Metal, kernel GGUF K-quant lebih luas (`Q4_K_M`, `Q6_K`), dan autograd terkompilasi native.
-- **Fase 3 — Runtime Ramping & Ekosistem Paket:** Pemisahan runtime khusus `mora-rt` (`< 1 MB`), manajer paket/manifest, serta *code actions* LSP 3.17 lanjutan.
+- **Fase 1: AI Second Brain, MCP Server Kelas Satu & Stdlib Produksi Agent:** `mcp.*` (`stdio` + Streamable HTTP dengan auto-generate JSON Schema dari `schema` Mora) serta `io.read_line`/`io.eprint`, `topk` / `l2_norm` / `cosine_sim`, embedded SQLite & store vektor (`db.*`), helper teks/direktori/waktu vault, SSE streaming (`llm.stream`), HTTP keep-alive connection pool, `http.serve` multi-worker, serta Benchmark Suite #3 (AI Second Brain + MCP Server).
+- **Fase 2: Backend Komputasi GPU via Mora IR:** Offloading tensor ke CUDA / Vulkan / Metal, kernel GGUF K-quant lebih luas (`Q4_K_M`, `Q6_K`), dan autograd terkompilasi native.
+- **Fase 3: Runtime Ramping & Ekosistem Paket:** Pemisahan runtime khusus `mora-rt` (`< 1 MB`), manajer paket/manifest, serta *code actions* LSP 3.17 lanjutan.
 
 ---
 
@@ -29,7 +29,7 @@ Rencana pengembangan berikutnya di [`docs/roadmap_ID.md`](docs/roadmap_ID.md):
   - Loader bobot GGUF v2/v3 offline (`gguf.meta`, `gguf.load` untuk `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`) di Interpreter, `--vm`, & `--native`, ditambah `gguf.tensors`, `gguf.set_meta`, serta checkpoint upsert `gguf.save` di Interpreter.
 - **Primitif AI Agent, Konkurensi, HTTP & Python Bridge (`src/runtime.rs`, `src/interpreter.rs`, `src/py_bridge.rs`):**
   - `llm.ask(prompt, Schema)` tervalidasi ketat dengan auto-retry (`MORA_LLM_MAX_RETRIES`), `llm.embed` / `llm.embed_one`, konkurensi `spawn`/`join` di atas Tokio `LocalSet`, server `http.serve` (`Request`/`Response`, `http.text`/`json`/`response`), client `http.get`/`post`/`get_json`, `json`, `env`, `fs`, dan `py.eval` / `py.call` terisolasi.
-  - `reqwest::Client` lazy (`#[cold]`), fast path langsung `TcpStream` `TCP_NODELAY` + zero-copy `read_buf` HTTP/1.1 untuk `http://`, deserialisasi langsung `Vec<f32>`, serta dispatch CLI tanpa `clap` di `src/cli.rs` — menekan binary rilis `mora` ke **`3,148,960 B`** (`~3.00 MiB`).
+  - `reqwest::Client` lazy (`#[cold]`), fast path langsung `TcpStream` `TCP_NODELAY` + zero-copy `read_buf` HTTP/1.1 untuk `http://`, deserialisasi langsung `Vec<f32>`, serta dispatch CLI tanpa `clap` di `src/cli.rs`, menekan binary rilis `mora` ke **`3,148,960 B`** (`~3.00 MiB`).
 - **Mora IR, Arena Memory Planner, Bytecode VM & Native C99 AOT (`src/ir.rs`, `src/arena_planner.rs`, `src/vm.rs`, `src/codegen_native.rs`):**
   - `mora ir` untuk inspeksi IR register serta rencana O(1) `ARENA_MARK`, `PROMOTE_TO_CALLER`, dan `ARENA_RESET` aman-loop.
   - Register Bytecode VM (`mora run --vm`) dan C99 AOT multi-core `pthread` (`MORA_NUM_THREADS`) *cache-blocked* AVX2/FMA & ARM NEON (`mora build --native`, `--portable`, `--emit-c`), FFI `extern fn` + `--link`, ekspor shared library C ABI (`--shared --emit-header`), `C99_GGUF_RUNTIME` kondisional, serta penolakan eksplisit `E0501`.

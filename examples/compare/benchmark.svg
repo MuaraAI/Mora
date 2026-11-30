@@ -75,7 +75,7 @@
     <text x="20" y="70" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora bundle</text>
     <rect x="134" y="59" width="278" height="13" rx="3" fill="#1F2329"/>
     <rect x="134" y="59" width="4" height="13" rx="2" fill="#E5481F"/>
-    <text x="530" y="70" fill="#E5481F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">6.94 ms</text>
+    <text x="530" y="70" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">6.94 ms</text>
 
     <text x="20" y="101" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora run</text>
     <rect x="134" y="90" width="278" height="13" rx="3" fill="#1F2329"/>
@@ -130,7 +130,7 @@
     <text x="20" y="101" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora bundle</text>
     <rect x="134" y="90" width="278" height="13" rx="3" fill="#1F2329"/>
     <rect x="134" y="90" width="19" height="13" rx="3" fill="#E5481F"/>
-    <text x="530" y="101" fill="#E5481F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">57.24 ms</text>
+    <text x="530" y="101" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">57.24 ms</text>
 
     <text x="20" y="132" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Rust release</text>
     <rect x="134" y="121" width="278" height="13" rx="3" fill="#1F2329"/>
@@ -168,7 +168,7 @@
   <!-- Panel 3: Peak Memory -->
   <g transform="translate(40 558)">
     <rect width="550" height="326" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
-    <text x="20" y="30" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="15" font-weight="600">Peak Memory — Offline RSS Max</text>
+    <text x="20" y="30" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="15" font-weight="600">Peak Memory: Offline RSS Max</text>
     <text x="530" y="30" fill="#848B96" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">delay=0 · lower is better</text>
     <line x1="20" y1="44" x2="530" y2="44" stroke="#2A2F37" stroke-width="1"/>
 
@@ -185,7 +185,7 @@
     <text x="20" y="132" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora bundle</text>
     <rect x="134" y="121" width="274" height="13" rx="3" fill="#1F2329"/>
     <rect x="134" y="121" width="14" height="13" rx="3" fill="#E5481F"/>
-    <text x="530" y="132" fill="#E5481F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">5,128 KiB</text>
+    <text x="530" y="132" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">5,128 KiB</text>
 
     <text x="20" y="163" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Go release</text>
     <rect x="134" y="152" width="274" height="13" rx="3" fill="#1F2329"/>
@@ -225,7 +225,7 @@
     <text x="20" y="78" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">Mora (.mr)</text>
     <rect x="122" y="66" width="194" height="14" rx="3" fill="#1F2329"/>
     <rect x="122" y="66" width="27" height="14" rx="3" fill="#E5481F"/>
-    <text x="530" y="78" fill="#E5481F" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" font-weight="700">44 LOC · 3.15 MB ELF</text>
+    <text x="530" y="78" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" font-weight="700">44 LOC · 3.15 MB ELF</text>
 
     <text x="20" y="116" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">Python</text>
     <rect x="122" y="104" width="194" height="14" rx="3" fill="#1F2329"/>

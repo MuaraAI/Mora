@@ -81,4 +81,4 @@ fn main() {
 - Calling `llm.embed(docs)` or `py.eval(..., f32[2, 2])` without a `let`/`var` type annotation, or using non-`?N` dims on boundary variables.
 - Passing a handler to `http.serve` that does not take `(req: Request)` and return `Response`.
 - Omitting `try { ... } catch e { ... }` around `join(t)` in parallel fan-out tasks where one upstream LLM call may fail or exhaust JSON retries.
-- Running files containing `llm.*`/`http.*`/`fs.*`/`py.*` under `--vm` or `--native` (rejected with `E0501` — use `mora run` or standard `mora build`).
+- Running files containing `llm.*`/`http.*`/`fs.*`/`py.*` under `--vm` or `--native` (rejected with `E0501`; use `mora run` or standard `mora build`).

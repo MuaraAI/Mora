@@ -64,7 +64,7 @@ Each diagnostic is emitted as one compact JSON object per line on `stderr` with 
 - `severity` (`"error"` or `"warning"`)
 - `kind` (`"lexer"`, `"syntax"`, `"shape"`, `"type"`, `"runtime"`, `"json"`, `"http"`, `"llm"`, `"python"`, `"autograd"`, `"assertion"`, `"native"`, etc.)
 - `message` (`string`)
-- `file` (`string` — mapped back to the original imported file via `SourceSegment`)
+- `file` (`string`, mapped back to the original imported file via `SourceSegment`)
 - `line` (`integer`, 1-based; `0` if non-located)
 - `col` (`integer`)
 - `end_col` (`integer`)

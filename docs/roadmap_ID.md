@@ -9,13 +9,13 @@ Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.1.0**, kap
 ## 1. Skenario Terbaik untuk Mora v0.1.0 Saat Ini
 
 1. **AI Agent CLI Cepat, Ekstraktor JSON Ketat & Gateway Edge:**
-   - Binary bundle tunggal (`mora build`) hanya berukuran **`~3.15 MB`** dengan eksekusi dingin lokal `~6.9 ms` dan Peak RSS `~4.9–5.1 MiB`—mengungguli binary Go (`6.77 MB`), Bun compile (`109.2 MB`), Node (`~104 MiB` RSS), serta Python (`~60 MiB` RSS).
+   - Binary bundle tunggal (`mora build`) hanya berukuran **`~3.15 MB`** dengan eksekusi dingin lokal `~6.9 ms` dan Peak RSS `~4.9–5.1 MiB`, mengungguli binary Go (`6.77 MB`), Bun compile (`109.2 MB`), Node (`~104 MiB` RSS), serta Python (`~60 MiB` RSS).
    - Validasi JSON schema ketat + retry otomatis (`llm.ask(prompt, Schema)`), konkurensi tanpa `async`/`await` (`spawn`/`join`), serta HTTP server (`http.serve`) memakan 4–7x lebih sedikit baris kode (`44 LOC` vs `228–316 LOC`) tanpa dependensi luar.
 2. **Binary Inferensi Tensor CPU & GGUF Offline (`--native`):**
    - `mora build --native` mengkompilasi MLP & Transformer (termasuk loader `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0` GGUF) menjadi ELF mandiri **`~49.2 KiB`** yang hanya menautkan `libc`/`libm`/`libpthread` sistem.
    - Berkat GEMM *cache-blocked* multi-core `pthread` + AVX2/FMA (atau ARM NEON) serta reset Arena O(1) per iterasi, `--native` mengungguli Mojo 1.2 SIMD 1-thread, NumPy OpenBLAS, Julia cold JIT, dan PyTorch CPU pada komputasi MLP dense sambil menjaga jaminan shape compile-time (`E0301`–`E0304`).
 3. **Kernel Aman-Shape yang Diekspor ke C & Python (`--shared`):**
-   - Tulis kernel matriks dan Transformer dengan pengecekan dimensi di `.mr`, lalu ekspor ke `.so` + `.h` (`--shared --emit-header`) untuk dipanggil mulus dari C, Rust, atau Python `ctypes`.
+   - Tulis kernel matriks dan Transformer dengan pengecekan dimensi di `.mr`, lalu ekspor ke `.so` + `.h` (`--shared --emit-header`) untuk dipanggil langsung dari C, Rust, atau Python `ctypes`.
 4. **Alur Kerja AI-Coding-Agent-First:**
    - Referensi ringkas (`SKILL.md`), diagnostik JSON mesin (`--json`, `E0101`–`E0501`), serta server LSP 3.17 (`mora lsp`) memungkinkan coding agent menangkap bug dimensi sejak tahap `mora check` (lulus 5/5 tugas evaluasi buta).
 
@@ -42,7 +42,7 @@ Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.1.0**, kap
 - **SQLite Tersemat & Store Hibrida Vektor/Metadata (`db.*`):** Persistensi lokal bawaan untuk catatan AI Second Brain, tag, timestamp, log audit, dan matriks embedding, sehingga state tetap awet lintas request stateless `http.serve` maupun tool MCP tanpa server DB eksternal.
 - **Stdlib Teks, Direktori & Waktu untuk Knowledge Vault:** Pemrosesan/chunking teks (`str.split`, `str.contains`, `str.slice`, `str.lower`), pemindaian folder (`fs.list_dir`, `fs.mkdir`), serta timestamp (`time.now_ms`).
 - **SSE Token Streaming, Persistent HTTP Keep-Alive Pool & HTTP Server Multi-Worker:** Streaming respons LLM (`llm.stream` di dalam `try/catch` maupun `spawn`/`join`), pool koneksi keep-alive HTTP/HTTPS bersama di [`src/runtime.rs`](../src/runtime.rs), serta opsi `SO_REUSEPORT` / multi-worker untuk `http.serve`.
-- **Rencana Benchmark Suite #3 — AI Second Brain + MCP Server:** Adu head-to-head lintas bahasa (**Mora** vs **Python `fastmcp`** vs **TypeScript/Bun `@modelcontextprotocol/sdk`** vs **Go `mcp-go`** vs **Rust `rmcp`**) mengukur waktu cold-start saat IDE dibuka, idle background Peak RSS, ukuran binary mandiri, latensi pencarian hibrida Top-K, dan LOC.
+- **Rencana Benchmark Suite #3: AI Second Brain + MCP Server:** Adu head-to-head lintas bahasa (**Mora** vs **Python `fastmcp`** vs **TypeScript/Bun `@modelcontextprotocol/sdk`** vs **Go `mcp-go`** vs **Rust `rmcp`**) mengukur waktu cold-start saat IDE dibuka, idle background Peak RSS, ukuran binary mandiri, latensi pencarian hibrida Top-K, dan LOC.
 
 ### Fase 2: Backend Komputasi GPU via Mora IR
 - **GPU Offloading (CUDA / Vulkan / Metal):** Lowering subgraf tensor Mora IR ke kernel GPU sembari mempertahankan verifikasi shape compile-time dan lifetime memori host/device.

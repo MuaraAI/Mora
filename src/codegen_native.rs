@@ -1969,7 +1969,6 @@ fn emit_fn(out: &mut String, func: &IrFn) {
     // Silence unused parameter warnings if a function never allocates
     let _ = writeln!(out, "    (void)pool; (void)depth;");
 
-    // Declare locals
     let param_ids: BTreeSet<usize> = func.params.iter().map(|(v, _)| v.0).collect();
     for var in &func.locals {
         if param_ids.contains(&var.id.0) {
@@ -2005,7 +2004,6 @@ fn emit_fn(out: &mut String, func: &IrFn) {
         }
     }
 
-    // Declare arena marks
     let mut mark_ids = BTreeSet::new();
     for instr in &func.instrs {
         if let IrInstr::ArenaMark { id, .. } = instr {

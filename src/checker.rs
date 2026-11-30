@@ -187,7 +187,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_program(&mut self, program: &Program) {
-        // Pass 1: register schema names first so mutual/forward references can resolve
+        // Register schema names first so mutual and forward references can resolve.
         let mut schema_decls = Vec::new();
         let mut fn_decls = Vec::new();
         let mut extern_decls = Vec::new();
@@ -237,7 +237,6 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Resolve schema fields
         for s in schema_decls {
             let mut fields = Vec::new();
             let mut field_map = HashMap::new();
@@ -285,7 +284,7 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Pass 2: collect function signatures
+        // Collect function signatures before checking bodies so mutual calls resolve.
         for f in &fn_decls {
             if Self::is_reserved_builtin(&f.name) {
                 self.error(
@@ -362,7 +361,6 @@ impl<'a> Checker<'a> {
             );
         }
 
-        // Collect extern C FFI function signatures
         for ef in &extern_decls {
             if Self::is_reserved_builtin(&ef.name) {
                 self.error(
@@ -461,7 +459,6 @@ impl<'a> Checker<'a> {
             );
         }
 
-        // Pass 3: check function bodies and test blocks
         for f in fn_decls {
             if let (Some(sig), Some(sig_syms)) = (
                 self.functions.get(&f.name).cloned(),
@@ -1874,7 +1871,6 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &mut FnCtx,
     ) -> Option<Type> {
-        // Namespace / method calls: obj.method(args)
         if let ExprKind::Field {
             object,
             field,
@@ -1886,7 +1882,6 @@ impl<'a> Checker<'a> {
                     return self.check_namespace_call(ns, field, args, span, *field_span, ctx);
                 }
             }
-            // Method call on a value (e.g., list.push(x), x.len())
             let obj_ty = self.check_expr(object, None, ctx)?;
             match (obj_ty, field.as_str()) {
                 (Type::List(elem), "push") => {
@@ -1968,7 +1963,6 @@ impl<'a> Checker<'a> {
             return None;
         };
 
-        // Builtin functions
         match fn_name.as_str() {
             "print" => {
                 if args.len() != 1 {
@@ -2912,7 +2906,6 @@ impl<'a> Checker<'a> {
             _ => {}
         }
 
-        // User-defined function
         let Some(sig) = self.functions.get(fn_name).cloned() else {
             self.error(
                 codes::E0307_UNDEFINED_SYMBOL,

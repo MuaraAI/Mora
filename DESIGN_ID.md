@@ -19,7 +19,7 @@ Dokumen ini mengunci identitas visual **Mora**: **Graphite & Vermilion** bergaya
 **Mora** adalah bahasa pemrograman AI-first dari **MuaraAI** yang menggabungkan verifikasi dimensi tensor sejak compile time dengan primitif AI agent dan kompilasi native C99.
 
 - **Identitas terpisah yang disengaja:** Berbeda dari produk web MuaraAI lainnya, Mora adalah *bahasa pemrograman dan compiler*. Ia berdiri dengan karakter netral karbon gelap (**Graphite**) dan satu aksen tegas merah-jingga (**Vermilion**) agar tetap netral, keras, dan mudah dikenali di terminal, editor kode, serta repositori open source.
-- **Makna bentuk (*Confluence Ribbon*):** Dua pita lengkung mengalir menyatu di titik tengah (**muara**) menjadi huruf `M` yang menyilang rapi: menyatukan alur **Native Tensor Compute** dan **AI Agent Workflow** dalam satu bentuk kontinyu.
+- **Makna bentuk (*Confluence Ribbon*):** Dua pita lengkung mengalir bertemu di titik tengah (**muara**) menjadi huruf `M` yang menyilang rapi: menggabungkan alur **Native Tensor Compute** dan **AI Agent Workflow** dalam satu bentuk kontinyu.
 - **Tata kelola merek:** Nama **Mora**, **MuaraAI**, ekstensi `.mr`, dan seluruh logo resmi mengikuti [TRADEMARK.md](TRADEMARK.md).
 
 ---
@@ -39,7 +39,7 @@ Sistem desain Mora secara sadar menolak pola visual default yang sering muncul p
 
 ### Konstruksi Matematis (`viewBox="0 0 64 64"`)
 
-Logo dibentuk dari dua pita seragam bertangen **G1-mulus** (transisi garis lurus ke busur lingkaran konsentris tanpa patahan):
+Logo dibentuk dari dua pita seragam bertangen **G1-kontinu** (transisi garis lurus ke busur lingkaran konsentris tanpa patahan):
 
 - **Lebar pita seragam:** `8.50` unit di seluruh kaki vertikal, lengkung bahu atas, hingga lengan diagonal.
 - **Radius lengkung bahu (G1 tangent):** konsentris `R_out = 10.30` dan `R_in = 1.80`, berpusat di `(15.30, 19.30)` (kiri) dan `(48.70, 19.30)` (kanan).

@@ -68,8 +68,7 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
         return;
     }
 
-    // Step 1: Analyze loops (`LoopStart .. LoopEnd`) for O(1) per-iteration arena reset.
-    // Find matching LoopStart/LoopEnd spans (innermost first or single pass per loop).
+    // Analyze loops (`LoopStart .. LoopEnd`) for O(1) per-iteration arena reset.
     let mut loop_pairs = Vec::new();
     let mut stack = Vec::new();
     for (idx, instr) in func.instrs.iter().enumerate() {
@@ -93,7 +92,6 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
         }
     }
 
-    // Determine which loops can safely reset frame memory every iteration
     let mut safe_loops: Vec<(usize, usize, usize, LabelId, LabelId, LabelId)> = Vec::new();
     for (start_idx, end_idx, lid, header, cont, exit) in loop_pairs {
         let loop_has_alloc = func.instrs[start_idx..=end_idx]
@@ -147,9 +145,8 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
         }
     }
 
-    // Inject loop marks and resets if safe
     if !safe_loops.is_empty() {
-        // Map loop mark IDs starting at 1 (0 is reserved for function frame)
+        // Loop marks start at 1 because 0 is reserved for the function frame.
         let mut header_to_mark: HashMap<LabelId, usize> = HashMap::new();
         let mut cont_to_mark: HashMap<LabelId, usize> = HashMap::new();
         let mut exit_to_mark: HashMap<LabelId, usize> = HashMap::new();
@@ -161,7 +158,6 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
             exit_to_mark.insert(*exit, mark_id);
         }
 
-        // Track active loop marks as we walk instructions
         let mut out = Vec::with_capacity(func.instrs.len() + safe_loops.len() * 4);
         let mut active_marks: Vec<(LabelId, LabelId, LabelId, usize)> = Vec::new(); // (header, cont, exit, mark_id)
 
@@ -214,7 +210,7 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
         func.instrs = out;
     }
 
-    // Step 2: Function-level frame ArenaMark(0), return promotion, and ArenaReset(0)
+    // Wrap function body in frame ArenaMark(0) and promote escaped returns before reset.
     let mut final_instrs = Vec::with_capacity(func.instrs.len() + 8);
     final_instrs.push(IrInstr::ArenaMark {
         id: 0,

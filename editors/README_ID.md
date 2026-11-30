@@ -2,7 +2,7 @@
 
 > Bahasa: [English](README.md) | **Bahasa Indonesia**
 
-Mora menyertakan satu **server LSP 3.17 bawaan (`mora lsp`)** melalui standard I/O beserta tata bahasa TextMate, tema ikon, dan paket konfigurasi agar `.mr` bekerja mulus di berbagai editor tanpa unduhan server tambahan.
+Mora menyertakan satu **server LSP 3.17 bawaan (`mora lsp`)** melalui standard I/O beserta tata bahasa TextMate, tema ikon, dan paket konfigurasi agar `.mr` bekerja langsung di berbagai editor tanpa unduhan server tambahan.
 
 ## Editor yang Didukung
 

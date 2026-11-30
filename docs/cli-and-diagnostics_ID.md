@@ -64,7 +64,7 @@ Setiap diagnostik dicetak satu objek JSON per baris di `stderr` dengan field per
 - `severity` (`"error"` atau `"warning"`)
 - `kind` (`"lexer"`, `"syntax"`, `"shape"`, `"type"`, `"runtime"`, `"json"`, `"http"`, `"llm"`, `"python"`, `"autograd"`, `"assertion"`, `"native"`, dll.)
 - `message` (`string`)
-- `file` (`string` — dipetakan kembali ke file modul aslinya via `SourceSegment`)
+- `file` (`string`, dipetakan kembali ke file modul aslinya via `SourceSegment`)
 - `line` (`integer`, berbasis 1; `0` bila tanpa lokasi spesifik)
 - `col` (`integer`)
 - `end_col` (`integer`)

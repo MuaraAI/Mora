@@ -1,4 +1,4 @@
-// Compute kernel untuk C shared library (`mora build --shared --emit-header`) dan native AOT
+// Compute kernel for C shared library export (--shared --emit-header) and native AOT
 fn dense_relu(x: f32[Batch, 16], w: f32[16, 8], b: f32[8]) -> f32[Batch, 8] {
     let hidden = x @ w + b
     return relu(hidden)

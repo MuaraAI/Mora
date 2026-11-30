@@ -1522,7 +1522,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
 
         let server = tokio::spawn(async move {
-            // 1. Content-Length POST /v1/embeddings
+            // Content-Length POST /v1/embeddings
             let (mut s1, _) = listener.accept().await.unwrap();
             let mut req1 = Vec::new();
             let mut tmp = [0u8; 2048];
@@ -1548,7 +1548,7 @@ mod tests {
             s1.write_all(resp1.as_bytes()).await.unwrap();
             s1.shutdown().await.unwrap();
 
-            // 2. Chunked GET /chunked
+            // Chunked GET /chunked
             let (mut s2, _) = listener.accept().await.unwrap();
             let mut req2 = Vec::new();
             loop {

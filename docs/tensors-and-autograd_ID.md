@@ -112,11 +112,11 @@ let attn = kv_attention(q, k_cache, v_cache, pos + 1)
 
 Diferensiasi otomatis *reverse-mode* berjalan di mode **Interpreter** (`mora run` / `mora build`):
 
-- `autograd.reset()` — bersihkan tape sebelum setiap forward pass
-- `autograd.track(w) -> w` — daftarkan parameter tensor ke tape gradien
-- `autograd.detach(w) -> w` — lepaskan tensor dari tape saat update bobot
-- `autograd.backward(loss: f32)` — propagasi balik gradien dari skalar loss
-- `autograd.grad(w) -> dw` — ambil gradien terakumulasi sesuai shape `w`
+- `autograd.reset()`: bersihkan tape sebelum setiap forward pass
+- `autograd.track(w) -> w`: daftarkan parameter tensor ke tape gradien
+- `autograd.detach(w) -> w`: lepaskan tensor dari tape saat update bobot
+- `autograd.backward(loss: f32)`: propagasi balik gradien dari skalar loss
+- `autograd.grad(w) -> dw`: ambil gradien terakumulasi sesuai shape `w`
 
 Operasi terdiferensialkan yang didukung: `relu`, `exp`, `log`, `sigmoid`, `silu`, `tanh`, `softmax`, `transpose`, `@`, `+`, `-`, `*`, `/`, `sum`, `mean`, `mse_loss`, dan `cross_entropy`.
 
