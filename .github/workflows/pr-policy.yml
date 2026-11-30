@@ -1,0 +1,61 @@
+name: Enforce Core Team PR Policy
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  check-pr-author:
+    name: Verify MuaraAI Core Team Authorship
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check pull request author association
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const assoc = pr.author_association;
+            const allowed = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+
+            if (allowed.includes(assoc)) {
+              core.info(`Allowed PR #${pr.number} from MuaraAI member/collaborator (${assoc}).`);
+              return;
+            }
+
+            core.info(`Closing PR #${pr.number} from external author (${assoc}) per CONTRIBUTING.md.`);
+
+            const commentBody = [
+              'Thank you for your interest in **Mora**!',
+              '',
+              'Per [`CONTRIBUTING.md`](https://github.com/MuaraAI/Mora/blob/main/CONTRIBUTING.md), direct code pull requests to `MuaraAI/Mora` are restricted to official **MuaraAI** organization members (Core Team). Pull requests from non-members are automatically closed.',
+              '',
+              '- **Have a bug report or feature idea?** Please open an [Issue](https://github.com/MuaraAI/Mora/issues/new/choose) or start a [Discussion](https://github.com/MuaraAI/Mora/discussions) so the MuaraAI team can review and implement it.',
+              '- **Want to build your own modified version?** Forking is welcome under the [Apache License 2.0](https://github.com/MuaraAI/Mora/blob/main/LICENSE) and [`TRADEMARK.md`](https://github.com/MuaraAI/Mora/blob/main/TRADEMARK.md).',
+              '',
+              '---',
+              '',
+              '*Terima kasih atas minat Anda terhadap **Mora**! Sesuai [`CONTRIBUTING.md`](https://github.com/MuaraAI/Mora/blob/main/CONTRIBUTING.md), pull request kode langsung hanya dibuka untuk anggota resmi organisasi **MuaraAI** (Core Team). Silakan tuangkan laporan bug atau ide fitur melalui [Issue](https://github.com/MuaraAI/Mora/issues/new/choose) atau [Discussion](https://github.com/MuaraAI/Mora/discussions).*'
+            ].join('\n');
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pr.number,
+              body: commentBody
+            });
+
+            await github.rest.pulls.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+              state: 'closed'
+            });
+
+            await github.rest.issues.lock({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pr.number
+            });
