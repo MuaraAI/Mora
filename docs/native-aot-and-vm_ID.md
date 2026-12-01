@@ -12,7 +12,8 @@ Ketiga mode eksekusi memakai parser, resolver `import`, dan static shape checker
 
 | Fitur Bahasa | Interpreter (`mora run` / bundle) | Bytecode VM (`--vm`) | Native C99 AOT (`--native` / `--shared`) |
 | --- | --- | --- | --- |
-| Fungsi, `schema`, kontrol alur (`if`, `while`, `for 0..n`), `import` | Ya | Ya | Ya |
+| Fungsi, `schema` (termasuk field `str`, `list[T]`, `schema` bersarang), kontrol alur (`if`, `while`, `for 0..n`), `import` | Ya | Ya | Ya |
+| `list[T]`, `for .. in list[T]`, `.push`, `append`, `xs[i] = v`, `str.*` (`split`, `replace`, `slice`, `join`, `byte_at`, `from_byte`, ...) | Ya | `E0501` | Ya (`C99_SYS_RUNTIME` kondisional, nol overhead jika tak dipakai) |
 | Tensor `f32[...]`, `@`, broadcasting `+ - * /`, aktivasi, loss | Ya | Ya | Ya (Auto-SIMD AVX2/NEON + `pthread`) |
 | 7 op Transformer (`silu`, `rmsnorm`, `embed`, `rope`, `cache_write`, `kv_attention`, `causal_attention`) | Ya | Ya | Ya |
 | `env.get`, `env.get_or`, `env(key)` | Ya | Ya | Ya |
@@ -20,8 +21,8 @@ Ketiga mode eksekusi memakai parser, resolver `import`, dan static shape checker
 | `autograd.*` + literal konstanta `json.parse("<lit>", f32[...])` | Ya | Ya | Ya (tape autograd C99 kondisional, nol overhead jika tak dipakai) |
 | Offloading komputasi GPU (`--gpu`, `--emit-gpu`, `GPU_MATMUL_FUSED`) | Tidak | Paritas CPU `GPU_MATMUL_FUSED` | Ya (Vulkan 1.0 live; kodegen CUDA `.cu` & Metal `.metal`/`.mm`) |
 | `extern fn` + `--link` & ekspor C ABI (`--shared --emit-header`) | Tidak | Tidak | Ya |
-| `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `fs.*` | Ya | `E0501` | `E0501` |
-| `llm.*`, `http.*`, `json.*` non-literal, `py.*`, `spawn`/`join`, `try`/`catch`, `list[T]` | Ya | `E0501` | `E0501` |
+| `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `map[K, V]`, `fs.*`, `os.*`, `proc.*` | Ya | `E0501` | `E0501` |
+| `llm.*`, `http.*`, `json.*` non-literal, `py.*`, `spawn`/`join`, `try`/`catch` | Ya | `E0501` | `E0501` |
 
 ---
 

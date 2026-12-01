@@ -786,11 +786,38 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 IrInstr::FieldSet {
                     var, path, val, ..
                 } => {
+                    let mut field_names = Vec::with_capacity(path.len());
+                    for step in path {
+                        match step {
+                            crate::ir::IrLValueStep::Field { field, .. } => {
+                                field_names.push(field.clone());
+                            }
+                            crate::ir::IrLValueStep::Index { .. } => {
+                                return Err(RuntimeError::new(
+                                    "runtime",
+                                    "mutasi elemen list[T] belum didukung di --vm; gunakan interpreter atau --native",
+                                ));
+                            }
+                        }
+                    }
                     code.push(VmOp::FieldSet {
                         var: *var,
-                        path: path.iter().map(|(_, f)| f.clone()).collect(),
+                        path: field_names,
                         val: *val,
                     });
+                }
+                IrInstr::ListNew { .. }
+                | IrInstr::ListLen { .. }
+                | IrInstr::ListGet { .. }
+                | IrInstr::ListSet { .. }
+                | IrInstr::ListPush { .. }
+                | IrInstr::ListAppend { .. }
+                | IrInstr::ShapeToList { .. }
+                | IrInstr::StrOp { .. } => {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "fitur list[T] / str.* belum didukung di --vm; gunakan interpreter atau --native",
+                    ));
                 }
                 IrInstr::Call {
                     dst,

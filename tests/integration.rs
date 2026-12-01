@@ -3807,3 +3807,208 @@ fn p11_bootstrap_tahap0_1_map_os_proc_and_str_bytes() {
     let vm_err = String::from_utf8_lossy(&vm_out.stderr);
     assert!(vm_err.contains("E0501"), "expected E0501, stderr={}", vm_err);
 }
+
+#[test]
+fn p12_native_tahap0_2a_str_list_for_in_and_schema() {
+    let dir = TempDirGuard::new("tahap0_2a_native");
+    let script = dir.file("mini_compiler_subset.mr");
+    let native_bin = dir.file("mini_compiler_subset_bin");
+
+    let code = r#"
+schema Program {
+    tokens: list[Token]
+    meta: Meta
+}
+
+schema Meta {
+    name: str
+    count: i64
+}
+
+schema Token {
+    kind: str
+    lexeme: str
+    line: i64
+}
+
+fn tokenize_line(line_no: i64, raw: str) -> list[Token] {
+    let cleaned: str = str.trim(raw)
+    if cleaned == "" || str.starts_with(cleaned, "//") {
+        return []
+    }
+    let words: list[str] = str.split(cleaned, " ")
+    var out: list[Token] = []
+    for w in words {
+        if w == "" {
+            continue
+        }
+        var kind: str = "IDENT"
+        if w == "fn" || w == "let" || w == "return" {
+            kind = "KW"
+        }
+        out.push(Token { kind: kind, lexeme: w, line: line_no })
+    }
+    return out
+}
+
+fn main() {
+    let sample: str = "  fn main  let  x  \n// skip\nreturn x"
+    let lines: list[str] = str.split(sample, "\n")
+    var prog: Program = Program { tokens: [], meta: Meta { name: "demo", count: 0 } }
+    var line_idx: i64 = 1
+    for ln in lines {
+        let toks: list[Token] = tokenize_line(line_idx, ln)
+        for t in toks {
+            prog.tokens.push(t)
+        }
+        line_idx = line_idx + 1
+    }
+    prog.meta.count = len(prog.tokens)
+    prog.tokens[0].lexeme = str.upper(prog.tokens[0].lexeme)
+
+    // CoW snapshot isolation (list, nested list, schema.list, for-in mutation)
+    var xs: list[str] = ["a", "b"]
+    let snap: list[str] = xs
+    xs.push("c")
+    xs[0] = "z"
+    assert_eq_check(snap, ["a", "b"])
+    assert_eq_check(xs, ["z", "b", "c"])
+    let appended: list[str] = append(xs, "d")
+    assert_eq_check(xs, ["z", "b", "c"])
+    assert_eq_check(appended, ["z", "b", "c", "d"])
+
+    var iter_src: list[i64] = [1, 2, 3]
+    var sum_iter: i64 = 0
+    for item in iter_src {
+        if item == 1 {
+            iter_src.push(99)
+        }
+        if item == 2 {
+            continue
+        }
+        if item == 99 {
+            break
+        }
+        sum_iter = sum_iter + item
+    }
+    print("ITER_SUM=" + str(sum_iter) + " SRC=" + str(iter_src))
+
+    var nested: list[list[i64]] = [[1, 2]]
+    let nsnap: list[list[i64]] = nested
+    nested[0].push(3)
+    nested[0][0] = 77
+    print("NSNAP=" + str(nsnap) + " NESTED=" + str(nested))
+
+    let bsnap: Program = prog
+    prog.tokens.push(Token { kind: "EOF", lexeme: "", line: 4 })
+    print("BSNAP_LEN=" + str(bsnap.tokens.len()) + " PROG_LEN=" + str(prog.tokens.len()))
+
+    // All 12 str.* primitives + UTF-8 + int/str conversions
+    let joined: str = str.join(["Alpha", "Beta", "Gamma"], "::")
+    let sub: str = str.slice(joined, 0, 11)
+    let rep: str = str.replace(sub, "::", "-")
+    let rep_empty: str = str.replace("ab", "", ".")
+    let split_empty: list[str] = str.split("xy", "")
+    let b0: i64 = str.byte_at("AZ", 0)
+    let fb: str = str.from_byte(34) + str.from_byte(b0) + str.from_byte(34)
+    print(
+        str.lower(rep) +
+            "|" +
+            str(str.contains(joined, "Beta")) +
+            "|" +
+            str(str.starts_with(joined, "Alpha")) +
+            "|" +
+            str(str.ends_with(joined, "Gamma")) +
+            "|" +
+            rep_empty +
+            "|" +
+            str(split_empty) +
+            "|" +
+            fb +
+            "|" +
+            str(int(" 42 ")) +
+            "|" +
+            str(len("halo"))
+    )
+
+    // Tensor shape iteration & list[i64] conversion
+    let mat = zeros(2, 3)
+    var shape_sum: i64 = 0
+    for d in mat.shape {
+        shape_sum = shape_sum + d
+    }
+    let shape_list: list[i64] = mat.shape
+    print("SHAPE=" + str(shape_sum) + " LIST=" + str(shape_list) + " EQ=" + str(str(shape_list) == "[2, 3]"))
+    print(prog)
+}
+
+fn assert_eq_check(a: list[str], b: list[str]) {
+    if str(a) != str(b) {
+        print("MISMATCH: " + str(a) + " vs " + str(b))
+    }
+}
+"#;
+    fs::write(&script, code).expect("write mini compiler subset script");
+
+    let interp_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&script)
+        .output()
+        .expect("run interpreter");
+    assert!(
+        interp_out.status.success(),
+        "interpreter failed: {}",
+        String::from_utf8_lossy(&interp_out.stderr)
+    );
+
+    let bld_out = Command::new(mora_bin())
+        .arg("build")
+        .arg(&script)
+        .arg("-o")
+        .arg(&native_bin)
+        .arg("--native")
+        .output()
+        .expect("build native");
+    assert!(
+        bld_out.status.success(),
+        "native build failed: {}",
+        String::from_utf8_lossy(&bld_out.stderr)
+    );
+
+    let nat_out = Command::new(&native_bin)
+        .output()
+        .expect("run native binary");
+    assert!(
+        nat_out.status.success(),
+        "native execution failed: {}",
+        String::from_utf8_lossy(&nat_out.stderr)
+    );
+
+    assert_eq!(
+        String::from_utf8_lossy(&nat_out.stdout),
+        String::from_utf8_lossy(&interp_out.stdout),
+        "native output differed from interpreter"
+    );
+    let out_txt = String::from_utf8_lossy(&nat_out.stdout);
+    assert!(!out_txt.contains("MISMATCH:"), "stdout={}", out_txt);
+    assert!(out_txt.contains("ITER_SUM=4 SRC=[1, 2, 3, 99]"));
+    assert!(out_txt.contains("NSNAP=[[1, 2]] NESTED=[[77, 2, 3]]"));
+    assert!(out_txt.contains("BSNAP_LEN=6 PROG_LEN=7"));
+    assert!(out_txt.contains("alpha-beta|true|true|true|.a.b.|[\"x\", \"y\"]|\"A\"|42|4"));
+    assert!(out_txt.contains("SHAPE=5 LIST=[2, 3] EQ=true"));
+    assert!(out_txt.contains("Program { meta: Meta { count: 6, name: \"demo\" }, tokens: [Token { kind: \"KW\", lexeme: \"FN\", line: 1 }"));
+
+    // Verify os.* / proc.* / map still emit E0501 under --native until Tahap 0.2b
+    let e0501_os = dir.file("e0501_os.mr");
+    fs::write(&e0501_os, "fn main() {\n    print(os.args())\n}\n").unwrap();
+    let e0501_out = Command::new(mora_bin())
+        .arg("build")
+        .arg(&e0501_os)
+        .arg("-o")
+        .arg(dir.file("e0501_os_bin"))
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(!e0501_out.status.success());
+    assert!(String::from_utf8_lossy(&e0501_out.stderr).contains("E0501"));
+}
