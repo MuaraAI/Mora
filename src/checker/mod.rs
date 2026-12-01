@@ -1,0 +1,1123 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::*;
+use crate::diagnostic::{codes, Diagnostic};
+use crate::span::{SourceFile, Span};
+use crate::types::{format_shape, Dim, Type};
+
+
+mod calls;
+mod exprs;
+mod namespaces;
+mod stmts;
+#[cfg(test)]
+mod tests;
+#[derive(Debug, Clone)]
+pub struct SchemaDef {
+    pub name: String,
+    pub fields: Vec<(String, Type)>,
+    pub field_map: HashMap<String, Type>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FnSig {
+    pub name: String,
+    pub params: Vec<(String, Type)>,
+    pub return_type: Type,
+    pub is_extern: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CheckedProgram {
+    pub program: Program,
+    pub schemas: HashMap<String, SchemaDef>,
+    pub functions: HashMap<String, FnSig>,
+    pub resolved_type_args: HashMap<(usize, usize), Type>,
+    pub ident_types: HashMap<(usize, usize), Type>,
+    pub ident_defs: HashMap<(usize, usize), Span>,
+}
+
+#[derive(Debug, Clone)]
+struct Binding {
+    ty: Type,
+    mutable: bool,
+    def_span: Span,
+}
+
+pub fn check(source: &SourceFile, program: Program) -> Result<CheckedProgram, Vec<Diagnostic>> {
+    let mut checker = Checker::new(source);
+    checker.check_program(&program);
+    if checker.errors.is_empty() {
+        Ok(CheckedProgram {
+            program,
+            schemas: checker.schemas,
+            functions: checker.functions,
+            resolved_type_args: checker.resolved_type_args,
+            ident_types: checker.ident_types,
+            ident_defs: checker.ident_defs,
+        })
+    } else {
+        Err(checker.errors)
+    }
+}
+
+struct Checker<'a> {
+    source: &'a SourceFile,
+    schemas: HashMap<String, SchemaDef>,
+    functions: HashMap<String, FnSig>,
+    fn_sig_syms: HashMap<String, HashSet<String>>,
+    resolved_type_args: HashMap<(usize, usize), Type>,
+    ident_types: HashMap<(usize, usize), Type>,
+    ident_defs: HashMap<(usize, usize), Span>,
+    errors: Vec<Diagnostic>,
+}
+
+impl<'a> Checker<'a> {
+    fn new(source: &'a SourceFile) -> Self {
+        Self {
+            source,
+            schemas: HashMap::new(),
+            functions: HashMap::new(),
+            fn_sig_syms: HashMap::new(),
+            resolved_type_args: HashMap::new(),
+            ident_types: HashMap::new(),
+            ident_defs: HashMap::new(),
+            errors: Vec::new(),
+        }
+    }
+
+    fn error(&mut self, code: &str, span: Span, msg: impl Into<String>, help: Option<String>) {
+        self.errors.push(Diagnostic::from_source(
+            code,
+            "type",
+            msg,
+            self.source,
+            span,
+            help,
+        ));
+    }
+
+    fn shape_error(&mut self, code: &str, span: Span, msg: impl Into<String>, help: Option<String>) {
+        self.errors.push(Diagnostic::from_source(
+            code,
+            "shape",
+            msg,
+            self.source,
+            span,
+            help,
+        ));
+    }
+
+    fn check_dim_eq(&mut self, span: Span, op_name: &str, a: &Dim, b: &Dim) -> bool {
+        if a == b {
+            return true;
+        }
+        match (a, b) {
+            (Dim::Sym(_), Dim::Sym(_)) | (Dim::Runtime(_), Dim::Runtime(_)) => {
+                self.shape_error(
+                    codes::E0303_SYMBOLIC_DIM_CONFLICT,
+                    span,
+                    format!(
+                        "dimensi simbolik '{}' tidak terbukti sama ('{}' vs '{}')",
+                        op_name, a, b
+                    ),
+                    None,
+                );
+            }
+            _ => {
+                self.shape_error(
+                    codes::E0302_BROADCAST_SHAPE,
+                    span,
+                    format!("dimensi '{}' tidak cocok ('{}' vs '{}')", op_name, a, b),
+                    None,
+                );
+            }
+        }
+        false
+    }
+
+    fn is_reserved_builtin(name: &str) -> bool {
+        matches!(
+            name,
+            "print"
+                | "len"
+                | "str"
+                | "int"
+                | "float"
+                | "append"
+                | "join"
+                | "assert"
+                | "assert_eq"
+                | "assert_near"
+                | "zeros"
+                | "ones"
+                | "rand"
+                | "relu"
+                | "transpose"
+                | "exp"
+                | "log"
+                | "sigmoid"
+                | "silu"
+                | "tanh"
+                | "softmax"
+                | "rmsnorm"
+                | "embed"
+                | "rope"
+                | "cache_write"
+                | "kv_attention"
+                | "causal_attention"
+                | "argmax"
+                | "sum"
+                | "mean"
+                | "mse_loss"
+                | "cross_entropy"
+                | "topk"
+                | "l2_norm"
+                | "cosine_sim"
+                | "autograd"
+                | "py"
+                | "llm"
+                | "http"
+                | "json"
+                | "env"
+                | "fs"
+                | "gguf"
+                | "mcp"
+                | "io"
+                | "db"
+                | "time"
+                | "os"
+                | "proc"
+                | "i64"
+                | "f32"
+                | "bool"
+                | "list"
+                | "map"
+                | "Task"
+                | "error"
+                | "Request"
+                | "Response"
+                | "ProcResult"
+        )
+    }
+
+    fn check_program(&mut self, program: &Program) {
+        // Register schema names first so mutual and forward references can resolve.
+        let mut schema_decls = Vec::new();
+        let mut fn_decls = Vec::new();
+        let mut extern_decls = Vec::new();
+        let mut test_decls = Vec::new();
+        for item in &program.items {
+            match item {
+                Item::Import(imp) => {
+                    self.error(
+                        codes::E0204_MODULE_ERROR,
+                        imp.span,
+                        "deklarasi import hanya dapat diselesaikan melalui file path (gunakan CLI atau check_file)",
+                        None,
+                    );
+                }
+                Item::Schema(s) => {
+                    if Self::is_reserved_builtin(&s.name) {
+                        self.error(
+                            codes::E0309_DUPLICATE_DECL,
+                            s.name_span,
+                            format!("nama schema '{}' bentrok dengan nama bawaan bahasa", s.name),
+                            None,
+                        );
+                        continue;
+                    }
+                    if self.schemas.contains_key(&s.name) {
+                        self.error(
+                            codes::E0309_DUPLICATE_DECL,
+                            s.name_span,
+                            format!("schema '{}' sudah dideklarasikan sebelumnya", s.name),
+                            None,
+                        );
+                        continue;
+                    }
+                    self.schemas.insert(
+                        s.name.clone(),
+                        SchemaDef {
+                            name: s.name.clone(),
+                            fields: Vec::new(),
+                            field_map: HashMap::new(),
+                        },
+                    );
+                    schema_decls.push(s);
+                }
+                Item::Fn(f) => fn_decls.push(f),
+                Item::ExternFn(ef) => extern_decls.push(ef),
+                Item::Test(t) => test_decls.push(t),
+            }
+        }
+
+        for s in schema_decls {
+            let mut fields = Vec::new();
+            let mut field_map = HashMap::new();
+            for field in &s.fields {
+                if field_map.contains_key(&field.name) {
+                    self.error(
+                        codes::E0309_DUPLICATE_DECL,
+                        field.name_span,
+                        format!(
+                            "field '{}' duplikat di schema '{}'",
+                            field.name, s.name
+                        ),
+                        None,
+                    );
+                    continue;
+                }
+                if let Some(ty) = self.resolve_schema_type(&field.ty) {
+                    field_map.insert(field.name.clone(), ty.clone());
+                    fields.push((field.name.clone(), ty));
+                }
+            }
+            if let Some(def) = self.schemas.get_mut(&s.name) {
+                def.fields = fields;
+                def.field_map = field_map;
+            }
+        }
+
+        // Detect schema reference cycles (direct or via list) so JSON schema generation is always acyclic
+        let schema_names: Vec<String> = self.schemas.keys().cloned().collect();
+        for name in schema_names {
+            let mut visiting = HashSet::new();
+            let mut visited = HashSet::new();
+            if self.has_schema_cycle(&name, &mut visiting, &mut visited) {
+                if let Some(decl) = program.items.iter().find_map(|it| match it {
+                    Item::Schema(sd) if sd.name == name => Some(sd),
+                    _ => None,
+                }) {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        decl.name_span,
+                        format!("schema '{}' memiliki siklus referensi field rekursif", name),
+                        Some("hindari referensi siklik antar schema pada MVP".to_string()),
+                    );
+                }
+            }
+        }
+
+        // Collect function signatures before checking bodies so mutual calls resolve.
+        for f in &fn_decls {
+            if Self::is_reserved_builtin(&f.name) {
+                self.error(
+                    codes::E0309_DUPLICATE_DECL,
+                    f.name_span,
+                    format!("nama fungsi '{}' bentrok dengan nama bawaan bahasa", f.name),
+                    None,
+                );
+                continue;
+            }
+            if self.schemas.contains_key(&f.name) || self.functions.contains_key(&f.name) {
+                self.error(
+                    codes::E0309_DUPLICATE_DECL,
+                    f.name_span,
+                    format!("fungsi '{}' sudah dideklarasikan sebelumnya", f.name),
+                    None,
+                );
+                continue;
+            }
+
+            let mut sig_syms = HashSet::new();
+            let mut params = Vec::new();
+            let mut seen_params = HashSet::new();
+            for p in &f.params {
+                if !seen_params.insert(p.name.clone()) {
+                    self.error(
+                        codes::E0309_DUPLICATE_DECL,
+                        p.name_span,
+                        format!("parameter '{}' duplikat di fungsi '{}'", p.name, f.name),
+                        None,
+                    );
+                    continue;
+                }
+                if let Some(ty) = self.resolve_sig_param_type(&p.ty, &mut sig_syms) {
+                    params.push((p.name.clone(), ty));
+                }
+            }
+
+            let return_type = match &f.return_type {
+                Some(rt) => self
+                    .resolve_sig_return_type(rt, &sig_syms)
+                    .unwrap_or(Type::Void),
+                None => Type::Void,
+            };
+
+            if f.name == "main" {
+                if !params.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        f.name_span,
+                        "fungsi 'main' tidak boleh memiliki parameter",
+                        None,
+                    );
+                }
+                if return_type != Type::Void {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        f.name_span,
+                        "fungsi 'main' tidak boleh mengembalikan nilai",
+                        None,
+                    );
+                }
+            }
+
+            self.fn_sig_syms.insert(f.name.clone(), sig_syms);
+            self.functions.insert(
+                f.name.clone(),
+                FnSig {
+                    name: f.name.clone(),
+                    params,
+                    return_type,
+                    is_extern: false,
+                },
+            );
+        }
+
+        for ef in &extern_decls {
+            if Self::is_reserved_builtin(&ef.name) {
+                self.error(
+                    codes::E0309_DUPLICATE_DECL,
+                    ef.name_span,
+                    format!("nama extern fn '{}' bentrok dengan nama bawaan bahasa", ef.name),
+                    None,
+                );
+                continue;
+            }
+            if ef.name == "main" {
+                self.error(
+                    codes::E0309_DUPLICATE_DECL,
+                    ef.name_span,
+                    "fungsi 'main' tidak boleh dideklarasikan sebagai 'extern fn'",
+                    None,
+                );
+                continue;
+            }
+            if self.schemas.contains_key(&ef.name) || self.functions.contains_key(&ef.name) {
+                self.error(
+                    codes::E0309_DUPLICATE_DECL,
+                    ef.name_span,
+                    format!("fungsi '{}' sudah dideklarasikan sebelumnya", ef.name),
+                    None,
+                );
+                continue;
+            }
+
+            let mut sig_syms = HashSet::new();
+            let mut params = Vec::new();
+            let mut seen_params = HashSet::new();
+            for p in &ef.params {
+                if !seen_params.insert(p.name.clone()) {
+                    self.error(
+                        codes::E0309_DUPLICATE_DECL,
+                        p.name_span,
+                        format!("parameter '{}' duplikat di extern fn '{}'", p.name, ef.name),
+                        None,
+                    );
+                    continue;
+                }
+                if let Some(ty) = self.resolve_sig_param_type(&p.ty, &mut sig_syms) {
+                    if !Self::is_c_ffi_type(&ty, false) {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            p.ty.span(),
+                            format!(
+                                "tipe parameter '{}' ({}) tidak didukung di 'extern fn'",
+                                p.name, ty
+                            ),
+                            Some(
+                                "extern fn hanya mendukung tipe ABI C: i64, f32, bool, str, void, dan f32[...]"
+                                    .to_string(),
+                            ),
+                        );
+                    } else {
+                        params.push((p.name.clone(), ty));
+                    }
+                }
+            }
+
+            let return_type = match &ef.return_type {
+                Some(rt) => {
+                    let t = self
+                        .resolve_sig_return_type(rt, &sig_syms)
+                        .unwrap_or(Type::Void);
+                    if !Self::is_c_ffi_type(&t, true) {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            rt.span(),
+                            format!(
+                                "tipe kembalian extern fn '{}' ({}) tidak didukung di ABI C",
+                                ef.name, t
+                            ),
+                            Some(
+                                "extern fn hanya mendukung tipe ABI C: i64, f32, bool, str, void, dan f32[...]"
+                                    .to_string(),
+                            ),
+                        );
+                    }
+                    t
+                }
+                None => Type::Void,
+            };
+
+            self.fn_sig_syms.insert(ef.name.clone(), sig_syms);
+            self.functions.insert(
+                ef.name.clone(),
+                FnSig {
+                    name: ef.name.clone(),
+                    params,
+                    return_type,
+                    is_extern: true,
+                },
+            );
+        }
+
+        for f in fn_decls {
+            if let (Some(sig), Some(sig_syms)) = (
+                self.functions.get(&f.name).cloned(),
+                self.fn_sig_syms.get(&f.name).cloned(),
+            ) {
+                self.check_fn_body(f, &sig, &sig_syms);
+            }
+        }
+
+        let mut seen_tests = HashSet::new();
+        for t in test_decls {
+            let (orig_file, _) = self.source.locate_line(t.span.line);
+            if !seen_tests.insert((orig_file, t.name.clone())) {
+                self.error(
+                    codes::E0309_DUPLICATE_DECL,
+                    t.name_span,
+                    format!("test '{}' sudah dideklarasikan sebelumnya", t.name),
+                    None,
+                );
+                continue;
+            }
+            let mut ctx = FnCtx {
+                sig: FnSig {
+                    name: format!("test \"{}\"", t.name),
+                    params: Vec::new(),
+                    return_type: Type::Void,
+                    is_extern: false,
+                },
+                sig_syms: HashSet::new(),
+                runtime_syms: HashSet::new(),
+                scopes: vec![HashMap::new()],
+                loop_depth: 0,
+            };
+            self.check_block(&t.body, &mut ctx, false);
+        }
+    }
+
+    fn is_c_ffi_type(ty: &Type, allow_void: bool) -> bool {
+        match ty {
+            Type::I64 | Type::F32 | Type::Bool | Type::Str | Type::Tensor(_) => true,
+            Type::Void => allow_void,
+            _ => false,
+        }
+    }
+
+    fn has_schema_cycle(
+        &self,
+        name: &str,
+        visiting: &mut HashSet<String>,
+        visited: &mut HashSet<String>,
+    ) -> bool {
+        if visited.contains(name) {
+            return false;
+        }
+        if !visiting.insert(name.to_string()) {
+            return true;
+        }
+        if let Some(def) = self.schemas.get(name) {
+            for (_, ty) in &def.fields {
+                if self.type_has_schema_cycle(ty, visiting, visited) {
+                    return true;
+                }
+            }
+        }
+        visiting.remove(name);
+        visited.insert(name.to_string());
+        false
+    }
+
+    fn check_map_key_type(&mut self, span: Span, key_ty: &Type) -> bool {
+        if matches!(key_ty, Type::Str | Type::I64 | Type::Bool) {
+            true
+        } else {
+            self.error(
+                codes::E0306_TYPE_MISMATCH,
+                span,
+                format!(
+                    "key pada 'map[K, V]' hanya mendukung 'str', 'i64', atau 'bool', ditemukan {}",
+                    key_ty
+                ),
+                Some("gunakan key bertipe str, i64, atau bool pada map".to_string()),
+            );
+            false
+        }
+    }
+
+    fn type_has_schema_cycle(
+        &self,
+        ty: &Type,
+        visiting: &mut HashSet<String>,
+        visited: &mut HashSet<String>,
+    ) -> bool {
+        match ty {
+            Type::Schema(other) => self.has_schema_cycle(other, visiting, visited),
+            Type::List(inner) | Type::Task(inner) => {
+                self.type_has_schema_cycle(inner, visiting, visited)
+            }
+            Type::Map(k, v) => {
+                self.type_has_schema_cycle(k, visiting, visited)
+                    || self.type_has_schema_cycle(v, visiting, visited)
+            }
+            _ => false,
+        }
+    }
+
+    fn resolve_schema_type(&mut self, ann: &TypeAnn) -> Option<Type> {
+        match ann {
+            TypeAnn::I64(_) => Some(Type::I64),
+            TypeAnn::F32(_) => Some(Type::F32),
+            TypeAnn::Bool(_) => Some(Type::Bool),
+            TypeAnn::Str(_) => Some(Type::Str),
+            TypeAnn::Request(sp) | TypeAnn::Response(sp) | TypeAnn::ProcResult(sp) => {
+                self.error(
+                    codes::E0306_TYPE_MISMATCH,
+                    *sp,
+                    "field schema tidak boleh bertipe Request, Response, atau ProcResult",
+                    None,
+                );
+                None
+            }
+            TypeAnn::List(inner, _) => Some(Type::List(Box::new(self.resolve_schema_type(inner)?))),
+            TypeAnn::Map(k, v, sp) => {
+                let kt = self.resolve_schema_type(k)?;
+                if !self.check_map_key_type(*sp, &kt) {
+                    return None;
+                }
+                let vt = self.resolve_schema_type(v)?;
+                Some(Type::Map(Box::new(kt), Box::new(vt)))
+            }
+            TypeAnn::Task(sp_inner, sp) => {
+                let _ = sp_inner;
+                self.error(
+                    codes::E0306_TYPE_MISMATCH,
+                    *sp,
+                    "field schema tidak boleh bertipe Task",
+                    None,
+                );
+                None
+            }
+            TypeAnn::Tensor(dims, _) => {
+                let mut out = Vec::with_capacity(dims.len());
+                for d in dims {
+                    match d {
+                        DimAnn::Lit(n, _) => out.push(Dim::Lit(*n)),
+                        DimAnn::Sym(s, sp) | DimAnn::Runtime(s, sp) => {
+                            self.error(
+                                codes::E0305_UNBOUND_DIM,
+                                *sp,
+                                format!("dimensi '{}' pada field schema harus berupa angka literal", s),
+                                None,
+                            );
+                            return None;
+                        }
+                    }
+                }
+                Some(Type::Tensor(out))
+            }
+            TypeAnn::Named(name, sp) => {
+                if self.schemas.contains_key(name) {
+                    Some(Type::Schema(name.clone()))
+                } else {
+                    self.error(
+                        codes::E0307_UNDEFINED_SYMBOL,
+                        *sp,
+                        format!("tipe atau schema '{}' tidak ditemukan", name),
+                        None,
+                    );
+                    None
+                }
+            }
+        }
+    }
+
+    fn resolve_sig_param_type(
+        &mut self,
+        ann: &TypeAnn,
+        sig_syms: &mut HashSet<String>,
+    ) -> Option<Type> {
+        match ann {
+            TypeAnn::I64(_) => Some(Type::I64),
+            TypeAnn::F32(_) => Some(Type::F32),
+            TypeAnn::Bool(_) => Some(Type::Bool),
+            TypeAnn::Str(_) => Some(Type::Str),
+            TypeAnn::Request(_) => Some(Type::Request),
+            TypeAnn::Response(_) => Some(Type::Response),
+            TypeAnn::ProcResult(_) => Some(Type::ProcResult),
+            TypeAnn::List(inner, _) => Some(Type::List(Box::new(
+                self.resolve_sig_param_type(inner, sig_syms)?,
+            ))),
+            TypeAnn::Map(k, v, sp) => {
+                let kt = self.resolve_sig_param_type(k, sig_syms)?;
+                if !self.check_map_key_type(*sp, &kt) {
+                    return None;
+                }
+                let vt = self.resolve_sig_param_type(v, sig_syms)?;
+                Some(Type::Map(Box::new(kt), Box::new(vt)))
+            }
+            TypeAnn::Task(inner, _) => Some(Type::Task(Box::new(
+                self.resolve_sig_param_type(inner, sig_syms)?,
+            ))),
+            TypeAnn::Tensor(dims, _) => {
+                let mut out = Vec::with_capacity(dims.len());
+                for d in dims {
+                    match d {
+                        DimAnn::Lit(n, _) => out.push(Dim::Lit(*n)),
+                        DimAnn::Sym(s, _) => {
+                            sig_syms.insert(s.clone());
+                            out.push(Dim::Sym(s.clone()));
+                        }
+                        DimAnn::Runtime(s, sp) => {
+                            self.shape_error(
+                                codes::E0305_UNBOUND_DIM,
+                                *sp,
+                                format!("dimensi runtime '?{}' tidak boleh dipakai di parameter fungsi", s),
+                                Some(format!(
+                                    "di signature fungsi, pakai simbol biasa '{}' (tanpa '?'); '?{}' hanya untuk 'let'/'var'",
+                                    s, s
+                                )),
+                            );
+                            return None;
+                        }
+                    }
+                }
+                Some(Type::Tensor(out))
+            }
+            TypeAnn::Named(name, sp) => {
+                if self.schemas.contains_key(name) {
+                    Some(Type::Schema(name.clone()))
+                } else {
+                    self.error(
+                        codes::E0307_UNDEFINED_SYMBOL,
+                        *sp,
+                        format!("tipe atau schema '{}' tidak ditemukan", name),
+                        None,
+                    );
+                    None
+                }
+            }
+        }
+    }
+
+    fn resolve_sig_return_type(
+        &mut self,
+        ann: &TypeAnn,
+        sig_syms: &HashSet<String>,
+    ) -> Option<Type> {
+        match ann {
+            TypeAnn::I64(_) => Some(Type::I64),
+            TypeAnn::F32(_) => Some(Type::F32),
+            TypeAnn::Bool(_) => Some(Type::Bool),
+            TypeAnn::Str(_) => Some(Type::Str),
+            TypeAnn::Request(_) => Some(Type::Request),
+            TypeAnn::Response(_) => Some(Type::Response),
+            TypeAnn::ProcResult(_) => Some(Type::ProcResult),
+            TypeAnn::List(inner, _) => Some(Type::List(Box::new(
+                self.resolve_sig_return_type(inner, sig_syms)?,
+            ))),
+            TypeAnn::Map(k, v, sp) => {
+                let kt = self.resolve_sig_return_type(k, sig_syms)?;
+                if !self.check_map_key_type(*sp, &kt) {
+                    return None;
+                }
+                let vt = self.resolve_sig_return_type(v, sig_syms)?;
+                Some(Type::Map(Box::new(kt), Box::new(vt)))
+            }
+            TypeAnn::Task(inner, _) => Some(Type::Task(Box::new(
+                self.resolve_sig_return_type(inner, sig_syms)?,
+            ))),
+            TypeAnn::Tensor(dims, _) => {
+                let mut out = Vec::with_capacity(dims.len());
+                for d in dims {
+                    match d {
+                        DimAnn::Lit(n, _) => out.push(Dim::Lit(*n)),
+                        DimAnn::Sym(s, sp) => {
+                            if !sig_syms.contains(s) {
+                                self.shape_error(
+                                    codes::E0305_UNBOUND_DIM,
+                                    *sp,
+                                    format!(
+                                        "dimensi simbolik '{}' pada return type tidak ada di parameter fungsi",
+                                        s
+                                    ),
+                                    Some(format!(
+                                        "tambahkan '{}' pada parameter tensor fungsi atau ganti dengan angka literal",
+                                        s
+                                    )),
+                                );
+                                return None;
+                            }
+                            out.push(Dim::Sym(s.clone()));
+                        }
+                        DimAnn::Runtime(s, sp) => {
+                            self.shape_error(
+                                codes::E0305_UNBOUND_DIM,
+                                *sp,
+                                format!(
+                                    "dimensi runtime '?{}' tidak boleh dipakai di return type fungsi",
+                                    s
+                                ),
+                                Some("kembalikan dimensi simbolik yang terikat di parameter atau angka literal".to_string()),
+                            );
+                            return None;
+                        }
+                    }
+                }
+                Some(Type::Tensor(out))
+            }
+            TypeAnn::Named(name, sp) => {
+                if self.schemas.contains_key(name) {
+                    Some(Type::Schema(name.clone()))
+                } else {
+                    self.error(
+                        codes::E0307_UNDEFINED_SYMBOL,
+                        *sp,
+                        format!("tipe atau schema '{}' tidak ditemukan", name),
+                        None,
+                    );
+                    None
+                }
+            }
+        }
+    }
+
+    fn resolve_body_type_ann(
+        &mut self,
+        ann: &TypeAnn,
+        sig_syms: &HashSet<String>,
+        runtime_syms: &mut HashSet<String>,
+    ) -> Option<Type> {
+        match ann {
+            TypeAnn::I64(_) => Some(Type::I64),
+            TypeAnn::F32(_) => Some(Type::F32),
+            TypeAnn::Bool(_) => Some(Type::Bool),
+            TypeAnn::Str(_) => Some(Type::Str),
+            TypeAnn::Request(_) => Some(Type::Request),
+            TypeAnn::Response(_) => Some(Type::Response),
+            TypeAnn::ProcResult(_) => Some(Type::ProcResult),
+            TypeAnn::List(inner, _) => Some(Type::List(Box::new(
+                self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
+            ))),
+            TypeAnn::Map(k, v, sp) => {
+                let kt = self.resolve_body_type_ann(k, sig_syms, runtime_syms)?;
+                if !self.check_map_key_type(*sp, &kt) {
+                    return None;
+                }
+                let vt = self.resolve_body_type_ann(v, sig_syms, runtime_syms)?;
+                Some(Type::Map(Box::new(kt), Box::new(vt)))
+            }
+            TypeAnn::Task(inner, _) => Some(Type::Task(Box::new(
+                self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
+            ))),
+            TypeAnn::Tensor(dims, _) => {
+                let mut out = Vec::with_capacity(dims.len());
+                for d in dims {
+                    match d {
+                        DimAnn::Lit(n, _) => out.push(Dim::Lit(*n)),
+                        DimAnn::Sym(s, sp) => {
+                            if sig_syms.contains(s) {
+                                out.push(Dim::Sym(s.clone()));
+                            } else {
+                                self.shape_error(
+                                    codes::E0305_UNBOUND_DIM,
+                                    *sp,
+                                    format!(
+                                        "simbol dimensi '{}' tidak ada di signature fungsi ini",
+                                        s
+                                    ),
+                                    Some(format!(
+                                        "pakai '?{}' untuk dim yang baru diketahui saat runtime, atau angka literal",
+                                        s
+                                    )),
+                                );
+                                return None;
+                            }
+                        }
+                        DimAnn::Runtime(s, sp) => {
+                            if sig_syms.contains(s) {
+                                self.shape_error(
+                                    codes::E0305_UNBOUND_DIM,
+                                    *sp,
+                                    format!(
+                                        "simbol '?{}' bentrok dengan simbol signature '{}'",
+                                        s, s
+                                    ),
+                                    Some(format!(
+                                        "pakai '{}' tanpa '?' untuk mengacu ke simbol signature, atau gunakan nama lain seperti '?R_{}'",
+                                        s, s
+                                    )),
+                                );
+                                return None;
+                            }
+                            runtime_syms.insert(s.clone());
+                            out.push(Dim::Runtime(s.clone()));
+                        }
+                    }
+                }
+                Some(Type::Tensor(out))
+            }
+            TypeAnn::Named(name, sp) => {
+                if self.schemas.contains_key(name) {
+                    Some(Type::Schema(name.clone()))
+                } else {
+                    self.error(
+                        codes::E0307_UNDEFINED_SYMBOL,
+                        *sp,
+                        format!("tipe atau schema '{}' tidak ditemukan", name),
+                        None,
+                    );
+                    None
+                }
+            }
+        }
+    }
+
+    fn resolve_type_arg_expr(&mut self, expr: &Expr, ctx: &mut FnCtx) -> Option<Type> {
+        let resolved = match &expr.kind {
+            ExprKind::TypeArg(ann) => {
+                self.resolve_body_type_ann(ann, &ctx.sig_syms, &mut ctx.runtime_syms)?
+            }
+            ExprKind::Ident(name) => match name.as_str() {
+                "i64" => Type::I64,
+                "f32" => Type::F32,
+                "bool" => Type::Bool,
+                "str" => Type::Str,
+                other if self.schemas.contains_key(other) => Type::Schema(other.to_string()),
+                other => {
+                    self.error(
+                        codes::E0307_UNDEFINED_SYMBOL,
+                        expr.span,
+                        format!("tipe atau schema '{}' tidak ditemukan", other),
+                        Some("contoh target tipe: Answer, f32[?N, 1536], list[str], str, i64".to_string()),
+                    );
+                    return None;
+                }
+            },
+            _ => {
+                self.error(
+                    codes::E0306_TYPE_MISMATCH,
+                    expr.span,
+                    "argumen tipe harus berupa nama schema atau tipe seperti f32[?N, 1536] / list[str]",
+                    None,
+                );
+                return None;
+            }
+        };
+        self.resolved_type_args
+            .insert((expr.span.start, expr.span.end), resolved.clone());
+        Some(resolved)
+    }
+
+    fn expect_arg_type(
+        &mut self,
+        expr: &Expr,
+        expected: &Type,
+        label: &str,
+        ctx: &mut FnCtx,
+    ) {
+        if let Some(actual) = self.check_expr(expr, Some(expected), ctx) {
+            if &actual != expected {
+                self.error(
+                    codes::E0306_TYPE_MISMATCH,
+                    expr.span,
+                    format!("{} harus bertipe '{}', ditemukan {}", label, expected, actual),
+                    None,
+                );
+            }
+        }
+    }
+
+    fn check_db_query_schema_arg(&mut self, expr: &Expr, ctx: &mut FnCtx) -> Option<Type> {
+        let resolved = self.resolve_type_arg_expr(expr, ctx)?;
+        let Type::Schema(schema_name) = resolved else {
+            self.error(
+                codes::E0306_TYPE_MISMATCH,
+                expr.span,
+                format!("argumen schema 'db.query' harus berupa nama schema, ditemukan {}", resolved),
+                None,
+            );
+            return None;
+        };
+        if let Some(def) = self.schemas.get(&schema_name) {
+            for (fname, fty) in &def.fields {
+                if !matches!(fty, Type::I64 | Type::F32 | Type::Bool | Type::Str) {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        expr.span,
+                        format!(
+                            "field '{}.{}' bertipe {} belum didukung untuk hasil query SQLite (gunakan i64, f32, bool, atau str)",
+                            schema_name, fname, fty
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+            }
+        }
+        Some(Type::Schema(schema_name))
+    }
+
+    fn is_mcp_serializable_type(ty: &Type) -> bool {
+        match ty {
+            Type::Void | Type::I64 | Type::F32 | Type::Bool | Type::Str | Type::Schema(_) => true,
+            Type::Tensor(_) => true,
+            Type::List(inner) => Self::is_mcp_serializable_type(inner),
+            Type::Map(k, v) => matches!(**k, Type::Str) && Self::is_mcp_serializable_type(v),
+            _ => false,
+        }
+    }
+
+    fn unify_call_arg(
+        &mut self,
+        fn_name: &str,
+        param_name: &str,
+        param_ty: &Type,
+        arg_ty: &Type,
+        sym_bindings: &mut HashMap<String, Dim>,
+        span: Span,
+    ) {
+        match (param_ty, arg_ty) {
+            (Type::Tensor(p_dims), Type::Tensor(a_dims)) => {
+                if p_dims.len() != a_dims.len() {
+                    self.shape_error(
+                        codes::E0306_TYPE_MISMATCH,
+                        span,
+                        format!(
+                            "rank tensor tidak cocok untuk parameter '{}' di '{}': mengharapkan {}, ditemukan {}",
+                            param_name, fn_name, param_ty, arg_ty
+                        ),
+                        None,
+                    );
+                    return;
+                }
+                for (pd, ad) in p_dims.iter().zip(a_dims.iter()) {
+                    match pd {
+                        Dim::Lit(expected_lit) => {
+                            if ad != &Dim::Lit(*expected_lit) {
+                                self.shape_error(
+                                    codes::E0301_MATMUL_SHAPE,
+                                    span,
+                                    format!(
+                                        "dimensi tensor tidak cocok pada parameter '{}' di '{}': mengharapkan {}, ditemukan {}",
+                                        param_name,
+                                        fn_name,
+                                        format_shape(p_dims),
+                                        format_shape(a_dims)
+                                    ),
+                                    Some(format!(
+                                        "pastikan dimensi bernilai {} (saat ini '{}')",
+                                        expected_lit, ad
+                                    )),
+                                );
+                                return;
+                            }
+                        }
+                        Dim::Sym(sym) => {
+                            if let Some(prev) = sym_bindings.get(sym) {
+                                if prev != ad {
+                                    self.shape_error(
+                                        codes::E0303_SYMBOLIC_DIM_CONFLICT,
+                                        span,
+                                        format!(
+                                            "konflik dimensi simbolik '{}' saat memanggil '{}': sebelumnya terikat ke '{}', argumen '{}' memberi '{}'",
+                                            sym, fn_name, prev, param_name, ad
+                                        ),
+                                        Some(format!(
+                                            "pastikan semua argumen yang berbagi simbol '{}' memiliki dimensi yang sama",
+                                            sym
+                                        )),
+                                    );
+                                    return;
+                                }
+                            } else {
+                                sym_bindings.insert(sym.clone(), ad.clone());
+                            }
+                        }
+                        Dim::Runtime(_) => {}
+                    }
+                }
+            }
+            (Type::List(p_in), Type::List(a_in)) => {
+                self.unify_call_arg(fn_name, param_name, p_in, a_in, sym_bindings, span);
+            }
+            (Type::Map(pk, pv), Type::Map(ak, av)) => {
+                self.unify_call_arg(fn_name, param_name, pk, ak, sym_bindings, span);
+                self.unify_call_arg(fn_name, param_name, pv, av, sym_bindings, span);
+            }
+            (Type::Task(p_in), Type::Task(a_in)) => {
+                self.unify_call_arg(fn_name, param_name, p_in, a_in, sym_bindings, span);
+            }
+            _ => {
+                if param_ty != arg_ty {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        span,
+                        format!(
+                            "tipe argumen untuk parameter '{}' di '{}' tidak cocok: mengharapkan {}, ditemukan {}",
+                            param_name, fn_name, param_ty, arg_ty
+                        ),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
+    fn substitute_type(ty: &Type, sym_bindings: &HashMap<String, Dim>) -> Type {
+        match ty {
+            Type::Tensor(dims) => Type::Tensor(
+                dims.iter()
+                    .map(|d| match d {
+                        Dim::Sym(s) => sym_bindings.get(s).cloned().unwrap_or_else(|| d.clone()),
+                        other => other.clone(),
+                    })
+                    .collect(),
+            ),
+            Type::List(inner) => Type::List(Box::new(Self::substitute_type(inner, sym_bindings))),
+            Type::Map(k, v) => Type::Map(
+                Box::new(Self::substitute_type(k, sym_bindings)),
+                Box::new(Self::substitute_type(v, sym_bindings)),
+            ),
+            Type::Task(inner) => Type::Task(Box::new(Self::substitute_type(inner, sym_bindings))),
+            other => other.clone(),
+        }
+    }
+}
+
+struct FnCtx {
+    sig: FnSig,
+    sig_syms: HashSet<String>,
+    runtime_syms: HashSet<String>,
+    scopes: Vec<HashMap<String, Binding>>,
+    loop_depth: usize,
+}
+
+impl FnCtx {
+    fn lookup(&self, name: &str) -> Option<&Binding> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(b) = scope.get(name) {
+                return Some(b);
+            }
+        }
+        None
+    }
+}

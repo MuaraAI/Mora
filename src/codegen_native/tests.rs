@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use super::*;
+use crate::arena_planner::plan_arenas;
+use crate::check_source;
+use crate::ir::lower_program;
+use crate::span::SourceFile;
+
+    #[test]
+    fn emit_c99_for_linear_relu_and_loop_mlp() {
+        let code = r#"
+fn linear_relu(x: f32[Batch, 512], w: f32[512, 256], b: f32[256]) -> f32[Batch, 256] {
+    let hidden = x @ w + b
+    return relu(hidden)
+}
+
+fn main() {
+    let x = zeros(4, 512)
+    let w = rand(512, 256)
+    let b = zeros(256)
+    for step in 0..5 {
+        let out = linear_relu(x, w, b)
+        print(out.shape)
+    }
+}
+"#;
+        let src = SourceFile::new("test.mr", code);
+        let checked = check_source("test.mr", code).unwrap();
+        let mut ir = lower_program(&src, &checked).unwrap();
+        let _stats = plan_arenas(&mut ir);
+        let c = emit_c99(&ir);
+
+        assert!(c.contains("MoraArenaPool"));
+        assert!(c.contains("mora_arena_mark("));
+        assert!(c.contains("mora_arena_reset("));
+        assert!(c.contains("mora_tensor_promote("));
+        assert!(c.contains("mora_matmul_tensor("));
+        assert!(c.contains("mora_broadcast_op("));
+        assert!(c.contains("mora_fn_linear_relu("));
+        assert!(c.contains("int main(void)"));
+        assert!(c.contains("__AVX2__"));
+    }
+
+    #[test]
+    fn emit_shared_header_extern_c_and_simd_ops() {
+        let code = r#"
+extern fn c_helper(a: f32, b: f32) -> f32
+
+fn dense_ops(x: f32[Batch, 8], w: f32[8, 4], b: f32[4]) -> f32[Batch, 4] {
+    let wt = transpose(w)
+    let _wt_check = x @ transpose(wt)
+    let act = tanh(sigmoid(x @ w + b))
+    return softmax(act)
+}
+
+fn calc(a: f32, b: f32) -> f32 {
+    return c_helper(a, b) + mean(ones(2, 2))
+}
+"#;
+        let src = SourceFile::new("lib.mr", code);
+        let checked = check_source("lib.mr", code).unwrap();
+        let mut ir = lower_program(&src, &checked).unwrap();
+        let _ = plan_arenas(&mut ir);
+
+        let c_shared = emit_c99_with_mode(&ir, true);
+        assert!(!c_shared.contains("int main(void)"));
+        assert!(c_shared.contains("extern float c_helper(float arg_0, float arg_1);"));
+        assert!(c_shared.contains("MORA_EXPORT MoraTensor mora_dense_ops("));
+        assert!(c_shared.contains("MORA_EXPORT float mora_calc("));
+        assert!(c_shared.contains("MORA_EXPORT MoraTensor mora_tensor_view("));
+        assert!(c_shared.contains("MORA_EXPORT void mora_free_tensor("));
+        assert!(c_shared.contains("mora_tensor_transpose("));
+        assert!(c_shared.contains("mora_tensor_softmax("));
+
+        let hdr = emit_c_header(&ir);
+        assert!(hdr.contains("#ifndef MORA_EXPORTS_H"));
+        assert!(hdr.contains("MoraTensor mora_dense_ops("));
+        assert!(hdr.contains("float mora_calc(float p_0, float p_1);"));
+    }
+
+    #[test]
+    fn emit_gguf_and_transformer_and_multicore_c99() {
+        let no_gguf = r#"
+fn step(x: f32[4], w: f32[4], tbl: f32[2, 4], kc: f32[4, 4], vc: f32[4, 4]) -> f32[4] {
+    let e = embed(tbl, 0)
+    let n = rmsnorm(x + e, w, 0.00001)
+    let r = rope(silu(n), 0, 10000.0)
+    let kc2 = cache_write(kc, 0, r)
+    let vc2 = cache_write(vc, 0, n)
+    return kv_attention(r, kc2, vc2, 1)
+}
+fn main() {
+    let a = ones(32, 32)
+    let c = a @ a
+    let q = ones(2, 4)
+    let ca = causal_attention(q, q, q)
+    print(c.shape)
+    print(ca.shape)
+}
+"#;
+        let src0 = SourceFile::new("no_gguf.mr", no_gguf);
+        let chk0 = check_source("no_gguf.mr", no_gguf).unwrap();
+        let mut ir0 = lower_program(&src0, &chk0).unwrap();
+        let _ = plan_arenas(&mut ir0);
+        let c0 = emit_c99(&ir0);
+        assert!(c0.contains("pthread_create"));
+        assert!(c0.contains("MORA_NUM_THREADS"));
+        assert!(c0.contains("mora_tensor_rmsnorm("));
+        assert!(c0.contains("mora_tensor_rope("));
+        assert!(c0.contains("mora_tensor_kv_attention("));
+        assert!(c0.contains("mora_tensor_causal_attention("));
+        assert!(!c0.contains("mora_gguf_load("));
+
+        let with_gguf = r#"
+fn main() {
+    let p = env.get_or("MORA_TEST_GGUF", "missing.gguf")
+    let arch = gguf.meta(p, "general.architecture")
+    let w: f32[4, 8] = gguf.load(p, "w")
+    print(arch)
+    print(w.shape)
+}
+"#;
+        let src1 = SourceFile::new("with_gguf.mr", with_gguf);
+        let chk1 = check_source("with_gguf.mr", with_gguf).unwrap();
+        let mut ir1 = lower_program(&src1, &chk1).unwrap();
+        let _ = plan_arenas(&mut ir1);
+        let c1 = emit_c99(&ir1);
+        assert!(c1.contains("mora_env_get_or("));
+        assert!(c1.contains("mora_gguf_meta("));
+        assert!(c1.contains("mora_gguf_load("));
+        assert!(c1.contains("mora_assert_tensor_shape("));
+        assert!(!c1.contains("mora_ag_"));
+        assert!(!c0.contains("mora_ag_"));
+    }
+
+    #[test]
+    fn emit_autograd_c99_for_xor_training() {
+        let code = include_str!("../../examples/train_xor.mr");
+        let src = SourceFile::new("examples/train_xor.mr", code);
+        let chk = check_source("examples/train_xor.mr", code).unwrap();
+        let mut ir = lower_program(&src, &chk).unwrap();
+        let _ = plan_arenas(&mut ir);
+        let c = emit_c99(&ir);
+        assert!(c.contains("mora_ag_reset("));
+        assert!(c.contains("mora_ag_track("));
+        assert!(c.contains("mora_ag_backward("));
+        assert!(c.contains("mora_ag_grad("));
+        assert!(c.contains("mora_ag_detach("));
+        assert!(c.contains("mora_tensor_from_const("));
+    }
+
+    #[test]
+    fn emit_sys_c99_for_str_list_for_in_and_topo_schemas() {
+        let pure_num = include_str!("../../examples/linear_relu.mr");
+        let src_num = SourceFile::new("examples/linear_relu.mr", pure_num);
+        let chk_num = check_source("examples/linear_relu.mr", pure_num).unwrap();
+        let mut ir_num = lower_program(&src_num, &chk_num).unwrap();
+        let _ = plan_arenas(&mut ir_num);
+        let c_num = emit_c99(&ir_num);
+        assert!(!c_num.contains("MoraListBuf"));
+        assert!(!c_num.contains("g_mora_sys_arena"));
+
+        let sys_code = r#"
+schema Program {
+    tokens: list[Token]
+    meta: Meta
+}
+schema Meta {
+    label: str
+    count: i64
+}
+schema Token {
+    kind: str
+    lexeme: str
+}
+fn main() {
+    var prog = Program { tokens: [], meta: Meta { label: "v1", count: 0 } }
+    prog.tokens.push(Token { kind: "KW", lexeme: "fn" })
+    prog.tokens[0].lexeme = "let"
+    let parts: list[str] = str.split("a,b", ",")
+    let joined: str = str.join(parts, "-")
+    let ch: str = str.from_byte(str.byte_at(joined, 0))
+    for tok in prog.tokens {
+        print(tok)
+    }
+    print(ch)
+}
+"#;
+        let src = SourceFile::new("sys_test.mr", sys_code);
+        let chk = check_source("sys_test.mr", sys_code).unwrap();
+        let mut ir = lower_program(&src, &chk).unwrap();
+        let _ = plan_arenas(&mut ir);
+        let c = emit_c99(&ir);
+        let pos_meta = c.find("typedef struct MoraSchema_Meta").unwrap();
+        let pos_tok = c.find("typedef struct MoraSchema_Token").unwrap();
+        let pos_prog = c.find("typedef struct MoraSchema_Program").unwrap();
+        assert!(pos_meta < pos_prog && pos_tok < pos_prog);
+        assert!(c.contains("mora_str_split("));
+        assert!(c.contains("mora_str_join("));
+        assert!(c.contains("mora_list_push_raw("));
+        assert!(c.contains("mora_sys_free();"));
+        assert!(!c.contains(" = mora_map_new("));
+        assert!(!c.contains("mora_proc_run("));
+        assert!(c.contains("int main(void)"));
+    }
+
+    #[test]
+    fn emit_os_and_map_c99_conditional_and_clean() {
+        let pure_num = include_str!("../../examples/linear_relu.mr");
+        let src_num = SourceFile::new("examples/linear_relu.mr", pure_num);
+        let chk_num = check_source("examples/linear_relu.mr", pure_num).unwrap();
+        let mut ir_num = lower_program(&src_num, &chk_num).unwrap();
+        let _ = plan_arenas(&mut ir_num);
+        let c_num = emit_c99(&ir_num);
+        assert!(!c_num.contains("MoraMapBuf"));
+        assert!(!c_num.contains("mora_proc_run"));
+        assert!(c_num.contains("int main(void)"));
+
+        let os_code = r#"
+fn main() {
+    var m: map[str, i64] = { "b": 2, "a": 1 }
+    m["c"] = 3
+    let args: list[str] = os.args()
+    if fs.exists(".") {
+        io.eprint("ok")
+    }
+    let res: ProcResult = proc.run("echo", ["hi"])
+    print(m)
+    print(args.len())
+    print(res.status)
+    if false {
+        os.exit(1)
+    }
+}
+"#;
+        let src = SourceFile::new("os_map_test.mr", os_code);
+        let chk = check_source("os_map_test.mr", os_code).unwrap();
+        let mut ir = lower_program(&src, &chk).unwrap();
+        let _ = plan_arenas(&mut ir);
+        let c = emit_c99(&ir);
+        assert!(c.contains("MoraMapBuf"));
+        assert!(c.contains("mora_proc_run("));
+        assert!(c.contains("int main(int argc, char **argv)"));
+        assert!(c.contains("mora_fs_exists("));
+        assert!(c.contains("mora_sys_free();"));
+    }

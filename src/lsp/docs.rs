@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use serde_json::{json, Value};
+
+pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
+    match name {
+        "rmsnorm" => Some("```mora\nfn rmsnorm(x: f32[.., D], weight: f32[D], eps: f32) -> f32[.., D]\n```\nRoot Mean Square normalization across the trailing dimension `D`."),
+        "silu" => Some("```mora\nfn silu(x: f32[..]) -> f32[..]\n```\nSigmoid Linear Unit activation `x * sigmoid(x)`. Differentiable via `autograd`."),
+        "rope" => Some("```mora\nfn rope(x: f32[.., D], pos: i64, theta_base: f32) -> f32[.., D]\n```\nSplit-half Rotary Position Embedding rotation (`D` must be even and > 0)."),
+        "embed" => Some("```mora\nfn embed(table: f32[Vocab, D], token_id: i64) -> f32[D]\n```\nLooks up embedding row `token_id` from weight table `[Vocab, D]`."),
+        "cache_write" => Some("```mora\nfn cache_write(cache: f32[MaxSeq, D], pos: i64, row: f32[D]) -> f32[MaxSeq, D]\n```\nReturns updated KV cache with `row` written at `pos`."),
+        "kv_attention" => Some("```mora\nfn kv_attention(q: f32[.., D], k_cache: f32[MaxSeq, D], v_cache: f32[MaxSeq, D], kv_len: i64) -> f32[.., D]\n```\nScaled dot-product attention over `0..kv_len` entries of the KV cache."),
+        "causal_attention" => Some("```mora\nfn causal_attention(q: f32[S, D], k: f32[S, D], v: f32[S, D]) -> f32[S, D]\n```\nLower-triangular causally masked self-attention for sequence length `S`."),
+        "zeros" | "ones" | "rand" => Some("```mora\nfn zeros|ones|rand(d1, ...) -> f32[d1, ...]\n```\nCreate an `f32` tensor. Non-literal dimensions require explicit `let/var` type annotation (`E0304`)."),
+        "relu" | "exp" | "log" | "sigmoid" | "tanh" | "softmax" | "transpose" => Some("```mora\nBuilt-in differentiable tensor transform\n```\nPreserves shape compile-time checks (1D/2D for `softmax`, 2D for `transpose`)."),
+        "argmax" => Some("```mora\nfn argmax(t: f32[..]) -> i64\n```\nReturns flat index of maximum tensor element."),
+        "l2_norm" => Some("```mora\nfn l2_norm(t: f32[D] | f32[N, D]) -> f32 | f32[N]\n```\nComputes L2 norm of a 1D vector or per-row L2 norms of a 2D matrix."),
+        "cosine_sim" => Some("```mora\nfn cosine_sim(a: f32[..], b: f32[..]) -> f32 | f32[N] | f32[M, N]\n```\nCosine similarity across 1D/1D, [N, D]/[D], or [M, D]/[N, D] tensors (0.0 for zero vectors)."),
+        "topk" => Some("```mora\nfn topk(scores: f32[N], k: i64) -> list[i64]\n```\nReturns top min(k, N) indices sorted descending by score."),
+        "sum" | "mean" => Some("```mora\nfn sum|mean(t: f32[..]) -> f32\n```\nReduces tensor elements to scalar `f32`."),
+        "mse_loss" | "cross_entropy" => Some("```mora\nfn mse_loss|cross_entropy(pred: f32[..], target: f32[..]) -> f32\n```\nScalar training loss requiring identical shapes (`2D` for `cross_entropy`)."),
+        "assert" => Some("```mora\nfn assert(cond: bool, [msg: str]) -> void\n```\nFails the active test or execution with `E0408` if `cond` is `false`."),
+        "assert_eq" => Some("```mora\nfn assert_eq(left: T, right: T) -> void\n```\nFails with `E0408` if two values of identical type `T` are not equal."),
+        "assert_near" => Some("```mora\nfn assert_near(a: f32, b: f32, tol: f32) -> void\n```\nFails with `E0408` if `|a - b| > tol` or values are non-finite."),
+        "print" => Some("```mora\nfn print(value: any) -> void\n```\nPrints a formatted value line to stdout."),
+        "len" => Some("```mora\nfn len(value: str | list[T] | map[K, V] | f32[..]) -> i64\n```\nReturns string byte length, list/map entry count, or leading tensor dimension."),
+        "spawn" | "join" => Some("```mora\nspawn call(..) -> Task[T]  |  join(task: Task[T]) -> T\n```\nStructured single-threaded async concurrency over Tokio `LocalSet`."),
+        "map" => Some("```mora\nmap[K, V]\n```\nOrdered hash/tree map with `str`, `i64`, or `bool` keys and CoW value semantics."),
+        "ProcResult" => Some("```mora\nschema ProcResult { status: i64, stdout: str, stderr: str }\n```\nCaptured exit status, stdout, and stderr returned by `proc.run(...)`."),
+        "llm" => Some("`llm` namespace: `llm.ask`, `llm.stream`, `llm.embed`, `llm.embed_one`."),
+        "http" => Some("`http` namespace: `http.get`, `http.post`, `http.get_json`, `http.serve`, `http.text`, `http.json`, `http.response`."),
+        "json" => Some("`json` namespace: `json.parse(raw, Type)`, `json.stringify(val)`."),
+        "fs" => Some("`fs` namespace: `fs.read`, `fs.write`, `fs.exists`, `fs.list_dir`, `fs.mkdir`, `fs.remove`, `fs.is_dir`."),
+        "env" => Some("`env` namespace: `env.get`, `env.get_or`."),
+        "gguf" => Some("`gguf` namespace: `gguf.load`, `gguf.meta`, `gguf.tensors`, `gguf.save`, `gguf.set_meta`."),
+        "autograd" => Some("`autograd` namespace: `autograd.reset`, `autograd.track`, `autograd.detach`, `autograd.backward`, `autograd.grad`."),
+        "py" => Some("`py` namespace: `py.eval(expr, Type)`, `py.call(module, func, [arg], Type)`."),
+        "mcp" => Some("`mcp` namespace: `mcp.tool`, `mcp.serve_stdio`, `mcp.serve_http`."),
+        "db" => Some("`db` namespace: `db.exec`, `db.exec_params`, `db.query`, `db.query_params`, `db.put_vec`, `db.get_vec`, `db.load_vecs`, `db.vec_keys`, `db.delete_vec`."),
+        "str" => Some("`str` namespace: `str.split`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.trim`, `str.replace`, `str.slice`, `str.join`, `str.byte_at`, `str.from_byte`."),
+        "time" => Some("`time` namespace: `time.now_ms`, `time.sleep_ms`."),
+        "io" => Some("`io` namespace: `io.eprint`, `io.read_line`."),
+        "os" => Some("`os` namespace: `os.args`, `os.exit`."),
+        "proc" => Some("`proc` namespace: `proc.run`."),
+        _ => None,
+    }
+}
+
+pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static str> {
+    match (ns, member) {
+        ("llm", "ask") => Some("```mora\nllm.ask(prompt: str, [Schema]) -> str | Schema\n```"),
+        ("llm", "stream") => Some("```mora\nllm.stream(prompt: str, [fn(str) -> void]) -> str\n```"),
+        ("llm", "embed") => Some("```mora\nllm.embed(texts: list[str]) -> f32[?N, D]  (requires let/var annotation)\n```"),
+        ("llm", "embed_one") => Some("```mora\nllm.embed_one(text: str) -> f32[D]  (requires let/var annotation)\n```"),
+        ("gguf", "load") => Some("```mora\ngguf.load(path: str, name: str) -> f32[..]  (requires annotation; F32/F16/BF16/Q8_0/Q4_0/Q4_K/Q4_K_M/Q6_K)\n```"),
+        ("gguf", "meta") => Some("```mora\ngguf.meta(path: str, key: str) -> str\n```"),
+        ("gguf", "tensors") => Some("```mora\ngguf.tensors(path: str) -> list[str]\n```"),
+        ("gguf", "save") => Some("```mora\ngguf.save(path: str, name: str, tensor: f32[..], [quant: str]) -> void  (f32/f16/bf16/q8_0/q4_0/q4_k/q4_k_m/q6_k)\n```"),
+        ("gguf", "set_meta") => Some("```mora\ngguf.set_meta(path: str, key: str, value: str) -> void\n```"),
+        ("fs", "read") => Some("```mora\nfs.read(path: str) -> str\n```"),
+        ("fs", "write") => Some("```mora\nfs.write(path: str, content: str) -> void\n```"),
+        ("fs", "exists") => Some("```mora\nfs.exists(path: str) -> bool\n```"),
+        ("fs", "list_dir") => Some("```mora\nfs.list_dir(path: str) -> list[str]\n```"),
+        ("fs", "mkdir") => Some("```mora\nfs.mkdir(path: str) -> void\n```"),
+        ("fs", "remove") => Some("```mora\nfs.remove(path: str) -> void\n```"),
+        ("fs", "is_dir") => Some("```mora\nfs.is_dir(path: str) -> bool\n```"),
+        ("str", "split") => Some("```mora\nstr.split(text: str, sep: str) -> list[str]\n```"),
+        ("str", "contains") => Some("```mora\nstr.contains(text: str, pat: str) -> bool\n```"),
+        ("str", "starts_with") => Some("```mora\nstr.starts_with(text: str, prefix: str) -> bool\n```"),
+        ("str", "ends_with") => Some("```mora\nstr.ends_with(text: str, suffix: str) -> bool\n```"),
+        ("str", "lower") => Some("```mora\nstr.lower(text: str) -> str\n```"),
+        ("str", "upper") => Some("```mora\nstr.upper(text: str) -> str\n```"),
+        ("str", "trim") => Some("```mora\nstr.trim(text: str) -> str\n```"),
+        ("str", "replace") => Some("```mora\nstr.replace(text: str, from: str, to: str) -> str\n```"),
+        ("str", "slice") => Some("```mora\nstr.slice(text: str, start: i64, end: i64) -> str\n```"),
+        ("str", "join") => Some("```mora\nstr.join(items: list[str], sep: str) -> str\n```"),
+        ("str", "byte_at") => Some("```mora\nstr.byte_at(text: str, idx: i64) -> i64\n```"),
+        ("str", "from_byte") => Some("```mora\nstr.from_byte(byte: i64) -> str  (0..=127)\n```"),
+        ("os", "args") => Some("```mora\nos.args() -> list[str]\n```"),
+        ("os", "exit") => Some("```mora\nos.exit(code: i64) -> void\n```"),
+        ("proc", "run") => Some("```mora\nproc.run(cmd: str, args: list[str], [env: map[str, str]]) -> ProcResult\n```"),
+        ("time", "now_ms") => Some("```mora\ntime.now_ms() -> i64\n```"),
+        ("time", "sleep_ms") => Some("```mora\ntime.sleep_ms(ms: i64) -> void\n```"),
+        ("io", "eprint") => Some("```mora\nio.eprint(value: any) -> void\n```"),
+        ("io", "read_line") => Some("```mora\nio.read_line() -> str\n```"),
+        ("db", "exec") => Some("```mora\ndb.exec(path: str, sql: str) -> i64\n```"),
+        ("db", "exec_params") => Some("```mora\ndb.exec_params(path: str, sql: str, params: list[str]) -> i64\n```"),
+        ("db", "query") => Some("```mora\ndb.query(path: str, sql: str, RowSchema) -> list[RowSchema]\n```"),
+        ("db", "query_params") => Some("```mora\ndb.query_params(path: str, sql: str, params: list[str], RowSchema) -> list[RowSchema]\n```"),
+        ("db", "put_vec") => Some("```mora\ndb.put_vec(path: str, table: str, key: str, vec: f32[D]) -> void\n```"),
+        ("db", "get_vec") => Some("```mora\ndb.get_vec(path: str, table: str, key: str) -> f32[?D]\n```"),
+        ("db", "load_vecs") => Some("```mora\ndb.load_vecs(path: str, table: str) -> f32[?N, ?D]\n```"),
+        ("db", "vec_keys") => Some("```mora\ndb.vec_keys(path: str, table: str) -> list[str]\n```"),
+        ("db", "delete_vec") => Some("```mora\ndb.delete_vec(path: str, table: str, key: str) -> bool\n```"),
+        ("mcp", "tool") => Some("```mora\nmcp.tool(name: str, description: str, handler_fn) -> void\n```"),
+        ("mcp", "serve_stdio") => Some("```mora\nmcp.serve_stdio(name: str, version: str) -> void\n```"),
+        ("mcp", "serve_http") => Some("```mora\nmcp.serve_http(addr: str, name: str, version: str, [workers: i64]) -> void\n```"),
+        ("env", "get") => Some("```mora\nenv.get(key: str) -> str\n```"),
+        ("env", "get_or") => Some("```mora\nenv.get_or(key: str, default: str) -> str\n```"),
+        ("json", "parse") => Some("```mora\njson.parse(raw: str, TargetType) -> TargetType\n```"),
+        ("json", "stringify") => Some("```mora\njson.stringify(val: any) -> str\n```"),
+        ("http", "get") => Some("```mora\nhttp.get(url: str) -> str\n```"),
+        ("http", "post") => Some("```mora\nhttp.post(url: str, body: str) -> str\n```"),
+        ("http", "get_json") => Some("```mora\nhttp.get_json(url: str, TargetType) -> TargetType\n```"),
+        ("http", "serve") => Some("```mora\nhttp.serve(addr: str, fn(Request) -> Response, [workers: i64]) -> void\n```"),
+        ("http", "text") => Some("```mora\nhttp.text(status: i64, body: str) -> Response\n```"),
+        ("http", "json") => Some("```mora\nhttp.json(status: i64, value: any) -> Response\n```"),
+        ("http", "response") => Some("```mora\nhttp.response(status: i64, content_type: str, body: str) -> Response\n```"),
+        ("autograd", "reset") => Some("```mora\nautograd.reset() -> void\n```"),
+        ("autograd", "track") => Some("```mora\nautograd.track(t: f32[..]) -> f32[..]\n```"),
+        ("autograd", "detach") => Some("```mora\nautograd.detach(t: f32[..]) -> f32[..]\n```"),
+        ("autograd", "backward") => Some("```mora\nautograd.backward(loss: f32) -> void\n```"),
+        ("autograd", "grad") => Some("```mora\nautograd.grad(t: f32[..]) -> f32[..]\n```"),
+        ("py", "eval") => Some("```mora\npy.eval(expr: str, TargetType) -> TargetType\n```"),
+        ("py", "call") => Some("```mora\npy.call(module: str, func: str, [arg], TargetType) -> TargetType\n```"),
+        _ => None,
+    }
+}
+
+pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
+    let items: Vec<(&str, &str)> = match ns {
+        "llm" => vec![
+            ("ask", "llm.ask(prompt, [Schema]) -> str | Schema"),
+            ("stream", "llm.stream(prompt, [on_chunk]) -> str"),
+            ("embed", "llm.embed(texts: list[str]) -> f32[?N, D]"),
+            ("embed_one", "llm.embed_one(text: str) -> f32[D]"),
+        ],
+        "http" => vec![
+            ("get", "http.get(url) -> str"),
+            ("post", "http.post(url, body) -> str"),
+            ("get_json", "http.get_json(url, TargetType) -> TargetType"),
+            ("serve", "http.serve(addr, handler, [workers]) -> void"),
+            ("text", "http.text(status, body) -> Response"),
+            ("json", "http.json(status, value) -> Response"),
+            ("response", "http.response(status, content_type, body) -> Response"),
+        ],
+        "json" => vec![
+            ("parse", "json.parse(raw, TargetType) -> TargetType"),
+            ("stringify", "json.stringify(val) -> str"),
+        ],
+        "fs" => vec![
+            ("read", "fs.read(path) -> str"),
+            ("write", "fs.write(path, content) -> void"),
+            ("exists", "fs.exists(path) -> bool"),
+            ("list_dir", "fs.list_dir(path) -> list[str]"),
+            ("mkdir", "fs.mkdir(path) -> void"),
+            ("remove", "fs.remove(path) -> void"),
+            ("is_dir", "fs.is_dir(path) -> bool"),
+        ],
+        "str" => vec![
+            ("split", "str.split(text, sep) -> list[str]"),
+            ("contains", "str.contains(text, pat) -> bool"),
+            ("starts_with", "str.starts_with(text, prefix) -> bool"),
+            ("ends_with", "str.ends_with(text, suffix) -> bool"),
+            ("lower", "str.lower(text) -> str"),
+            ("upper", "str.upper(text) -> str"),
+            ("trim", "str.trim(text) -> str"),
+            ("replace", "str.replace(text, from, to) -> str"),
+            ("slice", "str.slice(text, start, end) -> str"),
+            ("join", "str.join(items, sep) -> str"),
+            ("byte_at", "str.byte_at(text, idx) -> i64"),
+            ("from_byte", "str.from_byte(byte) -> str"),
+        ],
+        "os" => vec![
+            ("args", "os.args() -> list[str]"),
+            ("exit", "os.exit(code) -> void"),
+        ],
+        "proc" => vec![
+            ("run", "proc.run(cmd, args, [env]) -> ProcResult"),
+        ],
+        "time" => vec![
+            ("now_ms", "time.now_ms() -> i64"),
+            ("sleep_ms", "time.sleep_ms(ms) -> void"),
+        ],
+        "io" => vec![
+            ("eprint", "io.eprint(value) -> void"),
+            ("read_line", "io.read_line() -> str"),
+        ],
+        "db" => vec![
+            ("exec", "db.exec(path, sql) -> i64"),
+            ("exec_params", "db.exec_params(path, sql, params) -> i64"),
+            ("query", "db.query(path, sql, RowSchema) -> list[RowSchema]"),
+            ("query_params", "db.query_params(path, sql, params, RowSchema) -> list[RowSchema]"),
+            ("put_vec", "db.put_vec(path, table, key, vec) -> void"),
+            ("get_vec", "db.get_vec(path, table, key) -> f32[?D]"),
+            ("load_vecs", "db.load_vecs(path, table) -> f32[?N, ?D]"),
+            ("vec_keys", "db.vec_keys(path, table) -> list[str]"),
+            ("delete_vec", "db.delete_vec(path, table, key) -> bool"),
+        ],
+        "mcp" => vec![
+            ("tool", "mcp.tool(name, description, handler_fn) -> void"),
+            ("serve_stdio", "mcp.serve_stdio(name, version) -> void"),
+            ("serve_http", "mcp.serve_http(addr, name, version, [workers]) -> void"),
+        ],
+        "env" => vec![
+            ("get", "env.get(key) -> str"),
+            ("get_or", "env.get_or(key, default) -> str"),
+        ],
+        "gguf" => vec![
+            ("load", "gguf.load(path, name) -> f32[..]"),
+            ("meta", "gguf.meta(path, key) -> str"),
+            ("tensors", "gguf.tensors(path) -> list[str]"),
+            ("save", "gguf.save(path, name, tensor, [quant]) -> void"),
+            ("set_meta", "gguf.set_meta(path, key, value) -> void"),
+        ],
+        "autograd" => vec![
+            ("reset", "autograd.reset() -> void"),
+            ("track", "autograd.track(t) -> f32[..]"),
+            ("detach", "autograd.detach(t) -> f32[..]"),
+            ("backward", "autograd.backward(loss: f32) -> void"),
+            ("grad", "autograd.grad(t) -> f32[..]"),
+        ],
+        "py" => vec![
+            ("eval", "py.eval(expr, TargetType) -> TargetType"),
+            ("call", "py.call(module, func, [arg], TargetType) -> TargetType"),
+        ],
+        _ => return None,
+    };
+    Some(
+        items
+            .into_iter()
+            .map(|(label, detail)| {
+                json!({
+                    "label": label,
+                    "kind": 2,
+                    "detail": detail,
+                })
+            })
+            .collect(),
+    )
+}
+
+
+pub(super) fn is_keyword_or_primitive(name: &str) -> bool {
+    matches!(
+        name,
+        "fn" | "extern"
+            | "import"
+            | "let"
+            | "var"
+            | "if"
+            | "else"
+            | "for"
+            | "in"
+            | "while"
+            | "return"
+            | "break"
+            | "continue"
+            | "schema"
+            | "try"
+            | "catch"
+            | "spawn"
+            | "true"
+            | "false"
+            | "test"
+            | "f32"
+            | "i64"
+            | "bool"
+            | "str"
+            | "list"
+            | "map"
+            | "Task"
+            | "Request"
+            | "Response"
+            | "ProcResult"
+            | "error"
+            | "void"
+    )
+}
+
+pub(super) fn is_builtin_namespace(name: &str) -> bool {
+    matches!(
+        name,
+        "llm"
+            | "http"
+            | "json"
+            | "fs"
+            | "env"
+            | "gguf"
+            | "autograd"
+            | "py"
+            | "mcp"
+            | "db"
+            | "str"
+            | "time"
+            | "io"
+            | "os"
+            | "proc"
+    )
+}
+
+pub(super) fn is_builtin_fn_name(name: &str) -> bool {
+    matches!(
+        name,
+        "rmsnorm"
+            | "silu"
+            | "rope"
+            | "embed"
+            | "cache_write"
+            | "kv_attention"
+            | "causal_attention"
+            | "zeros"
+            | "ones"
+            | "rand"
+            | "relu"
+            | "exp"
+            | "log"
+            | "sigmoid"
+            | "tanh"
+            | "softmax"
+            | "transpose"
+            | "argmax"
+            | "l2_norm"
+            | "cosine_sim"
+            | "topk"
+            | "sum"
+            | "mean"
+            | "mse_loss"
+            | "cross_entropy"
+            | "assert"
+            | "assert_eq"
+            | "assert_near"
+            | "print"
+            | "len"
+            | "join"
+    )
+}
+
+pub(super) fn is_valid_mora_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    !is_keyword_or_primitive(name) && !is_builtin_namespace(name) && !is_builtin_fn_name(name)
+}
+

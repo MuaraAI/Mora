@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+mod driver;
+mod emit_fn;
+mod sys_types;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
+
+use crate::gpu::{
+    emit_c99_vulkan_runtime, emit_cuda_gpu_runtime, emit_metal_gpu_runtime, GpuTarget,
+};
+use crate::ir::{IrInstr, IrProgram, IrSchema, IrType};
+
+pub use driver::compile_native;
+
+use emit_fn::emit_fn;
+use sys_types::{
+    c_type, c_type_mode, emit_sys_type_helpers, is_c_abi_type, program_uses_os, program_uses_sys,
+    topo_sort_schemas,
+};
+
+pub(super) static TMP_C_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+const C99_RUNTIME_PREAMBLE: &str = include_str!("runtime/preamble.c");
+const C99_GGUF_RUNTIME: &str = include_str!("runtime/gguf.c");
+const C99_AUTOGRAD_RUNTIME: &str = include_str!("runtime/autograd.c");
+const C99_SYS_RUNTIME: &str = include_str!("runtime/sys.c");
+const C99_OS_RUNTIME: &str = include_str!("runtime/os.c");
+
+#[derive(Debug, Clone, Default)]
+pub struct NativeBuildOptions {
+    pub emit_c_only: bool,
+    pub shared: bool,
+    pub portable: bool,
+    pub emit_header: Option<PathBuf>,
+    pub links: Vec<String>,
+    pub gpu: GpuTarget,
+    pub emit_gpu: Option<PathBuf>,
+}
+
+pub fn emit_c99(program: &IrProgram) -> String {
+    emit_c99_with_options(program, false, GpuTarget::None)
+}
+
+pub fn emit_c99_with_mode(program: &IrProgram, shared: bool) -> String {
+    emit_c99_with_options(program, shared, GpuTarget::None)
+}
+
+pub fn emit_c99_with_options(program: &IrProgram, shared: bool, gpu: GpuTarget) -> String {
+    let mut out = String::with_capacity(8192);
+    out.push_str(C99_RUNTIME_PREAMBLE);
+    out.push('\n');
+    let uses_gguf = program.functions.iter().any(|f| {
+        f.instrs
+            .iter()
+            .any(|i| matches!(i, IrInstr::GgufMeta { .. } | IrInstr::GgufLoad { .. }))
+    });
+    if uses_gguf {
+        out.push_str(C99_GGUF_RUNTIME);
+        out.push('\n');
+    }
+    if gpu.is_enabled() {
+        match gpu {
+            GpuTarget::Cuda => out.push_str(&emit_cuda_gpu_runtime()),
+            GpuTarget::Metal => out.push_str(&emit_metal_gpu_runtime()),
+            GpuTarget::Auto | GpuTarget::Vulkan | GpuTarget::None => {
+                out.push_str(&emit_c99_vulkan_runtime());
+            }
+        }
+        out.push('\n');
+    }
+    let uses_autograd = program.functions.iter().any(|f| {
+        f.instrs.iter().any(|i| {
+            matches!(
+                i,
+                IrInstr::AutogradReset
+                    | IrInstr::AutogradTrack { .. }
+                    | IrInstr::AutogradDetach { .. }
+                    | IrInstr::AutogradBackward { .. }
+                    | IrInstr::AutogradGrad { .. }
+            )
+        })
+    });
+    if uses_autograd {
+        if gpu.is_enabled() {
+            out.push_str(
+                &C99_AUTOGRAD_RUNTIME.replace("mora_matmul_tensor(", "mora_gpu_matmul_tensor("),
+            );
+        } else {
+            out.push_str(C99_AUTOGRAD_RUNTIME);
+        }
+        out.push('\n');
+    }
+
+    let uses_os = program_uses_os(program);
+    let uses_sys = program_uses_sys(program);
+    if uses_sys {
+        out.push_str(C99_SYS_RUNTIME);
+        out.push('\n');
+    }
+    if uses_os {
+        out.push_str(C99_OS_RUNTIME);
+        out.push('\n');
+    }
+
+    let mut schema_map = BTreeMap::new();
+    for s in &program.schemas {
+        schema_map.insert(s.name.clone(), s);
+    }
+
+    // Struct typedefs (topologically sorted when sys features are active)
+    let ordered_schemas: Vec<&IrSchema> = if uses_sys {
+        topo_sort_schemas(&program.schemas)
+    } else {
+        program.schemas.iter().collect()
+    };
+    for s in ordered_schemas {
+        let _ = writeln!(out, "typedef struct MoraSchema_{} {{", s.name);
+        if s.fields.is_empty() {
+            let _ = writeln!(out, "    int _empty;");
+        } else {
+            for (fname, fty) in &s.fields {
+                let _ = writeln!(out, "    {} f_{};", c_type_mode(fty, uses_autograd), fname);
+            }
+        }
+        let _ = writeln!(out, "}} MoraSchema_{};\n", s.name);
+    }
+
+    if uses_sys {
+        emit_sys_type_helpers(&mut out, program, &schema_map, uses_autograd);
+    }
+
+    // Extern C FFI declarations always use plain C ABI types
+    for ef in &program.extern_fns {
+        let param_list = if ef.params.is_empty() {
+            "void".to_string()
+        } else {
+            ef.params
+                .iter()
+                .enumerate()
+                .map(|(i, pty)| format!("{} arg_{}", c_type(pty), i))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = writeln!(out, "extern {} {}({});", c_type(&ef.ret_ty), ef.name, param_list);
+    }
+    if !program.extern_fns.is_empty() {
+        out.push('\n');
+    }
+
+    // Function forward declarations
+    for func in &program.functions {
+        let mut sig = format!(
+            "static {} mora_fn_{}(MoraArenaPool *pool, size_t depth",
+            c_type_mode(&func.ret_ty, uses_autograd),
+            func.name
+        );
+        for (vid, pty) in &func.params {
+            let _ = write!(sig, ", {} p_{}", c_type_mode(pty, uses_autograd), vid.0);
+        }
+        sig.push_str(");");
+        let _ = writeln!(out, "{}", sig);
+    }
+    out.push('\n');
+
+    // Function definitions
+    for func in &program.functions {
+        emit_fn(&mut out, func, uses_autograd, uses_sys, &schema_map, gpu);
+    }
+
+    if shared {
+        out.push_str(
+            r#"MORA_EXPORT MoraTensor mora_tensor_view(float *data, size_t rank, const int64_t *dims) {
+    MoraTensor t = {0};
+    if (rank > 8) {
+        fprintf(stderr, "error[E0402]: rank tensor melebihi batas 8\n");
+        exit(1);
+    }
+    t.rank = rank;
+    size_t total = 1;
+    for (size_t i = 0; i < rank; i++) {
+        t.dims[i] = dims[i];
+        total *= (size_t)dims[i];
+    }
+    t.len = total;
+    t.data = data;
+    return t;
+}
+
+MORA_EXPORT void mora_free_tensor(MoraTensor t) {
+    free(t.data);
+}
+
+MORA_EXPORT void mora_free_str(char *s) {
+    free(s);
+}
+
+"#,
+        );
+        for func in &program.functions {
+            if func.name == "main" {
+                continue;
+            }
+            if !func.params.iter().all(|(_, ty)| is_c_abi_type(ty, false))
+                || !is_c_abi_type(&func.ret_ty, true)
+            {
+                continue;
+            }
+            let c_params = if func.params.is_empty() {
+                "void".to_string()
+            } else {
+                func.params
+                    .iter()
+                    .map(|(vid, pty)| format!("{} p_{}", c_type(pty), vid.0))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let _ = writeln!(
+                out,
+                "MORA_EXPORT {} mora_{}({}) {{",
+                c_type(&func.ret_ty),
+                func.name,
+                c_params
+            );
+            let _ = writeln!(out, "    MoraArenaPool pool = {{NULL, 0}};");
+            let mut call_args = vec!["&pool".to_string(), "1".to_string()];
+            for (vid, pty) in &func.params {
+                if uses_autograd {
+                    match pty {
+                        IrType::F32 => call_args.push(format!("mora_ag_float(p_{})", vid.0)),
+                        IrType::Tensor { .. } => call_args.push(format!("mora_ag_wrap(p_{})", vid.0)),
+                        _ => call_args.push(format!("p_{}", vid.0)),
+                    }
+                } else {
+                    call_args.push(format!("p_{}", vid.0));
+                }
+            }
+            match &func.ret_ty {
+                IrType::Void => {
+                    let _ = writeln!(
+                        out,
+                        "    mora_fn_{}({});",
+                        func.name,
+                        call_args.join(", ")
+                    );
+                    if uses_autograd {
+                        let _ = writeln!(out, "    mora_ag_free();");
+                    }
+                    let _ = writeln!(out, "    mora_pool_free(&pool);");
+                }
+                IrType::Tensor { .. } => {
+                    if uses_autograd {
+                        let _ = writeln!(
+                            out,
+                            "    MoraTensor res = mora_fn_{}({}).t;",
+                            func.name,
+                            call_args.join(", ")
+                        );
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "    MoraTensor res = mora_fn_{}({});",
+                            func.name,
+                            call_args.join(", ")
+                        );
+                    }
+                    let _ = writeln!(
+                        out,
+                        "    float *heap_buf = NULL;\n    if (res.len > 0) {{\n        heap_buf = (float *)malloc(res.len * sizeof(float));\n        if (!heap_buf) {{ fprintf(stderr, \"mora native OOM (export tensor)\\n\"); exit(1); }}\n        memcpy(heap_buf, res.data, res.len * sizeof(float));\n    }}\n    res.data = heap_buf;"
+                    );
+                    if uses_autograd {
+                        let _ = writeln!(out, "    mora_ag_free();");
+                    }
+                    let _ = writeln!(out, "    mora_pool_free(&pool);\n    return res;");
+                }
+                IrType::F32 => {
+                    if uses_autograd {
+                        let _ = writeln!(
+                            out,
+                            "    float res = mora_fn_{}({}).val;",
+                            func.name,
+                            call_args.join(", ")
+                        );
+                        let _ = writeln!(out, "    mora_ag_free();");
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "    float res = mora_fn_{}({});",
+                            func.name,
+                            call_args.join(", ")
+                        );
+                    }
+                    let _ = writeln!(out, "    mora_pool_free(&pool);");
+                    let _ = writeln!(out, "    return res;");
+                }
+                IrType::Str => {
+                    let _ = writeln!(
+                        out,
+                        "    const char *res = mora_fn_{}({});",
+                        func.name,
+                        call_args.join(", ")
+                    );
+                    let _ = writeln!(
+                        out,
+                        "    size_t slen = res ? strlen(res) + 1 : 1;\n    char *heap_str = (char *)malloc(slen);\n    if (!heap_str) {{ fprintf(stderr, \"mora native OOM (export str)\\n\"); exit(1); }}\n    if (res) memcpy(heap_str, res, slen); else heap_str[0] = '\\0';"
+                    );
+                    if uses_autograd {
+                        let _ = writeln!(out, "    mora_ag_free();");
+                    }
+                    let _ = writeln!(out, "    mora_pool_free(&pool);\n    return heap_str;");
+                }
+                _ => {
+                    let _ = writeln!(
+                        out,
+                        "    {} res = mora_fn_{}({});",
+                        c_type(&func.ret_ty),
+                        func.name,
+                        call_args.join(", ")
+                    );
+                    if uses_autograd {
+                        let _ = writeln!(out, "    mora_ag_free();");
+                    }
+                    let _ = writeln!(out, "    mora_pool_free(&pool);");
+                    let _ = writeln!(out, "    return res;");
+                }
+            }
+            let _ = writeln!(out, "}}\n");
+        }
+    } else {
+        // C main entry point
+        let gpu_cleanup = if gpu.is_enabled() {
+            "\n    mora_gpu_free();"
+        } else {
+            ""
+        };
+        let ag_cleanup = if uses_autograd { "\n    mora_ag_free();" } else { "" };
+        let sys_cleanup = if uses_sys { "\n    mora_sys_free();" } else { "" };
+        if uses_os {
+            let _ = writeln!(
+                out,
+                "int main(int argc, char **argv) {{\n    g_mora_argc = argc;\n    g_mora_argv = argv;\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
+                ag_cleanup,
+                gpu_cleanup,
+                sys_cleanup
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "int main(void) {{\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
+                ag_cleanup,
+                gpu_cleanup,
+                sys_cleanup
+            );
+        }
+    }
+    out
+}
+
+pub fn emit_c_header(program: &IrProgram) -> String {
+    let mut out = String::new();
+    out.push_str(
+        r#"#ifndef MORA_EXPORTS_H
+#define MORA_EXPORTS_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#ifndef MORA_TENSOR_DEFINED
+#define MORA_TENSOR_DEFINED
+typedef struct {
+    int64_t dims[8];
+    size_t rank;
+    size_t len;
+    float *data;
+} MoraTensor;
+#endif
+
+MoraTensor mora_tensor_view(float *data, size_t rank, const int64_t *dims);
+void mora_free_tensor(MoraTensor t);
+void mora_free_str(char *s);
+
+"#,
+    );
+
+    for func in &program.functions {
+        if func.name == "main" {
+            continue;
+        }
+        if !func.params.iter().all(|(_, ty)| is_c_abi_type(ty, false))
+            || !is_c_abi_type(&func.ret_ty, true)
+        {
+            continue;
+        }
+        let c_params = if func.params.is_empty() {
+            "void".to_string()
+        } else {
+            func.params
+                .iter()
+                .map(|(vid, pty)| format!("{} p_{}", c_type(pty), vid.0))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = writeln!(
+            out,
+            "{} mora_{}({});",
+            c_type(&func.ret_ty),
+            func.name,
+            c_params
+        );
+    }
+
+    out.push_str(
+        r#"
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MORA_EXPORTS_H */
+"#,
+    );
+    out
+}
+
