@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::diagnostic::codes;
 use crate::span::Span;
-use crate::types::{Dim, Type};
+use crate::types::Type;
 
 use super::{Binding, Checker, FnCtx, FnSig};
 
@@ -582,11 +582,10 @@ impl<'a> Checker<'a> {
         // Allow literal tensor assigned to runtime-annotated tensor of matching rank and matching known dims
         match (ann, val) {
             (Type::Tensor(a_dims), Type::Tensor(v_dims)) if a_dims.len() == v_dims.len() => {
-                a_dims.iter().zip(v_dims.iter()).all(|(ad, vd)| match (ad, vd) {
-                    (Dim::Lit(x), Dim::Lit(y)) => x == y,
-                    (Dim::Runtime(_), _) => true,
-                    _ => ad == vd,
-                })
+                a_dims
+                    .iter()
+                    .zip(v_dims.iter())
+                    .all(|(ad, vd)| ad == vd || ad.has_runtime())
             }
             (Type::Map(ak, av), Type::Map(vk, vv)) => {
                 ak == vk && self.types_compatible_for_let(av, vv)

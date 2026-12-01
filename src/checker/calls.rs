@@ -1275,13 +1275,13 @@ impl<'a> Checker<'a> {
             return None;
         }
 
-        let mut sym_bindings: HashMap<String, Dim> = HashMap::new();
+        let mut arg_entries: Vec<(&str, &Type, Option<Type>, Span)> = Vec::with_capacity(args.len());
         for ((pname, pty), arg_expr) in sig.params.iter().zip(args.iter()) {
-            let Some(arg_ty) = self.check_expr(arg_expr, Some(pty), ctx) else {
-                continue;
-            };
-            self.unify_call_arg(fn_name, pname, pty, &arg_ty, &mut sym_bindings, arg_expr.span);
+            let arg_ty = self.check_expr(arg_expr, Some(pty), ctx);
+            arg_entries.push((pname.as_str(), pty, arg_ty, arg_expr.span));
         }
+        let mut sym_bindings: HashMap<String, Dim> = HashMap::new();
+        self.unify_call_args_two_pass(fn_name, &arg_entries, &mut sym_bindings);
 
         Some(Self::substitute_type(&sig.return_type, &sym_bindings))
     }

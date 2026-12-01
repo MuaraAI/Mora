@@ -1599,14 +1599,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             TypeAnn::Task(inner, _) => Type::Task(Box::new(self.resolve_type_ann(inner))),
             TypeAnn::Named(n, _) => Type::Schema(n.clone()),
             TypeAnn::Tensor(dims, _) => {
-                let d = dims
-                    .iter()
-                    .map(|da| match da {
-                        DimAnn::Lit(n, _) => Dim::Lit(*n),
-                        DimAnn::Sym(s, _) => Dim::Sym(s.clone()),
-                        DimAnn::Runtime(s, _) => Dim::Runtime(s.clone()),
-                    })
-                    .collect();
+                let d = dims.iter().map(dim_ann_to_dim).collect();
                 Type::Tensor(d)
             }
         }
@@ -1625,16 +1618,18 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 let (mut reg, inferred_ty) =
                     self.lower_expr_expected(value, expected_ann.as_ref());
                 if let Some(TypeAnn::Tensor(ann_dims, _)) = ty {
+                    let resolved_dims: Vec<Dim> = ann_dims.iter().map(dim_ann_to_dim).collect();
                     let needs_runtime_assert = matches!(inferred_ty, Type::UncheckedTensor { .. })
+                        || resolved_dims.iter().any(Dim::has_runtime)
                         || matches!(
                             &inferred_ty,
-                            Type::Tensor(idims) if idims.iter().any(|d| matches!(d, Dim::Runtime(_)))
+                            Type::Tensor(idims) if idims.iter().any(Dim::has_runtime)
                         );
                     if needs_runtime_assert {
-                        let expected_dims: Vec<Option<usize>> = ann_dims
+                        let expected_dims: Vec<Option<usize>> = resolved_dims
                             .iter()
                             .map(|d| match d {
-                                DimAnn::Lit(n, _) => Some(*n),
+                                Dim::Lit(n) => Some(*n),
                                 _ => None,
                             })
                             .collect();
@@ -2609,8 +2604,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                             for (axis, (ann, &actual)) in
                                                 dim_anns.iter().zip(tensor.shape.iter()).enumerate()
                                             {
-                                                if let DimAnn::Lit(expected, _) = ann {
-                                                    if actual != *expected {
+                                                if let Dim::Lit(expected) = dim_ann_to_dim(ann) {
+                                                    if actual != expected {
                                                         self.parent.errors.push(
                                                             Diagnostic::from_source(
                                                                 codes::E0402_SHAPE_RUNTIME,
@@ -3282,20 +3277,38 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 };
                 let mut sym_map: HashMap<String, Dim> = HashMap::new();
                 let mut lowered_args = Vec::with_capacity(args.len());
+                let mut arg_types = Vec::with_capacity(args.len());
                 for ((_, pty), a) in sig.params.iter().zip(args.iter()) {
                     let (mut ar, aty) = self.lower_expr_expected(a, Some(pty));
                     if matches!(pty, Type::List(_)) {
                         ar = self.coerce_shape_to_list(ar);
                     }
-                    if let (Type::Tensor(pd), Type::Tensor(ad)) = (pty, &aty) {
+                    let ir_ty = self.parent.type_to_ir(&aty, a.span);
+                    lowered_args.push((ar, ir_ty));
+                    arg_types.push((pty.clone(), aty));
+                }
+                for (pty, aty) in &arg_types {
+                    if let (Type::Tensor(pd), Type::Tensor(ad)) = (pty, aty) {
                         for (p_dim, a_dim) in pd.iter().zip(ad.iter()) {
                             if let Dim::Sym(s) = p_dim {
-                                sym_map.insert(s.clone(), a_dim.clone());
+                                sym_map.entry(s.clone()).or_insert_with(|| a_dim.clone());
                             }
                         }
                     }
-                    let ir_ty = self.parent.type_to_ir(&aty, a.span);
-                    lowered_args.push((ar, ir_ty));
+                }
+                for (pty, aty) in &arg_types {
+                    if let (Type::Tensor(pd), Type::Tensor(ad)) = (pty, aty) {
+                        for (p_dim, a_dim) in pd.iter().zip(ad.iter()) {
+                            if matches!(p_dim, Dim::BinOp { .. }) {
+                                if let Dim::Lit(target) = a_dim {
+                                    let sub = p_dim.substitute(&sym_map);
+                                    if let Some((sym, val)) = sub.solve_linear_eq(*target) {
+                                        sym_map.entry(sym).or_insert(Dim::Lit(val));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 let ret_sem = substitute_dims(&sig.return_type, &sym_map);
                 let ret_ir = self.parent.type_to_ir(&ret_sem, span);
@@ -3322,16 +3335,20 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
     }
 }
 
+fn dim_ann_to_dim(ann: &DimAnn) -> Dim {
+    match ann {
+        DimAnn::Lit(n, _) => Dim::Lit(*n),
+        DimAnn::Sym(s, _) => Dim::Sym(s.clone()),
+        DimAnn::Runtime(s, _) => Dim::Runtime(s.clone()),
+        DimAnn::BinOp { op, lhs, rhs, .. } => {
+            Dim::bin_op(*op, dim_ann_to_dim(lhs), dim_ann_to_dim(rhs))
+        }
+    }
+}
+
 fn substitute_dims(ty: &Type, map: &HashMap<String, Dim>) -> Type {
     match ty {
-        Type::Tensor(dims) => Type::Tensor(
-            dims.iter()
-                .map(|d| match d {
-                    Dim::Sym(s) => map.get(s).cloned().unwrap_or_else(|| d.clone()),
-                    other => other.clone(),
-                })
-                .collect(),
-        ),
+        Type::Tensor(dims) => Type::Tensor(dims.iter().map(|d| d.substitute(map)).collect()),
         other => other.clone(),
     }
 }

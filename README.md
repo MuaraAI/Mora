@@ -18,7 +18,7 @@ Second, compiled languages like Go, Rust, or compiled TypeScript give you real b
 
 Third, heavy compute stacks like PyTorch CPU, Julia, or Mojo carry multi-hundred-megabyte memory footprints, cold JIT delays, or external shared libraries when you only need a small offline CPU binary.
 
-Mora solves all three from one small `.mr` codebase. Before running anything, `mora check` verifies matrix dimensions symbolically (`Batch`, `D`) and rejects bad call sites in milliseconds:
+Mora solves all three from one small `.mr` codebase. Before running anything, `mora check` verifies matrix dimensions symbolically (`Batch`, `D`, `D * 4`, `(H * Dh) / H`) and rejects bad call sites in milliseconds:
 
 ```text
 fn linear_relu(
@@ -117,10 +117,10 @@ One frontend parser, transitive module resolver (`import "./path.mr"` with `file
 [Frontend]         lexer.rs -> parser.rs -> module_loader.rs (source map: file:line)
   |
   v
-[Static Checker]   checker.rs + types.rs (symbolic shapes, ?N bounds, E0101..E0309)
+[Static Checker]   checker/ + types.rs (symbolic shapes, dim arithmetic, ?N bounds, E0101..E0309)
   |
   +--> [1. Interpreter & Bundler]  `mora run` / `mora build`
-  |      interpreter.rs + runtime.rs + autograd.rs + py_bridge.rs + gguf.rs + bundler.rs
+  |      interpreter/ + runtime.rs + autograd.rs + py_bridge.rs + gguf.rs + bundler/
   |      Full language + Tokio LocalSet I/O + fast HTTP/1.1 path (~3.15 MB app binary)
   |
   +--> [2. Register Bytecode VM]   `mora run --vm`
@@ -128,10 +128,10 @@ One frontend parser, transitive module resolver (`import "./path.mr"` with `file
   |      Runs tensor, Transformer, env.*, and GGUF load without Tokio or a C compiler
   |
   +--> [3. Native C99, GPU & FFI] `mora build --native` / `--gpu` / `--shared` / `--emit-c`
-  |      ir.rs -> gpu.rs -> arena_planner.rs -> codegen_native.rs -> cc / Vulkan / CUDA / Metal
+  |      ir.rs -> gpu.rs -> arena_planner.rs -> codegen_native/ -> cc / Vulkan / CUDA / Metal
   |      ~49 KiB native ELF (AVX2/NEON), ~63 KiB Vulkan GPU ELF, or C ABI .so + .h header
   |
-  +--> [Tooling]                   `mora fmt` (fmt.rs) | `mora test` (cli.rs) | `mora lsp` (lsp.rs)
+  +--> [Tooling]                   `mora fmt` (fmt.rs) | `mora test` (cli.rs) | `mora lsp` (lsp/)
 ```
 
 | Execution Path | Command | Best Used For | Unsupported Features |
@@ -149,19 +149,19 @@ Mora/
 |   |-- ast.rs, parser.rs         Brace syntax AST and recursive-descent parser
 |   |-- span.rs, module_loader.rs Multi-file `import` resolver (`./` + `mora.toml` packages) with DFS deduplication
 |   |-- manifest.rs               Pure-Rust `mora.toml` manifest & FIPS 180-4 SHA-256 `mora.lock` resolver
-|   |-- types.rs, checker.rs      Tensor shape unifier, ?N boundary rules, diagnostic checks
+|   |-- types.rs, checker/        Tensor shape unifier, symbolic dim arithmetic, ?N boundary rules, diagnostic checks
 |   |-- diagnostic.rs             Human and `--json` error formatter (E0101..E0501)
-|   |-- interpreter.rs            Tree-walking evaluator and Tokio LocalSet / HTTP worker coordinator
+|   |-- interpreter/              Tree-walking evaluator and Tokio LocalSet / HTTP worker coordinator
 |   |-- runtime.rs                `llm.*` (incl. SSE `llm.stream`), `http.*` keep-alive pool, `json`, `env`
 |   |-- db.rs, mcp.rs             Embedded WAL SQLite + `f32` vector BLOBs (`db.*`) and stdio/HTTP MCP server (`mcp.*`)
 |   |-- tensor.rs, autograd.rs    CPU f32 kernels, cosine/Top-K, 7 Transformer ops, reverse-mode autograd
 |   |-- gguf.rs, py_bridge.rs     GGUF v2/v3 loader/saver (`F32/F16/BF16/Q8_0/Q4_0/Q4_K/Q6_K`) and Python bridge
 |   |-- ir.rs, arena_planner.rs   Register Mora IR lowering and O(1) loop-safe arena lifetimes
 |   |-- gpu.rs                    GPU subgraph fusion pass (`GPU_MATMUL_FUSED`), SPIR-V 1.0 Vulkan runtime, CUDA/Metal emitters
-|   |-- vm.rs, codegen_native.rs  Register Bytecode VM and multi-core SIMD/GPU C99 code generator
-|   |-- bundler.rs, bin/mora_rt.rs Trailer packer (`--slim`, `--runtime`) and stripped `mora-rt` bundle runner
-|   `-- cli.rs, fmt.rs, lsp.rs    Zero-clap hot CLI dispatch (`init`, `pkg`), canonical formatter, LSP 3.17 server
-|-- tests/integration.rs          33 end-to-end compiler, VM, C99 AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, pkg, and LSP 3.17 tests
+|   |-- vm.rs, codegen_native/    Register Bytecode VM and multi-core SIMD/GPU C99 code generator + `.c` runtimes
+|   |-- bundler/, bin/mora_rt.rs  V2 binary AST packer (`MORA_BUNDLE_V02!`, `--slim`, `--runtime`) and stripped `mora-rt` bundle runner
+|   `-- cli.rs, fmt.rs, lsp/      Zero-clap hot CLI dispatch (`init`, `pkg`), canonical formatter, LSP 3.17 server
+|-- tests/integration.rs          38 end-to-end compiler, VM, C99 AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, pkg, and LSP 3.17 tests
 |-- docs/                         Bilingual guides (`*.md` EN and `*_ID.md` ID, 9 pairs)
 |-- examples/                     Verified `.mr` programs, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, and `compare/` suites
 |-- editors/                      Extensions and setups for VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs

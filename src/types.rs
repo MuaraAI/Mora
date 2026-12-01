@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use crate::ast::DimOp;
 use crate::diagnostic::codes;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -10,6 +12,439 @@ pub enum Dim {
     Lit(usize),
     Sym(String),
     Runtime(String),
+    BinOp {
+        op: DimOp,
+        lhs: Box<Dim>,
+        rhs: Box<Dim>,
+    },
+}
+
+impl Dim {
+    pub fn bin_op(op: DimOp, lhs: Dim, rhs: Dim) -> Self {
+        Dim::BinOp {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+        }
+        .simplify()
+    }
+
+    pub fn has_sym(&self) -> bool {
+        match self {
+            Dim::Sym(_) => true,
+            Dim::Lit(_) | Dim::Runtime(_) => false,
+            Dim::BinOp { lhs, rhs, .. } => lhs.has_sym() || rhs.has_sym(),
+        }
+    }
+
+    pub fn has_runtime(&self) -> bool {
+        match self {
+            Dim::Runtime(_) => true,
+            Dim::Lit(_) | Dim::Sym(_) => false,
+            Dim::BinOp { lhs, rhs, .. } => lhs.has_runtime() || rhs.has_runtime(),
+        }
+    }
+
+    pub fn is_symbolic(&self) -> bool {
+        self.has_sym() || self.has_runtime()
+    }
+
+    pub fn collect_syms(&self, out: &mut HashSet<String>) {
+        match self {
+            Dim::Sym(s) => {
+                out.insert(s.clone());
+            }
+            Dim::Lit(_) | Dim::Runtime(_) => {}
+            Dim::BinOp { lhs, rhs, .. } => {
+                lhs.collect_syms(out);
+                rhs.collect_syms(out);
+            }
+        }
+    }
+
+    pub fn substitute(&self, sym_bindings: &HashMap<String, Dim>) -> Dim {
+        match self {
+            Dim::Lit(n) => Dim::Lit(*n),
+            Dim::Sym(s) => sym_bindings.get(s).cloned().unwrap_or_else(|| Dim::Sym(s.clone())),
+            Dim::Runtime(s) => Dim::Runtime(s.clone()),
+            Dim::BinOp { op, lhs, rhs } => {
+                let l = lhs.substitute(sym_bindings);
+                let r = rhs.substitute(sym_bindings);
+                Dim::bin_op(*op, l, r)
+            }
+        }
+    }
+
+    pub fn solve_linear_eq(&self, target: usize) -> Option<(String, usize)> {
+        match self {
+            Dim::Sym(s) => Some((s.clone(), target)),
+            Dim::BinOp { op, lhs, rhs } => match op {
+                DimOp::Mul => {
+                    if let Dim::Lit(k) = rhs.as_ref() {
+                        (*k > 0 && target.is_multiple_of(*k))
+                            .then(|| lhs.solve_linear_eq(target / *k))
+                            .flatten()
+                    } else if let Dim::Lit(k) = lhs.as_ref() {
+                        (*k > 0 && target.is_multiple_of(*k))
+                            .then(|| rhs.solve_linear_eq(target / *k))
+                            .flatten()
+                    } else {
+                        None
+                    }
+                }
+                DimOp::Add => {
+                    if let Dim::Lit(k) = rhs.as_ref() {
+                        target
+                            .checked_sub(*k)
+                            .and_then(|t| lhs.solve_linear_eq(t))
+                    } else if let Dim::Lit(k) = lhs.as_ref() {
+                        target
+                            .checked_sub(*k)
+                            .and_then(|t| rhs.solve_linear_eq(t))
+                    } else {
+                        None
+                    }
+                }
+                DimOp::Sub => {
+                    if let Dim::Lit(k) = rhs.as_ref() {
+                        target
+                            .checked_add(*k)
+                            .and_then(|t| lhs.solve_linear_eq(t))
+                    } else if let Dim::Lit(k) = lhs.as_ref() {
+                        k.checked_sub(target)
+                            .and_then(|t| rhs.solve_linear_eq(t))
+                    } else {
+                        None
+                    }
+                }
+                DimOp::Div => {
+                    if let Dim::Lit(k) = rhs.as_ref() {
+                        (*k > 0)
+                            .then(|| {
+                                target
+                                    .checked_mul(*k)
+                                    .and_then(|t| lhs.solve_linear_eq(t))
+                            })
+                            .flatten()
+                    } else {
+                        None
+                    }
+                }
+            },
+            Dim::Lit(_) | Dim::Runtime(_) => None,
+        }
+    }
+
+    pub fn eval(
+        &self,
+        sig_dims: &HashMap<String, usize>,
+        runtime_dims: &HashMap<String, usize>,
+    ) -> Result<Option<usize>, String> {
+        match self {
+            Dim::Lit(n) => Ok(Some(*n)),
+            Dim::Sym(s) => Ok(sig_dims.get(s).copied()),
+            Dim::Runtime(s) => Ok(runtime_dims.get(s).copied()),
+            Dim::BinOp { op, lhs, rhs } => {
+                let Some(lv) = lhs.eval(sig_dims, runtime_dims)? else {
+                    return Ok(None);
+                };
+                let Some(rv) = rhs.eval(sig_dims, runtime_dims)? else {
+                    return Ok(None);
+                };
+                match op {
+                    DimOp::Add => lv
+                        .checked_add(rv)
+                        .map(Some)
+                        .ok_or_else(|| format!("overflow pada dimensi '{} + {}'", lv, rv)),
+                    DimOp::Sub => lv
+                        .checked_sub(rv)
+                        .map(Some)
+                        .ok_or_else(|| format!("dimensi negatif pada '{} - {}'", lv, rv)),
+                    DimOp::Mul => lv
+                        .checked_mul(rv)
+                        .map(Some)
+                        .ok_or_else(|| format!("overflow pada dimensi '{} * {}'", lv, rv)),
+                    DimOp::Div => {
+                        if rv == 0 {
+                            Err("pembagian dimensi dengan 0 tidak diizinkan".to_string())
+                        } else if !lv.is_multiple_of(rv) {
+                            Err(format!("pembagian dimensi tidak bulat: {} / {}", lv, rv))
+                        } else {
+                            Ok(Some(lv / rv))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn simplify(self) -> Dim {
+        match self {
+            Dim::Lit(_) | Dim::Sym(_) | Dim::Runtime(_) => self,
+            Dim::BinOp { op, lhs, rhs } => {
+                let l = lhs.simplify();
+                let r = rhs.simplify();
+                match op {
+                    DimOp::Add => simplify_add(l, r),
+                    DimOp::Sub => simplify_sub(l, r),
+                    DimOp::Mul => simplify_mul(l, r),
+                    DimOp::Div => simplify_div(l, r),
+                }
+            }
+        }
+    }
+
+    fn precedence(&self) -> u8 {
+        match self {
+            Dim::Lit(_) | Dim::Sym(_) | Dim::Runtime(_) => 3,
+            Dim::BinOp { op, .. } => match op {
+                DimOp::Add | DimOp::Sub => 1,
+                DimOp::Mul | DimOp::Div => 2,
+            },
+        }
+    }
+
+    fn canonical_key(&self) -> String {
+        self.to_string()
+    }
+}
+
+fn flatten_add(dim: Dim, terms: &mut Vec<Dim>, lit_sum: &mut usize) {
+    match dim {
+        Dim::Lit(n) => {
+            if let Some(sum) = lit_sum.checked_add(n) {
+                *lit_sum = sum;
+            } else {
+                terms.push(Dim::Lit(n));
+            }
+        }
+        Dim::BinOp {
+            op: DimOp::Add,
+            lhs,
+            rhs,
+        } => {
+            flatten_add(*lhs, terms, lit_sum);
+            flatten_add(*rhs, terms, lit_sum);
+        }
+        other => terms.push(other),
+    }
+}
+
+fn flatten_mul(dim: Dim, factors: &mut Vec<Dim>, lit_prod: &mut usize) {
+    match dim {
+        Dim::Lit(n) => {
+            if let Some(prod) = lit_prod.checked_mul(n) {
+                *lit_prod = prod;
+            } else {
+                factors.push(Dim::Lit(n));
+            }
+        }
+        Dim::BinOp {
+            op: DimOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            flatten_mul(*lhs, factors, lit_prod);
+            flatten_mul(*rhs, factors, lit_prod);
+        }
+        other => factors.push(other),
+    }
+}
+
+fn rebuild_mul(mut factors: Vec<Dim>, lit_prod: usize) -> Dim {
+    if lit_prod == 0 {
+        return Dim::Lit(0);
+    }
+    factors.sort_by_key(Dim::canonical_key);
+    if lit_prod != 1 {
+        factors.push(Dim::Lit(lit_prod));
+    }
+    let mut iter = factors.into_iter();
+    let Some(first) = iter.next() else {
+        return Dim::Lit(1);
+    };
+    iter.fold(first, |acc, f| Dim::BinOp {
+        op: DimOp::Mul,
+        lhs: Box::new(acc),
+        rhs: Box::new(f),
+    })
+}
+
+fn split_mul_coeff(dim: Dim) -> (Dim, usize) {
+    let mut factors = Vec::new();
+    let mut lit_prod = 1usize;
+    flatten_mul(dim, &mut factors, &mut lit_prod);
+    if factors.is_empty() {
+        return (Dim::Lit(1), lit_prod);
+    }
+    let base = rebuild_mul(factors, 1);
+    (base, lit_prod)
+}
+
+fn simplify_add(lhs: Dim, rhs: Dim) -> Dim {
+    if let Dim::BinOp {
+        op: DimOp::Sub,
+        lhs: x,
+        rhs: y,
+    } = &lhs
+    {
+        if **y == rhs {
+            return *x.clone();
+        }
+    }
+    if let Dim::BinOp {
+        op: DimOp::Sub,
+        lhs: x,
+        rhs: y,
+    } = &rhs
+    {
+        if **y == lhs {
+            return *x.clone();
+        }
+    }
+
+    let mut raw_terms = Vec::new();
+    let mut lit_sum = 0usize;
+    flatten_add(lhs, &mut raw_terms, &mut lit_sum);
+    flatten_add(rhs, &mut raw_terms, &mut lit_sum);
+
+    let mut grouped: Vec<(Dim, usize)> = Vec::new();
+    for term in raw_terms {
+        let (base, coeff) = split_mul_coeff(term);
+        if coeff == 0 {
+            continue;
+        }
+        if let Some((_, existing_coeff)) = grouped.iter_mut().find(|(b, _)| *b == base) {
+            if let Some(combined) = existing_coeff.checked_add(coeff) {
+                *existing_coeff = combined;
+                continue;
+            }
+        }
+        grouped.push((base, coeff));
+    }
+
+    grouped.sort_by_key(|(a, _)| a.canonical_key());
+
+    let mut final_terms: Vec<Dim> = Vec::with_capacity(grouped.len() + 1);
+    for (base, coeff) in grouped {
+        if coeff == 1 {
+            final_terms.push(base);
+        } else {
+            final_terms.push(simplify_mul(base, Dim::Lit(coeff)));
+        }
+    }
+    if lit_sum > 0 {
+        final_terms.push(Dim::Lit(lit_sum));
+    }
+
+    let mut iter = final_terms.into_iter();
+    let Some(first) = iter.next() else {
+        return Dim::Lit(0);
+    };
+    iter.fold(first, |acc, t| Dim::BinOp {
+        op: DimOp::Add,
+        lhs: Box::new(acc),
+        rhs: Box::new(t),
+    })
+}
+
+fn simplify_sub(lhs: Dim, rhs: Dim) -> Dim {
+    if rhs == Dim::Lit(0) {
+        return lhs;
+    }
+    if lhs == rhs {
+        return Dim::Lit(0);
+    }
+    if let (Dim::Lit(a), Dim::Lit(b)) = (&lhs, &rhs) {
+        if a >= b {
+            return Dim::Lit(a - b);
+        }
+    }
+
+    let mut terms = Vec::new();
+    let mut lit_sum = 0usize;
+    flatten_add(lhs.clone(), &mut terms, &mut lit_sum);
+
+    if let Dim::Lit(b) = rhs {
+        if lit_sum >= b {
+            lit_sum -= b;
+            let mut out_terms = terms;
+            if lit_sum > 0 {
+                out_terms.push(Dim::Lit(lit_sum));
+            }
+            let mut iter = out_terms.into_iter();
+            return match iter.next() {
+                None => Dim::Lit(0),
+                Some(first) => iter.fold(first, |acc, t| Dim::BinOp {
+                    op: DimOp::Add,
+                    lhs: Box::new(acc),
+                    rhs: Box::new(t),
+                }),
+            };
+        }
+    } else if let Some(pos) = terms.iter().position(|t| *t == rhs) {
+        terms.remove(pos);
+        if lit_sum > 0 {
+            terms.push(Dim::Lit(lit_sum));
+        }
+        let mut iter = terms.into_iter();
+        return match iter.next() {
+            None => Dim::Lit(0),
+            Some(first) => iter.fold(first, |acc, t| Dim::BinOp {
+                op: DimOp::Add,
+                lhs: Box::new(acc),
+                rhs: Box::new(t),
+            }),
+        };
+    }
+
+    Dim::BinOp {
+        op: DimOp::Sub,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+    }
+}
+
+fn simplify_mul(lhs: Dim, rhs: Dim) -> Dim {
+    let mut factors = Vec::new();
+    let mut lit_prod = 1usize;
+    flatten_mul(lhs, &mut factors, &mut lit_prod);
+    flatten_mul(rhs, &mut factors, &mut lit_prod);
+    rebuild_mul(factors, lit_prod)
+}
+
+fn simplify_div(lhs: Dim, rhs: Dim) -> Dim {
+    if rhs == Dim::Lit(1) {
+        return lhs;
+    }
+    if rhs != Dim::Lit(0) && lhs == rhs {
+        return Dim::Lit(1);
+    }
+    if let (Dim::Lit(a), Dim::Lit(b)) = (&lhs, &rhs) {
+        if *b > 0 && a.is_multiple_of(*b) {
+            return Dim::Lit(a / b);
+        }
+    }
+
+    let mut factors = Vec::new();
+    let mut lit_prod = 1usize;
+    flatten_mul(lhs.clone(), &mut factors, &mut lit_prod);
+    if !factors.is_empty() || lit_prod != 1 {
+        if let Dim::Lit(k) = rhs {
+            if k > 0 && lit_prod.is_multiple_of(k) {
+                return rebuild_mul(factors, lit_prod / k);
+            }
+        } else if let Some(pos) = factors.iter().position(|f| *f == rhs) {
+            factors.remove(pos);
+            return rebuild_mul(factors, lit_prod);
+        }
+    }
+
+    Dim::BinOp {
+        op: DimOp::Div,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+    }
 }
 
 impl fmt::Display for Dim {
@@ -18,6 +453,29 @@ impl fmt::Display for Dim {
             Dim::Lit(n) => write!(f, "{}", n),
             Dim::Sym(s) => write!(f, "{}", s),
             Dim::Runtime(s) => write!(f, "?{}", s),
+            Dim::BinOp { op, lhs, rhs } => {
+                let my_prec = self.precedence();
+                let l_parens = lhs.precedence() < my_prec;
+                let r_parens = rhs.precedence() < my_prec
+                    || (matches!(op, DimOp::Sub | DimOp::Div) && rhs.precedence() == my_prec);
+                let op_str = match op {
+                    DimOp::Add => "+",
+                    DimOp::Sub => "-",
+                    DimOp::Mul => "*",
+                    DimOp::Div => "/",
+                };
+                if l_parens {
+                    write!(f, "({})", lhs)?;
+                } else {
+                    write!(f, "{}", lhs)?;
+                }
+                write!(f, " {} ", op_str)?;
+                if r_parens {
+                    write!(f, "({})", rhs)
+                } else {
+                    write!(f, "{}", rhs)
+                }
+            }
         }
     }
 }
@@ -103,41 +561,56 @@ fn match_inner_dim(k1: &Dim, k2: &Dim, lhs: &[Dim], rhs: &[Dim]) -> Result<(), S
     }
     let l_str = format_shape(lhs);
     let r_str = format_shape(rhs);
-    match (k1, k2) {
-        (Dim::Lit(a), Dim::Lit(b)) => Err(ShapeError {
+    if !k1.is_symbolic() && !k2.is_symbolic() {
+        Err(ShapeError {
             code: codes::E0301_MATMUL_SHAPE,
             message: format!(
                 "dimensi dalam perkalian matriks tidak cocok: {} @ {} ({} != {})",
-                l_str, r_str, a, b
+                l_str, r_str, k1, k2
             ),
             help: Some(format!(
                 "pastikan jumlah kolom kiri ({}) sama dengan jumlah baris kanan ({})",
-                a, b
+                k1, k2
             )),
-        }),
-        (Dim::Sym(a), Dim::Sym(b)) => Err(ShapeError {
+        })
+    } else if k1.has_runtime() && k2.has_runtime() && !k1.has_sym() && !k2.has_sym() {
+        Err(ShapeError {
+            code: codes::E0303_SYMBOLIC_DIM_CONFLICT,
+            message: format!(
+                "dimensi runtime dalam perkalian matriks tidak terbukti sama: {} @ {} ('{}' vs '{}')",
+                l_str, r_str, k1, k2
+            ),
+            help: Some(format!(
+                "pakai ekspresi dimensi runtime yang sama jika ukurannya memang harus identik ('{}' vs '{}')",
+                k1, k2
+            )),
+        })
+    } else if matches!((k1, k2), (Dim::Sym(_), Dim::Sym(_))) {
+        Err(ShapeError {
             code: codes::E0303_SYMBOLIC_DIM_CONFLICT,
             message: format!(
                 "dimensi simbolik dalam perkalian matriks tidak terbukti sama: {} @ {} ('{}' vs '{}')",
-                l_str, r_str, a, b
+                l_str, r_str, k1, k2
             ),
             help: Some(format!(
-                "pakai nama dim yang sama di signature (misal sama-sama '{}')",
-                a
+                "samakan dimensi simbolik: pakai nama dim yang sama di signature (misal sama-sama '{}')",
+                k1
             )),
-        }),
-        (Dim::Runtime(a), Dim::Runtime(b)) => Err(ShapeError {
+        })
+    } else if k1.has_sym() || k2.has_sym() {
+        Err(ShapeError {
             code: codes::E0303_SYMBOLIC_DIM_CONFLICT,
             message: format!(
-                "dimensi runtime dalam perkalian matriks tidak terbukti sama: {} @ {} ('?{}' vs '?{}')",
-                l_str, r_str, a, b
+                "dimensi simbolik dalam perkalian matriks tidak terbukti sama: {} @ {} ('{}' vs '{}')",
+                l_str, r_str, k1, k2
             ),
             help: Some(format!(
-                "pakai nama dim runtime '?{}' yang sama jika ukurannya memang harus identik",
-                a
+                "samakan ekspresi dimensi simbolik di signature agar terbukti identik ('{}' vs '{}')",
+                k1, k2
             )),
-        }),
-        _ => Err(ShapeError {
+        })
+    } else {
+        Err(ShapeError {
             code: codes::E0301_MATMUL_SHAPE,
             message: format!(
                 "dimensi dalam perkalian matriks tidak cocok: {} @ {} ('{}' != '{}')",
@@ -147,7 +620,7 @@ fn match_inner_dim(k1: &Dim, k2: &Dim, lhs: &[Dim], rhs: &[Dim]) -> Result<(), S
                 "samakan dimensi dalam perkalian matriks ('{}' dan '{}')",
                 k1, k2
             )),
-        }),
+        })
     }
 }
 
@@ -199,16 +672,16 @@ pub fn broadcast_shape(lhs: &[Dim], rhs: &[Dim]) -> Result<Vec<Dim>, ShapeError>
             out.push(b.clone());
         } else if matches!(b, Dim::Lit(1)) {
             out.push(a.clone());
-        } else if let (Dim::Sym(sa), Dim::Sym(sb)) = (a, b) {
+        } else if a.has_sym() && b.has_sym() {
             return Err(ShapeError {
                 code: codes::E0303_SYMBOLIC_DIM_CONFLICT,
                 message: format!(
                     "dimensi broadcasting tidak terbukti sama: {} dan {} ('{}' vs '{}')",
-                    l_str, r_str, sa, sb
+                    l_str, r_str, a, b
                 ),
                 help: Some(format!(
-                    "pakai nama dim yang sama ('{}') atau pastikan salah satunya bernilai literal 1",
-                    sa
+                    "pakai ekspresi dim yang sama ('{}') atau pastikan salah satunya bernilai literal 1",
+                    a
                 )),
             });
         } else {
@@ -273,7 +746,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(sym_err.code, codes::E0303_SYMBOLIC_DIM_CONFLICT);
-        assert!(sym_err.help.unwrap().contains("pakai nama dim yang sama"));
+        assert!(sym_err.help.unwrap().contains("samakan dimensi simbolik"));
     }
 
     #[test]
@@ -288,5 +761,73 @@ mod tests {
         );
         let err = broadcast_shape(&[Dim::Lit(4), Dim::Lit(256)], &[Dim::Lit(128)]).unwrap_err();
         assert_eq!(err.code, codes::E0302_BROADCAST_SHAPE);
+    }
+
+    #[test]
+    fn dim_arithmetic_canonical_simplification_and_matmul() {
+        let a = Dim::Sym("A".into());
+        let b = Dim::Sym("B".into());
+        let d = Dim::Sym("D".into());
+        let h = Dim::Sym("H".into());
+        let dh = Dim::Sym("Dh".into());
+
+        // Commutative & associative normalization
+        assert_eq!(
+            Dim::bin_op(DimOp::Add, a.clone(), b.clone()),
+            Dim::bin_op(DimOp::Add, b.clone(), a.clone())
+        );
+        assert_eq!(
+            Dim::bin_op(DimOp::Mul, Dim::Lit(2), d.clone()),
+            Dim::bin_op(DimOp::Mul, d.clone(), Dim::Lit(2))
+        );
+        assert_eq!(
+            Dim::bin_op(DimOp::Add, d.clone(), d.clone()),
+            Dim::bin_op(DimOp::Mul, d.clone(), Dim::Lit(2))
+        );
+        assert_eq!(
+            Dim::bin_op(
+                DimOp::Mul,
+                Dim::bin_op(DimOp::Mul, d.clone(), Dim::Lit(2)),
+                Dim::Lit(3),
+            ),
+            Dim::bin_op(DimOp::Mul, d.clone(), Dim::Lit(6))
+        );
+
+        // Cancellation
+        assert_eq!(
+            Dim::bin_op(
+                DimOp::Div,
+                Dim::bin_op(DimOp::Mul, h.clone(), dh.clone()),
+                h.clone(),
+            ),
+            dh
+        );
+        assert_eq!(
+            Dim::bin_op(
+                DimOp::Sub,
+                Dim::bin_op(DimOp::Add, a.clone(), b.clone()),
+                b.clone(),
+            ),
+            a
+        );
+        assert_eq!(
+            Dim::bin_op(
+                DimOp::Add,
+                Dim::bin_op(DimOp::Sub, a.clone(), b.clone()),
+                b.clone(),
+            ),
+            a
+        );
+
+        // Matmul with arithmetic dims
+        let d_mul_4 = Dim::bin_op(DimOp::Mul, d.clone(), Dim::Lit(4));
+        let mul_4_d = Dim::bin_op(DimOp::Mul, Dim::Lit(4), d.clone());
+        assert_eq!(
+            matmul_shape(
+                &[Dim::Sym("Batch".into()), d_mul_4],
+                &[mul_4_d, d.clone()],
+            ),
+            Ok(MatmulResult::Tensor(vec![Dim::Sym("Batch".into()), d]))
+        );
     }
 }

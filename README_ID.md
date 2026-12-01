@@ -18,7 +18,7 @@ Kedua, bahasa terkompilasi seperti Go, Rust, atau TypeScript menghasilkan binary
 
 Ketiga, tool komputasi seperti PyTorch CPU, Julia, atau Mojo membawa runtime ratusan megabyte, jeda JIT awal, atau library `.so` eksternal padahal yang dibutuhkan hanya satu binary CPU kecil untuk berjalan offline.
 
-Mora menyelesaikan ketiga masalah tersebut dalam satu bahasa kecil. Sebelum mengeksekusi baris apa pun, `mora check` memverifikasi dimensi tensor secara simbolik (`Batch`, `D`) dan menolak ukuran matriks yang salah dalam hitungan milidetik:
+Mora menyelesaikan ketiga masalah tersebut dalam satu bahasa kecil. Sebelum mengeksekusi baris apa pun, `mora check` memverifikasi dimensi tensor secara simbolik (`Batch`, `D`, `D * 4`, `(H * Dh) / H`) dan menolak ukuran matriks yang salah dalam hitungan milidetik:
 
 ```text
 fn linear_relu(
@@ -117,10 +117,10 @@ File sumber .mr (import "./mod.mr")
 [Frontend]         lexer.rs -> parser.rs -> module_loader.rs (peta lokasi file:line)
   |
   v
-[Static Checker]   checker.rs + types.rs (shape simbolik, batas ?N, E0101..E0309)
+[Static Checker]   checker/ + types.rs (shape simbolik, aritmetika dim, batas ?N, E0101..E0309)
   |
   +--> [1. Interpreter & Bundler]  `mora run` / `mora build`
-  |      interpreter.rs + runtime.rs + autograd.rs + py_bridge.rs + gguf.rs + bundler.rs
+  |      interpreter/ + runtime.rs + autograd.rs + py_bridge.rs + gguf.rs + bundler/
   |      Seluruh fitur bahasa + Tokio LocalSet + jalur cepat HTTP/1.1 (binary ~3.15 MB)
   |
   +--> [2. Register Bytecode VM]   `mora run --vm`
@@ -128,10 +128,10 @@ File sumber .mr (import "./mod.mr")
   |      Eksekusi tensor, Transformer, env.*, dan loader GGUF tanpa Tokio maupun kompiler C
   |
   +--> [3. Native C99, GPU & FFI]  `mora build --native` / `--gpu` / `--shared` / `--emit-c`
-  |      ir.rs -> gpu.rs -> arena_planner.rs -> codegen_native.rs -> cc / Vulkan / CUDA / Metal
+  |      ir.rs -> gpu.rs -> arena_planner.rs -> codegen_native/ -> cc / Vulkan / CUDA / Metal
   |      ELF native ~49 KiB (AVX2/NEON), ELF Vulkan GPU ~63 KiB, atau .so + .h C ABI
   |
-  +--> [Perkakas Developer]        `mora fmt` (fmt.rs) | `mora test` (cli.rs) | `mora lsp` (lsp.rs)
+  +--> [Perkakas Developer]        `mora fmt` (fmt.rs) | `mora test` (cli.rs) | `mora lsp` (lsp/)
 ```
 
 | Jalur Eksekusi | Perintah | Cocok Untuk | Fitur di Luar Cakupan |
@@ -149,19 +149,19 @@ Mora/
 |   |-- ast.rs, parser.rs         Sintaks kurung kurawal AST dan parser recursive-descent
 |   |-- span.rs, module_loader.rs Resolver `import` multi-file (`./` + paket `mora.toml`) dengan deduplikasi DFS
 |   |-- manifest.rs               Parser manifest `mora.toml` murni Rust & resolver SHA-256 `mora.lock`
-|   |-- types.rs, checker.rs      Pengecekan shape simbolik, batas ?N, dan aturan tipe statis
+|   |-- types.rs, checker/        Pengecekan shape simbolik, aritmetika dim, batas ?N, dan aturan tipe statis
 |   |-- diagnostic.rs             Pemformat pesan error manusia & `--json` (E0101..E0501)
-|   |-- interpreter.rs            Evaluator AST dan koordinator Tokio LocalSet / HTTP worker
+|   |-- interpreter/              Evaluator AST dan koordinator Tokio LocalSet / HTTP worker
 |   |-- runtime.rs                `llm.*` (incl. SSE `llm.stream`), pool keep-alive `http.*`, `json`, `env`
 |   |-- db.rs, mcp.rs             SQLite WAL tersemat + vektor BLOB `f32` (`db.*`) & server MCP stdio/HTTP (`mcp.*`)
 |   |-- tensor.rs, autograd.rs    Kernel tensor CPU f32, cosine/Top-K, 7 op Transformer, autograd reverse-mode
 |   |-- gguf.rs, py_bridge.rs     Loader/checkpoint GGUF v2/v3 (`F32/F16/BF16/Q8_0/Q4_0/Q4_K/Q6_K`) & bridge Python
 |   |-- ir.rs, arena_planner.rs   Lowering ke Mora IR dan manajemen memori arena O(1) aman-loop
 |   |-- gpu.rs                    Pass fusi subgraf GPU (`GPU_MATMUL_FUSED`), runtime Vulkan SPIR-V 1.0, kodegen CUDA/Metal
-|   |-- vm.rs, codegen_native.rs  Register Bytecode VM dan generator C99 SIMD/GPU multi-core
-|   |-- bundler.rs, bin/mora_rt.rs Pembungkus trailer (`--slim`, `--runtime`) & binary runner khusus `mora-rt`
-|   `-- cli.rs, fmt.rs, lsp.rs    Dispatch CLI (`init`, `pkg`) tanpa `clap` di jalur cepat, formatter, LSP 3.17
-|-- tests/integration.rs          33 integration test end-to-end (checker, VM, AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, paket, LSP 3.17)
+|   |-- vm.rs, codegen_native/    Register Bytecode VM dan generator C99 SIMD/GPU multi-core + runtime `.c`
+|   |-- bundler/, bin/mora_rt.rs  Pembungkus AST biner V2 (`MORA_BUNDLE_V02!`, `--slim`, `--runtime`) & binary runner `mora-rt`
+|   `-- cli.rs, fmt.rs, lsp/      Dispatch CLI (`init`, `pkg`) tanpa `clap` di jalur cepat, formatter, LSP 3.17
+|-- tests/integration.rs          38 integration test end-to-end (checker, VM, AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, paket, LSP 3.17)
 |-- docs/                         Panduan dwibahasa lengkap (`*.md` EN dan `*_ID.md` ID, 9 pasang)
 |-- examples/                     Program `.mr`, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, & `compare/`
 |-- editors/                      Paket ekstensi & setup VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs

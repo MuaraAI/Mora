@@ -623,3 +623,114 @@ fn main() {
 "#;
         assert!(check_code(bad_proc_env).is_err());
     }
+
+    #[test]
+    fn symbolic_dim_arithmetic_unification_and_errors() {
+        let valid_code = r#"
+fn ffn(x: f32[Batch, D], w1: f32[D, D * 4], w2: f32[D * 4, D]) -> f32[Batch, D] {
+    let h = relu(x @ w1)
+    return h @ w2
+}
+
+fn concat_equiv(a: f32[Batch, A + B], b: f32[B + A, D]) -> f32[Batch, D] {
+    return a @ b
+}
+
+fn split_head(x: f32[Batch, (H * Dh) / H], w: f32[Dh, 2]) -> f32[Batch, 2] {
+    return x @ w
+}
+
+fn reverse_order(w: f32[D * 4, D], x: f32[Batch, D * 4]) -> f32[Batch, D] {
+    return x @ w
+}
+
+fn half_out(x: f32[Batch, D * 2]) -> f32[Batch, D * 2] {
+    return x
+}
+
+fn runtime_arith() -> f32[6] {
+    let v: f32[?N * 2] = ones(6)
+    return ones(6)
+}
+
+fn main() {
+    let x = zeros(2, 16)
+    let w1 = ones(16, 64)
+    let w2 = ones(64, 16)
+    let y = ffn(x, w1, w2)
+    let y2 = reverse_order(w2, ones(2, 64))
+    let z = concat_equiv(ones(2, 10), ones(10, 4))
+    let s = split_head(ones(2, 8), ones(8, 2))
+    let inv = half_out(ones(4, 10))
+    let r = runtime_arith()
+    print(y.shape)
+    print(y2.shape)
+    print(z.shape)
+    print(s.shape)
+    print(inv.shape)
+    print(r.shape)
+}
+"#;
+        assert!(
+            check_code(valid_code).is_ok(),
+            "errs={:?}",
+            check_code(valid_code).unwrap_err()
+        );
+
+        let bad_ffn = r#"
+fn ffn(x: f32[Batch, D], w1: f32[D, D * 4], w2: f32[D * 4, D]) -> f32[Batch, D] {
+    return relu(x @ w1) @ w2
+}
+fn main() {
+    let _y = ffn(zeros(2, 16), ones(16, 32), ones(32, 16))
+}
+"#;
+        let errs = check_code(bad_ffn).unwrap_err();
+        assert_eq!(errs[0].code, codes::E0303_SYMBOLIC_DIM_CONFLICT);
+
+        let bad_odd_inv = r#"
+fn half_out(x: f32[Batch, D * 2]) -> f32[Batch, D * 2] {
+    return x
+}
+fn main() {
+    let _y = half_out(ones(4, 9))
+}
+"#;
+        assert_eq!(
+            check_code(bad_odd_inv).unwrap_err()[0].code,
+            codes::E0303_SYMBOLIC_DIM_CONFLICT
+        );
+
+        let bad_div_zero = r#"
+fn f(x: f32[D / 0]) -> f32[D] {
+    return x
+}
+"#;
+        assert_eq!(
+            check_code(bad_div_zero).unwrap_err()[0].code,
+            codes::E0301_MATMUL_SHAPE
+        );
+
+        let bad_non_int_div = r#"
+fn f(x: f32[5 / 2]) -> f32[2] {
+    return x
+}
+"#;
+        assert_eq!(
+            check_code(bad_non_int_div).unwrap_err()[0].code,
+            codes::E0301_MATMUL_SHAPE
+        );
+
+        let bad_concat_equiv = r#"
+fn concat_equiv(a: f32[Batch, A + B], b: f32[B + A, D]) -> f32[Batch, D] {
+    return a @ b
+}
+fn main() {
+    let _z = concat_equiv(ones(2, 10), ones(9, 4))
+}
+"#;
+        assert_eq!(
+            check_code(bad_concat_equiv).unwrap_err()[0].code,
+            codes::E0303_SYMBOLIC_DIM_CONFLICT
+        );
+    }

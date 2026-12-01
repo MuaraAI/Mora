@@ -47,6 +47,21 @@ pub(super) struct DocAstIndex {
     pub(super) dim_anns: Vec<(Span, u32, u32)>,
 }
 
+fn collect_dim_ann_info(d: &DimAnn, out: &mut DocAstIndex) {
+    match d {
+        DimAnn::Lit(_, sp) => out.dim_anns.push((*sp, ST_NUMBER, MOD_STATIC)),
+        DimAnn::Sym(_, sp) => out.dim_anns.push((*sp, ST_TYPE_PARAM, MOD_STATIC)),
+        DimAnn::Runtime(_, sp) => {
+            out.dim_anns
+                .push((*sp, ST_TYPE_PARAM, MOD_READONLY | MOD_STATIC));
+        }
+        DimAnn::BinOp { lhs, rhs, .. } => {
+            collect_dim_ann_info(lhs, out);
+            collect_dim_ann_info(rhs, out);
+        }
+    }
+}
+
 fn collect_type_ann_info(ty: &TypeAnn, out: &mut DocAstIndex) {
     match ty {
         TypeAnn::List(inner, _) | TypeAnn::Task(inner, _) => collect_type_ann_info(inner, out),
@@ -57,14 +72,7 @@ fn collect_type_ann_info(ty: &TypeAnn, out: &mut DocAstIndex) {
         TypeAnn::Named(name, sp) => out.named_type_refs.push((name.clone(), *sp)),
         TypeAnn::Tensor(dims, _) => {
             for d in dims {
-                match d {
-                    DimAnn::Lit(_, sp) => out.dim_anns.push((*sp, ST_NUMBER, MOD_STATIC)),
-                    DimAnn::Sym(_, sp) => out.dim_anns.push((*sp, ST_TYPE_PARAM, MOD_STATIC)),
-                    DimAnn::Runtime(_, sp) => {
-                        out.dim_anns
-                            .push((*sp, ST_TYPE_PARAM, MOD_READONLY | MOD_STATIC));
-                    }
-                }
+                collect_dim_ann_info(d, out);
             }
         }
         _ => {}
