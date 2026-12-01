@@ -8,6 +8,13 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ## [Unreleased]
 
+Rencana pengembangan berikutnya di [`docs/roadmap_ID.md`](docs/roadmap_ID.md):
+- **Fase 4 (`v0.3` Terjadwal): Orkestrasi Sistem & Daemon:** Subproses `proc.*` + pipe stdio dua arah, `map[K, V]` + `chan[T]`/`select`, `os.args`/`os.chmod`/sinyal OS & Unix domain socket (`unix.listen`/`unix.connect`), `http.request` dengan header kustom + klien generik `http.sse`, `llm.chat(messages, tools)` multi-turn, `toml.parse` stdlib, serta distribusi registry paket jarak jauh.
+
+---
+
+## [0.2.0] - 2026-12-01
+
 ### Ditambahkan (Fase 3 Sprint 2: Fitur Lanjutan LSP 3.17)
 - **Penemuan Workspace & Operasi Simbol Lintas File (`src/lsp.rs`):** Menambahkan pemindaian `workspaceFolders` / `rootUri` dan graf paket `mora.toml` untuk mendukung lompat definisi ke `import "pkg"`, `textDocument/references`, `workspace/symbol`, `textDocument/prepareRename`, dan `textDocument/rename` lintas file berbasis ruang lingkup leksikal AST (aman terhadap *shadowing* lokal dan menolak keyword/builtin dengan `-32602`), serta melengkapi completion `argmax`/`l2_norm`/`cosine_sim`/`topk`/`sum`/`mean`/`len` dan namespace `mcp`/`db`/`str`/`time`/`io`.
 - **Code Actions Quick-Fix (`src/lsp.rs`):** Mengimplementasikan `textDocument/codeAction` (`quickfix`) yang menghasilkan `WorkspaceEdit` valid untuk `E0301` (`transpose(...)` / dimensi literal), `E0302` (`transpose(...)` / dimensi konstruktor), `E0303` (menyamakan dimensi simbolik di signature fungsi), `E0304` (anotasi shape eksplisit `f32[...]`), dan `E0308` (`let` -> `var`).
@@ -35,9 +42,6 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 - **Stdlib String Vault, Direktori, Waktu & IO:** Tambahan `str.{split, contains, starts_with, ends_with, lower, upper, trim, replace, slice, join}`, `fs.{list_dir, mkdir, remove, is_dir}`, `time.{now_ms, sleep_ms}`, dan `io.{eprint, read_line}`.
 - **SSE Token Streaming, Keep-Alive Pool & Multi-Worker HTTP (`src/runtime.rs`, `src/interpreter.rs`):** Streaming inkremental `llm.stream(prompt, [on_chunk_fn])` (mendukung `try/catch` & `spawn`/`join`), pool keep-alive HTTP/1.1 klien (`MAX_IDLE_PER_HOST = 8`, `TTL 30s`, auto-retry soket basi), loop keep-alive server persisten (`timeout=30, max=1000`), serta scaling multi-worker (`workers: i64` atau `MORA_HTTP_WORKERS`) pada `http.serve` & `mcp.serve_http`.
 - **Benchmark Suite #3 & Contoh Program:** Menambahkan `examples/second_brain_mcp.mr`, `examples/streaming_agent.mr`, dan benchmark MCP stdio 8-target reproduksibel di `examples/compare/mcp/` (`mora_bundle`: cold start `6.03 ms`, `92` baris kode, `0` paket luar).
-
-Rencana pengembangan berikutnya di [`docs/roadmap_ID.md`](docs/roadmap_ID.md):
-- **Roadmap Pasca-v0.1:** Distribusi registry paket jarak jauh (Fase 1, Fase 2, serta Fase 3 pemisahan runtime ramping, manajer paket lokal `mora.toml`/`mora.lock`, dan LSP 3.17 lengkap sudah selesai).
 
 ---
 

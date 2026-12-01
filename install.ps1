@@ -103,6 +103,14 @@ try {
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     Copy-Item -Force $SrcExe $TargetExe
+    foreach ($RtName in @("mora-rt.exe", "mora-rt-slim.exe")) {
+        $RtSrc = Join-Path $UnpackDir $RtName
+        if (Test-Path $RtSrc) {
+            $RtDst = Join-Path $InstallDir $RtName
+            Copy-Item -Force $RtSrc $RtDst
+            Write-Host "Installed runtime: $RtDst"
+        }
+    }
 
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
     $PathEntries = @()

@@ -33,7 +33,7 @@ In **Antigravity**, **Cursor**, **Windsurf**, **VSCodium**, or any Open VSX edit
 
 ```bash
 python3 ../package-vsix.py
-code --install-extension ../mora-lang-0.1.0.vsix
+code --install-extension ../mora-lang-0.2.0.vsix
 ```
 
-(The same `.vsix` also installs in Cursor, Windsurf, VSCodium, Antigravity, or FluxCode via local VSIX import, or copy this directory to `~/.vscode/extensions/MuaraAI.mora-lang-0.1.0`.)
+(The same `.vsix` also installs in Cursor, Windsurf, VSCodium, Antigravity, or FluxCode via local VSIX import, or copy this directory to `~/.vscode/extensions/MuaraAI.mora-lang-0.2.0`.)

@@ -8,6 +8,13 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ## [Unreleased]
 
+Planned next upgrades tracked in [`docs/roadmap.md`](docs/roadmap.md):
+- **Phase 4 (`v0.3` Planned): Systems & Daemon Orchestration:** `proc.*` subprocess + bidirectional stdio pipes, `map[K, V]` + `chan[T]`/`select` concurrency, `os.args`/`os.chmod`/signals & Unix sockets (`unix.listen`/`unix.connect`), custom-header `http.request` + generic `http.sse` client, multi-turn `llm.chat(messages, tools)`, `toml.parse` stdlib exposure, and remote package registry distribution.
+
+---
+
+## [0.2.0] - 2026-12-01
+
 ### Added (Phase 3 Sprint 2: Richer LSP 3.17 Intelligence)
 - **Workspace Discovery & Cross-File Symbol Operations (`src/lsp.rs`):** Added `workspaceFolders` / `rootUri` scanning and transitive `mora.toml` package traversal to support package-aware `textDocument/definition` (`import "pkg"`), `textDocument/references`, `workspace/symbol`, `textDocument/prepareRename`, and cross-file AST lexical `textDocument/rename` (with local shadowing isolation and `-32602` validation on keywords/builtins). Also completed `argmax`, `l2_norm`, `cosine_sim`, `topk`, `sum`, `mean`, `len`, and `mcp`/`db`/`str`/`time`/`io` completions.
 - **Quick-Fix Code Actions (`src/lsp.rs`):** Implemented `textDocument/codeAction` (`codeActionKinds: ["quickfix"]`) emitting validated `WorkspaceEdit` fixes for `E0301` (`transpose(...)` / literal dims), `E0302` (`transpose(...)` / matching ctor dims), `E0303` (unify conflicting symbolic dims across function signatures), `E0304` (infer explicit `f32[...]` tensor boundary annotations), and `E0308` (`let` -> `var`).
@@ -35,9 +42,6 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 - **Vault String, Directory, Time & IO Stdlib:** Added `str.{split, contains, starts_with, ends_with, lower, upper, trim, replace, slice, join}`, `fs.{list_dir, mkdir, remove, is_dir}`, `time.{now_ms, sleep_ms}`, and `io.{eprint, read_line}`.
 - **SSE Token Streaming, Keep-Alive Pool & Multi-Worker HTTP (`src/runtime.rs`, `src/interpreter.rs`):** Added `llm.stream(prompt, [on_chunk_fn])` incremental SSE streaming (works inside `try/catch` & `spawn`/`join`), HTTP/1.1 client keep-alive connection pooling (`MAX_IDLE_PER_HOST = 8`, `30s` TTL, stale-socket retry), server-side persistent keep-alive loops (`timeout=30, max=1000`), and optional multi-worker scaling (`workers: i64` or `MORA_HTTP_WORKERS`) for `http.serve` & `mcp.serve_http`.
 - **Benchmark Suite #3 & Examples:** Added `examples/second_brain_mcp.mr`, `examples/streaming_agent.mr`, and reproducible 8-target stdio MCP benchmark in `examples/compare/mcp/` (`mora_bundle`: `6.03 ms` cold start, `92` code LOC, `0` external deps).
-
-Planned next upgrades tracked in [`docs/roadmap.md`](docs/roadmap.md):
-- **Post-v0.1 Roadmap:** Remote package registry distribution (Phase 1, Phase 2, and Phase 3 runtime split, local `mora.toml`/`mora.lock` package manager, and full LSP 3.17 intelligence are now complete).
 
 ---
 

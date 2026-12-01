@@ -6,7 +6,7 @@
 class Mora < Formula
   desc "AI-first programming language with compile-time tensor shapes and native agent primitives"
   homepage "https://github.com/MuaraAI/Mora"
-  version "0.1.0"
+  version "0.2.0"
   license "Apache-2.0"
 
   on_macos do
@@ -35,6 +35,8 @@ class Mora < Formula
 
   def install
     bin.install "mora"
+    bin.install "mora-rt" if File.exist?("mora-rt")
+    bin.install "mora-rt-slim" if File.exist?("mora-rt-slim")
     doc.install "LICENSE", "NOTICE"
   end
 

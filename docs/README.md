@@ -10,7 +10,7 @@
 
 > Language: **English** | [Bahasa Indonesia](README_ID.md)
 
-Welcome to the complete technical documentation for **Mora (`.mr`)**, the AI-first programming language by **MuaraAI** (`v0.1.0`, Apache-2.0).
+Welcome to the complete technical documentation for **Mora (`.mr`)**, the AI-first programming language by **MuaraAI** (`v0.2.0`, Apache-2.0).
 
 ---
 

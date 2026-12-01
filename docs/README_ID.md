@@ -10,7 +10,7 @@
 
 > Bahasa: [English](README.md) | **Bahasa Indonesia**
 
-Selamat datang di dokumentasi teknis lengkap **Mora (`.mr`)**, bahasa pemrograman AI-first dari **MuaraAI** (`v0.1.0`, Apache-2.0).
+Selamat datang di dokumentasi teknis lengkap **Mora (`.mr`)**, bahasa pemrograman AI-first dari **MuaraAI** (`v0.2.0`, Apache-2.0).
 
 ---
 

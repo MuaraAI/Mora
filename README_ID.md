@@ -6,7 +6,7 @@
 
 > Bahasa: [English](README.md) | **Bahasa Indonesia**
 
-Mora adalah bahasa pemrograman dari MuaraAI (`v0.1.0`, Apache-2.0) untuk menulis program AI agent, MCP server, dan komputasi tensor CPU/GPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur (`schema`, `llm.ask`, `llm.stream`), konkurensi (`spawn` dan `join`), SQLite + vector store tersemat (`db.*`), MCP server (`mcp.*`), serta manajemen paket `mora.toml`/`mora.lock` langsung di inti bahasa, lalu mengkompilasinya menjadi bundel aplikasi mandiri (`1.20–3.74 MiB` via `mora-rt`) atau executable C99 native `~49 KiB`.
+Mora adalah bahasa pemrograman dari MuaraAI (`v0.2.0`, Apache-2.0) untuk menulis program AI agent, MCP server, dan komputasi tensor CPU/GPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur (`schema`, `llm.ask`, `llm.stream`), konkurensi (`spawn` dan `join`), SQLite + vector store tersemat (`db.*`), MCP server (`mcp.*`), serta manajemen paket `mora.toml`/`mora.lock` langsung di inti bahasa, lalu mengkompilasinya menjadi bundel aplikasi mandiri (`1.20–3.74 MiB` via `mora-rt`) atau executable C99 native `~49 KiB`.
 
 ## Masalah yang Dipecahkan & Cara Kerja Mora
 
@@ -75,9 +75,9 @@ fn main() {
 }
 ```
 
-## Kapan Memilih Mora (dan Batasan Jujur v0.1)
+## Kapan Memilih Mora (dan Batasan Jujur v0.2)
 
-Mora v0.1 cocok dipilih jika Anda sedang membangun:
+Mora v0.2 cocok dipilih jika Anda sedang membangun:
 
 1. **AI agent CLI, server MCP, dan AI Second Brain:** `mora build` membundel program `.mr` maupun paket `mora.toml` di atas runtime `mora-rt` menjadi executable mandiri (`~1.20 MiB` via `--slim` / `--no-default-features` atau `~3.74 MiB` dengan TLS + SQLite tersemat) lengkap dengan retry skema `llm.ask`, SSE streaming `llm.stream`, `spawn`/`join`, pool HTTP/1.1 keep-alive, `http.serve` multi-worker, SQLite + vector store (`db.*`), serta MCP server `stdio`/HTTP (`mcp.*`) (`6.03 ms` IDE cold start di Suite 3).
 2. **Binary inferensi CPU/GPU offline, autograd & model GGUF terkuantisasi:** `mora build --native` mengkompilasi logika tensor, loop training autograd, dan loader GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`) menjadi ELF mandiri `~49.4–74 KiB` bertenaga `pthread` multi-core serta AVX2/FMA atau ARM NEON (`6.30 ms` min untuk 400 epoch XOR di C99 native), sementara `--gpu=vulkan` menyematkan runtime GPU Vulkan 1.0 SPIR-V tanpa header (`63.2 KiB` ELF) dan `--gpu=cuda`/`--gpu=metal` menghasilkan runtime & kernel CUDA/Metal.
@@ -188,7 +188,7 @@ Di Windows (`x86_64` PowerShell, otomatis menambahkan lokasi ke User `PATH`):
 irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
 ```
 
-Tersedia juga installer GUI Windows (`mora-0.1.0-setup-x86_64.exe`), paket `.deb` (`amd64` atau `arm64`), paket `pacman` Arch/CachyOS (`.pkg.tar.zst`), dan arsip `.tar.gz` di halaman [GitHub Releases](https://github.com/MuaraAI/Mora/releases) (rincian lengkap di [`packaging/README_ID.md`](packaging/README_ID.md)).
+Tersedia juga installer GUI Windows (`mora-0.2.0-setup-x86_64.exe`), paket `.deb` (`amd64` atau `arm64`), paket `pacman` Arch/CachyOS (`.pkg.tar.zst`), dan arsip `.tar.gz` di halaman [GitHub Releases](https://github.com/MuaraAI/Mora/releases) (rincian lengkap di [`packaging/README_ID.md`](packaging/README_ID.md)). Catatan: arsip rilis kini ikut menyertakan `mora`, `mora-rt`, dan `mora-rt-slim`.
 
 ### Build dari Source
 

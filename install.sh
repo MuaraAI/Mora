@@ -70,10 +70,16 @@ fi
 TARGET_BIN="${INSTALL_DIR}/mora"
 
 if [ "$UNINSTALL" -eq 1 ]; then
-  if [ -f "$TARGET_BIN" ] || [ -L "$TARGET_BIN" ]; then
-    rm -f "$TARGET_BIN"
-    log "Removed ${TARGET_BIN}"
-  else
+  REMOVED_ANY=0
+  for bin_name in mora mora-rt mora-rt-slim; do
+    BIN_PATH="${INSTALL_DIR}/${bin_name}"
+    if [ -f "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; then
+      rm -f "$BIN_PATH"
+      log "Removed ${BIN_PATH}"
+      REMOVED_ANY=1
+    fi
+  done
+  if [ "$REMOVED_ANY" -eq 0 ]; then
     log "Mora is not installed at ${TARGET_BIN}"
   fi
   exit 0
@@ -181,6 +187,16 @@ TMP_DST="${TMP_DIR}/mora.stage"
 cp "${TMP_DIR}/unpack/mora" "$TMP_DST"
 chmod 755 "$TMP_DST"
 mv -f "$TMP_DST" "$TARGET_BIN"
+
+for rt_name in mora-rt mora-rt-slim; do
+  if [ -f "${TMP_DIR}/unpack/${rt_name}" ]; then
+    RT_STAGE="${TMP_DIR}/${rt_name}.stage"
+    cp "${TMP_DIR}/unpack/${rt_name}" "$RT_STAGE"
+    chmod 755 "$RT_STAGE"
+    mv -f "$RT_STAGE" "${INSTALL_DIR}/${rt_name}"
+    log "Installed runtime: ${INSTALL_DIR}/${rt_name}"
+  fi
+done
 
 log "Installed: ${TARGET_BIN}"
 if "$TARGET_BIN" --version >/dev/null 2>&1; then

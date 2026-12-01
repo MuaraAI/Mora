@@ -16,14 +16,14 @@ This guide covers installing Mora via 1-command/OS packages or building from sou
   ```powershell
   irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
   ```
-  Or double-click `mora-0.1.0-setup-x86_64.exe` from [GitHub Releases](https://github.com/MuaraAI/Mora/releases).
+  Or double-click `mora-0.2.0-setup-x86_64.exe` from [GitHub Releases](https://github.com/MuaraAI/Mora/releases).
 - **Debian / Ubuntu (`.deb` for `amd64` & `arm64`):**
   ```bash
-  sudo apt install ./mora_0.1.0_amd64.deb
+  sudo apt install ./mora_0.2.0_amd64.deb
   ```
 - **Arch / CachyOS / Manjaro (`pacman` for `x86_64` & `aarch64`):**
   ```bash
-  sudo pacman -U mora-0.1.0-1-x86_64.pkg.tar.zst
+  sudo pacman -U mora-0.2.0-1-x86_64.pkg.tar.zst
   ```
 
 See [`packaging/README.md`](../packaging/README.md) for Homebrew tap and AUR `PKGBUILD` templates.
@@ -32,17 +32,19 @@ See [`packaging/README.md`](../packaging/README.md) for Homebrew tap and AUR `PK
 
 ## 2. Prerequisites & Building from Source
 
-- **Rust toolchain (`cargo` / `rustc`):** Required to build the `mora` compiler and runtime (`Cargo.toml` uses Rust edition `2021` with 5 crates: `clap`, `serde`, `serde_json`, `tokio`, `reqwest`).
+- **Rust toolchain (`cargo` / `rustc`):** Required to build the `mora` compiler and `mora-rt` runtime (`Cargo.toml` uses Rust edition `2021` with 6 direct crates: `clap`, `serde`, `serde_json`, `tokio`, `reqwest`, `rusqlite`).
 - **C99 compiler (`cc`, `gcc`, or `clang`) + `pthread` + `libm`:** Optional, only needed when compiling ahead-of-time native binaries or C shared libraries via `mora build --native` or `mora build --shared`. *(On Windows, `mora.exe` runs natively, whereas `--native` C99 compilation currently requires MinGW-w64 / MSYS2 / WSL for `<pthread.h>`.)*
 - **Python 3 (`python3` or `MORA_PYTHON_BIN`):** Optional, only needed when running programs that invoke `py.eval` or `py.call`.
 
-Clone or enter the Mora workspace and compile the optimized release binary:
+Clone or enter the Mora workspace and compile the optimized release binaries:
 
 ```bash
-cargo build --release
+cargo build --release --bin mora --bin mora-rt
+# Optional 1.20 MiB slim runtime without reqwest TLS or bundled rusqlite:
+# cargo build --release --no-default-features --bin mora-rt
 ```
 
-This produces `./target/release/mora` (~`3.15 MB` / `3,148,960 B` under the `opt-level = "z"`, `lto = "fat"`, `strip = "symbols"` release profile in `Cargo.toml`).
+This produces `./target/release/mora` (`4,751,424 B`), `./target/release/mora-rt` (`3,917,312 B`), or `1,258,424 B` slim under `--no-default-features` (`opt-level = "z"`, `lto = "fat"`, `strip = "symbols"` in `Cargo.toml`).
 
 Optionally place `./target/release/mora` on your `PATH` (for example, symlink or copy to `~/.local/bin/mora`):
 

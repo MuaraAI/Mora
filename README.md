@@ -6,7 +6,7 @@
 
 > Language: **English** | [Bahasa Indonesia](README_ID.md)
 
-Mora is a programming language by MuaraAI (`v0.1.0`, Apache-2.0) built for writing AI agents, MCP servers, and CPU/GPU tensor programs in plain `.mr` files. It catches matrix shape mismatches before your code runs, builds structured LLM outputs (`schema` and `llm.ask` / `llm.stream`), concurrency (`spawn` and `join`), embedded SQLite + vector store (`db.*`), MCP servers (`mcp.*`), and `mora.toml`/`mora.lock` local package management directly into the language, compiling either to a standalone app bundle (`1.20–3.74 MiB` via `mora-rt`) or a `~49 KiB` native C99 executable.
+Mora is a programming language by MuaraAI (`v0.2.0`, Apache-2.0) built for writing AI agents, MCP servers, and CPU/GPU tensor programs in plain `.mr` files. It catches matrix shape mismatches before your code runs, builds structured LLM outputs (`schema` and `llm.ask` / `llm.stream`), concurrency (`spawn` and `join`), embedded SQLite + vector store (`db.*`), MCP servers (`mcp.*`), and `mora.toml`/`mora.lock` local package management directly into the language, compiling either to a standalone app bundle (`1.20–3.74 MiB` via `mora-rt`) or a `~49 KiB` native C99 executable.
 
 ## Why Mora Exists: Problem and Solution
 
@@ -75,9 +75,9 @@ fn main() {
 }
 ```
 
-## Who Should Use Mora (and Honest v0.1 Limits)
+## Who Should Use Mora (and Honest v0.2 Limits)
 
-Mora v0.1 fits well if you are building:
+Mora v0.2 fits well if you are building:
 
 1. **CLI AI agents, MCP servers, and AI Second Brain tools:** `mora build` compiles `.mr` apps and `mora.toml` packages against `mora-rt` into a standalone executable (`~1.20 MiB` with `--slim` / `--no-default-features` or `~3.74 MiB` with bundled TLS + SQLite) featuring `llm.ask` schema retries, `llm.stream` SSE streaming, cooperative `spawn`/`join`, persistent HTTP/1.1 keep-alive pooling, multi-worker `http.serve`, embedded SQLite + vector store (`db.*`), and first-class `mcp.*` stdio/HTTP MCP servers (`6.03 ms` IDE cold start in Suite 3 benchmarks).
 2. **Offline CPU/GPU inference, training & quantized GGUF tools:** `mora build --native` turns `.mr` tensor code, reverse-mode autograd loops, and GGUF loaders (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`) into a `~49.4–74 KiB` dependency-free executable using multi-core `pthread` and AVX2/FMA or ARM NEON (`6.30 ms` min for 400-step XOR training in native C99), while `--gpu=vulkan` adds zero-header live Vulkan 1.0 SPIR-V GPU offloading (`63.2 KiB` ELF) and `--gpu=cuda`/`--gpu=metal` emit CUDA/Metal runtimes & kernels.
@@ -188,7 +188,7 @@ On Windows (`x86_64` PowerShell, adds binary directory to User `PATH`):
 irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
 ```
 
-You can also download the Windows 1-click GUI setup (`mora-0.1.0-setup-x86_64.exe`), Debian/Ubuntu `.deb` (`amd64` or `arm64`), Arch `pacman` package (`.pkg.tar.zst`), or `.tar.gz` archives directly from [GitHub Releases](https://github.com/MuaraAI/Mora/releases) (details in [`packaging/README.md`](packaging/README.md)).
+You can also download the Windows 1-click GUI setup (`mora-0.2.0-setup-x86_64.exe`), Debian/Ubuntu `.deb` (`amd64` or `arm64`), Arch `pacman` package (`.pkg.tar.zst`), or `.tar.gz` archives directly from [GitHub Releases](https://github.com/MuaraAI/Mora/releases) (details in [`packaging/README.md`](packaging/README.md)). Note: release archives now include `mora`, `mora-rt`, and `mora-rt-slim`.
 
 ### Build from Source
 

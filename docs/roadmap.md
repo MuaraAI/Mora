@@ -1,12 +1,12 @@
-# Honest v0.1 Scope, Best-Fit Workloads & Roadmap
+# Honest v0.2 Scope, Best-Fit Workloads & Roadmap
 
 > Language: **English** | [Bahasa Indonesia](roadmap_ID.md)
 
-This document states what **Mora v0.1.0** already delivers reliably today, where it is not yet the right tool, and what upgrades are planned next.
+This document states what **Mora v0.2.0** already delivers reliably today, where it is not yet the right tool, and what upgrades are planned next.
 
 ---
 
-## 1. Where Mora v0.1.0 Shines Today
+## 1. Where Mora v0.2.0 Shines Today
 
 1. **Fast-Starting CLI AI Agents, MCP Servers, Structured Extractors & Edge Gateways:**
    - Single-binary bundles (`mora build`) measure **`~3.74 MiB`** with full `mora-rt` (`3,917,344 B` runtime stub) or **`~1.20 MiB`** (`1,258,424 B` stub / `1,258,853 B` app bundle, `72.9%` smaller than full `4,645,408 B` `mora` CLI) with `--slim` / `--no-default-features`, paired with `6.03 ms` IDE MCP cold-start and `~6.4 MiB` Peak RSS (`6.94 ms` on Suite 1 baseline), outperforming `bun --compile` (`109.2 MB`), Node (`~79–104 MiB` RSS), and Python (`~14–60 MiB` RSS).
@@ -22,11 +22,11 @@ This document states what **Mora v0.1.0** already delivers reliably today, where
 
 ---
 
-## 2. Honest v0.1 Limitations
+## 2. Honest v0.2 Limitations
 
 - **GPU Compute Scope:** Vulkan 1.0 Compute (`--gpu=vulkan` / `--gpu=auto`) executes live GPU kernels across `GPU_MATMUL_FUSED`, 2D@2D `MatMul`, and matching-shape elementwise ops; `--gpu=cuda` and `--gpu=metal` emit compilable `.cu` / `.mm` runtimes and `--emit-gpu` kernels (host compilation requires NVIDIA `nvcc` or macOS Xcode Metal SDK). Distributed multi-GPU training and high-throughput LLM serving still belong in PyTorch, JAX, or dedicated inference engines.
 - **Interpreter/Native split (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `str.*`, `fs.*`, `time.*`, `io.*`, non-literal `json.*`, `py.*`, `gguf.save`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, `try`/`catch`, and `list[T]` only execute in the Interpreter / Bundler; calling them under `--vm` or `--native` is rejected cleanly at IR lowering (`E0501`).
-- **Remaining ecosystem work:** With Phase 1, Phase 2, and Phase 3 (`mora-rt` runtime split, local `mora.toml`/`mora.lock` package manager, and full LSP 3.17 intelligence) shipped, future post-v0.1 work centers on remote registry distribution.
+- **Daemon & Systems Orchestration Scope (Phase 4 Planned):** Always-on multi-channel OS daemon orchestrators (e.g. spawning child ACP coding agents over bidirectional stdio pipes, Unix domain sockets, or mutable shared `map[K, V]` event loops) currently await the Phase 4 stdlib primitives listed below.
 
 ---
 
@@ -49,3 +49,12 @@ This document states what **Mora v0.1.0** already delivers reliably today, where
 - **Completed (Sprint 1): Dedicated `mora-rt` Bundle Binary Split (`--slim`, `--runtime`):** Decoupled `clap`, `lsp.rs`, `fmt.rs`, `codegen_native.rs`, `gpu.rs`, `ir.rs`, `arena_planner.rs`, and `vm.rs` into feature-gated `src/bin/mora_rt.rs`, producing a `3,917,312 B` (~3.74 MiB) full runtime stub (with TLS + SQLite) and `1,258,424 B` (~1.20 MiB, `73.5%` smaller than `4,751,424 B` `mora`) ultra-slim stub with `--no-default-features`.
 - **Completed (Sprint 1): Native Package Manager & Manifest (`mora.toml` / `mora.lock`):** Added `mora init`, `mora pkg {list, check, add, lock}` (pure-Rust TOML parser + deterministic SHA-256 lockfile in `src/manifest.rs`), named imports (`import "pkg"` / `import "pkg/sub"`) alongside `./path.mr`, and default project entry discovery across `check`, `run`, `build`, and `ir`.
 - **Completed (Sprint 2): Richer LSP 3.17 Intelligence (`src/lsp.rs`):** Added cross-file `references`, `prepareRename`/`rename` (local shadowing-safe + workspace-wide `fn`/`schema`), `workspace/symbol`, package-aware `import "pkg"` definition jumps, quick-fix `codeAction` edits (`E0301`–`E0304`, `E0308`), and full `semanticTokens` aligned with [`DESIGN.md`](../DESIGN.md).
+
+### Phase 4: Systems & Daemon Orchestration (`v0.3` Planned)
+Expanding Mora from single-shot AI agents and MCP servers into always-on daemon & process orchestrators:
+1. **Subprocess & Bidirectional Pipe Management (`proc.*`):** Spawn child CLI/agent processes with explicit `env` maps, non-blocking line-by-line `stdin`/`stdout` JSON-RPC pipes, process-group `kill`, and timeout guards.
+2. **Mutable Hash Maps & Multi-Channel Concurrency (`map[K, V]`, `chan[T]`, `select`):** Built-in hash map type alongside cooperative channels and multi-source event `select` across concurrent async tasks.
+3. **OS Process Controls & Unix Domain Sockets (`os.*`, `unix.*`):** Access `os.args()`, file mode helpers (`os.chmod`), `SIGTERM`/`SIGINT` signal hooks, and filesystem-permissioned `unix.listen` / `unix.connect` sockets (`0600`/`0700`).
+4. **Generic HTTP Headers & SSE Client (`http.request`, `http.sse`):** Full custom-header HTTP calls (bearer tokens, webhook HMAC verification) and generic SSE streaming client beyond `llm.stream`.
+5. **Multi-Turn Tool Calling (`llm.chat`):** Structured message array conversations (`system`/`user`/`assistant`/`tool` roles) with OpenAI-compatible function/tool calling schemas.
+6. **TOML Stdlib & Remote Registry (`toml.parse`, `mora publish`):** Expose the pure-Rust TOML parser from [`src/manifest.rs`](../src/manifest.rs) as `toml.parse` and add remote package registry distribution to `mora pkg`.

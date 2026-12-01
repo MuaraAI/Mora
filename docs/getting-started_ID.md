@@ -16,14 +16,14 @@ Panduan ini membahas instalasi Mora via 1-perintah/paket OS maupun build dari so
   ```powershell
   irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
   ```
-  Atau klik 2x `mora-0.1.0-setup-x86_64.exe` dari [GitHub Releases](https://github.com/MuaraAI/Mora/releases).
+  Atau klik 2x `mora-0.2.0-setup-x86_64.exe` dari [GitHub Releases](https://github.com/MuaraAI/Mora/releases).
 - **Debian / Ubuntu (`.deb` untuk `amd64` & `arm64`):**
   ```bash
-  sudo apt install ./mora_0.1.0_amd64.deb
+  sudo apt install ./mora_0.2.0_amd64.deb
   ```
 - **Arch / CachyOS / Manjaro (`pacman` untuk `x86_64` & `aarch64`):**
   ```bash
-  sudo pacman -U mora-0.1.0-1-x86_64.pkg.tar.zst
+  sudo pacman -U mora-0.2.0-1-x86_64.pkg.tar.zst
   ```
 
 Lihat [`packaging/README_ID.md`](../packaging/README_ID.md) untuk templat Homebrew tap dan AUR `PKGBUILD`.
@@ -32,17 +32,19 @@ Lihat [`packaging/README_ID.md`](../packaging/README_ID.md) untuk templat Homebr
 
 ## 2. Prasyarat & Build dari Source
 
-- **Rust toolchain (`cargo` / `rustc`):** Wajib untuk mem-build kompiler dan runtime `mora` (`Cargo.toml` memakai Rust edition `2021` dengan 5 crate: `clap`, `serde`, `serde_json`, `tokio`, `reqwest`).
+- **Rust toolchain (`cargo` / `rustc`):** Wajib untuk mem-build kompiler `mora` dan runtime `mora-rt` (`Cargo.toml` memakai Rust edition `2021` dengan 6 crate langsung: `clap`, `serde`, `serde_json`, `tokio`, `reqwest`, `rusqlite`).
 - **Kompiler C99 (`cc`, `gcc`, atau `clang`) + `pthread` + `libm`:** Opsional, hanya dibutuhkan saat memakai `mora build --native` atau `mora build --shared`. *(Di Windows, `mora.exe` berjalan native penuh, sementara mode `--native` C99 saat ini membutuhkan MinGW-w64 / MSYS2 / WSL untuk `<pthread.h>`.)*
 - **Python 3 (`python3` atau `MORA_PYTHON_BIN`):** Opsional, hanya dibutuhkan jika program memanggil `py.eval` atau `py.call`.
 
 Masuk ke direktori repository Mora dan build binary rilis yang teroptimasi:
 
 ```bash
-cargo build --release
+cargo build --release --bin mora --bin mora-rt
+# Opsional runtime ramping 1.20 MiB tanpa reqwest TLS maupun rusqlite:
+# cargo build --release --no-default-features --bin mora-rt
 ```
 
-Perintah ini menghasilkan `./target/release/mora` (~`3.15 MB` / `3,148,960 B` dengan profil `opt-level = "z"`, `lto = "fat"`, `strip = "symbols"` di `Cargo.toml`).
+Perintah ini menghasilkan `./target/release/mora` (`4,751,424 B`), `./target/release/mora-rt` (`3,917,312 B`), atau `1,258,424 B` ramping via `--no-default-features` (`opt-level = "z"`, `lto = "fat"`, `strip = "symbols"` di `Cargo.toml`).
 
 Agar praktis dipanggil dari mana saja, tautkan ke `PATH` Anda (misal `~/.local/bin/mora`):
 

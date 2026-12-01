@@ -1,6 +1,6 @@
 # Maintainer: MuaraAI <admin@muaraai.com>
 pkgname=mora-bin
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="AI-first programming language with compile-time tensor shapes, autograd, C99 auto-SIMD AOT, GGUF, and structured agent primitives"
 arch=('x86_64' 'aarch64')
@@ -19,6 +19,8 @@ sha256sums_aarch64=('SKIP')
 
 package() {
   install -Dm755 "${srcdir}/mora" "${pkgdir}/usr/bin/mora"
+  [ -f "${srcdir}/mora-rt" ] && install -Dm755 "${srcdir}/mora-rt" "${pkgdir}/usr/bin/mora-rt"
+  [ -f "${srcdir}/mora-rt-slim" ] && install -Dm755 "${srcdir}/mora-rt-slim" "${pkgdir}/usr/bin/mora-rt-slim"
   install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm644 "${srcdir}/NOTICE" "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
 }

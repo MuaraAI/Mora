@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build & publish (e.g. v0.1.0)'
+        description: 'Release tag to build & publish (e.g. v0.2.0)'
         required: true
-        default: 'v0.1.0'
+        default: 'v0.2.0'
         type: string
 
 permissions:
@@ -129,9 +129,12 @@ jobs:
         run: |
           mkdir -p artifacts stage
           cp "target/${{ matrix.target }}/release/mora" stage/mora
-          chmod 755 stage/mora
+          cp "target/${{ matrix.target }}/release/mora-rt" stage/mora-rt
+          cargo build --release --locked --no-default-features --bin mora-rt --target "${{ matrix.target }}"
+          cp "target/${{ matrix.target }}/release/mora-rt" stage/mora-rt-slim
+          chmod 755 stage/mora stage/mora-rt stage/mora-rt-slim
           cp LICENSE NOTICE stage/
-          tar -C stage -czf "artifacts/mora-${{ steps.tag.outputs.ver }}-${{ matrix.target }}.tar.gz" mora LICENSE NOTICE
+          tar -C stage -czf "artifacts/mora-${{ steps.tag.outputs.ver }}-${{ matrix.target }}.tar.gz" mora mora-rt mora-rt-slim LICENSE NOTICE
 
       - name: Package Debian (.deb) and Arch pacman (.pkg.tar.zst)
         if: matrix.deb_arch != ''
@@ -151,8 +154,11 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path artifacts, stage | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\mora.exe" "stage\mora.exe"
+          Copy-Item "target\${{ matrix.target }}\release\mora-rt.exe" "stage\mora-rt.exe"
+          cargo build --release --locked --no-default-features --bin mora-rt --target "${{ matrix.target }}"
+          Copy-Item "target\${{ matrix.target }}\release\mora-rt.exe" "stage\mora-rt-slim.exe"
           Copy-Item "LICENSE", "NOTICE" "stage\"
-          Compress-Archive -Path "stage\mora.exe", "stage\LICENSE", "stage\NOTICE" -DestinationPath "artifacts\mora-${{ steps.tag.outputs.ver }}-${{ matrix.target }}.zip" -Force
+          Compress-Archive -Path "stage\mora.exe", "stage\mora-rt.exe", "stage\mora-rt-slim.exe", "stage\LICENSE", "stage\NOTICE" -DestinationPath "artifacts\mora-${{ steps.tag.outputs.ver }}-${{ matrix.target }}.zip" -Force
 
       - name: Build Windows GUI Installer (Inno Setup 6)
         if: matrix.target == 'x86_64-pc-windows-msvc'

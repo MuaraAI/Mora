@@ -1,12 +1,12 @@
-# Cakupan Jujur v0.1, Skenario Paling Cocok & Roadmap
+# Cakupan Jujur v0.2, Skenario Paling Cocok & Roadmap
 
 > Bahasa: [English](roadmap.md) | **Bahasa Indonesia**
 
-Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.1.0**, kapan sebaiknya tidak memilih Mora terlebih dulu, dan daftar peningkatan prioritas pada rilis berikutnya.
+Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.2.0**, kapan sebaiknya tidak memilih Mora terlebih dulu, dan daftar peningkatan prioritas pada rilis berikutnya.
 
 ---
 
-## 1. Skenario Terbaik untuk Mora v0.1.0 Saat Ini
+## 1. Skenario Terbaik untuk Mora v0.2.0 Saat Ini
 
 1. **AI Agent CLI Cepat, MCP Server, Ekstraktor JSON Ketat & Gateway Edge:**
    - Binary bundle tunggal (`mora build`) kini berukuran **`~3.74 MiB`** dengan `mora-rt` penuh (`3,917,344 B`) atau **`~1.20 MiB`** (stub `1,258,424 B` / bundle `1,258,853 B`, **`72.9%` lebih kecil** dari CLI penuh `4,645,408 B`) lewat `--slim` / `--no-default-features`, disertai cold-start MCP IDE `6.03 ms` dan Peak RSS `~6.4 MiB` (`6.94 ms` di baseline Suite 1), jauh mengungguli `bun --compile` (`109.2 MB`), Node (`~79–104 MiB` RSS), serta Python (`~14–60 MiB` RSS).
@@ -22,11 +22,11 @@ Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.1.0**, kap
 
 ---
 
-## 2. Keterbatasan Jujur v0.1
+## 2. Keterbatasan Jujur v0.2
 
 - **Cakupan Komputasi GPU:** Vulkan 1.0 Compute (`--gpu=vulkan` / `--gpu=auto`) mengeksekusi kernel GPU secara live untuk `GPU_MATMUL_FUSED`, `MatMul` 2D@2D, dan operasi elemen berbentuk sama; `--gpu=cuda` dan `--gpu=metal` memancarkan source runtime `.cu` / `.mm` serta kernel `--emit-gpu` (kompilasi host membutuhkan NVIDIA `nvcc` atau Metal SDK macOS). Training multi-GPU terdistribusi dan serving LLM skala besar tetap lebih tepat di PyTorch, JAX, atau engine inferensi khusus.
 - **Pemisahan Interpreter vs Native (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `str.*`, `fs.*`, `time.*`, `io.*`, `json.*` non-literal, `py.*`, `gguf.save`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, `try`/`catch`, dan `list[T]` berjalan di Interpreter/Bundler; memakainya di `--vm` atau `--native` ditolak eksplisit saat lowering IR dengan `E0501`.
-- **Sisa pekerjaan ekosistem:** Setelah Fase 1, Fase 2, dan seluruh Fase 3 (pemisahan runtime `mora-rt`, manajer paket lokal `mora.toml`/`mora.lock`, serta LSP 3.17 lengkap) tuntas, pengembangan pasca-v0.1 berfokus pada distribusi registry jarak jauh.
+- **Cakupan Orkestrasi Daemon & Sistem (Fase 4 Terjadwal):** Daemon orkestrator multi-kanal selalu-aktif (seperti menjalankan child process coding agent ACP lewat pipe stdio dua arah, Unix domain socket, atau event loop `map[K, V]` bersama) menunggu hadirnya 6 primitif Fase 4 di bawah ini.
 
 ---
 
@@ -49,3 +49,12 @@ Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.1.0**, kap
 - **Selesai (Sprint 1): Binary Bundle Terpisah `mora-rt` (`--slim`, `--runtime`):** Memisahkan `clap`, `lsp.rs`, `fmt.rs`, `codegen_native.rs`, `gpu.rs`, `ir.rs`, `arena_planner.rs`, dan `vm.rs` ke target opsional `src/bin/mora_rt.rs`, menghasilkan stub penuh `3,917,312 B` (~3.74 MiB, dengan TLS + SQLite) dan stub ultra-ramping `1,258,424 B` (~1.20 MiB, `73.5%` lebih kecil dari `mora` `4,751,424 B`) dengan `--no-default-features`.
 - **Selesai (Sprint 1): Manajer Paket & Manifest Native (`mora.toml` / `mora.lock`):** Menambahkan `mora init`, `mora pkg {list, check, add, lock}` (parser TOML murni Rust + SHA-256 lockfile deterministik di `src/manifest.rs`), import paket bernama (`import "pkg"` / `import "pkg/sub"`) mendampingi `./path.mr`, serta resolusi entry default lewat `mora.toml`.
 - **Selesai (Sprint 2): Fitur Lanjutan LSP 3.17 (`src/lsp.rs`):** Menambahkan `references`, `prepareRename`/`rename` lintas file (aman shadowing lokal + lintas workspace `fn`/`schema`), `workspace/symbol`, lompat definisi ke `import "pkg"`, *code action* quick-fix (`E0301`–`E0304`, `E0308`), dan `semanticTokens` penuh selaras [`DESIGN_ID.md`](../DESIGN_ID.md).
+
+### Fase 4: Orkestrasi Sistem & Daemon (`v0.3` Terjadwal)
+Memperluas Mora dari AI agent & server MCP menjadi orkestrator daemon dan subproses selalu-aktif:
+1. **Manajemen Subproses & Pipe Dua Arah (`proc.*`):** Menjalankan child process CLI/coding agent lengkap dengan `env` khusus, baca/tulis pipe `stdin`/`stdout` JSON-RPC non-blocking, terminasi (`kill`), dan batas timeout.
+2. **Hash Map & Kanal Konkurensi (`map[K, V]`, `chan[T]`, `select`):** Tipe map kunci-nilai bawaan beserta channel komunikasi dua arah dan `select` multi-sumber antar task asinkron.
+3. **Kontrol OS & Unix Domain Socket (`os.*`, `unix.*`):** Akses `os.args()`, pengatur izin file (`os.chmod`), penanganan sinyal `SIGTERM`/`SIGINT`, serta socket Unix (`unix.listen` / `unix.connect`, `0600`/`0700`).
+4. **Header Kustom HTTP & Klien SSE Generik (`http.request`, `http.sse`):** Pemanggilan HTTP berheader kustom (Bearer auth, verifikasi HMAC webhook) serta klien streaming SSE umum di luar `llm.stream`.
+5. **Percakapan LLM Multi-Turn & Tool Calling (`llm.chat`):** Riwayat percakapan multi-peran (`system`/`user`/`assistant`/`tool`) dengan pemanggilan fungsi/tool standar OpenAI.
+6. **Stdlib TOML & Registry Paket Jarak Jauh (`toml.parse`, `mora publish`):** Membuka parser TOML murni Rust dari [`src/manifest.rs`](../src/manifest.rs) sebagai `toml.parse` serta distribusi paket jarak jauh pada `mora pkg`.
