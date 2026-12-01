@@ -12,8 +12,8 @@ All three execution modes share the same parser, `import` module resolver, and s
 
 | Language Feature | Interpreter (`mora run` / bundle) | Bytecode VM (`--vm`) | Native C99 AOT (`--native` / `--shared`) |
 | --- | --- | --- | --- |
-| Functions, `schema` (incl. `str`, `list[T]`, nested `schema`), control flow (`if`, `while`, `for 0..n`), `import` | Yes | Yes | Yes |
-| `list[T]`, `for .. in list[T]`, `.push`, `append`, `xs[i] = v`, `str.*` (`split`, `replace`, `slice`, `join`, `byte_at`, `from_byte`, ...) | Yes | `E0501` | Yes (conditional `C99_SYS_RUNTIME`, 0 overhead if unused) |
+| Functions, `schema` (incl. `str`, `list[T]`, `map[K, V]`, `ProcResult`, nested `schema`), control flow (`if`, `while`, `for 0..n`), `import` | Yes | Numeric/Tensor/`schema` only (`list`/`map`/`ProcResult` -> `E0501`) | Yes |
+| `list[T]`, `map[K, V]`, `for .. in list[T]`, `.push`, `append`, `.get`/`.has`/`.remove`/`.keys`/`.values`, `str.*` (`split`, `replace`, `slice`, `join`, `byte_at`, `from_byte`, ...), `fs.*`, `os.{args, exit}`, `proc.run`, `io.{eprint, read_line}` | Yes | `E0501` | Yes (conditional `C99_SYS_RUNTIME` / `C99_OS_RUNTIME`, 0 overhead if unused) |
 | Tensors `f32[...]`, `@`, broadcasting `+ - * /`, activations, losses | Yes | Yes | Yes (Auto-SIMD AVX2/NEON + `pthread`) |
 | 7 Transformer ops (`silu`, `rmsnorm`, `embed`, `rope`, `cache_write`, `kv_attention`, `causal_attention`) | Yes | Yes | Yes |
 | `env.get`, `env.get_or`, `env(key)` | Yes | Yes | Yes |
@@ -21,7 +21,7 @@ All three execution modes share the same parser, `import` module resolver, and s
 | `autograd.*` + constant `json.parse("<lit>", f32[...])` | Yes | Yes | Yes (conditional C99 autograd tape, 0 overhead if unused) |
 | GPU compute offloading (`--gpu`, `--emit-gpu`, `GPU_MATMUL_FUSED`) | No | `GPU_MATMUL_FUSED` CPU parity | Yes (Vulkan 1.0 live; CUDA `.cu` & Metal `.metal`/`.mm` codegen) |
 | `extern fn` + `--link` & C ABI shared exports (`--shared --emit-header`) | No | No | Yes |
-| `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `map[K, V]`, `fs.*`, `os.*`, `proc.*` | Yes | `E0501` | `E0501` |
+| `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `time.*`, `db.*`, `mcp.*` | Yes | `E0501` | `E0501` |
 | `llm.*`, `http.*`, non-literal `json.*`, `py.*`, `spawn`/`join`, `try`/`catch` | Yes | `E0501` | `E0501` |
 
 ---

@@ -226,8 +226,10 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
             IrInstr::FieldGet { obj, .. } => bump(*obj),
             IrInstr::FieldSet { path, val, .. } => {
                 for step in path {
-                    if let crate::ir::IrLValueStep::Index { idx, .. } = step {
-                        bump(*idx);
+                    match step {
+                        crate::ir::IrLValueStep::Index { idx, .. } => bump(*idx),
+                        crate::ir::IrLValueStep::MapIndex { key, .. } => bump(*key),
+                        crate::ir::IrLValueStep::Field { .. } => {}
                     }
                 }
                 bump(*val);
@@ -243,8 +245,10 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
             }
             IrInstr::ListSet { path, idx, val, .. } => {
                 for step in path {
-                    if let crate::ir::IrLValueStep::Index { idx: ir, .. } = step {
-                        bump(*ir);
+                    match step {
+                        crate::ir::IrLValueStep::Index { idx: ir, .. } => bump(*ir),
+                        crate::ir::IrLValueStep::MapIndex { key, .. } => bump(*key),
+                        crate::ir::IrLValueStep::Field { .. } => {}
                     }
                 }
                 bump(*idx);
@@ -252,8 +256,10 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
             }
             IrInstr::ListPush { path, val, .. } => {
                 for step in path {
-                    if let crate::ir::IrLValueStep::Index { idx: ir, .. } = step {
-                        bump(*ir);
+                    match step {
+                        crate::ir::IrLValueStep::Index { idx: ir, .. } => bump(*ir),
+                        crate::ir::IrLValueStep::MapIndex { key, .. } => bump(*key),
+                        crate::ir::IrLValueStep::Field { .. } => {}
                     }
                 }
                 bump(*val);
@@ -262,11 +268,61 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                 bump(*list);
                 bump(*val);
             }
-            IrInstr::StrOp { args, .. } => {
+            IrInstr::StrOp { args, .. } | IrInstr::FsOp { args, .. } => {
                 for r in args {
                     bump(*r);
                 }
             }
+            IrInstr::MapNew { entries, .. } => {
+                for (k, v) in entries {
+                    bump(*k);
+                    bump(*v);
+                }
+            }
+            IrInstr::MapLen { src, .. } => bump(*src),
+            IrInstr::MapGet { map, key, .. } | IrInstr::MapHas { map, key, .. } => {
+                bump(*map);
+                bump(*key);
+            }
+            IrInstr::MapGetOr {
+                map, key, default, ..
+            } => {
+                bump(*map);
+                bump(*key);
+                bump(*default);
+            }
+            IrInstr::MapSet { path, key, val, .. } => {
+                for step in path {
+                    match step {
+                        crate::ir::IrLValueStep::Index { idx, .. } => bump(*idx),
+                        crate::ir::IrLValueStep::MapIndex { key: kr, .. } => bump(*kr),
+                        crate::ir::IrLValueStep::Field { .. } => {}
+                    }
+                }
+                bump(*key);
+                bump(*val);
+            }
+            IrInstr::MapRemove { path, key, .. } => {
+                for step in path {
+                    match step {
+                        crate::ir::IrLValueStep::Index { idx, .. } => bump(*idx),
+                        crate::ir::IrLValueStep::MapIndex { key: kr, .. } => bump(*kr),
+                        crate::ir::IrLValueStep::Field { .. } => {}
+                    }
+                }
+                bump(*key);
+            }
+            IrInstr::MapKeys { map, .. } | IrInstr::MapValues { map, .. } => bump(*map),
+            IrInstr::OsArgs { .. } | IrInstr::IoReadLine { .. } => {}
+            IrInstr::OsExit { code } => bump(*code),
+            IrInstr::ProcRun { cmd, args, env, .. } => {
+                bump(*cmd);
+                bump(*args);
+                if let Some(e) = env {
+                    bump(*e);
+                }
+            }
+            IrInstr::Eprint { src, .. } => bump(*src),
             IrInstr::Call { args, .. } | IrInstr::ExternCall { args, .. } => {
                 for (r, _) in args {
                     bump(*r);

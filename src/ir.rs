@@ -95,7 +95,9 @@ pub enum IrType {
     Tensor { rank: usize },
     ShapeList,
     List(Box<IrType>),
+    Map(Box<IrType>, Box<IrType>),
     Schema(String),
+    ProcResult,
 }
 
 impl fmt::Display for IrType {
@@ -109,15 +111,53 @@ impl fmt::Display for IrType {
             IrType::Tensor { rank } => write!(f, "tensor<{}>", rank),
             IrType::ShapeList => write!(f, "shape"),
             IrType::List(inner) => write!(f, "list<{}>", inner),
+            IrType::Map(k, v) => write!(f, "map<{}, {}>", k, v),
             IrType::Schema(name) => write!(f, "schema<{}>", name),
+            IrType::ProcResult => write!(f, "proc_result"),
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IrLValueStep {
-    Field { owner_schema: String, field: String },
-    Index { idx: Reg, elem_ty: IrType },
+    Field {
+        owner_schema: String,
+        field: String,
+    },
+    Index {
+        idx: Reg,
+        elem_ty: IrType,
+    },
+    MapIndex {
+        key: Reg,
+        key_ty: IrType,
+        val_ty: IrType,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FsOpKind {
+    Read,
+    Write,
+    Exists,
+    ListDir,
+    Mkdir,
+    Remove,
+    IsDir,
+}
+
+impl fmt::Display for FsOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FsOpKind::Read => write!(f, "READ"),
+            FsOpKind::Write => write!(f, "WRITE"),
+            FsOpKind::Exists => write!(f, "EXISTS"),
+            FsOpKind::ListDir => write!(f, "LIST_DIR"),
+            FsOpKind::Mkdir => write!(f, "MKDIR"),
+            FsOpKind::Remove => write!(f, "REMOVE"),
+            FsOpKind::IsDir => write!(f, "IS_DIR"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -529,6 +569,91 @@ pub enum IrInstr {
         out_ty: IrType,
         region: ArenaRegion,
     },
+    MapNew {
+        dst: Reg,
+        key_ty: IrType,
+        val_ty: IrType,
+        entries: Vec<(Reg, Reg)>,
+    },
+    MapLen {
+        dst: Reg,
+        src: Reg,
+    },
+    MapGet {
+        dst: Reg,
+        map: Reg,
+        key: Reg,
+        key_ty: IrType,
+        val_ty: IrType,
+    },
+    MapGetOr {
+        dst: Reg,
+        map: Reg,
+        key: Reg,
+        default: Reg,
+        key_ty: IrType,
+        val_ty: IrType,
+    },
+    MapHas {
+        dst: Reg,
+        map: Reg,
+        key: Reg,
+        key_ty: IrType,
+    },
+    MapSet {
+        var: VarId,
+        path: Vec<IrLValueStep>,
+        key: Reg,
+        val: Reg,
+        key_ty: IrType,
+        val_ty: IrType,
+    },
+    MapRemove {
+        dst: Reg,
+        var: VarId,
+        path: Vec<IrLValueStep>,
+        key: Reg,
+        key_ty: IrType,
+        val_ty: IrType,
+    },
+    MapKeys {
+        dst: Reg,
+        map: Reg,
+        key_ty: IrType,
+    },
+    MapValues {
+        dst: Reg,
+        map: Reg,
+        val_ty: IrType,
+    },
+    FsOp {
+        dst: Reg,
+        op: FsOpKind,
+        args: Vec<Reg>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    OsArgs {
+        dst: Reg,
+    },
+    OsExit {
+        code: Reg,
+    },
+    ProcRun {
+        dst: Reg,
+        cmd: Reg,
+        args: Reg,
+        env: Option<Reg>,
+        region: ArenaRegion,
+    },
+    Eprint {
+        src: Reg,
+        ty: IrType,
+    },
+    IoReadLine {
+        dst: Reg,
+        region: ArenaRegion,
+    },
     Call {
         dst: Reg,
         func: String,
@@ -862,6 +987,7 @@ impl fmt::Display for IrInstr {
                     .map(|s| match s {
                         IrLValueStep::Field { field, .. } => format!(".{}", field),
                         IrLValueStep::Index { idx, .. } => format!("[{}]", idx),
+                        IrLValueStep::MapIndex { key, .. } => format!("[{}]", key),
                     })
                     .collect();
                 write!(f, "FIELD_SET {}{} = {}", var, p.join(""), val)
@@ -891,6 +1017,7 @@ impl fmt::Display for IrInstr {
                     .map(|s| match s {
                         IrLValueStep::Field { field, .. } => format!(".{}", field),
                         IrLValueStep::Index { idx: ir, .. } => format!("[{}]", ir),
+                        IrLValueStep::MapIndex { key, .. } => format!("[{}]", key),
                     })
                     .collect();
                 write!(f, "LIST_SET<{}> {}{}[{}] = {}", elem_ty, var, p.join(""), idx, val)
@@ -906,6 +1033,7 @@ impl fmt::Display for IrInstr {
                     .map(|s| match s {
                         IrLValueStep::Field { field, .. } => format!(".{}", field),
                         IrLValueStep::Index { idx: ir, .. } => format!("[{}]", ir),
+                        IrLValueStep::MapIndex { key, .. } => format!("[{}]", key),
                     })
                     .collect();
                 write!(f, "LIST_PUSH<{}> {}{}.push({})", elem_ty, var, p.join(""), val)
@@ -928,6 +1056,137 @@ impl fmt::Display for IrInstr {
             } => {
                 let a: Vec<String> = args.iter().map(|r| r.to_string()).collect();
                 write!(f, "{} = STR_{}({}) [{}]", dst, op, a.join(", "), region)
+            }
+            IrInstr::MapNew {
+                dst,
+                key_ty,
+                val_ty,
+                entries,
+            } => {
+                let es: Vec<String> = entries.iter().map(|(k, v)| format!("{}: {}", k, v)).collect();
+                write!(
+                    f,
+                    "{} = MAP_NEW<{}, {}> {{{}}}",
+                    dst,
+                    key_ty,
+                    val_ty,
+                    es.join(", ")
+                )
+            }
+            IrInstr::MapLen { dst, src } => write!(f, "{} = MAP_LEN {}", dst, src),
+            IrInstr::MapGet {
+                dst,
+                map,
+                key,
+                key_ty,
+                val_ty,
+            } => write!(f, "{} = MAP_GET<{}, {}> {}[{}]", dst, key_ty, val_ty, map, key),
+            IrInstr::MapGetOr {
+                dst,
+                map,
+                key,
+                default,
+                key_ty,
+                val_ty,
+            } => write!(
+                f,
+                "{} = MAP_GET_OR<{}, {}>({}, {}, {})",
+                dst, key_ty, val_ty, map, key, default
+            ),
+            IrInstr::MapHas {
+                dst,
+                map,
+                key,
+                key_ty,
+            } => write!(f, "{} = MAP_HAS<{}>({}, {})", dst, key_ty, map, key),
+            IrInstr::MapSet {
+                var,
+                path,
+                key,
+                val,
+                key_ty,
+                val_ty,
+            } => {
+                let p: Vec<String> = path
+                    .iter()
+                    .map(|s| match s {
+                        IrLValueStep::Field { field, .. } => format!(".{}", field),
+                        IrLValueStep::Index { idx: ir, .. } => format!("[{}]", ir),
+                        IrLValueStep::MapIndex { key: kr, .. } => format!("[{}]", kr),
+                    })
+                    .collect();
+                write!(
+                    f,
+                    "MAP_SET<{}, {}> {}{}[{}] = {}",
+                    key_ty,
+                    val_ty,
+                    var,
+                    p.join(""),
+                    key,
+                    val
+                )
+            }
+            IrInstr::MapRemove {
+                dst,
+                var,
+                path,
+                key,
+                key_ty,
+                val_ty,
+            } => {
+                let p: Vec<String> = path
+                    .iter()
+                    .map(|s| match s {
+                        IrLValueStep::Field { field, .. } => format!(".{}", field),
+                        IrLValueStep::Index { idx: ir, .. } => format!("[{}]", ir),
+                        IrLValueStep::MapIndex { key: kr, .. } => format!("[{}]", kr),
+                    })
+                    .collect();
+                write!(
+                    f,
+                    "{} = MAP_REMOVE<{}, {}> {}{}.remove({})",
+                    dst,
+                    key_ty,
+                    val_ty,
+                    var,
+                    p.join(""),
+                    key
+                )
+            }
+            IrInstr::MapKeys { dst, map, key_ty } => {
+                write!(f, "{} = MAP_KEYS<{}>({})", dst, key_ty, map)
+            }
+            IrInstr::MapValues { dst, map, val_ty } => {
+                write!(f, "{} = MAP_VALUES<{}>({})", dst, val_ty, map)
+            }
+            IrInstr::FsOp {
+                dst,
+                op,
+                args,
+                region,
+                ..
+            } => {
+                let a: Vec<String> = args.iter().map(|r| r.to_string()).collect();
+                write!(f, "{} = FS_{}({}) [{}]", dst, op, a.join(", "), region)
+            }
+            IrInstr::OsArgs { dst } => write!(f, "{} = OS_ARGS()", dst),
+            IrInstr::OsExit { code } => write!(f, "OS_EXIT {}", code),
+            IrInstr::ProcRun {
+                dst,
+                cmd,
+                args,
+                env,
+                region,
+            } => {
+                if let Some(e) = env {
+                    write!(f, "{} = PROC_RUN({}, {}, {}) [{}]", dst, cmd, args, e, region)
+                } else {
+                    write!(f, "{} = PROC_RUN({}, {}) [{}]", dst, cmd, args, region)
+                }
+            }
+            IrInstr::Eprint { src, ty } => write!(f, "EPRINT {} : {}", src, ty),
+            IrInstr::IoReadLine { dst, region } => {
+                write!(f, "{} = IO_READ_LINE() [{}]", dst, region)
             }
             IrInstr::Call {
                 dst,
@@ -1015,7 +1274,12 @@ impl<'a> Lowerer<'a> {
             Type::Void => IrType::Void,
             Type::Tensor(dims) => IrType::Tensor { rank: dims.len() },
             Type::List(inner) => IrType::List(Box::new(self.type_to_ir(inner, span))),
+            Type::Map(k, v) => IrType::Map(
+                Box::new(self.type_to_ir(k, span)),
+                Box::new(self.type_to_ir(v, span)),
+            ),
             Type::Schema(name) => IrType::Schema(name.clone()),
+            Type::ProcResult => IrType::ProcResult,
             other => {
                 self.unsupported(span, &format!("tipe {}", other));
                 IrType::Void
@@ -1025,8 +1289,13 @@ impl<'a> Lowerer<'a> {
 
     fn schema_is_native(&self, ty: &Type, visiting: &mut HashSet<String>) -> bool {
         match ty {
-            Type::I64 | Type::F32 | Type::Bool | Type::Str | Type::Tensor(_) => true,
+            Type::I64 | Type::F32 | Type::Bool | Type::Str | Type::Tensor(_) | Type::ProcResult => {
+                true
+            }
             Type::List(inner) => self.schema_is_native(inner, visiting),
+            Type::Map(k, v) => {
+                self.schema_is_native(k, visiting) && self.schema_is_native(v, visiting)
+            }
             Type::Schema(name) => {
                 if !visiting.insert(name.clone()) {
                     return true;
@@ -1225,17 +1494,33 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             }
             ExprKind::Index { object, index } => {
                 let (var, obj_ty, mut steps, root_schema) = self.lower_lvalue_path(object)?;
-                let Type::List(elem_ty) = obj_ty else {
-                    self.parent.unsupported(expr.span, "target assignment bukan list[T]");
-                    return None;
-                };
-                let elem_ir = self.parent.type_to_ir(&elem_ty, expr.span);
-                let (idx_r, _) = self.lower_expr(index);
-                steps.push(IrLValueStep::Index {
-                    idx: idx_r,
-                    elem_ty: elem_ir,
-                });
-                Some((var, *elem_ty, steps, root_schema))
+                match obj_ty {
+                    Type::List(elem_ty) => {
+                        let elem_ir = self.parent.type_to_ir(&elem_ty, expr.span);
+                        let (idx_r, _) = self.lower_expr(index);
+                        steps.push(IrLValueStep::Index {
+                            idx: idx_r,
+                            elem_ty: elem_ir,
+                        });
+                        Some((var, *elem_ty, steps, root_schema))
+                    }
+                    Type::Map(k_ty, v_ty) => {
+                        let k_ir = self.parent.type_to_ir(&k_ty, expr.span);
+                        let v_ir = self.parent.type_to_ir(&v_ty, expr.span);
+                        let (key_r, _) = self.lower_expr_expected(index, Some(&k_ty));
+                        steps.push(IrLValueStep::MapIndex {
+                            key: key_r,
+                            key_ty: k_ir,
+                            val_ty: v_ir,
+                        });
+                        Some((var, *v_ty, steps, root_schema))
+                    }
+                    _ => {
+                        self.parent
+                            .unsupported(expr.span, "target assignment bukan list[T] atau map[K, V]");
+                        None
+                    }
+                }
             }
             _ => {
                 self.parent.unsupported(expr.span, "target assignment kompleks");
@@ -1397,25 +1682,52 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     }
                     AssignTarget::Index { object, index, .. } => {
                         let lval = self.lower_lvalue_path(object);
-                        let (idx_r, _) = self.lower_expr(index);
+                        let key_sem = lval.as_ref().and_then(|(_, obj_ty, _, _)| match obj_ty {
+                            Type::Map(k, _) => Some((**k).clone()),
+                            _ => None,
+                        });
+                        let (idx_r, _) = self.lower_expr_expected(index, key_sem.as_ref());
                         let elem_sem = lval.as_ref().and_then(|(_, obj_ty, _, _)| match obj_ty {
-                            Type::List(inner) => Some((**inner).clone()),
+                            Type::List(inner) | Type::Map(_, inner) => Some((**inner).clone()),
                             _ => None,
                         });
                         let (mut val_r, val_ty) = self.lower_expr_expected(value, elem_sem.as_ref());
                         val_r = self.coerce_shape_to_list(val_r);
                         if let Some((var_id, obj_ty, steps, _)) = lval {
-                            let elem_ir = match obj_ty {
-                                Type::List(inner) => self.parent.type_to_ir(&inner, *span),
-                                _ => self.parent.type_to_ir(&val_ty, *span),
-                            };
-                            self.instrs.push(IrInstr::ListSet {
-                                var: var_id,
-                                path: steps,
-                                idx: idx_r,
-                                val: val_r,
-                                elem_ty: elem_ir,
-                            });
+                            match obj_ty {
+                                Type::Map(k_ty, v_ty) => {
+                                    let k_ir = self.parent.type_to_ir(&k_ty, *span);
+                                    let v_ir = self.parent.type_to_ir(&v_ty, *span);
+                                    self.instrs.push(IrInstr::MapSet {
+                                        var: var_id,
+                                        path: steps,
+                                        key: idx_r,
+                                        val: val_r,
+                                        key_ty: k_ir,
+                                        val_ty: v_ir,
+                                    });
+                                }
+                                Type::List(inner) => {
+                                    let elem_ir = self.parent.type_to_ir(&inner, *span);
+                                    self.instrs.push(IrInstr::ListSet {
+                                        var: var_id,
+                                        path: steps,
+                                        idx: idx_r,
+                                        val: val_r,
+                                        elem_ty: elem_ir,
+                                    });
+                                }
+                                _ => {
+                                    let elem_ir = self.parent.type_to_ir(&val_ty, *span);
+                                    self.instrs.push(IrInstr::ListSet {
+                                        var: var_id,
+                                        path: steps,
+                                        idx: idx_r,
+                                        val: val_r,
+                                        elem_ty: elem_ir,
+                                    });
+                                }
+                            }
                         }
                     }
                     AssignTarget::Field {
@@ -1879,9 +2191,54 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 });
                 (dst, Type::List(Box::new(elem_sem)))
             }
-            ExprKind::MapLit(_) => {
-                self.parent.unsupported(expr.span, "map literal");
-                (self.alloc_reg(), Type::Void)
+            ExprKind::MapLit(entries) => {
+                let (expected_k, expected_v) = match expected {
+                    Some(Type::Map(k, v)) => (Some((**k).clone()), Some((**v).clone())),
+                    _ => (None, None),
+                };
+                if entries.is_empty() {
+                    let (Some(k_sem), Some(v_sem)) = (expected_k, expected_v) else {
+                        self.parent.unsupported(expr.span, "map kosong tanpa tipe");
+                        return (self.alloc_reg(), Type::Void);
+                    };
+                    let k_ir = self.parent.type_to_ir(&k_sem, expr.span);
+                    let v_ir = self.parent.type_to_ir(&v_sem, expr.span);
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::MapNew {
+                        dst,
+                        key_ty: k_ir,
+                        val_ty: v_ir,
+                        entries: Vec::new(),
+                    });
+                    return (dst, Type::Map(Box::new(k_sem), Box::new(v_sem)));
+                }
+                let mut lowered_entries = Vec::with_capacity(entries.len());
+                let mut k_sem_opt = expected_k;
+                let mut v_sem_opt = expected_v;
+                for (kexpr, vexpr) in entries {
+                    let (kr, kty) = self.lower_expr_expected(kexpr, k_sem_opt.as_ref());
+                    let (mut vr, vty) = self.lower_expr_expected(vexpr, v_sem_opt.as_ref());
+                    vr = self.coerce_shape_to_list(vr);
+                    if k_sem_opt.is_none() {
+                        k_sem_opt = Some(kty);
+                    }
+                    if v_sem_opt.is_none() {
+                        v_sem_opt = Some(vty);
+                    }
+                    lowered_entries.push((kr, vr));
+                }
+                let k_sem = k_sem_opt.unwrap_or(Type::Void);
+                let v_sem = v_sem_opt.unwrap_or(Type::Void);
+                let k_ir = self.parent.type_to_ir(&k_sem, expr.span);
+                let v_ir = self.parent.type_to_ir(&v_sem, expr.span);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::MapNew {
+                    dst,
+                    key_ty: k_ir,
+                    val_ty: v_ir,
+                    entries: lowered_entries,
+                });
+                (dst, Type::Map(Box::new(k_sem), Box::new(v_sem)))
             }
             ExprKind::TypeArg(_) => {
                 self.parent.unsupported(expr.span, "type argument");
@@ -1968,7 +2325,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 }
 
                 let (mut lhs, lt, mut rhs, rt) = if matches!(*op, BinaryOp::Eq | BinaryOp::NotEq) {
-                    let left_empty = matches!(&left.kind, ExprKind::ListLit(items) if items.is_empty());
+                    let left_empty = matches!(&left.kind, ExprKind::ListLit(items) if items.is_empty())
+                        || matches!(&left.kind, ExprKind::MapLit(entries) if entries.is_empty());
                     if left_empty {
                         let (rr, rt) = self.lower_expr(right);
                         let (lr, lt) = self.lower_expr_expected(left, Some(&rt));
@@ -2048,6 +2406,27 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         self.reg_is_shape_list.insert(dst);
                         (dst, Type::List(Box::new(Type::I64)))
                     }
+                    Type::ProcResult => {
+                        let fty = match field.as_str() {
+                            "status" => Type::I64,
+                            "stdout" | "stderr" => Type::Str,
+                            _ => {
+                                self.parent
+                                    .unsupported(expr.span, &format!("ProcResult.{}", field));
+                                return (self.alloc_reg(), Type::Void);
+                            }
+                        };
+                        let f_ir_ty = self.parent.type_to_ir(&fty, expr.span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::FieldGet {
+                            dst,
+                            obj: obj_reg,
+                            schema: "ProcResult".to_string(),
+                            field: field.clone(),
+                            ty: f_ir_ty,
+                        });
+                        (dst, fty)
+                    }
                     Type::Schema(sname) => {
                         let fty = self
                             .parent
@@ -2076,6 +2455,20 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             }
             ExprKind::Index { object, index } => {
                 let (obj_reg, obj_ty) = self.lower_expr(object);
+                if let Type::Map(k_ty, v_ty) = obj_ty {
+                    let (key_reg, _) = self.lower_expr_expected(index, Some(&k_ty));
+                    let k_ir = self.parent.type_to_ir(&k_ty, expr.span);
+                    let v_ir = self.parent.type_to_ir(&v_ty, expr.span);
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::MapGet {
+                        dst,
+                        map: obj_reg,
+                        key: key_reg,
+                        key_ty: k_ir,
+                        val_ty: v_ir,
+                    });
+                    return (dst, *v_ty);
+                }
                 let (idx_reg, _) = self.lower_expr(index);
                 if self.reg_is_shape_list.contains(&obj_reg) {
                     let dst = self.alloc_reg();
@@ -2097,7 +2490,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     });
                     return (dst, *elem_ty);
                 }
-                self.parent.unsupported(expr.span, "indexing non-list");
+                self.parent.unsupported(expr.span, "indexing non-list/non-map");
                 (self.alloc_reg(), Type::Void)
             }
             ExprKind::Call { callee, args } => self.lower_call(callee, args, expr.span),
@@ -2315,6 +2708,88 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (dst, out_sem);
                         }
+                        ("fs", member) => {
+                            let str_list_ty = Type::List(Box::new(Type::Str));
+                            let (op, out_sem) = match member {
+                                "read" => (FsOpKind::Read, Type::Str),
+                                "write" => (FsOpKind::Write, Type::Void),
+                                "exists" => (FsOpKind::Exists, Type::Bool),
+                                "list_dir" => (FsOpKind::ListDir, str_list_ty),
+                                "mkdir" => (FsOpKind::Mkdir, Type::Void),
+                                "remove" => (FsOpKind::Remove, Type::Void),
+                                "is_dir" => (FsOpKind::IsDir, Type::Bool),
+                                _ => {
+                                    self.parent.unsupported(span, &format!("fs.{}()", member));
+                                    return (self.alloc_reg(), Type::Void);
+                                }
+                            };
+                            let mut lowered_args = Vec::with_capacity(args.len());
+                            for a in args {
+                                let (ar, _) = self.lower_expr(a);
+                                lowered_args.push(ar);
+                            }
+                            let out_ir = self.parent.type_to_ir(&out_sem, span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::FsOp {
+                                dst,
+                                op,
+                                args: lowered_args,
+                                out_ty: out_ir,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
+                        ("os", "args") => {
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::OsArgs { dst });
+                            return (dst, Type::List(Box::new(Type::Str)));
+                        }
+                        ("os", "exit") => {
+                            let (code, _) = self.lower_expr(&args[0]);
+                            self.instrs.push(IrInstr::OsExit { code });
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("proc", "run") => {
+                            let (cmd, _) = self.lower_expr(&args[0]);
+                            let str_list_ty = Type::List(Box::new(Type::Str));
+                            let (mut raw_args, _) =
+                                self.lower_expr_expected(&args[1], Some(&str_list_ty));
+                            raw_args = self.coerce_shape_to_list(raw_args);
+                            let env = if args.len() == 3 {
+                                let env_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                                let (er, _) = self.lower_expr_expected(&args[2], Some(&env_ty));
+                                Some(er)
+                            } else {
+                                None
+                            };
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::ProcRun {
+                                dst,
+                                cmd,
+                                args: raw_args,
+                                env,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::ProcResult);
+                        }
+                        ("io", "eprint") => {
+                            let (src, ty) = self.lower_expr(&args[0]);
+                            let ir_ty = if self.reg_is_shape_list.contains(&src) {
+                                IrType::ShapeList
+                            } else {
+                                self.parent.type_to_ir(&ty, args[0].span)
+                            };
+                            self.instrs.push(IrInstr::Eprint { src, ty: ir_ty });
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("io", "read_line") => {
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::IoReadLine {
+                                dst,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Str);
+                        }
                         _ if matches!(
                             ns.as_str(),
                             "llm"
@@ -2356,6 +2831,10 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         self.instrs.push(IrInstr::ListLen { dst, src: obj_reg });
                         return (dst, Type::I64);
                     }
+                    Type::Map(_, _) => {
+                        self.instrs.push(IrInstr::MapLen { dst, src: obj_reg });
+                        return (dst, Type::I64);
+                    }
                     _ => {}
                 }
             }
@@ -2374,6 +2853,86 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         });
                         return (self.alloc_reg(), Type::Void);
                     }
+                }
+            }
+            if field == "get" {
+                let (obj_reg, obj_ty) = self.lower_expr(object);
+                if let Type::Map(k_sem, v_sem) = obj_ty {
+                    let (key_r, _) = self.lower_expr_expected(&args[0], Some(&k_sem));
+                    let (mut def_r, _) = self.lower_expr_expected(&args[1], Some(&v_sem));
+                    def_r = self.coerce_shape_to_list(def_r);
+                    let key_ir = self.parent.type_to_ir(&k_sem, span);
+                    let val_ir = self.parent.type_to_ir(&v_sem, span);
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::MapGetOr {
+                        dst,
+                        map: obj_reg,
+                        key: key_r,
+                        default: def_r,
+                        key_ty: key_ir,
+                        val_ty: val_ir,
+                    });
+                    return (dst, *v_sem);
+                }
+            }
+            if field == "has" {
+                let (obj_reg, obj_ty) = self.lower_expr(object);
+                if let Type::Map(k_sem, _) = obj_ty {
+                    let (key_r, _) = self.lower_expr_expected(&args[0], Some(&k_sem));
+                    let key_ir = self.parent.type_to_ir(&k_sem, span);
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::MapHas {
+                        dst,
+                        map: obj_reg,
+                        key: key_r,
+                        key_ty: key_ir,
+                    });
+                    return (dst, Type::Bool);
+                }
+            }
+            if field == "remove" {
+                if let Some((var_id, obj_ty, steps, _)) = self.lower_lvalue_path(object) {
+                    if let Type::Map(k_sem, v_sem) = obj_ty {
+                        let (key_r, _) = self.lower_expr_expected(&args[0], Some(&k_sem));
+                        let key_ir = self.parent.type_to_ir(&k_sem, span);
+                        let val_ir = self.parent.type_to_ir(&v_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::MapRemove {
+                            dst,
+                            var: var_id,
+                            path: steps,
+                            key: key_r,
+                            key_ty: key_ir,
+                            val_ty: val_ir,
+                        });
+                        return (dst, Type::Bool);
+                    }
+                }
+            }
+            if field == "keys" {
+                let (obj_reg, obj_ty) = self.lower_expr(object);
+                if let Type::Map(k_sem, _) = obj_ty {
+                    let key_ir = self.parent.type_to_ir(&k_sem, span);
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::MapKeys {
+                        dst,
+                        map: obj_reg,
+                        key_ty: key_ir,
+                    });
+                    return (dst, Type::List(k_sem));
+                }
+            }
+            if field == "values" {
+                let (obj_reg, obj_ty) = self.lower_expr(object);
+                if let Type::Map(_, v_sem) = obj_ty {
+                    let val_ir = self.parent.type_to_ir(&v_sem, span);
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::MapValues {
+                        dst,
+                        map: obj_reg,
+                        val_ty: val_ir,
+                    });
+                    return (dst, Type::List(v_sem));
                 }
             }
             self.parent.unsupported(span, &format!("method .{}()", field));
@@ -2410,6 +2969,10 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     }
                     Type::List(_) => {
                         self.instrs.push(IrInstr::ListLen { dst, src });
+                        (dst, Type::I64)
+                    }
+                    Type::Map(_, _) => {
+                        self.instrs.push(IrInstr::MapLen { dst, src });
                         (dst, Type::I64)
                     }
                     _ => {

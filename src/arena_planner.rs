@@ -49,14 +49,16 @@ fn instr_allocates_frame(instr: &IrInstr) -> bool {
         | IrInstr::AutogradTrack { region, .. }
         | IrInstr::AutogradDetach { region, .. }
         | IrInstr::AutogradGrad { region, .. }
-        | IrInstr::ToStr { region, .. } => *region == ArenaRegion::Frame,
+        | IrInstr::ToStr { region, .. }
+        | IrInstr::IoReadLine { region, .. }
+        | IrInstr::ProcRun { region, .. } => *region == ArenaRegion::Frame,
         IrInstr::Unary { ty, region, .. } => {
             *region == ArenaRegion::Frame && matches!(ty, IrType::Tensor { .. })
         }
         IrInstr::Binary { out_ty, region, .. } => {
             *region == ArenaRegion::Frame && matches!(out_ty, IrType::Tensor { .. } | IrType::Str)
         }
-        IrInstr::StrOp { out_ty, region, .. } => {
+        IrInstr::StrOp { out_ty, region, .. } | IrInstr::FsOp { out_ty, region, .. } => {
             *region == ArenaRegion::Frame && matches!(out_ty, IrType::Str)
         }
         IrInstr::Call { ret_ty, region, .. } => {
@@ -69,7 +71,12 @@ fn instr_allocates_frame(instr: &IrInstr) -> bool {
 fn var_needs_arena(ty: &IrType) -> bool {
     matches!(
         ty,
-        IrType::Tensor { .. } | IrType::Str | IrType::List(_) | IrType::Schema(_)
+        IrType::Tensor { .. }
+            | IrType::Str
+            | IrType::List(_)
+            | IrType::Map(_, _)
+            | IrType::Schema(_)
+            | IrType::ProcResult
     )
 }
 
@@ -122,7 +129,10 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
                 IrInstr::FieldSet { var, ty, .. } if var_needs_arena(ty) => {
                     stored_arena_vars.insert(*var);
                 }
-                IrInstr::ListSet { var, .. } | IrInstr::ListPush { var, .. } => {
+                IrInstr::ListSet { var, .. }
+                | IrInstr::ListPush { var, .. }
+                | IrInstr::MapSet { var, .. }
+                | IrInstr::MapRemove { var, .. } => {
                     stored_arena_vars.insert(*var);
                 }
                 _ => {}
@@ -146,7 +156,9 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
                 | IrInstr::StoreVar { var, .. }
                 | IrInstr::FieldSet { var, .. }
                 | IrInstr::ListSet { var, .. }
-                | IrInstr::ListPush { var, .. } => {
+                | IrInstr::ListPush { var, .. }
+                | IrInstr::MapSet { var, .. }
+                | IrInstr::MapRemove { var, .. } => {
                     if stored_arena_vars.contains(var) {
                         escapes_loop = true;
                         break;
