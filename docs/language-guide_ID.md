@@ -20,18 +20,22 @@ Mora (`.mr`) menggabungkan sintaks kurung kurawal yang ringkas, semantik nilai *
 
 ---
 
-## 2. Modul Multi-File (`import`)
+## 2. Modul Multi-File & Paket (`import` & `mora.toml`)
 
-Pisahkan layer Transformer, helper, dan `schema` ke beberapa file memakai import path string relatif:
+Pisahkan layer Transformer, helper, dan `schema` ke beberapa file lewat import path relatif atau import paket bernama berbasis `mora.toml`:
 
 ```text
 import "./layers.mr"
+import "math_pkg"
+import "math_pkg/extra"
 ```
 
-- Path diselesaikan relatif terhadap file yang mengimpor (`module_loader.rs`).
+- **Import relatif** (`./...`, `../...`, `/...`) diselesaikan relatif terhadap file pengimpor (`module_loader.rs`).
+- **Import paket** (`import "math_pkg"` atau `import "math_pkg/sub"`) membaca daftar `[dependencies]` di file `mora.toml` terdekat ke atas direktori proyek (`manifest.rs`).
+- **Scaffolding proyek & lockfile:** Gunakan `mora init [dir]`, `mora pkg add <nama> --path <dir>`, `mora pkg check`, dan `mora pkg lock` (menulis SHA-256 deterministik ke `mora.lock`).
 - **Diamond import** (beberapa file mengimpor satu modul bersama yang sama) otomatis dide-duplikasi secara DFS post-order.
 - **Diagnostik dengan source map:** Error parsing, tipe, shape, maupun runtime pada file yang diimpor tetap menunjuk ke `file:baris:kolom` aslinya.
-- Path hilang atau siklus import ditolak saat compile dengan **`E0204`**.
+- Path hilang, paket tak terdaftar, atau siklus import ditolak saat compile dengan **`E0204`**.
 
 ---
 

@@ -3,10 +3,11 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::ast::{Block, ElseBranch, Expr, ExprKind, Item, Program, Stmt};
 use crate::diagnostic::{codes, Diagnostic, Severity};
 
 const BUNDLE_MAGIC: &[u8; 16] = b"MORA_BUNDLE_V01!";
@@ -19,10 +20,146 @@ struct BundlePayload {
     source: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct BundleOptions {
+    pub runtime_bin: Option<PathBuf>,
+    pub slim: bool,
+}
+
 #[derive(Debug)]
 pub enum BuildError {
     Diagnostics(Vec<Diagnostic>),
     Io(String),
+}
+
+fn expr_uses_db(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Field { object, .. } => {
+            matches!(&object.kind, ExprKind::Ident(ns) if ns == "db") || expr_uses_db(object)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_uses_db(callee) || args.iter().any(expr_uses_db)
+        }
+        ExprKind::Unary { expr, .. } | ExprKind::Spawn(expr) => expr_uses_db(expr),
+        ExprKind::Binary { left, right, .. } => expr_uses_db(left) || expr_uses_db(right),
+        ExprKind::Index { object, index } => expr_uses_db(object) || expr_uses_db(index),
+        ExprKind::ListLit(items) => items.iter().any(expr_uses_db),
+        ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, _, v)| expr_uses_db(v)),
+        _ => false,
+    }
+}
+
+fn block_uses_db(block: &Block) -> bool {
+    block.stmts.iter().any(stmt_uses_db)
+}
+
+fn stmt_uses_db(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Let { value, .. } => expr_uses_db(value),
+        Stmt::Assign { target, value, .. } => {
+            let t_used = match target {
+                crate::ast::AssignTarget::Var { .. } => false,
+                crate::ast::AssignTarget::Index { object, index, .. } => {
+                    expr_uses_db(object) || expr_uses_db(index)
+                }
+                crate::ast::AssignTarget::Field { object, .. } => expr_uses_db(object),
+            };
+            t_used || expr_uses_db(value)
+        }
+        Stmt::If {
+            cond,
+            then_block,
+            else_branch,
+            ..
+        } => {
+            expr_uses_db(cond)
+                || block_uses_db(then_block)
+                || match else_branch {
+                    Some(ElseBranch::Block(b)) => block_uses_db(b),
+                    Some(ElseBranch::If(s)) => stmt_uses_db(s),
+                    None => false,
+                }
+        }
+        Stmt::ForIn { iter, body, .. } => expr_uses_db(iter) || block_uses_db(body),
+        Stmt::ForRange {
+            start, end, body, ..
+        } => expr_uses_db(start) || expr_uses_db(end) || block_uses_db(body),
+        Stmt::While { cond, body, .. } => expr_uses_db(cond) || block_uses_db(body),
+        Stmt::Return(Some(e), _) | Stmt::ExprStmt(e, _) => expr_uses_db(e),
+        Stmt::TryCatch {
+            try_block,
+            catch_block,
+            ..
+        } => block_uses_db(try_block) || block_uses_db(catch_block),
+        _ => false,
+    }
+}
+
+pub fn program_uses_db(program: &Program) -> bool {
+    program.items.iter().any(|it| match it {
+        Item::Fn(f) => block_uses_db(&f.body),
+        Item::Test(t) => block_uses_db(&t.body),
+        _ => false,
+    })
+}
+
+fn expr_uses_https(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::StrLit(s) => s.to_ascii_lowercase().contains("https://"),
+        ExprKind::Unary { expr, .. } | ExprKind::Spawn(expr) => expr_uses_https(expr),
+        ExprKind::Binary { left, right, .. } => expr_uses_https(left) || expr_uses_https(right),
+        ExprKind::Call { callee, args } => expr_uses_https(callee) || args.iter().any(expr_uses_https),
+        ExprKind::Field { object, .. } => expr_uses_https(object),
+        ExprKind::Index { object, index } => expr_uses_https(object) || expr_uses_https(index),
+        ExprKind::ListLit(items) => items.iter().any(expr_uses_https),
+        ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, _, v)| expr_uses_https(v)),
+        _ => false,
+    }
+}
+
+fn block_uses_https(block: &Block) -> bool {
+    block.stmts.iter().any(stmt_uses_https)
+}
+
+fn stmt_uses_https(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Let { value, .. } => expr_uses_https(value),
+        Stmt::Assign { value, .. } => expr_uses_https(value),
+        Stmt::If {
+            cond,
+            then_block,
+            else_branch,
+            ..
+        } => {
+            expr_uses_https(cond)
+                || block_uses_https(then_block)
+                || match else_branch {
+                    Some(ElseBranch::Block(b)) => block_uses_https(b),
+                    Some(ElseBranch::If(s)) => stmt_uses_https(s),
+                    None => false,
+                }
+        }
+        Stmt::ForIn { iter, body, .. } => expr_uses_https(iter) || block_uses_https(body),
+        Stmt::ForRange {
+            start, end, body, ..
+        } => expr_uses_https(start) || expr_uses_https(end) || block_uses_https(body),
+        Stmt::While { cond, body, .. } => expr_uses_https(cond) || block_uses_https(body),
+        Stmt::Return(Some(e), _) | Stmt::ExprStmt(e, _) => expr_uses_https(e),
+        Stmt::TryCatch {
+            try_block,
+            catch_block,
+            ..
+        } => block_uses_https(try_block) || block_uses_https(catch_block),
+        _ => false,
+    }
+}
+
+pub fn program_uses_https_literal(program: &Program) -> bool {
+    program.items.iter().any(|it| match it {
+        Item::Fn(f) => block_uses_https(&f.body),
+        Item::Test(t) => block_uses_https(&t.body),
+        _ => false,
+    })
 }
 
 pub fn find_bundle_start(bytes: &[u8]) -> Option<usize> {
@@ -120,7 +257,83 @@ pub fn read_embedded_bundle() -> Result<Option<(String, String)>, String> {
     Ok(Some((payload.filename, payload.source)))
 }
 
+fn sibling_exe(base_exe: &Path, stem: &str) -> PathBuf {
+    let file_name = if cfg!(windows) {
+        format!("{}.exe", stem)
+    } else {
+        stem.to_string()
+    };
+    base_exe
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(file_name)
+}
+
+fn resolve_runtime_stub(
+    opts: &BundleOptions,
+    uses_db: bool,
+    uses_https: bool,
+) -> Result<PathBuf, BuildError> {
+    if let Some(ref custom) = opts.runtime_bin {
+        if !custom.is_file() {
+            return Err(BuildError::Io(format!(
+                "binary runtime '--runtime' tidak ditemukan: '{}'",
+                custom.display()
+            )));
+        }
+        return Ok(custom.clone());
+    }
+
+    if let Ok(env_rt) = std::env::var("MORA_RT_BIN") {
+        let trimmed = env_rt.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if !p.is_file() {
+                return Err(BuildError::Io(format!(
+                    "binary runtime MORA_RT_BIN tidak ditemukan: '{}'",
+                    p.display()
+                )));
+            }
+            return Ok(p);
+        }
+    }
+
+    let exe_path = std::env::current_exe()
+        .map_err(|e| BuildError::Io(format!("gagal mendapatkan current_exe: {}", e)))?;
+
+    let slim_sibling = sibling_exe(&exe_path, "mora-rt-slim");
+    let full_rt_sibling = sibling_exe(&exe_path, "mora-rt");
+
+    if opts.slim {
+        if slim_sibling.is_file() {
+            return Ok(slim_sibling);
+        }
+        if full_rt_sibling.is_file() {
+            return Ok(full_rt_sibling);
+        }
+        return Err(BuildError::Io(
+            "runtime ultra-ramping `mora-rt-slim` tidak ditemukan di sebelah `mora`; bangun dengan `cargo build --release --no-default-features --bin mora-rt` lalu pakai `--runtime <path>` atau salin sebagai `mora-rt-slim`".to_string(),
+        ));
+    }
+
+    if !uses_db && !uses_https && slim_sibling.is_file() {
+        return Ok(slim_sibling);
+    }
+    if full_rt_sibling.is_file() {
+        return Ok(full_rt_sibling);
+    }
+    Ok(exe_path)
+}
+
 pub fn build_bundle(source_path: &Path, output_path: &Path) -> Result<(), BuildError> {
+    build_bundle_with_options(source_path, output_path, &BundleOptions::default())
+}
+
+pub fn build_bundle_with_options(
+    source_path: &Path,
+    output_path: &Path,
+    opts: &BundleOptions,
+) -> Result<(), BuildError> {
     let filename = source_path.to_string_lossy().into_owned();
     let (src_file, checked) = crate::check_file(source_path).map_err(BuildError::Diagnostics)?;
 
@@ -139,10 +352,21 @@ pub fn build_bundle(source_path: &Path, output_path: &Path) -> Result<(), BuildE
         }]));
     }
 
-    let exe_path = std::env::current_exe()
-        .map_err(|e| BuildError::Io(format!("gagal mendapatkan current_exe: {}", e)))?;
-    let exe_bytes = fs::read(&exe_path)
-        .map_err(|e| BuildError::Io(format!("gagal membaca runtime mora: {}", e)))?;
+    let uses_db = program_uses_db(&checked.program);
+    if opts.slim && uses_db {
+        return Err(BuildError::Io(
+            "program memakai modul `db.*` (SQLite) yang membutuhkan runtime penuh; hapus `--slim` atau gunakan runtime `mora-rt` penuh".to_string(),
+        ));
+    }
+    let uses_https = program_uses_https_literal(&checked.program);
+    let rt_path = resolve_runtime_stub(opts, uses_db, uses_https)?;
+    let exe_bytes = fs::read(&rt_path).map_err(|e| {
+        BuildError::Io(format!(
+            "gagal membaca runtime mora '{}': {}",
+            rt_path.display(),
+            e
+        ))
+    })?;
 
     let bundled_bytes =
         encode_bundle(&exe_bytes, &filename, &src_file.content).map_err(BuildError::Io)?;

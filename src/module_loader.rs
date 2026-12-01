@@ -69,15 +69,26 @@ fn resolve_import_path(
     from_dir: &Path,
     raw_spec: &str,
     overrides: &HashMap<PathBuf, String>,
-) -> PathBuf {
+    import_origin: Option<(&SourceFile, crate::span::Span)>,
+) -> Result<PathBuf, Vec<Diagnostic>> {
+    if !crate::manifest::is_path_import(raw_spec) {
+        match crate::manifest::resolve_package_import(from_dir, raw_spec) {
+            Ok(Some(resolved)) => return Ok(resolved),
+            Ok(None) => {}
+            Err(msg) => {
+                let file = import_origin.map_or("<module>", |(s, _)| s.name.as_str());
+                return Err(io_error_diag(file, msg, import_origin));
+            }
+        }
+    }
     let exact = from_dir.join(raw_spec);
     if exact.exists()
         || lookup_override(&exact, None, overrides).is_some()
         || raw_spec.ends_with(".mr")
     {
-        exact
+        Ok(exact)
     } else {
-        from_dir.join(format!("{}.mr", raw_spec))
+        Ok(from_dir.join(format!("{}.mr", raw_spec)))
     }
 }
 
@@ -172,7 +183,8 @@ fn visit_module(
     for item in &program.items {
         if let Item::Import(imp) = item {
             import_lines.insert(imp.span.line);
-            let target_path = resolve_import_path(base_dir, &imp.path, overrides);
+            let target_path =
+                resolve_import_path(base_dir, &imp.path, overrides, Some((&mod_source, imp.span)))?;
             let res = visit_module(
                 &target_path,
                 Some((&mod_source, imp.span)),

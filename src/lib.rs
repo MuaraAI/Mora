@@ -1,22 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
+#[cfg(feature = "cli")]
 pub mod arena_planner;
 pub mod ast;
 pub mod autograd;
 pub mod bundler;
 pub mod checker;
+#[cfg(feature = "cli")]
 pub mod cli;
+#[cfg(feature = "cli")]
 pub mod codegen_native;
 pub mod db;
 pub mod diagnostic;
+#[cfg(feature = "cli")]
 pub mod fmt;
 pub mod gguf;
+#[cfg(feature = "cli")]
 pub mod gpu;
 pub mod interpreter;
+#[cfg(feature = "cli")]
 pub mod ir;
 pub mod lexer;
+#[cfg(feature = "cli")]
 pub mod lsp;
+pub mod manifest;
 pub mod mcp;
 pub mod module_loader;
 pub mod parser;
@@ -27,6 +35,7 @@ pub mod tensor;
 pub mod token;
 pub mod types;
 pub mod value;
+#[cfg(feature = "cli")]
 pub mod vm;
 
 use std::path::Path;

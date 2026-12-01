@@ -24,9 +24,9 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - docs/tensors-and-autograd.md / docs/tensors-and-autograd_ID.md: Static/symbolic/`?N` shape rules, `@` & broadcasting, activations/losses, 7 Transformer primitives, reverse-mode `autograd.*`, and local GGUF v2/v3 codecs.
 - docs/agents-and-stdlib.md / docs/agents-and-stdlib_ID.md: Structured `llm.ask`, `llm.stream` SSE, `llm.embed*`, `mcp.*`, `db.*` SQLite/vectors, `str.*`/`fs.*`/`time.*`/`io.*`, `spawn`/`join` Tokio `LocalSet`, multi-worker `http.serve` & keep-alive pooling, `json`, `env`, `py.*`, and `--trace` secret redaction.
 - docs/native-aot-and-vm.md / docs/native-aot-and-vm_ID.md: Backend support matrix (`E0501`), Mora IR, GPU subgraph fusion (`--gpu=vulkan|cuda|metal`, `--emit-gpu`), O(1) Arena Memory Planner, Bytecode VM (`--vm`), C99 multi-core AVX2/NEON `pthread` AOT (`--native`/`--portable`), `extern fn`, `--shared`, and conditional GGUF/autograd C99 runtimes.
-- docs/cli-and-diagnostics.md / docs/cli-and-diagnostics_ID.md: Complete CLI command/flag reference (`--gpu`, `--emit-gpu`), env vars (`MORA_HTTP_WORKERS`, `MORA_GPU*`), `E0101`–`E0501` (`E0409` SQLite, `E0410` MCP), and LSP 3.17 capabilities.
-- docs/benchmarks.md / docs/benchmarks_ID.md: Methodology and full verified numbers for Suite 1 AI Agent, Suite 2 Native Compute (+ Vulkan iGPU scaling), and Suite 3 AI Second Brain MCP benchmarks.
-- docs/roadmap.md / docs/roadmap_ID.md: Honest scope, completed Phase 1 & Phase 2 summaries (GGUF K-Quants, Native Autograd, GPU Backend via Mora IR), and remaining Phase 3 `< 1 MB` `mora-rt` slim runtime split roadmap.
+- docs/cli-and-diagnostics.md / docs/cli-and-diagnostics_ID.md: Complete CLI command/flag reference (`init`, `pkg`, `--slim`, `--runtime`, `--gpu`, `--emit-gpu`), env vars (`MORA_RT_BIN`, `MORA_HTTP_WORKERS`, `MORA_GPU*`), `E0101`-`E0501` (`E0409` SQLite, `E0410` MCP), and LSP 3.17 capabilities.
+- docs/benchmarks.md / docs/benchmarks_ID.md: Methodology and full verified numbers for Suite 1 AI Agent, Suite 2 Native Compute (+ Vulkan iGPU scaling), Suite 3 AI Second Brain MCP benchmarks, and split `mora` / `mora-rt` binary sizes.
+- docs/roadmap.md / docs/roadmap_ID.md: Honest scope, completed Phase 1, Phase 2, and Phase 3 Sprint 1 summaries (`mora-rt` slim runtime split & `mora.toml`/`mora.lock` package manager), and remaining Phase 3 Sprint 2 LSP 3.17 code actions.
 
 ## Agent Skills (`skills/`, English-only)
 - skills/mora/SKILL.md: Skill router & selective installer (`npx skills add MuaraAI/Mora`) for AI agents and developers.
@@ -72,10 +72,12 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - editors/fluxcode/: FluxCode extension manifest (`extension.json`) and local install guide.
 
 ## CLI Summary
-- `mora check <file.mr> [--json]`
-- `mora run <file.mr> [--trace] [--vm] [--json]`
-- `mora build <file.mr> -o <output> [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>] [--gpu [auto|vulkan|cuda|metal|none]] [--emit-gpu <path>] [--json]`
-- `mora ir <file.mr> [--gpu [auto|vulkan|cuda|metal|none]] [--json]`
+- `mora check [file.mr] [--json]`
+- `mora run [file.mr] [--trace] [--vm] [--json]`
+- `mora build [file.mr] -o <output> [--slim] [--runtime <bin>] [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>] [--gpu [auto|vulkan|cuda|metal|none]] [--emit-gpu <path>] [--json]`
+- `mora ir [file.mr] [--gpu [auto|vulkan|cuda|metal|none]] [--json]`
+- `mora init [dir] [--name <pkg>] [--json]`
+- `mora pkg <list|check|add|lock> ...`
 - `mora fmt <files...> [--check] [--stdout] [--json]`
 - `mora test [paths...] [--filter <substr>] [--json]`
 - `mora lsp`

@@ -20,18 +20,22 @@ Mora (`.mr`) combines concise brace syntax, Copy-on-Write (CoW) value semantics,
 
 ---
 
-## 2. Multi-File Modules (`import`)
+## 2. Multi-File Modules & Packages (`import` & `mora.toml`)
 
-Split reusable helpers, layers, and schemas across files using relative string imports:
+Split reusable helpers, layers, and schemas across files using relative path imports or named package imports backed by `mora.toml`:
 
 ```text
 import "./layers.mr"
+import "math_pkg"
+import "math_pkg/extra"
 ```
 
-- Paths resolve relative to the importing file (`module_loader.rs`).
+- **Relative imports** (`./...`, `../...`, `/...`) resolve relative to the importing file (`module_loader.rs`).
+- **Package imports** (such as `import "math_pkg"` or `import "math_pkg/sub"`) look up `[dependencies]` in the nearest `mora.toml` walking upward from the importing file (`manifest.rs`).
+- **Project scaffolding & lockfile:** Use `mora init [dir]`, `mora pkg add <name> --path <dir>`, `mora pkg check`, and `mora pkg lock` (generates deterministic SHA-256 `mora.lock`).
 - **Diamond imports** (multiple modules importing the same shared file) are automatically deduplicated in DFS post-order.
 - **Diagnostics with source maps:** Type, shape, parse, and runtime errors inside imported modules report their original `file:line:col` cleanly.
-- Missing files or circular imports fail statically with **`E0204`**.
+- Missing files, undeclared packages, or circular imports fail statically with **`E0204`**.
 
 ---
 

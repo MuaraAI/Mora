@@ -8,6 +8,11 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ## [Unreleased]
 
+### Ditambahkan (Fase 3 Sprint 1: Pemisahan Runtime Ramping `mora-rt` & Manajer Paket Native)
+- **Binary Runtime Khusus `mora-rt` (`Cargo.toml`, `src/bin/mora_rt.rs`, `src/lib.rs`, `src/db.rs`, `src/runtime.rs`):** Menambahkan feature flag `cli = ["dep:clap"]`, `tls = ["dep:reqwest"]`, dan `sqlite = ["dep:rusqlite"]` di `Cargo.toml` tanpa satu pun crate baru (`Cargo.lock` tidak berubah). Binary `mora-rt` menanggalkan `clap`, `lsp`, `fmt`, `codegen_native`, `gpu`, `ir`, `arena_planner`, dan `vm` (serta stub bersih saat tanpa `sqlite` / `tls`), menghasilkan ukuran `3,917,344 B` (`mora-rt` default) dan `1,258,424 B` (`~1.20 MiB`, `72.9%` lebih kecil dari `mora` `4,645,408 B`) dengan `--no-default-features` (`mora-rt-slim`). Bundel `examples/linear_relu.mr` dengan `mora-rt` ramping menghasilkan executable mandiri `1,258,853 B`.
+- **Pemilihan Runtime Cerdas (`src/bundler.rs`, `src/cli.rs`):** Menambahkan `BundleOptions` (`--slim`, `--runtime <bin>`, `MORA_RT_BIN`), deteksi kebutuhan AST (`program_uses_db`, `program_uses_https_literal`), dan pencarian `mora-rt-slim` / `mora-rt` di direktori yang sama dengan fallback mulus ke `mora`.
+- **Manajer Paket Native & Lockfile (`src/manifest.rs`, `src/module_loader.rs`, `src/cli.rs`):** Menambahkan parser/serializer `mora.toml` murni Rust, generator checksum SHA-256 `mora.lock`, resolusi impor paket (`import "pkg"` dan `import "pkg/sub"`), perintah `mora init`, `mora pkg <list|check|add|lock>`, serta fallback otomatis ke `[package] entry` pada `mora.toml` saat `[file.mr]` tidak ditulis di `check`, `run`, `build`, dan `ir`.
+
 ### Ditambahkan (Fase 2 Sprint 2: Backend Komputasi GPU via Mora IR)
 - **Fusi Subgraf GPU & Modul Kernel (`src/gpu.rs`, `src/ir.rs`, `src/arena_planner.rs`, `src/vm.rs`):** Menambahkan `IrInstr::GpuMatmulFused`, `GpuActivation` (`none|relu|silu|tanh|sigmoid`), `GpuTarget` (`none|auto|vulkan|cuda|metal`), serta `plan_gpu_offload` yang memfusikan urutan `MatMul` 2D@2D + bias 1D opsional + aktivasi di Mora IR sembari menjaga verifikasi shape statis dan lifetime memori Arena O(1) (ketika autograd nonaktif), lengkap dengan eksekusi VM untuk `GpuMatmulFused`.
 - **Runtime Vulkan 1.0 Live Tanpa Header (`src/gpu.rs`, `src/codegen_native.rs`):** Menyematkan shader compute SPIR-V 1.0 tervalidasi `spirv-val` (`matmul_fused` tile 16x16 shared-memory dan `elem_bin` 256-thread) beserta runtime C99 mandiri yang memuat `libvulkan.so.1` / `libvulkan.1.dylib` via `dlopen` dengan buffer device *persistently mapped*, nol overhead saat `--gpu` tidak dipakai, dan kontrol runtime `MORA_GPU=0`, `MORA_GPU_TRACE=1`, serta `MORA_GPU_MIN_OPS`. Terverifikasi live di `Intel(R) HD Graphics 520 (SKL GT2)` pada `mlp_compute.mr` (`160` dispatch, paritas persis `checksum=22.6567`), `512x512`, dan `1024x1024` GEMM.
@@ -27,7 +32,7 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 - **Benchmark Suite #3 & Contoh Program:** Menambahkan `examples/second_brain_mcp.mr`, `examples/streaming_agent.mr`, dan benchmark MCP stdio 8-target reproduksibel di `examples/compare/mcp/` (`mora_bundle`: cold start `6.03 ms`, `92` baris kode, `0` paket luar).
 
 Rencana pengembangan berikutnya di [`docs/roadmap_ID.md`](docs/roadmap_ID.md):
-- **Fase 3: Runtime Ramping & Ekosistem Paket:** Pemisahan runtime khusus `mora-rt` (`< 1 MB`), manajer paket/manifest, serta *code actions* LSP 3.17 lanjutan.
+- **Fase 3 Sprint 2: Code Actions LSP 3.17 Lanjutan:** Quick-fix, aksi diagnostik, dan penyempurnaan navigasi simbol workspace di `src/lsp.rs`.
 
 ---
 

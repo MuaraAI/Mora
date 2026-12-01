@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
+#[cfg(feature = "sqlite")]
+mod sqlite_impl {
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::rc::Rc;
@@ -543,10 +545,124 @@ fn split_sql_statements(sql: &str) -> Vec<String> {
     }
     out
 }
+} // mod sqlite_impl
 
-#[cfg(test)]
+#[cfg(feature = "sqlite")]
+pub use sqlite_impl::DbPool;
+
+#[cfg(not(feature = "sqlite"))]
+mod slim_stub {
+    use std::collections::HashMap;
+
+    use crate::checker::SchemaDef;
+    use crate::diagnostic::RuntimeError;
+    use crate::tensor::Tensor;
+    use crate::value::Value;
+
+    pub struct DbPool;
+
+    impl Default for DbPool {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    fn slim_err() -> RuntimeError {
+        RuntimeError::new(
+            "db",
+            "SQLite (db.*) tidak tersedia pada runtime slim mora-rt; build ulang tanpa --slim",
+        )
+    }
+
+    impl DbPool {
+        pub fn new() -> Self {
+            Self
+        }
+
+        pub fn exec(&mut self, _path: &str, _sql: &str) -> Result<i64, RuntimeError> {
+            Err(slim_err())
+        }
+
+        pub fn exec_params(
+            &mut self,
+            _path: &str,
+            _sql: &str,
+            _params: &[String],
+        ) -> Result<i64, RuntimeError> {
+            Err(slim_err())
+        }
+
+        pub fn query_schema(
+            &mut self,
+            _path: &str,
+            _sql: &str,
+            _params: &[String],
+            _schema_name: &str,
+            _schemas: &HashMap<String, SchemaDef>,
+        ) -> Result<Value, RuntimeError> {
+            Err(slim_err())
+        }
+
+        pub fn put_vec(
+            &mut self,
+            _path: &str,
+            _table: &str,
+            _key: &str,
+            _vec: &Tensor,
+        ) -> Result<(), RuntimeError> {
+            Err(slim_err())
+        }
+
+        pub fn get_vec(
+            &mut self,
+            _path: &str,
+            _table: &str,
+            _key: &str,
+        ) -> Result<Tensor, RuntimeError> {
+            Err(slim_err())
+        }
+
+        pub fn vec_keys(
+            &mut self,
+            _path: &str,
+            _table: &str,
+        ) -> Result<Vec<String>, RuntimeError> {
+            Err(slim_err())
+        }
+
+        pub fn load_vecs(
+            &mut self,
+            _path: &str,
+            _table: &str,
+        ) -> Result<Tensor, RuntimeError> {
+            Err(slim_err())
+        }
+
+        pub fn delete_vec(
+            &mut self,
+            _path: &str,
+            _table: &str,
+            _key: &str,
+        ) -> Result<bool, RuntimeError> {
+            Err(slim_err())
+        }
+    }
+}
+
+#[cfg(not(feature = "sqlite"))]
+pub use slim_stub::DbPool;
+
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+    use std::time::UNIX_EPOCH;
+
+    use crate::checker::SchemaDef;
+    use crate::tensor::Tensor;
+    use crate::types::Type;
+    use crate::value::Value;
 
     fn test_schemas() -> HashMap<String, SchemaDef> {
         let mut schemas = HashMap::new();

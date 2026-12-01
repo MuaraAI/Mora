@@ -8,6 +8,11 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ## [Unreleased]
 
+### Added (Phase 3 Sprint 1: Slim `mora-rt` Runtime Split & Native Package Manager)
+- **Dedicated `mora-rt` Runtime Binary (`Cargo.toml`, `src/bin/mora_rt.rs`, `src/lib.rs`, `src/db.rs`, `src/runtime.rs`):** Feature-gated `cli = ["dep:clap"]`, `tls = ["dep:reqwest"]`, and `sqlite = ["dep:rusqlite"]` in `Cargo.toml` with zero new external crates (`Cargo.lock` untouched). Added `[[bin]] name = "mora-rt"` stripping `clap`, `lsp`, `fmt`, `codegen_native`, `gpu`, `ir`, `arena_planner`, and `vm` (plus clean compile-time stubs when built without `sqlite` / `tls`), yielding `3,917,344 B` (`mora-rt` default) and `1,258,424 B` (`~1.20 MiB`, `72.9%` smaller than `4,645,408 B` `mora`) with `--no-default-features` (`mora-rt-slim`). Bundling `examples/linear_relu.mr` against slim `mora-rt` produces a `1,258,853 B` standalone executable.
+- **Smart Runtime Selection (`src/bundler.rs`, `src/cli.rs`):** Added `BundleOptions` (`--slim`, `--runtime <bin>`, `MORA_RT_BIN`), AST capability detection (`program_uses_db`, `program_uses_https_literal`), and sibling `mora-rt-slim` / `mora-rt` lookup with transparent fallback to `mora` when `mora-rt` is absent.
+- **Native Package Manager & Lockfile (`src/manifest.rs`, `src/module_loader.rs`, `src/cli.rs`):** Implemented zero-crate `mora.toml` parser/serializer, FIPS 180-4 SHA-256 `mora.lock` generator, package import resolution (`import "pkg"` and `import "pkg/sub"` alongside relative `./path.mr`), `mora init`, `mora pkg <list|check|add|lock>`, and automatic fallback to `[package] entry` in `mora.toml` when `[file.mr]` is omitted on `check`, `run`, `build`, and `ir`.
+
 ### Added (Phase 2 Sprint 2: GPU Compute Backend via Mora IR)
 - **GPU Subgraph Fusion & Kernel Module (`src/gpu.rs`, `src/ir.rs`, `src/arena_planner.rs`, `src/vm.rs`):** Added `IrInstr::GpuMatmulFused`, `GpuActivation` (`none|relu|silu|tanh|sigmoid`), `GpuTarget` (`none|auto|vulkan|cuda|metal`), and `plan_gpu_offload` fusing single-use `2D @ 2D` `MatMul + optional 1D bias + activation` sequences in Mora IR while retaining static tensor shape checks and O(1) Arena memory lifetimes (when autograd is inactive). Added matching VM execution for `GpuMatmulFused`.
 - **Zero-Header Live Vulkan 1.0 Compute Runtime (`src/gpu.rs`, `src/codegen_native.rs`):** Embedded `spirv-val`-validated SPIR-V 1.0 compute shaders (`matmul_fused` 16x16 shared-memory tiled kernel & `elem_bin` 256-thread kernel) and a self-contained C99 runtime dynamically loading `libvulkan.so.1` / `libvulkan.1.dylib` via `dlopen` with persistently mapped growable device buffers, zero changes/overhead when `--gpu` is omitted, and runtime knobs `MORA_GPU=0`, `MORA_GPU_TRACE=1`, and `MORA_GPU_MIN_OPS`. Verified live on `Intel(R) HD Graphics 520 (SKL GT2)` across `mlp_compute.mr` (`160` dispatches, exact `checksum=22.6567` parity), `512x512`, and `1024x1024` GEMMs.
@@ -27,7 +32,7 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 - **Benchmark Suite #3 & Examples:** Added `examples/second_brain_mcp.mr`, `examples/streaming_agent.mr`, and reproducible 8-target stdio MCP benchmark in `examples/compare/mcp/` (`mora_bundle`: `6.03 ms` cold start, `92` code LOC, `0` external deps).
 
 Planned next upgrades tracked in [`docs/roadmap.md`](docs/roadmap.md):
-- **Phase 3: Ultra-Slim Runtime Split & Package Ecosystem:** Dedicated `< 1 MB` `mora-rt` bundle runtime separation, package manifest/registry tooling, and richer LSP 3.17 code actions.
+- **Phase 3 Sprint 2: Richer LSP 3.17 Code Actions:** Quick-fixes, diagnostics actions, and workspace symbol navigation polish in `src/lsp.rs`.
 
 ---
 

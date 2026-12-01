@@ -29,10 +29,98 @@ pub struct RuntimeConfig {
 }
 
 pub struct RuntimeClient {
+    #[cfg(feature = "tls")]
     http: RefCell<Option<reqwest::Client>>,
     pool: RefCell<HashMap<(String, u16), Vec<(TcpStream, Instant)>>>,
     reused_conns: Cell<usize>,
     pub trace: bool,
+}
+
+pub fn parse_dotenv_lines(content: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for raw_line in content.lines() {
+        let mut line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("export ") {
+            line = rest.trim_start();
+        }
+        let Some((raw_key, raw_val)) = line.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        if key.is_empty()
+            || key.as_bytes()[0].is_ascii_digit()
+            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            continue;
+        }
+        let v = raw_val.trim();
+        let val = if let Some(inner) = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            let mut decoded = String::with_capacity(inner.len());
+            let mut chars = inner.chars();
+            while let Some(ch) = chars.next() {
+                if ch == '\\' {
+                    match chars.next() {
+                        Some('n') => decoded.push('\n'),
+                        Some('r') => decoded.push('\r'),
+                        Some('t') => decoded.push('\t'),
+                        Some('"') => decoded.push('"'),
+                        Some('\\') => decoded.push('\\'),
+                        Some(other) => {
+                            decoded.push('\\');
+                            decoded.push(other);
+                        }
+                        None => decoded.push('\\'),
+                    }
+                } else {
+                    decoded.push(ch);
+                }
+            }
+            decoded
+        } else if let Some(inner) = v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+            inner.to_string()
+        } else {
+            let mut cutoff = v.len();
+            let bytes = v.as_bytes();
+            for i in 0..bytes.len() {
+                if bytes[i] == b'#' && i > 0 && bytes[i - 1].is_ascii_whitespace() {
+                    cutoff = i;
+                    break;
+                }
+            }
+            v[..cutoff].trim().to_string()
+        };
+        out.push((key.to_string(), val));
+    }
+    out
+}
+
+pub fn load_dotenv_file(path: &std::path::Path) {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return;
+    };
+    for (key, val) in parse_dotenv_lines(&content) {
+        if val.is_empty() || std::env::var_os(&key).is_some() {
+            continue;
+        }
+        std::env::set_var(&key, &val);
+    }
+}
+
+pub fn load_dotenv_for_target(target_path: Option<&std::path::Path>) {
+    if let Some(p) = target_path {
+        let dir = if p.is_dir() {
+            Some(p)
+        } else {
+            p.parent().filter(|parent| !parent.as_os_str().is_empty())
+        };
+        if let Some(d) = dir {
+            load_dotenv_file(&d.join(".env"));
+        }
+    }
+    load_dotenv_file(std::path::Path::new(".env"));
 }
 
 fn has_proxy_env() -> bool {
@@ -677,6 +765,7 @@ async fn read_fast_http_body(
 impl RuntimeClient {
     pub fn new(config: &RuntimeConfig) -> Result<Self, RuntimeError> {
         Ok(Self {
+            #[cfg(feature = "tls")]
             http: RefCell::new(None),
             pool: RefCell::new(HashMap::new()),
             reused_conns: Cell::new(0),
@@ -727,6 +816,7 @@ impl RuntimeClient {
         entries.push((stream, Instant::now()));
     }
 
+    #[cfg(feature = "tls")]
     #[cold]
     #[inline(never)]
     fn reqwest_client(&self) -> Result<reqwest::Client, RuntimeError> {
@@ -742,6 +832,7 @@ impl RuntimeClient {
         Ok(client)
     }
 
+    #[cfg(feature = "tls")]
     #[cold]
     #[inline(never)]
     fn reqwest_send_boxed<'a>(
@@ -790,6 +881,29 @@ impl RuntimeClient {
                 RuntimeError::new(err_kind, Self::redact_secret(&msg, secret))
             })?;
             Ok((status, text))
+        })
+    }
+
+    #[cfg(not(feature = "tls"))]
+    fn reqwest_send_boxed<'a>(
+        &'a self,
+        _method: &'static str,
+        url: &'a str,
+        _content_type: Option<&'a str>,
+        _bearer: Option<&'a str>,
+        _body: Option<&'a str>,
+        err_kind: &'static str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(u16, String), RuntimeError>> + 'a>,
+    > {
+        Box::pin(async move {
+            Err(RuntimeError::new(
+                err_kind,
+                format!(
+                    "HTTPS/TLS ('{}') tidak tersedia pada runtime slim mora-rt; gunakan http:// atau build ulang tanpa --slim",
+                    url
+                ),
+            ))
         })
     }
 
@@ -1406,6 +1520,7 @@ impl RuntimeClient {
         Ok(Some(full_text))
     }
 
+    #[cfg(feature = "tls")]
     #[cold]
     #[inline(never)]
     async fn reqwest_sse_stream<F, Fut>(
@@ -1486,6 +1601,27 @@ impl RuntimeClient {
             on_delta(d).await?;
         }
         Ok(full_text)
+    }
+
+    #[cfg(not(feature = "tls"))]
+    async fn reqwest_sse_stream<F, Fut>(
+        &self,
+        url: &str,
+        _api_key: &str,
+        _body_str: &str,
+        _on_delta: &mut F,
+    ) -> Result<String, RuntimeError>
+    where
+        F: FnMut(String) -> Fut,
+        Fut: std::future::Future<Output = Result<(), RuntimeError>>,
+    {
+        Err(RuntimeError::new(
+            "llm",
+            format!(
+                "HTTPS/TLS streaming ('{}') tidak tersedia pada runtime slim mora-rt; gunakan http:// atau build ulang tanpa --slim",
+                url
+            ),
+        ))
     }
 
     pub async fn llm_ask_schema(
@@ -2438,6 +2574,7 @@ mod tests {
         });
 
         let client = RuntimeClient::new(&RuntimeConfig { trace: false }).unwrap();
+        #[cfg(feature = "tls")]
         assert!(client.http.borrow().is_none());
 
         let post_url = format!("http://{}/v1/embeddings", addr);
@@ -2451,6 +2588,7 @@ mod tests {
         let chunk_resp = client.http_get(&get_url).await.unwrap();
         assert_eq!(chunk_resp, "{\"a\":2}");
 
+        #[cfg(feature = "tls")]
         assert!(client.http.borrow().is_none());
         server.await.unwrap();
     }
@@ -2593,5 +2731,62 @@ mod tests {
         assert_eq!(full, "Halo Mora!");
         assert_eq!(client.pool_idle_count(), 1);
         server.await.unwrap();
+    }
+
+    #[test]
+    fn dotenv_parses_quotes_comments_and_respects_existing_env() {
+        let parsed = parse_dotenv_lines(
+            r#"
+# Comment line
+MORA_DOTENV_PLAIN=deepseek-chat # inline comment
+export MORA_DOTENV_QUOTED="https://api.example.com/v1"
+MORA_DOTENV_SINGLE='sk-single#kept'
+MORA_DOTENV_EMPTY=
+123_BAD_KEY=ignored
+"#,
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                ("MORA_DOTENV_PLAIN".to_string(), "deepseek-chat".to_string()),
+                (
+                    "MORA_DOTENV_QUOTED".to_string(),
+                    "https://api.example.com/v1".to_string()
+                ),
+                ("MORA_DOTENV_SINGLE".to_string(), "sk-single#kept".to_string()),
+                ("MORA_DOTENV_EMPTY".to_string(), String::new()),
+            ]
+        );
+
+        let dir = std::env::temp_dir().join(format!("mora_dotenv_rt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target_mr = dir.join("demo.mr");
+        std::fs::write(&target_mr, "fn main() {}\n").unwrap();
+        std::fs::write(
+            dir.join(".env"),
+            "MORA_DOTENV_TEST_NEW_KEY=from_dotenv\nMORA_DOTENV_TEST_EXISTING_KEY=overwritten\nMORA_DOTENV_TEST_EMPTY_KEY=\n",
+        )
+        .unwrap();
+
+        std::env::set_var("MORA_DOTENV_TEST_EXISTING_KEY", "shell_value");
+        std::env::remove_var("MORA_DOTENV_TEST_NEW_KEY");
+        std::env::remove_var("MORA_DOTENV_TEST_EMPTY_KEY");
+
+        load_dotenv_for_target(Some(&target_mr));
+
+        assert_eq!(
+            std::env::var("MORA_DOTENV_TEST_NEW_KEY").as_deref(),
+            Ok("from_dotenv")
+        );
+        assert_eq!(
+            std::env::var("MORA_DOTENV_TEST_EXISTING_KEY").as_deref(),
+            Ok("shell_value")
+        );
+        assert!(std::env::var_os("MORA_DOTENV_TEST_EMPTY_KEY").is_none());
+
+        std::env::remove_var("MORA_DOTENV_TEST_NEW_KEY");
+        std::env::remove_var("MORA_DOTENV_TEST_EXISTING_KEY");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

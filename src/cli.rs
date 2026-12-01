@@ -10,7 +10,9 @@ use clap::{Parser, Subcommand};
 
 use crate::arena_planner::plan_arenas;
 use crate::ast::Item;
-use crate::bundler::{build_bundle, read_embedded_bundle, BuildError};
+use crate::bundler::{
+    build_bundle_with_options, read_embedded_bundle, BuildError, BundleOptions,
+};
 use crate::codegen_native::{compile_native, NativeBuildOptions};
 use crate::diagnostic::{codes, Diagnostic, Severity};
 use crate::fmt::format_source;
@@ -18,8 +20,11 @@ use crate::gpu::{plan_gpu_offload, GpuTarget};
 use crate::interpreter::{run_program, run_tests_for_file};
 use crate::ir::lower_program;
 use crate::lexer::lex;
+use crate::manifest::{
+    add_dependency, find_manifest, init_project, load_manifest, write_lockfile,
+};
 use crate::parser::parse;
-use crate::runtime::RuntimeConfig;
+use crate::runtime::{load_dotenv_for_target, RuntimeConfig};
 use crate::span::SourceFile;
 use crate::vm::{compile_bytecode, run_vm_stdout};
 
@@ -36,18 +41,18 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Parse and type/shape-check a .mr file without executing it
+    /// Parse and type/shape-check a .mr file (or project entry in mora.toml) without executing it
     Check {
-        /// Path to the .mr source file
-        file: PathBuf,
+        /// Path to the .mr source file (defaults to mora.toml [package] entry)
+        file: Option<PathBuf>,
         /// Emit diagnostics as one JSON object per line on stderr
         #[arg(long)]
         json: bool,
     },
-    /// Check and execute a .mr file in the interpreter (or Mora Bytecode VM with --vm)
+    /// Check and execute a .mr file (or project entry in mora.toml) in the interpreter or --vm
     Run {
-        /// Path to the .mr source file
-        file: PathBuf,
+        /// Path to the .mr source file (defaults to mora.toml [package] entry)
+        file: Option<PathBuf>,
         /// Print raw HTTP/LLM request and response traces (API keys redacted)
         #[arg(long)]
         trace: bool,
@@ -58,13 +63,19 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Bundle a .mr file with the Mora runtime, or compile to native C99 AOT / C shared library
+    /// Bundle a .mr file with mora/mora-rt runtime, or compile to native C99 AOT / GPU / shared library
     Build {
-        /// Path to the .mr source file
-        file: PathBuf,
+        /// Path to the .mr source file (defaults to mora.toml [package] entry)
+        file: Option<PathBuf>,
         /// Output binary (or C99 source with --emit-c / .so with --shared) path
         #[arg(short = 'o', long = "output")]
         output: PathBuf,
+        /// Bundle using ultra-slim mora-rt-slim stub (no TLS/SQLite, smallest footprint)
+        #[arg(long)]
+        slim: bool,
+        /// Explicit runtime stub executable path for bundle mode (overrides MORA_RT_BIN / sibling lookup)
+        #[arg(long = "runtime")]
+        runtime_bin: Option<PathBuf>,
         /// Lower to Mora IR, plan arenas, emit C99, and compile to a native machine binary via cc
         #[arg(long)]
         native: bool,
@@ -95,14 +106,30 @@ pub enum Command {
     },
     /// Lower a .mr file to Mora IR and run the automatic Arena Memory Planner
     Ir {
-        /// Path to the .mr source file
-        file: PathBuf,
+        /// Path to the .mr source file (defaults to mora.toml [package] entry)
+        file: Option<PathBuf>,
         /// Run the GPU compute offloading & fusion pass (auto, vulkan, cuda, metal, none)
         #[arg(long, num_args = 0..=1, default_missing_value = "auto")]
         gpu: Option<GpuTarget>,
         /// Emit diagnostics as one JSON object per line on stderr
         #[arg(long)]
         json: bool,
+    },
+    /// Initialize a new Mora package with mora.toml and src/main.mr
+    Init {
+        /// Target directory (defaults to current directory)
+        dir: Option<PathBuf>,
+        /// Package name (defaults to directory name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Emit JSON output on stdout / diagnostics on stderr
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage mora.toml dependencies and deterministic mora.lock
+    Pkg {
+        #[command(subcommand)]
+        action: PkgCommand,
     },
     /// Format one or more .mr files canonically (preserving comments)
     Fmt {
@@ -132,6 +159,109 @@ pub enum Command {
     },
     /// Start the Mora Language Server (LSP 3.17 over stdio)
     Lsp,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PkgCommand {
+    /// List package metadata and declared dependencies from mora.toml
+    List {
+        /// Path to mora.toml (defaults to searching current/parent directories)
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Emit JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate mora.toml, verify dependencies, and type/shape-check package entry
+    Check {
+        /// Path to mora.toml (defaults to searching current/parent directories)
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Emit diagnostics as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Register a local path dependency in mora.toml
+    Add {
+        /// Dependency package name (for `import "<name>"`)
+        name: String,
+        /// Local directory or .mr file path relative to mora.toml
+        #[arg(long = "path")]
+        dep_path: String,
+        /// Optional custom entry file inside dependency directory
+        #[arg(long)]
+        entry: Option<String>,
+        /// Path to mora.toml (defaults to searching current/parent directories)
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Emit JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Generate deterministic mora.lock with SHA-256 digests of resolved dependencies
+    Lock {
+        /// Path to mora.toml (defaults to searching current/parent directories)
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Emit JSON output
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn resolve_manifest_arg(manifest: Option<PathBuf>, json: bool) -> Result<PathBuf, ExitCode> {
+    if let Some(p) = manifest {
+        if p.is_file() {
+            return Ok(p);
+        }
+        emit_simple_error(
+            codes::E0204_MODULE_ERROR,
+            "manifest",
+            &p.to_string_lossy(),
+            format!("file manifest '{}' tidak ditemukan", p.display()),
+            json,
+        );
+        return Err(ExitCode::from(1));
+    }
+    if let Some(found) = find_manifest(Path::new(".")) {
+        return Ok(found);
+    }
+    emit_simple_error(
+        codes::E0204_MODULE_ERROR,
+        "manifest",
+        "mora.toml",
+        "file `mora.toml` tidak ditemukan di direktori saat ini atau induknya (jalankan `mora init`)".to_string(),
+        json,
+    );
+    Err(ExitCode::from(1))
+}
+
+fn resolve_entry_file(file: Option<PathBuf>, json: bool) -> Result<PathBuf, ExitCode> {
+    if let Some(p) = file {
+        return Ok(p);
+    }
+    let manifest_path = find_manifest(Path::new(".")).ok_or_else(|| {
+        emit_simple_error(
+            codes::E0401_RUNTIME,
+            "cli",
+            "<cli>",
+            "berikan path file `.mr` atau jalankan di dalam proyek yang memiliki `mora.toml`".to_string(),
+            json,
+        );
+        ExitCode::from(1)
+    })?;
+    let m = load_manifest(&manifest_path).map_err(|msg| {
+        emit_simple_error(
+            codes::E0204_MODULE_ERROR,
+            "manifest",
+            &manifest_path.to_string_lossy(),
+            msg,
+            json,
+        );
+        ExitCode::from(1)
+    })?;
+    let base = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    Ok(base.join(m.package.entry))
 }
 
 #[derive(Parser, Debug)]
@@ -320,6 +450,10 @@ fn execute_clap_cli() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Check { file, json } => {
+            let file = match resolve_entry_file(file, json) {
+                Ok(f) => f,
+                Err(code) => return code,
+            };
             let filename = file.to_string_lossy().into_owned();
             match crate::check_file(&file) {
                 Ok(_) => {
@@ -339,10 +473,18 @@ fn execute_clap_cli() -> ExitCode {
             trace,
             vm,
             json,
-        } => execute_run(file, trace, vm, json),
+        } => {
+            let file = match resolve_entry_file(file, json) {
+                Ok(f) => f,
+                Err(code) => return code,
+            };
+            execute_run(file, trace, vm, json)
+        }
         Command::Build {
             file,
             output,
+            slim,
+            runtime_bin,
             native,
             emit_c,
             shared,
@@ -353,6 +495,10 @@ fn execute_clap_cli() -> ExitCode {
             emit_gpu,
             json,
         } => {
+            let file = match resolve_entry_file(file, json) {
+                Ok(f) => f,
+                Err(code) => return code,
+            };
             let filename = file.to_string_lossy().into_owned();
             let resolved_gpu = match (gpu, &emit_gpu) {
                 (Some(g), _) => g,
@@ -367,18 +513,25 @@ fn execute_clap_cli() -> ExitCode {
                 || gpu.is_some()
                 || emit_gpu.is_some();
             let res = if use_native {
-                let opts = NativeBuildOptions {
-                    emit_c_only: emit_c,
-                    shared,
-                    portable,
-                    emit_header,
-                    links: link,
-                    gpu: resolved_gpu,
-                    emit_gpu,
-                };
-                compile_native(&file, &output, &opts)
+                if slim || runtime_bin.is_some() {
+                    Err(BuildError::Io(
+                        "`--slim` dan `--runtime` hanya berlaku untuk bundle runtime `mora-rt`, bukan mode `--native`/`--shared`".to_string(),
+                    ))
+                } else {
+                    let opts = NativeBuildOptions {
+                        emit_c_only: emit_c,
+                        shared,
+                        portable,
+                        emit_header,
+                        links: link,
+                        gpu: resolved_gpu,
+                        emit_gpu,
+                    };
+                    compile_native(&file, &output, &opts)
+                }
             } else {
-                build_bundle(&file, &output)
+                let b_opts = BundleOptions { runtime_bin, slim };
+                build_bundle_with_options(&file, &output, &b_opts)
             };
             match res {
                 Ok(()) => {
@@ -394,6 +547,8 @@ fn execute_clap_cli() -> ExitCode {
                             println!("Built shared library{}: {}", gpu_tag, output.display());
                         } else if use_native {
                             println!("Built native{}: {}", gpu_tag, output.display());
+                        } else if slim {
+                            println!("Built slim bundle: {}", output.display());
                         } else {
                             println!("Built: {}", output.display());
                         }
@@ -411,6 +566,10 @@ fn execute_clap_cli() -> ExitCode {
             }
         }
         Command::Ir { file, gpu, json } => {
+            let file = match resolve_entry_file(file, json) {
+                Ok(f) => f,
+                Err(code) => return code,
+            };
             let (src_file, checked) = match crate::check_file(&file) {
                 Ok(v) => v,
                 Err(diags) => {
@@ -448,6 +607,34 @@ fn execute_clap_cli() -> ExitCode {
                 }
             }
         }
+        Command::Init { dir, name, json } => {
+            let target_dir = dir.unwrap_or_else(|| PathBuf::from("."));
+            match init_project(&target_dir, name.as_deref()) {
+                Ok(manifest_path) => {
+                    if json {
+                        let out = serde_json::json!({
+                            "status": "ok",
+                            "manifest": manifest_path.to_string_lossy(),
+                        });
+                        println!("{}", out);
+                    } else {
+                        println!("Initialized Mora package: {}", manifest_path.display());
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(msg) => {
+                    emit_simple_error(
+                        codes::E0204_MODULE_ERROR,
+                        "manifest",
+                        &target_dir.to_string_lossy(),
+                        msg,
+                        json,
+                    );
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Command::Pkg { action } => execute_pkg_command(action),
         Command::Fmt {
             files,
             check,
@@ -692,153 +879,205 @@ fn discover_test_files(paths: &[PathBuf]) -> (Vec<(PathBuf, bool)>, Vec<(String,
     (found.into_iter().collect(), errs)
 }
 
-fn parse_dotenv_lines(content: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for raw_line in content.lines() {
-        let mut line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("export ") {
-            line = rest.trim_start();
-        }
-        let Some((raw_key, raw_val)) = line.split_once('=') else {
-            continue;
-        };
-        let key = raw_key.trim();
-        if key.is_empty()
-            || key.as_bytes()[0].is_ascii_digit()
-            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            continue;
-        }
-        let v = raw_val.trim();
-        let val = if let Some(inner) = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-            let mut decoded = String::with_capacity(inner.len());
-            let mut chars = inner.chars();
-            while let Some(ch) = chars.next() {
-                if ch == '\\' {
-                    match chars.next() {
-                        Some('n') => decoded.push('\n'),
-                        Some('r') => decoded.push('\r'),
-                        Some('t') => decoded.push('\t'),
-                        Some('"') => decoded.push('"'),
-                        Some('\\') => decoded.push('\\'),
-                        Some(other) => {
-                            decoded.push('\\');
-                            decoded.push(other);
-                        }
-                        None => decoded.push('\\'),
-                    }
+fn execute_pkg_command(action: PkgCommand) -> ExitCode {
+    match action {
+        PkgCommand::List { manifest, json } => {
+            let mpath = match resolve_manifest_arg(manifest, json) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            let m = match load_manifest(&mpath) {
+                Ok(m) => m,
+                Err(msg) => {
+                    emit_simple_error(
+                        codes::E0204_MODULE_ERROR,
+                        "manifest",
+                        &mpath.to_string_lossy(),
+                        msg,
+                        json,
+                    );
+                    return ExitCode::from(1);
+                }
+            };
+            if json {
+                let deps: Vec<_> = m
+                    .dependencies
+                    .values()
+                    .map(|d| {
+                        serde_json::json!({
+                            "name": d.name,
+                            "path": d.path,
+                            "entry": d.entry,
+                        })
+                    })
+                    .collect();
+                let out = serde_json::json!({
+                    "name": m.package.name,
+                    "version": m.package.version,
+                    "entry": m.package.entry,
+                    "dependencies": deps,
+                });
+                println!("{}", out);
+            } else {
+                println!(
+                    "Package: {} v{} (entry: {})",
+                    m.package.name, m.package.version, m.package.entry
+                );
+                if m.dependencies.is_empty() {
+                    println!("Dependencies: (none)");
                 } else {
-                    decoded.push(ch);
+                    println!("Dependencies:");
+                    for (k, d) in &m.dependencies {
+                        match &d.entry {
+                            Some(e) => println!("  - {} = {} (entry: {})", k, d.path, e),
+                            None => println!("  - {} = {}", k, d.path),
+                        }
+                    }
                 }
             }
-            decoded
-        } else if let Some(inner) = v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
-            inner.to_string()
-        } else {
-            let mut cutoff = v.len();
-            let bytes = v.as_bytes();
-            for i in 0..bytes.len() {
-                if bytes[i] == b'#' && i > 0 && bytes[i - 1].is_ascii_whitespace() {
-                    cutoff = i;
-                    break;
+            ExitCode::SUCCESS
+        }
+        PkgCommand::Check { manifest, json } => {
+            let mpath = match resolve_manifest_arg(manifest, json) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            let m = match load_manifest(&mpath) {
+                Ok(m) => m,
+                Err(msg) => {
+                    emit_simple_error(
+                        codes::E0204_MODULE_ERROR,
+                        "manifest",
+                        &mpath.to_string_lossy(),
+                        msg,
+                        json,
+                    );
+                    return ExitCode::from(1);
+                }
+            };
+            let base = mpath.parent().unwrap_or_else(|| Path::new("."));
+            let entry_path = base.join(&m.package.entry);
+            match crate::check_file(&entry_path) {
+                Ok(_) => {
+                    if json {
+                        let out = serde_json::json!({
+                            "status": "ok",
+                            "package": m.package.name,
+                            "entry": entry_path.to_string_lossy(),
+                            "dependencies": m.dependencies.len(),
+                        });
+                        println!("{}", out);
+                    } else {
+                        println!(
+                            "OK: package '{}' v{} ({} dependencies, entry: {})",
+                            m.package.name,
+                            m.package.version,
+                            m.dependencies.len(),
+                            entry_path.display()
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(diags) => {
+                    emit_diagnostics(&diags, json);
+                    ExitCode::from(1)
                 }
             }
-            v[..cutoff].trim().to_string()
-        };
-        out.push((key.to_string(), val));
-    }
-    out
-}
-
-fn load_dotenv_file(path: &Path) {
-    let Ok(content) = fs::read_to_string(path) else {
-        return;
-    };
-    for (key, val) in parse_dotenv_lines(&content) {
-        if val.is_empty() || std::env::var_os(&key).is_some() {
-            continue;
         }
-        std::env::set_var(&key, &val);
-    }
-}
-
-fn load_dotenv_for_target(target_path: Option<&Path>) {
-    if let Some(p) = target_path {
-        let dir = if p.is_dir() {
-            Some(p)
-        } else {
-            p.parent().filter(|parent| !parent.as_os_str().is_empty())
-        };
-        if let Some(d) = dir {
-            load_dotenv_file(&d.join(".env"));
+        PkgCommand::Add {
+            name,
+            dep_path,
+            entry,
+            manifest,
+            json,
+        } => {
+            let mpath = match resolve_manifest_arg(manifest, json) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            match add_dependency(&mpath, &name, &dep_path, entry.as_deref()) {
+                Ok(()) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "status": "ok",
+                                "added": name,
+                                "path": dep_path,
+                                "manifest": mpath.to_string_lossy(),
+                            })
+                        );
+                    } else {
+                        println!("Added dependency '{}' = {} to {}", name, dep_path, mpath.display());
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(msg) => {
+                    emit_simple_error(
+                        codes::E0204_MODULE_ERROR,
+                        "manifest",
+                        &mpath.to_string_lossy(),
+                        msg,
+                        json,
+                    );
+                    ExitCode::from(1)
+                }
+            }
+        }
+        PkgCommand::Lock { manifest, json } => {
+            let mpath = match resolve_manifest_arg(manifest, json) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            match write_lockfile(&mpath) {
+                Ok((lock_path, deps)) => {
+                    if json {
+                        let items: Vec<_> = deps
+                            .iter()
+                            .map(|d| {
+                                serde_json::json!({
+                                    "name": d.name,
+                                    "path": d.path,
+                                    "entry": d.entry_rel,
+                                    "sha256": d.sha256,
+                                })
+                            })
+                            .collect();
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "status": "ok",
+                                "lockfile": lock_path.to_string_lossy(),
+                                "packages": items,
+                            })
+                        );
+                    } else {
+                        println!(
+                            "Locked {} package(s) into {}",
+                            deps.len(),
+                            lock_path.display()
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(msg) => {
+                    emit_simple_error(
+                        codes::E0204_MODULE_ERROR,
+                        "manifest",
+                        &mpath.to_string_lossy(),
+                        msg,
+                        json,
+                    );
+                    ExitCode::from(1)
+                }
+            }
         }
     }
-    load_dotenv_file(Path::new(".env"));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dotenv_parses_quotes_comments_and_respects_existing_env() {
-        let parsed = parse_dotenv_lines(
-            r#"
-# Comment line
-MORA_DOTENV_PLAIN=deepseek-chat # inline comment
-export MORA_DOTENV_QUOTED="https://api.example.com/v1"
-MORA_DOTENV_SINGLE='sk-single#kept'
-MORA_DOTENV_EMPTY=
-123_BAD_KEY=ignored
-"#,
-        );
-        assert_eq!(
-            parsed,
-            vec![
-                ("MORA_DOTENV_PLAIN".to_string(), "deepseek-chat".to_string()),
-                (
-                    "MORA_DOTENV_QUOTED".to_string(),
-                    "https://api.example.com/v1".to_string()
-                ),
-                ("MORA_DOTENV_SINGLE".to_string(), "sk-single#kept".to_string()),
-                ("MORA_DOTENV_EMPTY".to_string(), String::new()),
-            ]
-        );
-
-        let dir = std::env::temp_dir().join(format!("mora_dotenv_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let target_mr = dir.join("demo.mr");
-        fs::write(&target_mr, "fn main() {}\n").unwrap();
-        fs::write(
-            dir.join(".env"),
-            "MORA_DOTENV_TEST_NEW_KEY=from_dotenv\nMORA_DOTENV_TEST_EXISTING_KEY=overwritten\nMORA_DOTENV_TEST_EMPTY_KEY=\n",
-        )
-        .unwrap();
-
-        std::env::set_var("MORA_DOTENV_TEST_EXISTING_KEY", "shell_value");
-        std::env::remove_var("MORA_DOTENV_TEST_NEW_KEY");
-        std::env::remove_var("MORA_DOTENV_TEST_EMPTY_KEY");
-
-        load_dotenv_for_target(Some(&target_mr));
-
-        assert_eq!(
-            std::env::var("MORA_DOTENV_TEST_NEW_KEY").as_deref(),
-            Ok("from_dotenv")
-        );
-        assert_eq!(
-            std::env::var("MORA_DOTENV_TEST_EXISTING_KEY").as_deref(),
-            Ok("shell_value")
-        );
-        assert!(std::env::var_os("MORA_DOTENV_TEST_EMPTY_KEY").is_none());
-
-        std::env::remove_var("MORA_DOTENV_TEST_NEW_KEY");
-        std::env::remove_var("MORA_DOTENV_TEST_EXISTING_KEY");
-        let _ = fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn fast_cli_parsers_handle_run_bundle_and_fallback_flags() {

@@ -340,6 +340,10 @@ fn mora_bin() -> &'static str {
     env!("CARGO_BIN_EXE_mora")
 }
 
+fn mora_rt_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_mora-rt")
+}
+
 fn repo_path(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
 }
@@ -3275,4 +3279,245 @@ fn main() {
     assert!(mtl_host_src.contains("mora_gpu_matmul_fused"));
     assert!(mtl_kern_src.contains("#include <metal_stdlib>"));
     assert!(mtl_kern_src.contains("kernel void mora_metal_matmul_fused"));
+}
+
+#[test]
+fn p9_slim_mora_rt_bundle_build_and_run() {
+    let dir = TempDirGuard::new("p9_mora_rt");
+    let mr = dir.file("app.mr");
+    let out_bin = dir.file("app_bundled");
+
+    fs::write(
+        &mr,
+        r#"
+fn main() {
+    let tag = env.get_or("MORA_RT_TEST_TAG", "mora-rt-ok")
+    let x = ones(2, 4) * 3.0
+    print("tag=" + tag + " sum=" + str(sum(x)))
+}
+"#,
+    )
+    .unwrap();
+
+    // Standalone unbundled mora-rt reports stub notice and exits non-zero.
+    let unbundled = Command::new(mora_rt_bin()).output().unwrap();
+    assert!(!unbundled.status.success());
+    assert!(String::from_utf8_lossy(&unbundled.stderr).contains("mora-rt:"));
+
+    let bld = Command::new(mora_bin())
+        .arg("build")
+        .arg(&mr)
+        .arg("-o")
+        .arg(&out_bin)
+        .arg("--runtime")
+        .arg(mora_rt_bin())
+        .output()
+        .unwrap();
+    assert!(
+        bld.status.success(),
+        "bundle build with mora-rt failed: {}",
+        String::from_utf8_lossy(&bld.stderr)
+    );
+
+    let mora_size = fs::metadata(mora_bin()).unwrap().len();
+    let rt_bundle_size = fs::metadata(&out_bin).unwrap().len();
+    assert!(
+        rt_bundle_size < mora_size,
+        "expected mora-rt bundle ({} B) to be smaller than mora CLI binary ({} B)",
+        rt_bundle_size,
+        mora_size
+    );
+
+    let run_res = Command::new(&out_bin)
+        .env("MORA_RT_TEST_TAG", "custom-tag")
+        .output()
+        .unwrap();
+    assert!(
+        run_res.status.success(),
+        "bundled mora-rt app failed: {}",
+        String::from_utf8_lossy(&run_res.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_res.stdout).trim(),
+        "tag=custom-tag sum=24"
+    );
+
+    // --slim rejects db.* usage statically at bundle time.
+    let db_mr = dir.file("db_app.mr");
+    let db_out = dir.file("db_slim_app");
+    fs::write(
+        &db_mr,
+        "fn main() {\n    print(db.exec(\":memory:\", \"CREATE TABLE t (x INT)\"))\n}\n",
+    )
+    .unwrap();
+    let bad_slim = Command::new(mora_bin())
+        .arg("build")
+        .arg(&db_mr)
+        .arg("-o")
+        .arg(&db_out)
+        .arg("--slim")
+        .output()
+        .unwrap();
+    assert!(!bad_slim.status.success());
+    let err_slim = String::from_utf8_lossy(&bad_slim.stderr);
+    assert!(
+        err_slim.contains("db.*") || err_slim.contains("SQLite"),
+        "unexpected stderr: {}",
+        err_slim
+    );
+}
+
+#[test]
+fn p9_package_manifest_mora_toml_init_pkg_and_imports() {
+    let dir = TempDirGuard::new("p9_pkg");
+    let app_dir = dir.file("demo_pkg_app");
+
+    // 1. Scaffold new project with `mora init`
+    let init_out = Command::new(mora_bin())
+        .arg("init")
+        .arg(&app_dir)
+        .arg("--name")
+        .arg("demo_pkg_app")
+        .output()
+        .unwrap();
+    assert!(
+        init_out.status.success(),
+        "mora init failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    assert!(app_dir.join("mora.toml").is_file());
+    assert!(app_dir.join("src/main.mr").is_file());
+
+    // 2. Create a local library package with its own mora.toml + submodules
+    let lib_dir = app_dir.join("libs/math_pkg");
+    fs::create_dir_all(lib_dir.join("src")).unwrap();
+    fs::write(
+        lib_dir.join("mora.toml"),
+        "[package]\nname = \"math_pkg\"\nversion = \"0.1.0\"\nentry = \"src/lib.mr\"\n",
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("src/lib.mr"),
+        "fn scale_sum(x: f32[N], s: f32) -> f32 {\n    return sum(x * s)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("src/extra.mr"),
+        "fn bonus_bias(v: f32) -> f32 {\n    return v + 10.0\n}\n",
+    )
+    .unwrap();
+
+    // 3. Register dependency via `mora pkg add`
+    let add_out = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .args(["pkg", "add", "math_pkg", "--path", "./libs/math_pkg"])
+        .output()
+        .unwrap();
+    assert!(
+        add_out.status.success(),
+        "mora pkg add failed: {}",
+        String::from_utf8_lossy(&add_out.stderr)
+    );
+
+    // 4. Write src/helper.mr and src/main.mr mixing package + relative imports
+    fs::write(
+        app_dir.join("src/helper.mr"),
+        "fn half_val(v: f32) -> f32 {\n    return v * 0.5\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("src/main.mr"),
+        r#"
+import "math_pkg"
+import "math_pkg/extra"
+import "./helper.mr"
+
+fn main() {
+    let v = ones(4)
+    let a = scale_sum(v, 3.0)
+    let b = bonus_bias(a)
+    print("result=" + str(half_val(b)))
+}
+"#,
+    )
+    .unwrap();
+
+    // 5. Inspect, verify, and lock dependencies
+    let list_out = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .args(["pkg", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(list_out.status.success());
+    let list_json: Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(list_json["name"], "demo_pkg_app");
+    assert_eq!(list_json["dependencies"][0]["name"], "math_pkg");
+
+    let chk_out = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .args(["pkg", "check"])
+        .output()
+        .unwrap();
+    assert!(
+        chk_out.status.success(),
+        "mora pkg check failed: {}",
+        String::from_utf8_lossy(&chk_out.stderr)
+    );
+
+    let lock_out = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .args(["pkg", "lock", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        lock_out.status.success(),
+        "mora pkg lock failed: {}",
+        String::from_utf8_lossy(&lock_out.stderr)
+    );
+    let lock_json: Value = serde_json::from_slice(&lock_out.stdout).unwrap();
+    assert_eq!(lock_json["packages"][0]["sha256"].as_str().unwrap().len(), 64);
+    assert!(app_dir.join("mora.lock").is_file());
+
+    // 6. Run & compile native without explicit file argument (uses mora.toml entry)
+    let run_out = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .arg("run")
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "mora run (manifest entry) failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "result=11");
+
+    let native_out_path = dir.file("pkg_native_bin");
+    let build_out = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .arg("build")
+        .arg("-o")
+        .arg(&native_out_path)
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(
+        build_out.status.success(),
+        "mora build -o <out> --native failed: {}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+    let exec_native = Command::new(&native_out_path).output().unwrap();
+    assert!(exec_native.status.success());
+    assert_eq!(String::from_utf8_lossy(&exec_native.stdout).trim(), "result=11");
+
+    // 7. Unknown package import reports E0204 cleanly
+    let bad_mr = app_dir.join("src/bad_imp.mr");
+    fs::write(&bad_mr, "import \"unknown_pkg\"\nfn main() {}\n").unwrap();
+    let bad_chk = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .arg("check")
+        .arg(&bad_mr)
+        .output()
+        .unwrap();
+    assert!(!bad_chk.status.success());
+    assert!(String::from_utf8_lossy(&bad_chk.stderr).contains("E0204"));
 }

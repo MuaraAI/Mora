@@ -6,7 +6,7 @@
 
 > Bahasa: [English](README.md) | **Bahasa Indonesia**
 
-Mora adalah bahasa pemrograman dari MuaraAI (`v0.1.0`, Apache-2.0) untuk menulis program AI agent, MCP server, dan komputasi tensor CPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur (`schema`, `llm.ask`, `llm.stream`), konkurensi (`spawn` dan `join`), SQLite + vector store tersemat (`db.*`), serta MCP server (`mcp.*`) langsung di inti bahasa, lalu mengkompilasinya menjadi binary aplikasi tunggal (`~4.24 MiB`) atau executable C99 native `~49 KiB`.
+Mora adalah bahasa pemrograman dari MuaraAI (`v0.1.0`, Apache-2.0) untuk menulis program AI agent, MCP server, dan komputasi tensor CPU/GPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur (`schema`, `llm.ask`, `llm.stream`), konkurensi (`spawn` dan `join`), SQLite + vector store tersemat (`db.*`), MCP server (`mcp.*`), serta manajemen paket `mora.toml`/`mora.lock` langsung di inti bahasa, lalu mengkompilasinya menjadi bundel aplikasi mandiri (`1.20–3.74 MiB` via `mora-rt`) atau executable C99 native `~49 KiB`.
 
 ## Masalah yang Dipecahkan & Cara Kerja Mora
 
@@ -79,7 +79,7 @@ fn main() {
 
 Mora v0.1 cocok dipilih jika Anda sedang membangun:
 
-1. **AI agent CLI, server MCP, dan AI Second Brain:** `mora build` menghasilkan satu executable mandiri (`~4.24 MiB` sudah termasuk SQLite tersemat) dengan retry skema `llm.ask`, SSE streaming `llm.stream`, `spawn`/`join`, pool HTTP/1.1 keep-alive, `http.serve` multi-worker, SQLite + vector store (`db.*`), serta MCP server `stdio`/HTTP (`mcp.*`) (`6.03 ms` IDE cold start di Suite 3).
+1. **AI agent CLI, server MCP, dan AI Second Brain:** `mora build` membundel program `.mr` maupun paket `mora.toml` di atas runtime `mora-rt` menjadi executable mandiri (`~1.20 MiB` via `--slim` / `--no-default-features` atau `~3.74 MiB` dengan TLS + SQLite tersemat) lengkap dengan retry skema `llm.ask`, SSE streaming `llm.stream`, `spawn`/`join`, pool HTTP/1.1 keep-alive, `http.serve` multi-worker, SQLite + vector store (`db.*`), serta MCP server `stdio`/HTTP (`mcp.*`) (`6.03 ms` IDE cold start di Suite 3).
 2. **Binary inferensi CPU/GPU offline, autograd & model GGUF terkuantisasi:** `mora build --native` mengkompilasi logika tensor, loop training autograd, dan loader GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`) menjadi ELF mandiri `~49.4–74 KiB` bertenaga `pthread` multi-core serta AVX2/FMA atau ARM NEON (`6.30 ms` min untuk 400 epoch XOR di C99 native), sementara `--gpu=vulkan` menyematkan runtime GPU Vulkan 1.0 SPIR-V tanpa header (`63.2 KiB` ELF) dan `--gpu=cuda`/`--gpu=metal` menghasilkan runtime & kernel CUDA/Metal.
 3. **Kernel matematika untuk dipanggil dari C atau Python:** cek dimensi matriks di `.mr`, lalu ekspor `.so` + header `.h` lewat `mora build --shared --emit-header` untuk C, Rust, atau Python `ctypes`.
 4. **Proyek yang ditulis bersama AI coding agent:** spesifikasi ringkas `SKILL.md`, output diagnostik `mora check --json`, `mora fmt`, dan `mora lsp` membantu coding agent memperbaiki bug tensor sebelum kode dijalankan.
@@ -92,7 +92,7 @@ Pertimbangkan juga batasan v0.1 berikut sebelum memakai Mora di produksi:
 
 ## Dibuat Menggunakan Teknologi Apa
 
-Seluruh compiler, checker, VM, formatter, test runner, dan server LSP 3.17 ditulis dengan **Rust (edisi 2021)** (`src/`, 29 modul) dan dikompilasi dengan profil `opt-level = "z"`, fat LTO, `codegen-units = 1`, `panic = "abort"`, dan `strip = "symbols"` hingga berukuran **`4,588,320 B`** (`~4.38 MiB`) termasuk SQLite tersemat dan shader SPIR-V 1.0 tervalidasi ([`Cargo.toml`](Cargo.toml)).
+Seluruh compiler, checker, VM, manajer paket, formatter, test runner, dan server LSP 3.17 ditulis dengan **Rust (edisi 2021)** (`src/`, 31 file sumber) serta dikompilasi dengan profil `opt-level = "z"`, fat LTO, `codegen-units = 1`, `panic = "abort"`, dan `strip = "symbols"`, menghasilkan binary penuh `mora` **`4,645,408 B`** (`~4.43 MiB`) bersama runner bundle khusus **`3,917,344 B`** (`mora-rt` dengan TLS + SQLite) dan **`1,258,424 B`** (`~1.20 MiB` `mora-rt --no-default-features` ramping) ([`Cargo.toml`](Cargo.toml)).
 
 Hanya 6 crate dependensi langsung di [`Cargo.toml`](Cargo.toml):
 - `clap` (parser argumen CLI; `mora run` dan binary bundle melewati `clap` pada jalur eksekusi cepat)
@@ -146,7 +146,8 @@ Mora/
 |-- src/                          Compiler Rust, runtime, VM, backend C99 AOT, dan server LSP
 |   |-- lexer.rs, token.rs        Tokenizer dan daftar token bahasa
 |   |-- ast.rs, parser.rs         Sintaks kurung kurawal AST dan parser recursive-descent
-|   |-- span.rs, module_loader.rs Resolver `import` multi-file dengan deduplikasi & pemetaan baris
+|   |-- span.rs, module_loader.rs Resolver `import` multi-file (`./` + paket `mora.toml`) dengan deduplikasi DFS
+|   |-- manifest.rs               Parser manifest `mora.toml` murni Rust & resolver SHA-256 `mora.lock`
 |   |-- types.rs, checker.rs      Pengecekan shape simbolik, batas ?N, dan aturan tipe statis
 |   |-- diagnostic.rs             Pemformat pesan error manusia & `--json` (E0101..E0501)
 |   |-- interpreter.rs            Evaluator AST dan koordinator Tokio LocalSet / HTTP worker
@@ -157,9 +158,9 @@ Mora/
 |   |-- ir.rs, arena_planner.rs   Lowering ke Mora IR dan manajemen memori arena O(1) aman-loop
 |   |-- gpu.rs                    Pass fusi subgraf GPU (`GPU_MATMUL_FUSED`), runtime Vulkan SPIR-V 1.0, kodegen CUDA/Metal
 |   |-- vm.rs, codegen_native.rs  Register Bytecode VM dan generator C99 SIMD/GPU multi-core
-|   |-- bundler.rs                Pembungkus payload `.mr` + runtime menjadi satu file executable
-|   `-- cli.rs, fmt.rs, lsp.rs    Dispatch CLI tanpa `clap` di jalur cepat, formatter, dan server LSP 3.17
-|-- tests/integration.rs          30 integration test end-to-end (checker, VM, AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, agent)
+|   |-- bundler.rs, bin/mora_rt.rs Pembungkus trailer (`--slim`, `--runtime`) & binary runner khusus `mora-rt`
+|   `-- cli.rs, fmt.rs, lsp.rs    Dispatch CLI (`init`, `pkg`) tanpa `clap` di jalur cepat, formatter, LSP 3.17
+|-- tests/integration.rs          32 integration test end-to-end (checker, VM, AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, paket)
 |-- docs/                         Panduan dwibahasa lengkap (`*.md` EN dan `*_ID.md` ID, 9 pasang)
 |-- examples/                     Program `.mr`, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, & `compare/`
 |-- editors/                      Paket ekstensi & setup VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs
@@ -194,12 +195,19 @@ Tersedia juga installer GUI Windows (`mora-0.1.0-setup-x86_64.exe`), paket `.deb
 Membutuhkan Rust (serta opsional `cc`/`gcc`/`clang` untuk `--native`/`--shared` dan `python3` untuk `py.*`):
 
 ```bash
-cargo build --release
+cargo build --release --bin mora --bin mora-rt
+# Opsional runtime ramping 1.20 MiB tanpa reqwest TLS maupun rusqlite:
+# cargo build --release --no-default-features --bin mora-rt
 ```
 
 Alur perintah yang paling sering dipakai:
 
 ```bash
+# Manifest proyek & manajer paket (mora.toml / mora.lock)
+./target/release/mora init --dir ./my_app --name my_app
+./target/release/mora pkg check
+./target/release/mora pkg lock
+
 # Cek tipe dan ukuran matriks tanpa mengeksekusi
 ./target/release/mora check examples/linear_relu.mr
 ./target/release/mora check examples/shape_error_demo.mr
@@ -221,8 +229,9 @@ export MORA_EMBED_MODEL="text-embedding-3-small"
 ./target/release/mora run examples/mini_rag.mr --trace
 ./target/release/mora run examples/parallel_agents.mr
 
-# Bundel modul + runtime menjadi satu file executable mandiri
+# Bundel modul + runtime menjadi satu executable mandiri (otomatis pakai mora-rt / --slim)
 ./target/release/mora build examples/linear_relu.mr -o ./linear_relu_app
+./target/release/mora build examples/linear_relu.mr -o ./linear_relu_slim --slim
 ./linear_relu_app
 
 # Kompilasi C99 Auto-SIMD (--native), GPU Vulkan live (--gpu=vulkan), binary portabel, & shared library (--shared)
@@ -252,7 +261,7 @@ MORA_ADDR="127.0.0.1:8080" ./target/release/mora run examples/agent_api.mr
 
 ## Benchmark Terukur
 
-Seluruh angka di bawah diukur di Linux `x86_64` (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 core / 4 thread, AVX2/FMA, GCC `16.2.1`) memakai harness C `posix_spawnp` + `wait4` (`CLOCK_MONOTONIC` dan `ru_maxrss` murni proses child). Binary rilis `mora` Fase 2 (dengan SQLite, MCP, K-quant, autograd, serta shader SPIR-V 1.0 tersemat) berukuran **`4,588,320 B`** (`~4.38 MiB`), seluruh **75 unit test + 30 integration test** lulus dengan `cargo test --offline`, dan evaluasi buta AI coding agent lulus **5/5** tugas memakai `SKILL.md` ([`evals/tasks_ID.md`](evals/tasks_ID.md)). *(Suite 1 & 2 di bawah mempertahankan angka baseline terukur `v0.1.0`; Suite 3 serta skala Vulkan GPU di `docs/benchmarks_ID.md` berasal dari rilis berikutnya.)*
+Seluruh angka di bawah diukur di Linux `x86_64` (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 core / 4 thread, AVX2/FMA, GCC `16.2.1`) memakai harness C `posix_spawnp` + `wait4` (`CLOCK_MONOTONIC` dan `ru_maxrss` murni proses child). Pada Fase 3 Sprint 1, pemisahan toolchain & runtime mencatat ukuran **`4,645,408 B`** (`~4.43 MiB`) untuk `mora`, **`3,917,344 B`** (`~3.74 MiB`) untuk `mora-rt` penuh, serta **`1,258,424 B`** (`~1.20 MiB`, `72.9%` lebih kecil) untuk `mora-rt --no-default-features` (`mora-rt-slim`), seluruh **77 unit test + 32 integration test** lulus dengan `cargo test --offline`, dan evaluasi buta AI coding agent lulus **5/5** tugas memakai `SKILL.md` ([`evals/tasks_ID.md`](evals/tasks_ID.md)). *(Suite 1 & 2 di bawah mempertahankan angka baseline terukur `v0.1.0`; Suite 3 serta skala Vulkan GPU di `docs/benchmarks_ID.md` berasal dari rilis berikutnya.)*
 
 ### 1. AI Agent & Hybrid Tensor-RAG (5 Bahasa / 8 Target Eksekusi)
 
