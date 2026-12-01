@@ -15,7 +15,7 @@ Didefinisikan di [`src/cli.rs`](../src/cli.rs):
 | **`mora init`** | `mora init [--dir <dir>] [--name <nama>] [--entry <file.mr>] [--json]` | Menginisialisasi proyek Mora baru dengan manifest `mora.toml` beserta file entry `.mr` standar jika belum ada. |
 | **`mora pkg`** | `mora pkg <list\|check\|add <nama> <path>\|lock>` | Mengelola dependensi paket lokal pada `mora.toml`, menyelesaikan direktori paket secara transitif, memvalidasi entry point, dan menulis checksum SHA-256 ke `mora.lock`. |
 | **`mora check`** | `mora check [file.mr] [--json]` | Mem-parse, menyelesaikan `import` transitif (relatif `./` maupun paket `"pkg"` dari `mora.toml`), serta mengecek tipe dan shape tensor. Jika argumen file dikosongkan, otomatis memakai `[package] entry` di `mora.toml`. |
-| **`mora run`** | `mora run [file.mr] [--trace] [--vm] [--json]` | Mengecek tipe/shape lalu menjalankan via Interpreter (default) atau register Bytecode VM (`--vm`). Mendukung `[package] entry` di `mora.toml` dan memakai dispatch tanpa `clap` pada jalur umum. |
+| **`mora run`** | `mora run [file.mr] [--trace] [--vm] [--json] [-- <args...>]` | Mengecek tipe/shape lalu menjalankan via Interpreter (default) atau register Bytecode VM (`--vm`). Argumen setelah `--` diteruskan ke `os.args()`. |
 | **`mora build`** | `mora build [file.mr] -o <out> [--slim] [--runtime <bin>] [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>...] [--gpu [auto\|vulkan\|cuda\|metal\|none]] [--emit-gpu <path>] [--json]` | Membundel interpreter + graf modul (default memakai runtime `mora-rt` penuh/`--slim`, fallback ke `mora` atau `--runtime`/`MORA_RT_BIN`) atau menurunkan ke Mora IR + fusi GPU (`--gpu`) + Arena Planner + C99/CUDA/Metal. |
 | **`mora ir`** | `mora ir [file.mr] [--gpu [auto\|vulkan\|cuda\|metal\|none]] [--json]` | Mencetak fungsi Mora IR beserta anotasi `GPU_MATMUL_FUSED`, `ARENA_MARK`, `PROMOTE_TO_CALLER`, dan `ARENA_RESET`. |
 | **`mora fmt`** | `mora fmt <files...> [--check] [--stdout] [--json]` | Memformat file `.mr` secara kanonik dengan menjaga komentar. `--check` exit `1` jika ada perubahan; `--stdout` mencetak 1 file ke `stdout`. |
@@ -23,7 +23,7 @@ Didefinisikan di [`src/cli.rs`](../src/cli.rs):
 | **`mora lsp`** | `mora lsp` | Menjalankan server Language Server Protocol (`LSP 3.17`) murni Rust lewat `stdio`. |
 
 **Flag pada executable hasil bundle (`mora build <file> -o app`):**
-Menjalankan `./app` langsung mendukung `--trace` dan `--json` lewat parser cepat (`try_parse_fast_bundled_args`).
+Menjalankan `./app` langsung mendukung `--trace` dan `--json` di awal via `split_bundled_runtime_args` dan meneruskan sisa argumen pengguna ke `os.args()`.
 
 ---
 
@@ -132,6 +132,6 @@ Konstanta persis dari [`src/diagnostic.rs`](../src/diagnostic.rs):
 - **`semanticTokensProvider` (`full`):** token semantik penuh untuk kata kunci, parameter dimensi tensor (`Batch`, `?N`), sorotan `@`, fungsi, schema, parameter, variabel lokal, field, string, angka, dan komentar selaras [`DESIGN_ID.md`](../DESIGN_ID.md)
 - **`documentFormattingProvider`:** pemformatan kanonik lewat `mora fmt`
 - **`documentSymbolProvider`:** daftar simbol `fn`, `extern fn`, `schema`, dan `test "..."`
-- **`completionProvider` (`triggerCharacters: ["."]`):** kata kunci, builtin (`argmax`, `l2_norm`, `cosine_sim`, `topk`, `sum`, `mean`, `len`), metode namespace (`llm.`, `mcp.`, `db.`, `str.`, `time.`, `io.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`), & simbol user
+- **`completionProvider` (`triggerCharacters: ["."]`):** kata kunci, builtin (`argmax`, `l2_norm`, `cosine_sim`, `topk`, `sum`, `mean`, `len`), tipe (`map`, `ProcResult`), metode namespace (`llm.`, `mcp.`, `db.`, `str.`, `os.`, `proc.`, `time.`, `io.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`), & simbol user
 
 Lihat [Pusat Integrasi Editor](../editors/README_ID.md) untuk pemasangan siap pakai di VS Code, Antigravity IDE, Zed, FluxCode, Neovim, Helix, Sublime Text, dan Emacs.

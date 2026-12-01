@@ -11,7 +11,8 @@ use clap::{Parser, Subcommand};
 use crate::arena_planner::plan_arenas;
 use crate::ast::Item;
 use crate::bundler::{
-    build_bundle_with_options, read_embedded_bundle, BuildError, BundleOptions,
+    build_bundle_with_options, read_embedded_bundle, split_bundled_runtime_args, BuildError,
+    BundleOptions,
 };
 use crate::codegen_native::{compile_native, NativeBuildOptions};
 use crate::diagnostic::{codes, Diagnostic, Severity};
@@ -62,6 +63,9 @@ pub enum Command {
         /// Emit diagnostics as one JSON object per line on stderr
         #[arg(long)]
         json: bool,
+        /// Program arguments forwarded to `os.args()` after `--`
+        #[arg(last = true)]
+        args: Vec<String>,
     },
     /// Bundle a .mr file with mora/mora-rt runtime, or compile to native C99 AOT / GPU / shared library
     Build {
@@ -264,15 +268,6 @@ fn resolve_entry_file(file: Option<PathBuf>, json: bool) -> Result<PathBuf, Exit
     Ok(base.join(m.package.entry))
 }
 
-#[derive(Parser, Debug)]
-#[command(about = "Bundled Mora executable")]
-struct BundledCli {
-    #[arg(long)]
-    trace: bool,
-    #[arg(long)]
-    json: bool,
-}
-
 fn emit_diagnostics(diags: &[Diagnostic], json: bool) {
     for d in diags {
         if json {
@@ -299,7 +294,12 @@ fn emit_simple_error(code: &str, kind: &str, file: &str, msg: String, json: bool
     emit_diagnostics(&[diag], json);
 }
 
-fn run_checked_source(src_file: &SourceFile, trace: bool, json: bool) -> ExitCode {
+fn run_checked_source(
+    src_file: &SourceFile,
+    trace: bool,
+    json: bool,
+    args: Vec<String>,
+) -> ExitCode {
     let checked = match crate::check_loaded(src_file) {
         Ok(c) => c,
         Err(diags) => {
@@ -308,7 +308,17 @@ fn run_checked_source(src_file: &SourceFile, trace: bool, json: bool) -> ExitCod
         }
     };
 
-    if let Err(err) = run_program(&checked, RuntimeConfig { trace }) {
+    if let Err(err) = run_program(
+        &checked,
+        RuntimeConfig {
+            trace,
+            args,
+            ..Default::default()
+        },
+    ) {
+        if let Some(code) = err.exit_code {
+            return ExitCode::from((code & 0xff) as u8);
+        }
         let diag = err.to_diagnostic(Some(src_file));
         emit_diagnostics(&[diag], json);
         return ExitCode::from(1);
@@ -317,11 +327,18 @@ fn run_checked_source(src_file: &SourceFile, trace: bool, json: bool) -> ExitCod
     ExitCode::SUCCESS
 }
 
-fn run_source_text(filename: &str, source_text: &str, trace: bool, json: bool) -> ExitCode {
+fn run_source_text(
+    filename: &str,
+    source_text: &str,
+    trace: bool,
+    json: bool,
+    args: Vec<String>,
+) -> ExitCode {
     let src_file = SourceFile::new(filename, source_text);
-    run_checked_source(&src_file, trace, json)
+    run_checked_source(&src_file, trace, json, args)
 }
 
+#[cfg(test)]
 fn try_parse_fast_bundled_args<I: IntoIterator<Item = String>>(args: I) -> Option<(bool, bool)> {
     let mut trace = false;
     let mut json = false;
@@ -365,12 +382,6 @@ fn try_parse_fast_run_args<I: IntoIterator<Item = String>>(
 
 #[cold]
 #[inline(never)]
-fn parse_bundled_cli_cold() -> BundledCli {
-    BundledCli::parse()
-}
-
-#[cold]
-#[inline(never)]
 fn execute_run_vm_cold(
     src_file: &SourceFile,
     checked: &crate::checker::CheckedProgram,
@@ -398,7 +409,13 @@ fn execute_run_vm_cold(
     ExitCode::SUCCESS
 }
 
-fn execute_run(file: PathBuf, trace: bool, vm: bool, json: bool) -> ExitCode {
+fn execute_run(
+    file: PathBuf,
+    trace: bool,
+    vm: bool,
+    json: bool,
+    args: Vec<String>,
+) -> ExitCode {
     load_dotenv_for_target(Some(&file));
     let (src_file, checked) = match crate::check_file(&file) {
         Ok(v) => v,
@@ -409,7 +426,17 @@ fn execute_run(file: PathBuf, trace: bool, vm: bool, json: bool) -> ExitCode {
     };
     if vm {
         execute_run_vm_cold(&src_file, &checked, json)
-    } else if let Err(err) = run_program(&checked, RuntimeConfig { trace }) {
+    } else if let Err(err) = run_program(
+        &checked,
+        RuntimeConfig {
+            trace,
+            args,
+            ..Default::default()
+        },
+    ) {
+        if let Some(code) = err.exit_code {
+            return ExitCode::from((code & 0xff) as u8);
+        }
         let diag = err.to_diagnostic(Some(&src_file));
         emit_diagnostics(&[diag], json);
         ExitCode::from(1)
@@ -422,13 +449,10 @@ pub fn execute_cli() -> ExitCode {
     // If this binary has an embedded Mora bundle appended, execute it directly.
     match read_embedded_bundle() {
         Ok(Some((filename, source))) => {
-            let (trace, json) =
-                try_parse_fast_bundled_args(std::env::args().skip(1)).unwrap_or_else(|| {
-                    let args = parse_bundled_cli_cold();
-                    (args.trace, args.json)
-                });
+            let (trace, json, program_args) =
+                split_bundled_runtime_args(std::env::args().skip(1));
             load_dotenv_for_target(None);
-            return run_source_text(&filename, &source, trace, json);
+            return run_source_text(&filename, &source, trace, json, program_args);
         }
         Ok(None) => {}
         Err(msg) => {
@@ -438,7 +462,7 @@ pub fn execute_cli() -> ExitCode {
     }
 
     if let Some((file, trace, vm, json)) = try_parse_fast_run_args(std::env::args().skip(1)) {
-        return execute_run(file, trace, vm, json);
+        return execute_run(file, trace, vm, json, Vec::new());
     }
 
     execute_clap_cli()
@@ -473,12 +497,13 @@ fn execute_clap_cli() -> ExitCode {
             trace,
             vm,
             json,
+            args,
         } => {
             let file = match resolve_entry_file(file, json) {
                 Ok(f) => f,
                 Err(code) => return code,
             };
-            execute_run(file, trace, vm, json)
+            execute_run(file, trace, vm, json, args)
         }
         Command::Build {
             file,
@@ -757,7 +782,10 @@ fn execute_clap_cli() -> ExitCode {
                     &checked,
                     &src_file.name,
                     filter.as_deref(),
-                    RuntimeConfig { trace: false },
+                    RuntimeConfig {
+                        trace: false,
+                        ..Default::default()
+                    },
                 ) {
                     Ok(results) => {
                         for r in results {

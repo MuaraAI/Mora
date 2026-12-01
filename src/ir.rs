@@ -874,7 +874,13 @@ impl<'a> Lowerer<'a> {
                     let mut supported = true;
                     for (fname, fty) in &def.fields {
                         match fty {
-                            Type::List(_) | Type::Task(_) | Type::Request | Type::Response | Type::Error => {
+                            Type::List(_)
+                            | Type::Map(_, _)
+                            | Type::Task(_)
+                            | Type::Request
+                            | Type::Response
+                            | Type::ProcResult
+                            | Type::Error => {
                                 supported = false;
                             }
                             _ => {
@@ -1058,7 +1064,12 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             TypeAnn::Str(_) => Type::Str,
             TypeAnn::Request(_) => Type::Request,
             TypeAnn::Response(_) => Type::Response,
+            TypeAnn::ProcResult(_) => Type::ProcResult,
             TypeAnn::List(inner, _) => Type::List(Box::new(self.resolve_type_ann(inner))),
+            TypeAnn::Map(k, v, _) => Type::Map(
+                Box::new(self.resolve_type_ann(k)),
+                Box::new(self.resolve_type_ann(v)),
+            ),
             TypeAnn::Task(inner, _) => Type::Task(Box::new(self.resolve_type_ann(inner))),
             TypeAnn::Named(n, _) => Type::Schema(n.clone()),
             TypeAnn::Tensor(dims, _) => {
@@ -1414,6 +1425,10 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             }
             ExprKind::ListLit(_) => {
                 self.parent.unsupported(expr.span, "list literal");
+                (self.alloc_reg(), Type::Void)
+            }
+            ExprKind::MapLit(_) => {
+                self.parent.unsupported(expr.span, "map literal");
                 (self.alloc_reg(), Type::Void)
             }
             ExprKind::TypeArg(_) => {

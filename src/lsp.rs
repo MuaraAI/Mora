@@ -321,8 +321,10 @@ fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "assert_eq" => Some("```mora\nfn assert_eq(left: T, right: T) -> void\n```\nFails with `E0408` if two values of identical type `T` are not equal."),
         "assert_near" => Some("```mora\nfn assert_near(a: f32, b: f32, tol: f32) -> void\n```\nFails with `E0408` if `|a - b| > tol` or values are non-finite."),
         "print" => Some("```mora\nfn print(value: any) -> void\n```\nPrints a formatted value line to stdout."),
-        "len" => Some("```mora\nfn len(value: str | list[T] | f32[..]) -> i64\n```\nReturns string byte length, list length, or leading tensor dimension."),
+        "len" => Some("```mora\nfn len(value: str | list[T] | map[K, V] | f32[..]) -> i64\n```\nReturns string byte length, list/map entry count, or leading tensor dimension."),
         "spawn" | "join" => Some("```mora\nspawn call(..) -> Task[T]  |  join(task: Task[T]) -> T\n```\nStructured single-threaded async concurrency over Tokio `LocalSet`."),
+        "map" => Some("```mora\nmap[K, V]\n```\nOrdered hash/tree map with `str`, `i64`, or `bool` keys and CoW value semantics."),
+        "ProcResult" => Some("```mora\nschema ProcResult { status: i64, stdout: str, stderr: str }\n```\nCaptured exit status, stdout, and stderr returned by `proc.run(...)`."),
         "llm" => Some("`llm` namespace: `llm.ask`, `llm.stream`, `llm.embed`, `llm.embed_one`."),
         "http" => Some("`http` namespace: `http.get`, `http.post`, `http.get_json`, `http.serve`, `http.text`, `http.json`, `http.response`."),
         "json" => Some("`json` namespace: `json.parse(raw, Type)`, `json.stringify(val)`."),
@@ -333,9 +335,11 @@ fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "py" => Some("`py` namespace: `py.eval(expr, Type)`, `py.call(module, func, [arg], Type)`."),
         "mcp" => Some("`mcp` namespace: `mcp.tool`, `mcp.serve_stdio`, `mcp.serve_http`."),
         "db" => Some("`db` namespace: `db.exec`, `db.exec_params`, `db.query`, `db.query_params`, `db.put_vec`, `db.get_vec`, `db.load_vecs`, `db.vec_keys`, `db.delete_vec`."),
-        "str" => Some("`str` namespace: `str.split`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.trim`, `str.replace`, `str.slice`, `str.join`."),
+        "str" => Some("`str` namespace: `str.split`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.trim`, `str.replace`, `str.slice`, `str.join`, `str.byte_at`, `str.from_byte`."),
         "time" => Some("`time` namespace: `time.now_ms`, `time.sleep_ms`."),
         "io" => Some("`io` namespace: `io.eprint`, `io.read_line`."),
+        "os" => Some("`os` namespace: `os.args`, `os.exit`."),
+        "proc" => Some("`proc` namespace: `proc.run`."),
         _ => None,
     }
 }
@@ -368,6 +372,11 @@ fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static str> {
         ("str", "replace") => Some("```mora\nstr.replace(text: str, from: str, to: str) -> str\n```"),
         ("str", "slice") => Some("```mora\nstr.slice(text: str, start: i64, end: i64) -> str\n```"),
         ("str", "join") => Some("```mora\nstr.join(items: list[str], sep: str) -> str\n```"),
+        ("str", "byte_at") => Some("```mora\nstr.byte_at(text: str, idx: i64) -> i64\n```"),
+        ("str", "from_byte") => Some("```mora\nstr.from_byte(byte: i64) -> str  (0..=127)\n```"),
+        ("os", "args") => Some("```mora\nos.args() -> list[str]\n```"),
+        ("os", "exit") => Some("```mora\nos.exit(code: i64) -> void\n```"),
+        ("proc", "run") => Some("```mora\nproc.run(cmd: str, args: list[str], [env: map[str, str]]) -> ProcResult\n```"),
         ("time", "now_ms") => Some("```mora\ntime.now_ms() -> i64\n```"),
         ("time", "sleep_ms") => Some("```mora\ntime.sleep_ms(ms: i64) -> void\n```"),
         ("io", "eprint") => Some("```mora\nio.eprint(value: any) -> void\n```"),
@@ -447,6 +456,15 @@ fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
             ("replace", "str.replace(text, from, to) -> str"),
             ("slice", "str.slice(text, start, end) -> str"),
             ("join", "str.join(items, sep) -> str"),
+            ("byte_at", "str.byte_at(text, idx) -> i64"),
+            ("from_byte", "str.from_byte(byte) -> str"),
+        ],
+        "os" => vec![
+            ("args", "os.args() -> list[str]"),
+            ("exit", "os.exit(code) -> void"),
+        ],
+        "proc" => vec![
+            ("run", "proc.run(cmd, args, [env]) -> ProcResult"),
         ],
         "time" => vec![
             ("now_ms", "time.now_ms() -> i64"),
@@ -696,9 +714,11 @@ fn is_keyword_or_primitive(name: &str) -> bool {
             | "bool"
             | "str"
             | "list"
+            | "map"
             | "Task"
             | "Request"
             | "Response"
+            | "ProcResult"
             | "error"
             | "void"
     )
@@ -720,6 +740,8 @@ fn is_builtin_namespace(name: &str) -> bool {
             | "str"
             | "time"
             | "io"
+            | "os"
+            | "proc"
     )
 }
 
@@ -815,6 +837,10 @@ struct DocAstIndex {
 fn collect_type_ann_info(ty: &TypeAnn, out: &mut DocAstIndex) {
     match ty {
         TypeAnn::List(inner, _) | TypeAnn::Task(inner, _) => collect_type_ann_info(inner, out),
+        TypeAnn::Map(k, v, _) => {
+            collect_type_ann_info(k, out);
+            collect_type_ann_info(v, out);
+        }
         TypeAnn::Named(name, sp) => out.named_type_refs.push((name.clone(), *sp)),
         TypeAnn::Tensor(dims, _) => {
             for d in dims {
@@ -861,6 +887,12 @@ fn walk_expr_for_index(
         ExprKind::ListLit(items) => {
             for it in items {
                 walk_expr_for_index(it, scopes, out);
+            }
+        }
+        ExprKind::MapLit(entries) => {
+            for (k, v) in entries {
+                walk_expr_for_index(k, scopes, out);
+                walk_expr_for_index(v, scopes, out);
             }
         }
         ExprKind::StructLit {
@@ -1246,6 +1278,12 @@ fn walk_exprs_collect<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
                 walk_exprs_collect(it, out);
             }
         }
+        ExprKind::MapLit(entries) => {
+            for (k, v) in entries {
+                walk_exprs_collect(k, out);
+                walk_exprs_collect(v, out);
+            }
+        }
         ExprKind::StructLit { fields, .. } => {
             for (_, _, fe) in fields {
                 walk_exprs_collect(fe, out);
@@ -1350,6 +1388,10 @@ fn collect_matching_dim_anns(
     match ty {
         TypeAnn::List(inner, _) | TypeAnn::Task(inner, _) => {
             collect_matching_dim_anns(inner, is_runtime, old_name, out);
+        }
+        TypeAnn::Map(k, v, _) => {
+            collect_matching_dim_anns(k, is_runtime, old_name, out);
+            collect_matching_dim_anns(v, is_runtime, old_name, out);
         }
         TypeAnn::Tensor(dims, _) => {
             for d in dims {
@@ -1988,9 +2030,11 @@ impl LspServer {
             ("bool", 25, "boolean"),
             ("str", 25, "UTF-8 string"),
             ("list", 25, "growable typed list"),
+            ("map", 25, "ordered key-value map[K, V]"),
             ("Task", 25, "spawned async task handle"),
             ("Request", 25, "HTTP request"),
             ("Response", 25, "HTTP response"),
+            ("ProcResult", 25, "process execution result"),
             ("error", 25, "caught runtime error"),
             ("rmsnorm", 3, "rmsnorm(x, weight, eps)"),
             ("silu", 3, "silu(x)"),
@@ -2032,6 +2076,8 @@ impl LspServer {
             ("str", 9, "String utilities namespace"),
             ("time", 9, "Clock & sleep namespace"),
             ("io", 9, "Stderr & stdin namespace"),
+            ("os", 9, "Process args & exit namespace"),
+            ("proc", 9, "Subprocess execution namespace"),
         ] {
             if seen.insert(kw.to_string()) {
                 items.push(json!({ "label": kw, "kind": kind, "detail": detail }));
@@ -3022,9 +3068,11 @@ impl LspServer {
                                 | "bool"
                                 | "str"
                                 | "list"
+                                | "map"
                                 | "Task"
                                 | "Request"
                                 | "Response"
+                                | "ProcResult"
                                 | "error"
                                 | "void"
                         ) =>
@@ -3825,5 +3873,72 @@ mod tests {
             && (m & MOD_MODIFICATION) != 0));
         // Schema field `score` -> `property` on line 4
         assert!(decoded.iter().any(|&(l, _, _, t, _)| l == 4 && t == ST_PROPERTY));
+    }
+
+    #[test]
+    fn lsp_tahap0_1_hover_completion_and_semantic_tokens() {
+        let dir = LspTempDir::new();
+        let file_path = dir.0.join("tahap0_1.mr");
+        let code = "fn run_tool(m: map[str, i64]) -> ProcResult {\n    let a = os.args()\n    let r = proc.run(\"echo\", a)\n    let b = str.byte_at(\"hi\", 0)\n    print(str.from_byte(b) + str(m.len()))\n    return r\n}\n";
+        fs::write(&file_path, code).unwrap();
+        let uri = path_to_uri(&file_path);
+
+        let mut server = LspServer::new();
+        server.docs.insert(uri.clone(), code.to_string());
+
+        let hover_map = server.handle_hover(&json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 0, "character": 16 }
+        }));
+        assert!(hover_map["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("map[K, V]"));
+
+        let hover_proc = server.handle_hover(&json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 2, "character": 18 }
+        }));
+        assert!(hover_proc["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("proc.run"));
+
+        // Member completions after `os.`, `proc.`, `str.`
+        let os_doc = dir.0.join("dot_os.mr");
+        let os_uri = path_to_uri(&os_doc);
+        server.docs.insert(os_uri.clone(), "fn main() { os. }".to_string());
+        let os_comp = server.handle_completion(&json!({
+            "textDocument": { "uri": os_uri },
+            "position": { "line": 0, "character": 15 }
+        }));
+        let os_labels: Vec<&str> = os_comp
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["label"].as_str())
+            .collect();
+        assert!(os_labels.contains(&"args") && os_labels.contains(&"exit"));
+
+        let proc_doc = dir.0.join("dot_proc.mr");
+        let proc_uri = path_to_uri(&proc_doc);
+        server.docs.insert(proc_uri.clone(), "fn main() { proc. }".to_string());
+        let proc_comp = server.handle_completion(&json!({
+            "textDocument": { "uri": proc_uri },
+            "position": { "line": 0, "character": 17 }
+        }));
+        assert!(proc_comp
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["label"].as_str() == Some("run")));
+
+        let sem = server.handle_semantic_tokens_full(&json!({ "textDocument": { "uri": uri } }));
+        let data = sem["data"].as_array().unwrap();
+        assert_eq!(data.len() % 5, 0);
+        assert!(data.chunks_exact(5).any(|c| c[3].as_u64() == Some(ST_TYPE as u64)));
+        assert!(data
+            .chunks_exact(5)
+            .any(|c| c[3].as_u64() == Some(ST_NAMESPACE as u64)));
     }
 }

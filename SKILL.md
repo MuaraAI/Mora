@@ -4,7 +4,7 @@ Mora is an AI-first language with compile-time tensor shape checking and native 
 
 ## 1. CLI Commands
 - `mora check [file.mr] [--json]`: Parse (resolving transitive `import`s + `mora.toml`) + static type/shape check only (defaults to `[package] entry`). Exit 0 on success (`OK: file.mr`), exit 1 on errors (diagnostics on `stderr`).
-- `mora run [file.mr] [--trace] [--vm] [--json]`: Type/shape check and run in the interpreter (default) or Mora Bytecode VM (`--vm`). `--trace` prints HTTP/LLM traces to `stderr` with `MORA_LLM_API_KEY` redacted as `***`.
+- `mora run [file.mr] [--trace] [--vm] [--json] [-- <args...>]`: Type/shape check and run in the interpreter (default) or Mora Bytecode VM (`--vm`). `--trace` prints HTTP/LLM traces to `stderr` with `MORA_LLM_API_KEY` redacted as `***`; trailing `<args...>` are read by `os.args()` (bundled binaries also forward user args cleanly).
 - `mora build [file.mr] -o app [--slim] [--runtime bin] [--native] [--emit-c] [--shared] [--portable] [--emit-header path.h] [--link item] [--gpu [auto|vulkan|cuda|metal|none]] [--emit-gpu path] [--json]`: Bundle with ultra-slim `mora-rt-slim` (`--slim`), `mora-rt`, or `mora`, or compile via Mora IR + GPU fusion (`--gpu`) + Arena Planner + C99/CUDA/Metal AOT.
 - `mora ir [file.mr] [--gpu [auto|vulkan|cuda|metal]] [--json]`: Lower to Mora IR and print GPU fusion (`GPU_MATMUL_FUSED`) + Arena Memory Planner output (`ARENA_MARK`, `PROMOTE_TO_CALLER`, `ARENA_RESET`).
 - `mora init [dir] [--name pkg] [--json]` & `mora pkg <list|check|add|lock> ...`: Scaffold `mora.toml` + `src/main.mr`, register path dependencies (`add <name> --path <dir>`), verify package graph, and write SHA-256 `mora.lock`.
@@ -19,13 +19,13 @@ Top-level items may ONLY be `import "..."`, `schema`, `fn`, `extern fn`, or `tes
 - `import "./rel/path.mr"` or `import "pkg"` / `import "pkg/sub"` resolves relative modules or `[dependencies]` from nearest `mora.toml` (missing files, undeclared packages, or cycles fail with `E0204`).
 - `extern fn name(p: Type) -> RetType` declares an external C ABI function (supports `i64`, `f32`, `bool`, `str`, `void`, `f32[...]`; runnable via `mora build --native`/`--shared`).
 Functions returning a value MUST declare `-> ReturnType` (omitting `->` means `void`).
-Primitive types: `i64`, `f32`, `bool`, `str`, `error` (fields: `.kind: str`, `.message: str`), `Request`, `Response`.
-Compound types: `list[T]`, `Task[T]`, named `schema`, tensor `f32[d1, d2, ...]`.
+Primitive types: `i64`, `f32`, `bool`, `str`, `error` (fields: `.kind: str`, `.message: str`), `Request`, `Response`, `ProcResult` (fields: `.status: i64`, `.stdout: str`, `.stderr: str`).
+Compound types: `list[T]`, `map[K, V]` (`K` in `str`, `i64`, `bool`), `Task[T]`, named `schema`, tensor `f32[d1, d2, ...]`.
 
 Variables and mutability (value semantics / copy-on-write):
 - `let x = 10`: immutable.
-- `var x = 10`: mutable (`x = 20`, `xs[0] = "a"`, `xs.push("b")`, `s.field = val`).
-- Empty lists MUST have an explicit element type: `var items: list[str] = []`.
+- `var x = 10`: mutable (`x = 20`, `xs[0] = "a"`, `xs.push("b")`, `m["k"] = 1`, `m.remove("k")`, `s.field = val`).
+- Empty lists and empty maps MUST have an explicit type annotation: `var items: list[str] = []`, `var counts: map[str, i64] = {}`.
 - Function parameters are immutable; copy to `var copy = param` to mutate inside a function.
 - Struct literals: `Answer { text: "ok", confidence: 0.9 }`.
 
@@ -35,7 +35,7 @@ Control flow:
 - `for item in list_val { ... }`
 - `for i in 0..50 { ... }` (half-open range `0` to `49`)
 - `break`, `continue`, `return expr`
-- `try { ... } catch e { ... }` (`e.kind`: `"llm"`, `"http"`, `"json"`, `"shape"`, `"python"`, `"autograd"`, `"assertion"`, `"db"`, `"mcp"`, `"runtime"`)
+- `try { ... } catch e { ... }` (`e.kind`: `"llm"`, `"http"`, `"json"`, `"shape"`, `"python"`, `"autograd"`, `"assertion"`, `"db"`, `"mcp"`, `"proc"`, `"runtime"`; `os.exit(code)` bypasses `try/catch`).
 
 ## 3. Tensor Types & Shape Checking Rules (CRITICAL)
 1. **Literal dims** (`f32[4, 512]`): `zeros(4, 512)` and `rand(512, 256)` produce compile-time known shapes.
@@ -59,14 +59,14 @@ Control flow:
 8. **Autograd (reverse-mode, Interpreter, `--vm`, & `--native`)**: `autograd.reset()`, `autograd.track(w) -> w`, `autograd.detach(w) -> w`, `autograd.backward(loss: f32)`, `autograd.grad(w) -> dw` (update with `w = autograd.detach(w) - lr * autograd.grad(w)`; supports `relu`, `exp`, `log`, `sigmoid`, `silu`, `tanh`, `softmax`, `transpose`, `@`, `+ - * /`, `sum`, `mean`, `mse_loss`, `cross_entropy`, plus constant `json.parse("<lit>", f32[...])` tensors).
 
 ## 4. Builtins, Agent & Concurrency Primitives
-- General: `print(v)`, `len(xs_or_s)` or `.len()`, `str(v)`, `int(v)`, `float(v)`, `append(xs, v)` -> new list, `xs.push(v)` (requires `var xs`).
+- General: `print(v)`, `len(xs_map_or_s)` or `.len()`, `str(v)`, `int(v)`, `float(v)`, `append(xs, v)` -> new list, `xs.push(v)` (requires `var xs`). Map methods: `.get(k, default)`, `.has(k) -> bool`, `.remove(k) -> bool` (requires `var m`), `.keys() -> list[K]`, `.values() -> list[V]`.
 - Testing assertions (`mora test`, raise `E0408` / `kind == "assertion"`): `assert(cond[, msg])`, `assert_eq(left, right)`, `assert_near(a, b, tol)`.
 - Editor integration: `editors/` (`vscode`/Cursor/Windsurf + `package-vsix.py`, `antigravity`, `zed`, `fluxcode`, `neovim`, `helix`, `sublime`, `emacs`; powered by `mora lsp`).
 - Env (`--vm` & `--native` supported): `env.get(key) -> str`, `env(key) -> str` (errors if missing), `env.get_or(key, default) -> str`.
-- Filesystem & Vault/Time/IO (interpreter): `fs.{read, write, exists, list_dir, mkdir, remove, is_dir}`, `str.{split, contains, starts_with, ends_with, lower, upper, trim, replace, slice, join}`, `time.{now_ms, sleep_ms}`, `io.{eprint, read_line}`.
+- Filesystem, Bytes, Process & OS (interpreter): `fs.{read, write, exists, list_dir, mkdir, remove, is_dir}`, `str.{split, contains, starts_with, ends_with, lower, upper, trim, replace, slice, join, byte_at(s, idx) -> i64, from_byte(b: 0..=127) -> str}`, `os.{args() -> list[str], exit(code: i64)}`, `proc.run(cmd, args, [env: map[str, str]]) -> ProcResult`, `time.{now_ms, sleep_ms}`, `io.{eprint, read_line}`.
 - SQLite & Vectors (`E0409`, interpreter): `db.{exec, exec_params, query(p, sql, Row), query_params, put_vec, get_vec, load_vecs, vec_keys, delete_vec}` (`get_vec`/`load_vecs` require annotation).
 - MCP Server (`E0410`, interpreter): `mcp.tool(name, desc, handler)` (`0` or `1 Schema` param; auto `inputSchema`), `mcp.serve_stdio(name, ver)`, `mcp.serve_http(addr, name, ver, [workers: i64])`.
-- JSON: `json.parse(raw_str, TargetType) -> TargetType` (`TargetType` = `Schema`, `list[Schema]`, `f32[?N, 2]`, `i64`, `f32`, `bool`, `str`), `json.stringify(val) -> str`.
+- JSON: `json.parse(raw_str, TargetType) -> TargetType` (`TargetType` = `Schema`, `list[Schema]`, `map[str, V]`, `f32[?N, 2]`, `i64`, `f32`, `bool`, `str`), `json.stringify(val) -> str`.
 - HTTP client & server:
   - Client: `http.get(url) -> str`, `http.post(url, body_str) -> str`, `http.get_json(url, TargetType) -> TargetType`.
   - Server: `http.serve(addr, handler_fn, [workers: i64])` (`handler_fn` MUST have signature `fn handle(req: Request) -> Response`; persistent keep-alive loop + optional `workers` 1..=32 or `MORA_HTTP_WORKERS`).
@@ -233,5 +233,5 @@ fn main() {
 - Mutating a `let` binding (`let xs = [1]; xs.push(2)`) instead of `var xs = [1]`.
 - Ignoring the return value of `cache_write(kc, pos, k)` instead of `kc = cache_write(kc, pos, k)`.
 - Passing an odd feature dimension `D` to `rope(...)`, or leaving circular imports (`E0204`).
-- Creating an empty list without type annotation (`var xs = []` instead of `var xs: list[str] = []`).
+- Creating an empty list or map without type annotation (`var xs = []` or `let m = {}` instead of `var xs: list[str] = []` / `let m: map[str, i64] = {}`).
 - Passing different `K` dimensions to `@` (`f32[4, 512] @ f32[256, 128]`).

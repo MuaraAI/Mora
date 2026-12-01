@@ -52,6 +52,7 @@ import "math_pkg/extra"
 | `error` | Caught error value in `catch e` | Exposes `.kind: str` and `.message: str` |
 | `Request` | Incoming HTTP request | Passed to `http.serve` handler functions |
 | `Response` | Outgoing HTTP response | Built with `http.text`, `http.json`, `http.response` |
+| `ProcResult` | Subprocess output | Returned by `proc.run` with `.status: i64`, `.stdout: str`, `.stderr: str` |
 
 Conversions: `str(v)`, `int(v)`, `float(v)`.
 
@@ -61,6 +62,7 @@ Conversions: `str(v)`, `int(v)`, `float(v)`.
 | --- | --- | --- |
 | `schema` | `schema Answer { text: str, confidence: f32 }` | Struct + strict LLM/JSON validation contract |
 | `list[T]` | `var xs: list[str] = []` | Homogeneous dynamic list; empty lists require explicit `: list[T]` |
+| `map[K, V]` | `var m: map[str, i64] = { "a": 1 }` | Ordered key-value map (`K` in `str`, `i64`, `bool`); `{}` requires annotation |
 | `Task[T]` | `let t: Task[Answer] = spawn work()` | Async task handle resolved via `join(t) -> T` |
 | `f32[...]` | `f32[Batch, 512]`, `f32[?N, 1536]` | Static/symbolic/boundary rank-N `f32` tensor |
 
@@ -84,8 +86,12 @@ Mora enforces explicit mutability with value semantics (Copy-on-Write):
   var items: list[str] = []
   items.push("first")
   items[0] = "updated"
+
+  var counts: map[str, i64] = {}
+  counts["hits"] = 1
+  counts.remove("hits")
   ```
-  `append(xs, v)` returns a new list without mutating `xs`, whereas `xs.push(v)` mutates `var xs` in place (`E0308` if `xs` is `let`).
+  `append(xs, v)` returns a new list without mutating `xs`, whereas `xs.push(v)`, `m[k] = v`, and `m.remove(k)` mutate `var` bindings in place with CoW semantics (`E0308` if immutable). Read-only map methods `.get(k, default)`, `.has(k)`, `.keys()`, `.values()`, and `.len()` / `len(m)` work on both `let` and `var`.
 - **Function parameters are always immutable:** To modify a parameter inside a function body (such as updating a KV cache or accumulator), bind a mutable local copy or assign to a `var` variable in the caller:
   ```text
   var k_cache = zeros(16, 32)
@@ -164,6 +170,9 @@ Guaranteed values of `e.kind`:
 - `"python"` (`E0406`): Python subprocess or bridge schema validation failure
 - `"autograd"` (`E0407`): invalid autograd tape state, untracked grad, or non-scalar backward
 - `"assertion"` (`E0408`): failed `assert`, `assert_eq`, or `assert_near`
+- `"db"` (`E0409`): SQLite query or vector store error in `db.*`
+- `"mcp"` (`E0410`): MCP stdio/HTTP JSON-RPC error in `mcp.*`
+- `"proc"`: subprocess spawn failure in `proc.run` (`os.exit(code)` bypasses `try/catch` to exit immediately)
 
 *(See [Native AOT, VM & C FFI](native-aot-and-vm.md) regarding `try/catch` and `--vm`/`--native`.)*
 

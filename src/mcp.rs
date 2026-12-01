@@ -525,7 +525,7 @@ mod tests {
         let checked = check_source("mcp_unit.mr", src).expect("source should typecheck");
         let shared = build_shared_state(
             &checked,
-            &RuntimeConfig { trace: false },
+            &RuntimeConfig { trace: false, ..Default::default() },
             Box::new(VecSink(Vec::new())),
         )
         .expect("shared state builds");

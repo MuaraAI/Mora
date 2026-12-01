@@ -16,16 +16,17 @@ use crate::checker::SchemaDef;
 use crate::diagnostic::RuntimeError;
 use crate::tensor::Tensor;
 use crate::types::{Dim, Type};
-use crate::value::{HttpRequest, HttpResponse, Value};
+use crate::value::{HttpRequest, HttpResponse, MapKey, Value};
 
 const MAX_FAST_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const MAX_FAST_HTTP_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_IDLE_PER_HOST: usize = 8;
 const IDLE_POOL_TTL: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RuntimeConfig {
     pub trace: bool,
+    pub args: Vec<String>,
 }
 
 pub struct RuntimeClient {
@@ -1885,6 +1886,10 @@ fn type_to_json_schema(
             "type": "array",
             "items": type_to_json_schema(inner, schemas)?
         })),
+        Type::Map(k, v) if matches!(**k, Type::Str) => Ok(json!({
+            "type": "object",
+            "additionalProperties": type_to_json_schema(v, schemas)?
+        })),
         Type::Schema(name) => schema_to_json_schema(name, schemas),
         Type::Tensor(dims) => {
             let mut item_schema = json!({ "type": "number" });
@@ -1950,6 +1955,29 @@ pub fn json_value_to_mora_value(
                 )?);
             }
             Ok(Value::List(Rc::new(items)))
+        }
+        Type::Map(k, v) => {
+            if !matches!(**k, Type::Str) {
+                return Err(RuntimeError::new(
+                    "json",
+                    format!("JSON hanya mendukung map[str, V], bukan {}", expected),
+                ));
+            }
+            let obj = val.as_object().ok_or_else(|| {
+                RuntimeError::new("json", format!("mengharapkan JSON object, ditemukan {}", val))
+            })?;
+            let mut map = BTreeMap::new();
+            for (raw_k, raw_v) in obj {
+                let parsed_v = json_value_to_mora_value(
+                    raw_v,
+                    v,
+                    schemas,
+                    runtime_dims,
+                    sig_dims,
+                )?;
+                map.insert(MapKey::Str(raw_k.clone()), parsed_v);
+            }
+            Ok(Value::Map(Rc::new(map)))
         }
         Type::Schema(name) => {
             let def = schemas.get(name).ok_or_else(|| {
@@ -2142,6 +2170,13 @@ pub fn mora_value_to_json_value(val: &Value) -> Result<JsonValue, RuntimeError> 
                 arr.push(mora_value_to_json_value(item)?);
             }
             Ok(JsonValue::Array(arr))
+        }
+        Value::Map(m) => {
+            let mut obj = Map::new();
+            for (k, v) in m.iter() {
+                obj.insert(k.to_string(), mora_value_to_json_value(v)?);
+            }
+            Ok(JsonValue::Object(obj))
         }
         Value::Schema { fields, .. } => {
             let mut obj = Map::new();
@@ -2573,7 +2608,7 @@ mod tests {
             s2.shutdown().await.unwrap();
         });
 
-        let client = RuntimeClient::new(&RuntimeConfig { trace: false }).unwrap();
+        let client = RuntimeClient::new(&RuntimeConfig { trace: false, ..Default::default() }).unwrap();
         #[cfg(feature = "tls")]
         assert!(client.http.borrow().is_none());
 
@@ -2648,7 +2683,7 @@ mod tests {
                 .unwrap();
         });
 
-        let client = RuntimeClient::new(&RuntimeConfig { trace: false }).unwrap();
+        let client = RuntimeClient::new(&RuntimeConfig { trace: false, ..Default::default() }).unwrap();
         let url = format!("http://{}/ping", addr);
         for idx in 0..5 {
             let body = client.http_get(&url).await.unwrap();
@@ -2708,7 +2743,7 @@ mod tests {
         std::env::set_var("MORA_LLM_API_KEY", "sk-stream-test-secret");
         std::env::set_var("MORA_LLM_BASE_URL", format!("http://{}/v1", addr));
 
-        let client = RuntimeClient::new(&RuntimeConfig { trace: false }).unwrap();
+        let client = RuntimeClient::new(&RuntimeConfig { trace: false, ..Default::default() }).unwrap();
         let mut received = Vec::new();
         let full = client
             .llm_stream("Say hi", |delta| {

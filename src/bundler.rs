@@ -26,6 +26,30 @@ pub struct BundleOptions {
     pub slim: bool,
 }
 
+/// Splits leading Mora bundle runtime flags (`--trace`, `--json`) from user program args.
+pub fn split_bundled_runtime_args<I: IntoIterator<Item = String>>(args: I) -> (bool, bool, Vec<String>) {
+    let mut iter = args.into_iter();
+    let mut trace = false;
+    let mut json = false;
+    let mut program_args = Vec::new();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--trace" if !trace => trace = true,
+            "--json" if !json => json = true,
+            "--" => {
+                program_args.extend(iter);
+                break;
+            }
+            _ => {
+                program_args.push(arg);
+                program_args.extend(iter);
+                break;
+            }
+        }
+    }
+    (trace, json, program_args)
+}
+
 #[derive(Debug)]
 pub enum BuildError {
     Diagnostics(Vec<Diagnostic>),
@@ -44,6 +68,7 @@ fn expr_uses_db(expr: &Expr) -> bool {
         ExprKind::Binary { left, right, .. } => expr_uses_db(left) || expr_uses_db(right),
         ExprKind::Index { object, index } => expr_uses_db(object) || expr_uses_db(index),
         ExprKind::ListLit(items) => items.iter().any(expr_uses_db),
+        ExprKind::MapLit(entries) => entries.iter().any(|(k, v)| expr_uses_db(k) || expr_uses_db(v)),
         ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, _, v)| expr_uses_db(v)),
         _ => false,
     }
@@ -112,6 +137,9 @@ fn expr_uses_https(expr: &Expr) -> bool {
         ExprKind::Field { object, .. } => expr_uses_https(object),
         ExprKind::Index { object, index } => expr_uses_https(object) || expr_uses_https(index),
         ExprKind::ListLit(items) => items.iter().any(expr_uses_https),
+        ExprKind::MapLit(entries) => entries
+            .iter()
+            .any(|(k, v)| expr_uses_https(k) || expr_uses_https(v)),
         ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, _, v)| expr_uses_https(v)),
         _ => false,
     }

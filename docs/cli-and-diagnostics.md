@@ -13,7 +13,7 @@ Defined in [`src/cli.rs`](../src/cli.rs):
 | Command | Synopsis | Behavior |
 | --- | --- | --- |
 | **`mora check`** | `mora check [file.mr] [--json]` | Parses, resolves transitive `import`s + `mora.toml` packages, and checks types + tensor shapes without running code (defaults to `[package] entry` in `mora.toml`). Exit `0` (`OK: <file>`) or `1`. |
-| **`mora run`** | `mora run [file.mr] [--trace] [--vm] [--json]` | Type/shape checks then executes in Interpreter (default, using `mora.toml` entry if omitted) or register Bytecode VM (`--vm`). Uses zero-`clap` dispatch (`try_parse_fast_run_args`) on `mora run <file.mr>`. |
+| **`mora run`** | `mora run [file.mr] [--trace] [--vm] [--json] [-- <args...>]` | Type/shape checks then executes in Interpreter (default, using `mora.toml` entry if omitted) or register Bytecode VM (`--vm`). Trailing `<args...>` are forwarded to `os.args()`. |
 | **`mora build`** | `mora build [file.mr] -o <out> [--slim] [--runtime <bin>] [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>...] [--gpu [auto\|vulkan\|cuda\|metal\|none]] [--emit-gpu <path>] [--json]` | Bundles with `mora-rt-slim` (`--slim`), `mora-rt`, or `mora` (auto-selected cleanly via AST usage check or `--runtime`), or lowers to Mora IR + optional GPU fusion (`--gpu`) + Arena Planner + C99/CUDA/Metal (`--native`, `--emit-c`, `--shared`, `--emit-gpu`). |
 | **`mora ir`** | `mora ir [file.mr] [--gpu [auto\|vulkan\|cuda\|metal\|none]] [--json]` | Prints lowered Mora IR functions plus `GPU_MATMUL_FUSED` (when `--gpu`), `ARENA_MARK`, `PROMOTE_TO_CALLER`, and `ARENA_RESET` annotations. |
 | **`mora init`** | `mora init [dir] [--name <pkg>] [--json]` | Scaffolds a new Mora project (`mora.toml` + starter `src/main.mr`). |
@@ -23,7 +23,7 @@ Defined in [`src/cli.rs`](../src/cli.rs):
 | **`mora lsp`** | `mora lsp` | Starts the pure-Rust Language Server Protocol (`LSP 3.17`) server over `stdio`. |
 
 **Bundled executable flags (`mora build <file> -o app`):**
-Running `./app` directly accepts `--trace` and `--json` via fast argument parsing (`try_parse_fast_bundled_args`).
+Running `./app` directly consumes leading `--trace` and `--json` via `split_bundled_runtime_args` and forwards remaining program flags/arguments to `os.args()`.
 
 ---
 
@@ -132,6 +132,6 @@ Exact constants from [`src/diagnostic.rs`](../src/diagnostic.rs):
 - **`semanticTokensProvider` (`full`):** semantic token stream covering keywords, tensor `Dim` parameters (`Batch`, `?N`), Vermilion `@` highlight, functions, schemas, parameters, locals, fields, strings, numbers, and comments aligned with [`DESIGN.md`](../DESIGN.md)
 - **`documentFormattingProvider`:** canonical formatting via `mora fmt`
 - **`documentSymbolProvider`:** outlines `fn`, `extern fn`, `schema`, and `test "..."` blocks
-- **`completionProvider` (`triggerCharacters: ["."]`):** keywords, builtins (`argmax`, `l2_norm`, `cosine_sim`, `topk`, `sum`, `mean`, `len`), namespace methods (`llm.`, `mcp.`, `db.`, `str.`, `time.`, `io.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`), and in-scope symbols
+- **`completionProvider` (`triggerCharacters: ["."]`):** keywords, builtins (`argmax`, `l2_norm`, `cosine_sim`, `topk`, `sum`, `mean`, `len`), types (`map`, `ProcResult`), namespace methods (`llm.`, `mcp.`, `db.`, `str.`, `os.`, `proc.`, `time.`, `io.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`), and in-scope symbols
 
 See the [Editor Integrations Hub](../editors/README.md) for pre-packaged setup across VS Code, Antigravity IDE, Zed, FluxCode, Neovim, Helix, Sublime Text, and Emacs.

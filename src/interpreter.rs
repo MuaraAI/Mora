@@ -22,7 +22,7 @@ use crate::runtime::{
 use crate::span::Span;
 use crate::tensor::{ElementwiseOp, MatmulOut, Tensor};
 use crate::types::{Dim, Type};
-use crate::value::{HttpResponse, Value};
+use crate::value::{HttpResponse, MapKey, ProcOutput, Value};
 
 type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
@@ -75,6 +75,7 @@ pub(crate) struct WorkerTemplate {
     pub(crate) resolved_type_args: HashMap<(usize, usize), Type>,
     pub(crate) mcp_tools: Vec<crate::mcp::McpToolDef>,
     pub(crate) trace: bool,
+    pub(crate) cli_args: Vec<String>,
 }
 
 impl SharedState {
@@ -87,11 +88,15 @@ impl SharedState {
             resolved_type_args: self.resolved_type_args.clone(),
             mcp_tools: self.mcp_tools.borrow().clone(),
             trace: self.client.trace,
+            cli_args: self.cli_args.clone(),
         }
     }
 
     pub(crate) fn from_worker_template(tpl: &WorkerTemplate) -> Result<Rc<SharedState>, RuntimeError> {
-        let client = RuntimeClient::new(&RuntimeConfig { trace: tpl.trace })?;
+        let client = RuntimeClient::new(&RuntimeConfig {
+            trace: tpl.trace,
+            args: tpl.cli_args.clone(),
+        })?;
         Ok(Rc::new(SharedState {
             fn_decls: tpl.fn_decls.clone(),
             extern_fns: tpl.extern_fns.clone(),
@@ -104,6 +109,7 @@ impl SharedState {
             py_bridge: RefCell::new(None),
             db_pool: RefCell::new(crate::db::DbPool::new()),
             mcp_tools: RefCell::new(tpl.mcp_tools.clone()),
+            cli_args: tpl.cli_args.clone(),
         }))
     }
 }
@@ -120,6 +126,7 @@ pub(crate) struct SharedState {
     pub(crate) py_bridge: RefCell<Option<PythonBridge>>,
     pub(crate) db_pool: RefCell<crate::db::DbPool>,
     pub(crate) mcp_tools: RefCell<Vec<crate::mcp::McpToolDef>>,
+    pub(crate) cli_args: Vec<String>,
 }
 
 struct Env {
@@ -257,6 +264,7 @@ pub(crate) fn build_shared_state(
         py_bridge: RefCell::new(None),
         db_pool: RefCell::new(crate::db::DbPool::new()),
         mcp_tools: RefCell::new(Vec::new()),
+        cli_args: config.args.clone(),
     }))
 }
 
@@ -509,6 +517,9 @@ fn eval_stmt<'a>(
                 match try_res {
                     Ok(flow) => Ok(flow),
                     Err(err) => {
+                        if err.exit_code.is_some() {
+                            return Err(err);
+                        }
                         env.push_scope();
                         env.define(
                             catch_var,
@@ -545,6 +556,26 @@ fn resolve_ann_dims(ann: &TypeAnn, _env: &Env) -> Vec<Dim> {
     }
 }
 
+fn value_to_map_key(val: Value, span: Span) -> Result<MapKey, RuntimeError> {
+    match val {
+        Value::Str(s) => Ok(MapKey::Str((*s).clone())),
+        Value::Int(n) => Ok(MapKey::Int(n)),
+        Value::Bool(b) => Ok(MapKey::Bool(b)),
+        _ => Err(
+            RuntimeError::new("runtime", "kunci map harus bertipe str, i64, atau bool")
+                .with_span(span),
+        ),
+    }
+}
+
+fn map_key_to_value(key: &MapKey) -> Value {
+    match key {
+        MapKey::Str(s) => Value::Str(Rc::new(s.clone())),
+        MapKey::Int(n) => Value::Int(*n),
+        MapKey::Bool(b) => Value::Bool(*b),
+    }
+}
+
 async fn assign_to_target(
     shared: Rc<SharedState>,
     target: &AssignTarget,
@@ -562,9 +593,7 @@ async fn assign_to_target(
             Ok(())
         }
         AssignTarget::Index { object, index, .. } => {
-            let Value::Int(idx) = eval_expr(shared.clone(), index, env).await? else {
-                return Err(RuntimeError::new("runtime", "indeks bukan integer").with_span(span));
-            };
+            let idx_val = eval_expr(shared.clone(), index, env).await?;
             let mut steps = Vec::new();
             let root_name = collect_lvalue_path(shared, object, env, &mut steps).await?;
             let root_slot = env.get_mut(&root_name).ok_or_else(|| {
@@ -572,23 +601,38 @@ async fn assign_to_target(
                     .with_span(span)
             })?;
             let container = navigate_mut(root_slot, &steps, span)?;
-            let Value::List(list_rc) = container else {
-                return Err(RuntimeError::new("runtime", "target assignment bukan list").with_span(span));
-            };
-            let list = Rc::make_mut(list_rc);
-            if idx < 0 || (idx as usize) >= list.len() {
-                return Err(RuntimeError::new(
-                    "runtime",
-                    format!(
-                        "indeks list {} di luar batas untuk panjang {}",
-                        idx,
-                        list.len()
-                    ),
-                )
-                .with_span(span));
+            match container {
+                Value::List(list_rc) => {
+                    let Value::Int(idx) = idx_val else {
+                        return Err(
+                            RuntimeError::new("runtime", "indeks list bukan integer").with_span(span),
+                        );
+                    };
+                    let list = Rc::make_mut(list_rc);
+                    if idx < 0 || (idx as usize) >= list.len() {
+                        return Err(RuntimeError::new(
+                            "runtime",
+                            format!(
+                                "indeks list {} di luar batas untuk panjang {}",
+                                idx,
+                                list.len()
+                            ),
+                        )
+                        .with_span(span));
+                    }
+                    list[idx as usize] = new_val;
+                    Ok(())
+                }
+                Value::Map(map_rc) => {
+                    let key = value_to_map_key(idx_val, span)?;
+                    Rc::make_mut(map_rc).insert(key, new_val);
+                    Ok(())
+                }
+                _ => Err(
+                    RuntimeError::new("runtime", "target assignment bukan list atau map")
+                        .with_span(span),
+                ),
             }
-            list[idx as usize] = new_val;
-            Ok(())
         }
         AssignTarget::Field {
             object,
@@ -620,7 +664,7 @@ async fn assign_to_target(
 }
 
 enum LValueStep {
-    Index(i64),
+    Index(Value),
     Field(String),
 }
 
@@ -635,11 +679,8 @@ fn collect_lvalue_path<'a>(
             ExprKind::Ident(name) => Ok(name.clone()),
             ExprKind::Index { object, index } => {
                 let root = collect_lvalue_path(shared.clone(), object, env, steps).await?;
-                let Value::Int(idx) = eval_expr(shared, index, env).await? else {
-                    return Err(RuntimeError::new("runtime", "indeks bukan integer")
-                        .with_span(index.span));
-                };
-                steps.push(LValueStep::Index(idx));
+                let idx_val = eval_expr(shared, index, env).await?;
+                steps.push(LValueStep::Index(idx_val));
                 Ok(root)
             }
             ExprKind::Field { object, field, .. } => {
@@ -662,27 +703,46 @@ fn navigate_mut<'a>(
 ) -> Result<&'a mut Value, RuntimeError> {
     for step in steps {
         match step {
-            LValueStep::Index(idx) => {
-                let Value::List(list_rc) = cur else {
+            LValueStep::Index(idx_val) => match cur {
+                Value::List(list_rc) => {
+                    let Value::Int(idx) = idx_val else {
+                        return Err(
+                            RuntimeError::new("runtime", "indeks list bukan integer").with_span(span),
+                        );
+                    };
+                    let list = Rc::make_mut(list_rc);
+                    if *idx < 0 || (*idx as usize) >= list.len() {
+                        return Err(RuntimeError::new(
+                            "runtime",
+                            format!(
+                                "indeks list {} di luar batas untuk panjang {}",
+                                idx,
+                                list.len()
+                            ),
+                        )
+                        .with_span(span));
+                    }
+                    cur = &mut list[*idx as usize];
+                }
+                Value::Map(map_rc) => {
+                    let key = value_to_map_key(idx_val.clone(), span)?;
+                    let display_key = key.to_string();
+                    let map = Rc::make_mut(map_rc);
+                    cur = map.get_mut(&key).ok_or_else(|| {
+                        RuntimeError::new(
+                            "runtime",
+                            format!("kunci '{}' tidak ditemukan pada map saat mutasi", display_key),
+                        )
+                        .with_span(span)
+                    })?;
+                }
+                _ => {
                     return Err(
-                        RuntimeError::new("runtime", "objek bukan list saat mutasi")
+                        RuntimeError::new("runtime", "objek bukan list atau map saat mutasi")
                             .with_span(span),
                     );
-                };
-                let list = Rc::make_mut(list_rc);
-                if *idx < 0 || (*idx as usize) >= list.len() {
-                    return Err(RuntimeError::new(
-                        "runtime",
-                        format!(
-                            "indeks list {} di luar batas untuk panjang {}",
-                            idx,
-                            list.len()
-                        ),
-                    )
-                    .with_span(span));
                 }
-                cur = &mut list[*idx as usize];
-            }
+            },
             LValueStep::Field(fname) => {
                 let Value::Schema { name, fields } = cur else {
                     return Err(
@@ -726,6 +786,16 @@ fn eval_expr<'a>(
                     out.push(eval_expr(shared.clone(), item, env).await?);
                 }
                 Ok(Value::List(Rc::new(out)))
+            }
+            ExprKind::MapLit(entries) => {
+                let mut out = BTreeMap::new();
+                for (kexpr, vexpr) in entries {
+                    let kval = eval_expr(shared.clone(), kexpr, env).await?;
+                    let key = value_to_map_key(kval, kexpr.span)?;
+                    let vval = eval_expr(shared.clone(), vexpr, env).await?;
+                    out.insert(key, vval);
+                }
+                Ok(Value::Map(Rc::new(out)))
             }
             ExprKind::StructLit { name, fields, .. } => {
                 let mut map = BTreeMap::new();
@@ -835,6 +905,16 @@ fn eval_expr<'a>(
                         )
                         .with_span(expr.span)),
                     },
+                    Value::ProcResult(res) => match field.as_str() {
+                        "status" => Ok(Value::Int(res.status)),
+                        "stdout" => Ok(Value::Str(Rc::new(res.stdout.clone()))),
+                        "stderr" => Ok(Value::Str(Rc::new(res.stderr.clone()))),
+                        _ => Err(RuntimeError::new(
+                            "runtime",
+                            format!("field ProcResult '{}' tidak dikenal", field),
+                        )
+                        .with_span(expr.span)),
+                    },
                     Value::Tensor(t) => {
                         if field == "shape" {
                             let dims = t.shape.iter().map(|&d| Value::Int(d as i64)).collect();
@@ -894,6 +974,16 @@ fn eval_expr<'a>(
                             .with_span(expr.span));
                         }
                         Ok(Value::float(t.data[idx as usize]))
+                    }
+                    (Value::Map(map), key_val) => {
+                        let key = value_to_map_key(key_val, expr.span)?;
+                        map.get(&key).cloned().ok_or_else(|| {
+                            RuntimeError::new(
+                                "runtime",
+                                format!("kunci '{}' tidak ditemukan dalam map", key),
+                            )
+                            .with_span(expr.span)
+                        })
                     }
                     _ => Err(RuntimeError::new("runtime", "indexing tidak valid").with_span(expr.span)),
                 }
@@ -1439,10 +1529,69 @@ async fn eval_call(
                 let obj = eval_expr(shared, object, env).await?;
                 return match obj {
                     Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
+                    Value::Map(m) => Ok(Value::Int(m.len() as i64)),
                     Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
                     _ => Err(RuntimeError::new("runtime", "method '.len()' tidak valid")
                         .with_span(span)),
                 };
+            }
+            "get" => {
+                let obj = eval_expr(shared.clone(), object, env).await?;
+                let key_val = eval_expr(shared.clone(), &args[0], env).await?;
+                let default_val = eval_expr(shared, &args[1], env).await?;
+                let Value::Map(m) = obj else {
+                    return Err(RuntimeError::new("runtime", "method '.get()' hanya untuk map")
+                        .with_span(span));
+                };
+                let key = value_to_map_key(key_val, span)?;
+                return Ok(m.get(&key).cloned().unwrap_or(default_val));
+            }
+            "has" => {
+                let obj = eval_expr(shared.clone(), object, env).await?;
+                let key_val = eval_expr(shared, &args[0], env).await?;
+                let Value::Map(m) = obj else {
+                    return Err(RuntimeError::new("runtime", "method '.has()' hanya untuk map")
+                        .with_span(span));
+                };
+                let key = value_to_map_key(key_val, span)?;
+                return Ok(Value::Bool(m.contains_key(&key)));
+            }
+            "remove" => {
+                let key_val = eval_expr(shared.clone(), &args[0], env).await?;
+                let key = value_to_map_key(key_val, span)?;
+                let mut steps = Vec::new();
+                let root_name = collect_lvalue_path(shared, object, env, &mut steps).await?;
+                let root_slot = env.get_mut(&root_name).ok_or_else(|| {
+                    RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", root_name))
+                        .with_span(span)
+                })?;
+                let container = navigate_mut(root_slot, &steps, span)?;
+                let Value::Map(map_rc) = container else {
+                    return Err(
+                        RuntimeError::new("runtime", "target '.remove()' bukan map")
+                            .with_span(span),
+                    );
+                };
+                let removed = Rc::make_mut(map_rc).remove(&key).is_some();
+                return Ok(Value::Bool(removed));
+            }
+            "keys" => {
+                let obj = eval_expr(shared, object, env).await?;
+                let Value::Map(m) = obj else {
+                    return Err(RuntimeError::new("runtime", "method '.keys()' hanya untuk map")
+                        .with_span(span));
+                };
+                return Ok(Value::List(Rc::new(
+                    m.keys().map(map_key_to_value).collect(),
+                )));
+            }
+            "values" => {
+                let obj = eval_expr(shared, object, env).await?;
+                let Value::Map(m) = obj else {
+                    return Err(RuntimeError::new("runtime", "method '.values()' hanya untuk map")
+                        .with_span(span));
+                };
+                return Ok(Value::List(Rc::new(m.values().cloned().collect())));
             }
             "header" => {
                 let obj = eval_expr(shared.clone(), object, env).await?;
@@ -1485,8 +1634,12 @@ async fn eval_call(
         }
         "len" => match &arg_vals[0] {
             Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
+            Value::Map(m) => Ok(Value::Int(m.len() as i64)),
             Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
-            _ => Err(RuntimeError::new("runtime", "len mengharapkan list atau str").with_span(span)),
+            _ => Err(
+                RuntimeError::new("runtime", "len mengharapkan list, map, atau str")
+                    .with_span(span),
+            ),
         },
         "str" => Ok(Value::Str(Rc::new(format!("{}", arg_vals[0])))),
         "int" => match &arg_vals[0] {
@@ -2356,6 +2509,102 @@ async fn call_namespace_eval(
             let parts = extract_str_list(items, "str.join", span)?;
             Ok(Value::Str(Rc::new(parts.join(sep.as_str()))))
         }
+        ("str", "byte_at") => {
+            let (Value::Str(text), Value::Int(idx)) = (&args[0], &args[1]) else {
+                return Err(
+                    RuntimeError::new("runtime", "argumen str.byte_at harus (str, i64)")
+                        .with_span(span),
+                );
+            };
+            let bytes = text.as_bytes();
+            if *idx < 0 || (*idx as usize) >= bytes.len() {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!(
+                        "indeks byte {} di luar batas untuk panjang byte {}",
+                        idx,
+                        bytes.len()
+                    ),
+                )
+                .with_span(span));
+            }
+            Ok(Value::Int(bytes[*idx as usize] as i64))
+        }
+        ("str", "from_byte") => {
+            let Value::Int(b) = &args[0] else {
+                return Err(
+                    RuntimeError::new("runtime", "argumen str.from_byte harus i64")
+                        .with_span(span),
+                );
+            };
+            if *b < 0 || *b > 127 {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!(
+                        "argumen str.from_byte {} harus byte UTF-8 tunggal 0..=127",
+                        b
+                    ),
+                )
+                .with_span(span));
+            }
+            Ok(Value::Str(Rc::new(String::from((*b as u8) as char))))
+        }
+        ("os", "args") => {
+            let items = shared
+                .cli_args
+                .iter()
+                .map(|s| Value::Str(Rc::new(s.clone())))
+                .collect();
+            Ok(Value::List(Rc::new(items)))
+        }
+        ("os", "exit") => {
+            let Value::Int(code) = &args[0] else {
+                return Err(
+                    RuntimeError::new("runtime", "argumen os.exit harus i64").with_span(span),
+                );
+            };
+            Err(RuntimeError::exit(*code as i32))
+        }
+        ("proc", "run") => {
+            let (Value::Str(cmd), args_val) = (&args[0], &args[1]) else {
+                return Err(RuntimeError::new(
+                    "proc",
+                    "argumen proc.run harus (str, list[str], [map[str, str]])",
+                )
+                .with_span(span));
+            };
+            let cmd_args = extract_str_list(args_val, "proc.run", span)?;
+            let mut command = std::process::Command::new(cmd.as_str());
+            command.args(&cmd_args);
+            if args.len() == 3 {
+                let Value::Map(env_map) = &args[2] else {
+                    return Err(RuntimeError::new(
+                        "proc",
+                        "argumen env proc.run harus map[str, str]",
+                    )
+                    .with_span(span));
+                };
+                for (k, v) in env_map.iter() {
+                    let (MapKey::Str(k_str), Value::Str(v_str)) = (k, v) else {
+                        return Err(RuntimeError::new(
+                            "proc",
+                            "env proc.run harus map[str, str]",
+                        )
+                        .with_span(span));
+                    };
+                    command.env(k_str, v_str.as_str());
+                }
+            }
+            let out = command.output().map_err(|e| {
+                RuntimeError::new("proc", format!("gagal menjalankan '{}': {}", cmd, e))
+                    .with_span(span)
+            })?;
+            Ok(Value::ProcResult(Rc::new(ProcOutput {
+                status: out.status.code().unwrap_or(-1) as i64,
+                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            })))
+        }
         ("time", "now_ms") => {
             let ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -3007,7 +3256,13 @@ mod tests {
         let tokens = lex(&src).expect("lex ok");
         let prog = parse(&src, &tokens).expect("parse ok");
         let checked = check(&src, prog).expect("check ok");
-        run_program_capturing(&checked, RuntimeConfig { trace: false })
+        run_program_capturing(
+            &checked,
+            RuntimeConfig {
+                trace: false,
+                ..Default::default()
+            },
+        )
     }
 
     #[test]
@@ -3261,7 +3516,10 @@ test "assert_near fails with E0408" {
             &checked,
             "tests_unit.mr",
             None,
-            RuntimeConfig { trace: false },
+            RuntimeConfig {
+                trace: false,
+                ..Default::default()
+            },
         )
         .expect("runner ok");
         assert_eq!(results.len(), 4);
@@ -3278,11 +3536,107 @@ test "assert_near fails with E0408" {
             &checked,
             "tests_unit.mr",
             Some("math"),
-            RuntimeConfig { trace: false },
+            RuntimeConfig {
+                trace: false,
+                ..Default::default()
+            },
         )
         .expect("filtered runner ok");
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].name, "math and tensor assertions pass");
         assert!(filtered[0].passed);
+    }
+
+    #[test]
+    fn interpret_tahap0_1_map_cow_str_bytes_os_and_proc() {
+        let code = r#"
+fn main() {
+    var m: map[str, i64] = { "b": 2, "a": 1 }
+    let snapshot: map[str, i64] = m
+    m["c"] = 3
+    let had_a: bool = m.remove("a")
+    assert(had_a)
+    assert(!m.remove("missing"))
+    assert_eq(snapshot.len(), 2)
+    assert_eq(len(m), 2)
+    assert_eq(m.keys(), ["b", "c"])
+    assert_eq(m.values(), [2, 3])
+    assert_eq(m.get("missing", 99), 99)
+    assert(m.has("b"))
+
+    var nested: map[str, list[i64]] = { "nums": [10] }
+    let nested_snap: map[str, list[i64]] = nested
+    nested["nums"].push(20)
+    assert_eq(nested_snap["nums"], [10])
+    assert_eq(nested["nums"], [10, 20])
+
+    let raw_json: str = json.stringify(m)
+    let decoded: map[str, i64] = json.parse(raw_json, map[str, i64])
+    assert_eq(decoded["c"], 3)
+
+    let imap: map[i64, bool] = { 7: true }
+    assert(imap[7])
+
+    assert_eq(str.byte_at("AZ\n", 0), 65)
+    assert_eq(str.byte_at("AZ\n", 2), 10)
+    assert_eq(str.from_byte(34), "\"")
+    assert_eq(str.from_byte(65), "A")
+
+    var byte_err: bool = false
+    try {
+        let _x: str = str.from_byte(200)
+    } catch err {
+        byte_err = str.contains(err.message, "0..=127")
+    }
+    assert(byte_err)
+
+    let cli: list[str] = os.args()
+    assert_eq(cli, ["one", "--flag"])
+
+    let env_map: map[str, str] = { "MORA_TEST_VAR": "ok_val" }
+    let res: ProcResult = proc.run("sh", ["-c", "printf %s \"$MORA_TEST_VAR\"; printf err_msg >&2; exit 3"], env_map)
+    assert_eq(res.status, 3)
+    assert_eq(res.stdout, "ok_val")
+    assert_eq(res.stderr, "err_msg")
+    print("done")
+}
+"#;
+        let src = SourceFile::new("tahap0_1.mr", code);
+        let tokens = lex(&src).expect("lex ok");
+        let prog = parse(&src, &tokens).expect("parse ok");
+        let checked = check(&src, prog).expect("check ok");
+        let out = run_program_capturing(
+            &checked,
+            RuntimeConfig {
+                trace: false,
+                args: vec!["one".to_string(), "--flag".to_string()],
+            },
+        )
+        .expect("tahap0_1 run ok");
+        assert_eq!(out, vec!["done".to_string()]);
+
+        let exit_code_src = r#"
+fn main() {
+    try {
+        os.exit(42)
+    } catch err {
+        print("should not catch exit: " + err.message)
+    }
+    print("unreachable")
+}
+"#;
+        let src_exit = SourceFile::new("exit_test.mr", exit_code_src);
+        let tokens_exit = lex(&src_exit).expect("lex ok");
+        let prog_exit = parse(&src_exit, &tokens_exit).expect("parse ok");
+        let checked_exit = check(&src_exit, prog_exit).expect("check ok");
+        let err = run_program_capturing(
+            &checked_exit,
+            RuntimeConfig {
+                trace: false,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.exit_code, Some(42));
     }
 }

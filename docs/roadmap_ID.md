@@ -25,8 +25,8 @@ Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.2.0**, kap
 ## 2. Keterbatasan Jujur v0.2
 
 - **Cakupan Komputasi GPU:** Vulkan 1.0 Compute (`--gpu=vulkan` / `--gpu=auto`) mengeksekusi kernel GPU secara live untuk `GPU_MATMUL_FUSED`, `MatMul` 2D@2D, dan operasi elemen berbentuk sama; `--gpu=cuda` dan `--gpu=metal` memancarkan source runtime `.cu` / `.mm` serta kernel `--emit-gpu` (kompilasi host membutuhkan NVIDIA `nvcc` atau Metal SDK macOS). Training multi-GPU terdistribusi dan serving LLM skala besar tetap lebih tepat di PyTorch, JAX, atau engine inferensi khusus.
-- **Pemisahan Interpreter vs Native (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `str.*`, `fs.*`, `time.*`, `io.*`, `json.*` non-literal, `py.*`, `gguf.save`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, `try`/`catch`, dan `list[T]` berjalan di Interpreter/Bundler; memakainya di `--vm` atau `--native` ditolak eksplisit saat lowering IR dengan `E0501`.
-- **Cakupan Orkestrasi Daemon & Sistem (Fase 4 Terjadwal):** Daemon orkestrator multi-kanal selalu-aktif (seperti menjalankan child process coding agent ACP lewat pipe stdio dua arah, Unix domain socket, atau event loop `map[K, V]` bersama) menunggu hadirnya 6 primitif Fase 4 di bawah ini.
+- **Pemisahan Interpreter vs Native (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `str.*`, `fs.*`, `os.*`, `proc.*`, `time.*`, `io.*`, `json.*` non-literal, `py.*`, `gguf.save`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, `try`/`catch`, `list[T]`, `map[K, V]`, dan `ProcResult` berjalan di Interpreter/Bundler; memakainya di `--vm` atau `--native` ditolak eksplisit saat lowering IR dengan `E0501`.
+- **Cakupan Orkestrasi Daemon & Sistem (Fase 4 Berjalan):** Eksekusi subproses sinkron (`proc.run`), `os.args`/`os.exit`, `map[K, V]`, serta helper byte (`str.byte_at`/`str.from_byte`) telah tersedia di `main` (Tahap 0.1); pipe stdio streaming dua arah, `chan[T]`/`select`, sinyal/`os.chmod`, Unix domain socket, `http.request`/`http.sse`, `llm.chat`, `toml.parse`, serta registry paket jarak jauh dijadwalkan berikutnya di bawah ini.
 
 ---
 
@@ -50,11 +50,11 @@ Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.2.0**, kap
 - **Selesai (Sprint 1): Manajer Paket & Manifest Native (`mora.toml` / `mora.lock`):** Menambahkan `mora init`, `mora pkg {list, check, add, lock}` (parser TOML murni Rust + SHA-256 lockfile deterministik di `src/manifest.rs`), import paket bernama (`import "pkg"` / `import "pkg/sub"`) mendampingi `./path.mr`, serta resolusi entry default lewat `mora.toml`.
 - **Selesai (Sprint 2): Fitur Lanjutan LSP 3.17 (`src/lsp.rs`):** Menambahkan `references`, `prepareRename`/`rename` lintas file (aman shadowing lokal + lintas workspace `fn`/`schema`), `workspace/symbol`, lompat definisi ke `import "pkg"`, *code action* quick-fix (`E0301`–`E0304`, `E0308`), dan `semanticTokens` penuh selaras [`DESIGN_ID.md`](../DESIGN_ID.md).
 
-### Fase 4: Orkestrasi Sistem & Daemon (`v0.3` Terjadwal)
-Memperluas Mora dari AI agent & server MCP menjadi orkestrator daemon dan subproses selalu-aktif:
-1. **Manajemen Subproses & Pipe Dua Arah (`proc.*`):** Menjalankan child process CLI/coding agent lengkap dengan `env` khusus, baca/tulis pipe `stdin`/`stdout` JSON-RPC non-blocking, terminasi (`kill`), dan batas timeout.
-2. **Hash Map & Kanal Konkurensi (`map[K, V]`, `chan[T]`, `select`):** Tipe map kunci-nilai bawaan beserta channel komunikasi dua arah dan `select` multi-sumber antar task asinkron.
-3. **Kontrol OS & Unix Domain Socket (`os.*`, `unix.*`):** Akses `os.args()`, pengatur izin file (`os.chmod`), penanganan sinyal `SIGTERM`/`SIGINT`, serta socket Unix (`unix.listen` / `unix.connect`, `0600`/`0700`).
-4. **Header Kustom HTTP & Klien SSE Generik (`http.request`, `http.sse`):** Pemanggilan HTTP berheader kustom (Bearer auth, verifikasi HMAC webhook) serta klien streaming SSE umum di luar `llm.stream`.
-5. **Percakapan LLM Multi-Turn & Tool Calling (`llm.chat`):** Riwayat percakapan multi-peran (`system`/`user`/`assistant`/`tool`) dengan pemanggilan fungsi/tool standar OpenAI.
-6. **Stdlib TOML & Registry Paket Jarak Jauh (`toml.parse`, `mora publish`):** Membuka parser TOML murni Rust dari [`src/manifest.rs`](../src/manifest.rs) sebagai `toml.parse` serta distribusi paket jarak jauh pada `mora pkg`.
+### Fase 4: Orkestrasi Sistem & Daemon (`v0.3` Berjalan)
+Memperluas Mora dari AI agent & server MCP menjadi *toolchain* bootstrap mandiri dan orkestrator daemon/subproses:
+1. **Tahap 0.1 (Selesai di `main`): Bootstrap & Primitif Inti OS (`map[K, V]`, `proc.run`, `os.*`, Byte `str`):** Menambahkan `map[K, V]` CoW terurut (kunci `str`/`i64`/`bool`, `.get`/`.has`/`.remove`/`.keys`/`.values`/`.len`, `json.parse`/`stringify`), `ProcResult` & `proc.run(cmd, args, [env])` sinkron, `os.args()` / `os.exit(code)` (tak tertangkap `try/catch`), penerusan argumen terpadu di `mora run ... -- <args>` maupun bundle, serta `str.byte_at`/`str.from_byte`.
+2. **Manajemen Pipe Dua Arah (`proc.spawn`):** Pipe `stdin`/`stdout` JSON-RPC non-blocking baris demi baris, terminasi (`kill`), dan batas timeout melengkapi `proc.run`.
+3. **Kanal Konkurensi (`chan[T]`, `select`):** Channel komunikasi dua arah bertipe aman dan `select` multi-sumber antar task asinkron.
+4. **Kontrol OS Lanjutan & Unix Socket (`os.chmod`, sinyal, `unix.*`):** Pengatur izin file, penanganan sinyal `SIGTERM`/`SIGINT`, serta socket Unix (`unix.listen` / `unix.connect`, `0600`/`0700`).
+5. **Header Kustom HTTP & Klien SSE Generik (`http.request`, `http.sse`):** Pemanggilan HTTP berheader kustom (Bearer auth, verifikasi HMAC webhook) serta klien streaming SSE umum di luar `llm.stream`.
+6. **Multi-Turn Tool Calling & TOML/Registry (`llm.chat`, `toml.parse`, `mora publish`):** Percakapan LLM multi-peran dengan tool calling OpenAI, parser `toml.parse` stdlib dari [`src/manifest.rs`](../src/manifest.rs), serta distribusi paket jarak jauh pada `mora pkg`.

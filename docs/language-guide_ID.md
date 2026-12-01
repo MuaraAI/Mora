@@ -52,6 +52,7 @@ import "math_pkg/extra"
 | `error` | Nilai error yang ditangkap di `catch e` | Memiliki field `.kind: str` dan `.message: str` |
 | `Request` | Request HTTP masuk | Diterima fungsi handler pada `http.serve` |
 | `Response` | Response HTTP keluar | Dibuat lewat `http.text`, `http.json`, `http.response` |
+| `ProcResult` | Output subproses OS | Dikembalikan oleh `proc.run` (`.status: i64`, `.stdout: str`, `.stderr: str`) |
 
 Konversi dasar: `str(v)`, `int(v)`, `float(v)`.
 
@@ -61,6 +62,7 @@ Konversi dasar: `str(v)`, `int(v)`, `float(v)`.
 | --- | --- | --- |
 | `schema` | `schema Answer { text: str, confidence: f32 }` | Struct + kontrak validasi JSON/LLM ketat |
 | `list[T]` | `var xs: list[str] = []` | List dinamis homogen; list kosong wajib bertipe eksplisit `: list[T]` |
+| `map[K, V]` | `var m: map[str, i64] = { "a": 1 }` | Map kunci-nilai terurut (`K` di `str`, `i64`, `bool`); `{}` wajib anotasi |
 | `Task[T]` | `let t: Task[Answer] = spawn work()` | Handle task asinkron yang diambil nilainya lewat `join(t) -> T` |
 | `f32[...]` | `f32[Batch, 512]`, `f32[?N, 1536]` | Tensor `f32` berdimensi N dengan anotasi statis/simbolik/boundary |
 
@@ -84,8 +86,12 @@ Mora mewajibkan deklarasi mutabilitas eksplisit dengan semantik nilai (*Copy-on-
   var items: list[str] = []
   items.push("pertama")
   items[0] = "diperbarui"
+
+  var counts: map[str, i64] = {}
+  counts["hits"] = 1
+  counts.remove("hits")
   ```
-  `append(xs, v)` mengembalikan list baru tanpa mengubah `xs`, sedangkan `xs.push(v)` memutasi `var xs` langsung (memicu `E0308` jika `xs` bertipe `let`).
+  `append(xs, v)` mengembalikan list baru tanpa mengubah `xs`, sedangkan `xs.push(v)`, `m[k] = v`, dan `m.remove(k)` memutasi `var` langsung dengan semantik CoW (memicu `E0308` pada `let`). Metode baca `.get(k, default)`, `.has(k)`, `.keys()`, `.values()`, dan `.len()` / `len(m)` tersedia di `let` maupun `var`.
 - **Parameter fungsi selalu immutable:** Untuk memodifikasi data dari parameter di dalam body, salin ke variabel `var` lokal atau kembalikan nilai baru dan tampung kembali di pemanggil:
   ```text
   var k_cache = zeros(16, 32)
@@ -164,6 +170,9 @@ Nilai `e.kind` yang valid:
 - `"python"` (`E0406`): kegagalan worker Python atau validasi skema `py.*`
 - `"autograd"` (`E0407`): state tape autograd tidak valid, grad tidak terlacak, atau loss non-skalar
 - `"assertion"` (`E0408`): kegagalan `assert`, `assert_eq`, atau `assert_near`
+- `"db"` (`E0409`): error SQLite atau vektor BLOB pada `db.*`
+- `"mcp"` (`E0410`): error transport JSON-RPC MCP stdio/HTTP pada `mcp.*`
+- `"proc"`: gagal menjalankan subproses pada `proc.run` (`os.exit(code)` melewati `try/catch` untuk langsung exit)
 
 *(Lihat [Native AOT, VM & C FFI](native-aot-and-vm_ID.md) untuk perilaku `try/catch` di `--vm`/`--native`.)*
 

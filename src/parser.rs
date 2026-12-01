@@ -430,6 +430,7 @@ impl<'a> Parser<'a> {
             "str" => Some(TypeAnn::Str(span)),
             "Request" => Some(TypeAnn::Request(span)),
             "Response" => Some(TypeAnn::Response(span)),
+            "ProcResult" => Some(TypeAnn::ProcResult(span)),
             "f32" => {
                 if self.current().kind == TokenKind::LBracket {
                     self.advance();
@@ -481,6 +482,20 @@ impl<'a> Parser<'a> {
                 self.skip_newlines();
                 let close = self.expect_kind(TokenKind::RBracket, "']' menutup list[...]", true)?;
                 Some(TypeAnn::List(Box::new(inner), span.merge(close.span)))
+            }
+            "map" => {
+                self.expect_kind(TokenKind::LBracket, "'[' setelah 'map'", false)?;
+                let key_ty = self.parse_type_ann()?;
+                self.skip_newlines();
+                self.expect_kind(TokenKind::Comma, "',' antara tipe key dan value map", true)?;
+                let val_ty = self.parse_type_ann()?;
+                self.skip_newlines();
+                let close = self.expect_kind(TokenKind::RBracket, "']' menutup map[...]", true)?;
+                Some(TypeAnn::Map(
+                    Box::new(key_ty),
+                    Box::new(val_ty),
+                    span.merge(close.span),
+                ))
             }
             "Task" => {
                 self.expect_kind(TokenKind::LBracket, "'[' setelah 'Task'", false)?;
@@ -926,9 +941,10 @@ impl<'a> Parser<'a> {
                 Some(Expr::new(inner.kind, tok.span.merge(close.span)))
             }
             TokenKind::LBracket => self.parse_list_lit(),
+            TokenKind::LBrace if allow_struct_lit => self.parse_map_lit(),
             TokenKind::Ident(name) => {
-                // Check for TypeArg like `f32[?N, 1536]`, `list[str]`, `Task[str]`
-                if matches!(name.as_str(), "f32" | "list" | "Task")
+                // Check for TypeArg like `f32[?N, 1536]`, `list[str]`, `map[str, i64]`, `Task[str]`
+                if matches!(name.as_str(), "f32" | "list" | "map" | "Task")
                     && self.peek_raw(1).kind == TokenKind::LBracket
                 {
                     let ty = self.parse_type_ann()?;
@@ -985,6 +1001,50 @@ impl<'a> Parser<'a> {
                     tok.span,
                     format!(
                         "mengharapkan ',' atau ']' pada list literal, ditemukan {}",
+                        tok.kind.describe()
+                    ),
+                    None,
+                );
+                return None;
+            }
+        }
+    }
+
+    fn parse_map_lit(&mut self) -> Option<Expr> {
+        let open = self.advance(); // '{'
+        let mut entries = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.current().kind == TokenKind::RBrace {
+                let close = self.advance();
+                return Some(Expr::new(
+                    ExprKind::MapLit(entries),
+                    open.span.merge(close.span),
+                ));
+            }
+            let key = self.parse_expr(true)?;
+            self.skip_newlines();
+            self.expect_kind(TokenKind::Colon, "':' antara key dan value map", true)?;
+            self.skip_newlines();
+            let val = self.parse_expr(true)?;
+            entries.push((key, val));
+            self.skip_newlines();
+            if self.current().kind == TokenKind::Comma {
+                self.advance();
+                continue;
+            } else if self.current().kind == TokenKind::RBrace {
+                let close = self.advance();
+                return Some(Expr::new(
+                    ExprKind::MapLit(entries),
+                    open.span.merge(close.span),
+                ));
+            } else {
+                let tok = self.current().clone();
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!(
+                        "mengharapkan ',' atau '}}' pada map literal, ditemukan {}",
                         tok.kind.describe()
                     ),
                     None,

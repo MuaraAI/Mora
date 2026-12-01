@@ -87,7 +87,7 @@ Mora v0.2 cocok dipilih jika Anda sedang membangun:
 Pertimbangkan juga batasan v0.1 berikut sebelum memakai Mora di produksi:
 
 - `--gpu=vulkan` mengeksekusi kernel SPIR-V Vulkan 1.0 secara live (dengan fallback CPU otomatis saat `MORA_GPU=0`), sedangkan `--gpu=cuda` dan `--gpu=metal` memancarkan kode `.cu`/`.mm` (kompilasi ke binary membutuhkan `nvcc` atau macOS Xcode SDK). Training multi-GPU terdistribusi dan serving GPU throughput tinggi masih lebih tepat di PyTorch, JAX, atau engine inferensi khusus.
-- Fitur runtime penuh agent (`llm.*`, `http.*`, `mcp.*`, `db.*`, `fs.*`, `str.*`, `time.*`, `io.*`, `json.*` non-literal, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`) berjalan di mode Interpreter dan bundler `mora build`; memakainya bersama flag `--vm`, `--native`, atau `--shared` akan ditolak saat kompilasi dengan kode `E0501`.
+- Fitur runtime penuh agent (`llm.*`, `http.*`, `mcp.*`, `db.*`, `fs.*`, `str.*`, `os.*`, `proc.*`, `time.*`, `io.*`, `json.*` non-literal, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`, `map[K, V]`, `ProcResult`) berjalan di mode Interpreter dan bundler `mora build`; memakainya bersama flag `--vm`, `--native`, atau `--shared` akan ditolak saat kompilasi dengan kode `E0501`.
 - Di Windows `x86_64`, CLI dan runtime `mora.exe` berjalan native penuh, sementara kompilasi C99 `--native` / `--shared` saat ini memerlukan MinGW-w64, MSYS2, atau WSL karena kode C hasil emisi memakai `<pthread.h>`.
 
 ## Dibuat Menggunakan Teknologi Apa

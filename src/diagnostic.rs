@@ -136,6 +136,7 @@ pub struct RuntimeError {
     pub message: String,
     pub span: Option<Span>,
     pub help: Option<String>,
+    pub exit_code: Option<i32>,
 }
 
 impl RuntimeError {
@@ -159,6 +160,18 @@ impl RuntimeError {
             message: message.into(),
             span: None,
             help: None,
+            exit_code: None,
+        }
+    }
+
+    pub fn exit(code: i32) -> Self {
+        Self {
+            kind: "exit".to_string(),
+            code: codes::E0401_RUNTIME,
+            message: format!("process exited with status {}", code),
+            span: None,
+            help: None,
+            exit_code: Some(code),
         }
     }
 

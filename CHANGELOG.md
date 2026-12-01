@@ -8,8 +8,12 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ## [Unreleased]
 
+### Added (Phase 4 Stage 0.1: Bootstrap & Core OS Primitives)
+- **Ordered CoW `map[K, V]` Type (`src/ast.rs`, `src/types.rs`, `src/value.rs`, `src/parser.rs`, `src/checker.rs`, `src/interpreter.rs`, `src/runtime.rs`, `src/fmt.rs`):** Added first-class `map[K, V]` (`K` in `str`, `i64`, `bool`) backed by `Rc<BTreeMap<MapKey, Value>>` Copy-on-Write semantics, literal syntax `{ k: v }`, explicit `{}` annotation checking, `m[k]` read/assign, `.get(k, default)`, `.has(k)`, `.remove(k)` (enforcing `var` mutability `E0308`), `.keys()`, `.values()`, `.len()`/`len(m)`, `json.parse(raw, map[str, V])` / `json.stringify`, and canonical `mora fmt` formatting.
+- **Process Execution, CLI Arg Forwarding & Byte Strings (`src/interpreter.rs`, `src/bundler.rs`, `src/cli.rs`, `src/bin/mora_rt.rs`, `src/diagnostic.rs`, `src/lsp.rs`):** Added `ProcResult` (`.status`, `.stdout`, `.stderr`), synchronous `proc.run(cmd, args, [env: map[str, str]]) -> ProcResult`, `os.args() -> list[str]`, uncatchable `os.exit(code: i64)` (bypasses `try/catch`), `split_bundled_runtime_args` / `mora run ... -- <args...>` argument forwarding, `str.byte_at(text, idx) -> i64`, `str.from_byte(b: 0..=127) -> str`, `E0501` guards for VM/Native lowering, and full LSP hover/completion/semantic-token support.
+
 Planned next upgrades tracked in [`docs/roadmap.md`](docs/roadmap.md):
-- **Phase 4 (`v0.3` Planned): Systems & Daemon Orchestration:** `proc.*` subprocess + bidirectional stdio pipes, `map[K, V]` + `chan[T]`/`select` concurrency, `os.args`/`os.chmod`/signals & Unix sockets (`unix.listen`/`unix.connect`), custom-header `http.request` + generic `http.sse` client, multi-turn `llm.chat(messages, tools)`, `toml.parse` stdlib exposure, and remote package registry distribution.
+- **Phase 4 (`v0.3` Next Stages):** Bidirectional `proc.*` stdio pipes, `chan[T]`/`select` concurrency, `os.chmod`/signals & Unix sockets (`unix.listen`/`unix.connect`), custom-header `http.request` + generic `http.sse` client, multi-turn `llm.chat(messages, tools)`, `toml.parse` stdlib exposure, and remote package registry distribution.
 
 ---
 

@@ -1746,7 +1746,7 @@ fn main() {
 }
 "#;
         let checked = check_source("vm_test.mr", code).unwrap();
-        let interp_lines = run_program_capturing(&checked, RuntimeConfig { trace: false }).unwrap();
+        let interp_lines = run_program_capturing(&checked, RuntimeConfig { trace: false, ..Default::default() }).unwrap();
 
         let src = SourceFile::new("vm_test.mr", code);
         let mut ir = lower_program(&src, &checked).unwrap();
@@ -1770,7 +1770,7 @@ fn main() {
     fn vm_executes_autograd_xor_matching_interpreter() {
         let code = include_str!("../examples/train_xor.mr");
         let checked = check_source("examples/train_xor.mr", code).unwrap();
-        let interp_lines = run_program_capturing(&checked, RuntimeConfig { trace: false }).unwrap();
+        let interp_lines = run_program_capturing(&checked, RuntimeConfig { trace: false, ..Default::default() }).unwrap();
 
         let src = SourceFile::new("examples/train_xor.mr", code);
         let mut ir = lower_program(&src, &checked).unwrap();

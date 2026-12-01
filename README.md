@@ -87,7 +87,7 @@ Mora v0.2 fits well if you are building:
 Keep these v0.1 limits in mind before picking Mora for a workload:
 
 - `--gpu=vulkan` runs live Vulkan 1.0 SPIR-V compute kernels (with automatic `MORA_GPU=0` CPU fallback), and `--gpu=cuda`/`--gpu=metal` emit standalone `.cu`/`.mm` host+kernel code (compiling CUDA or Metal binaries requires `nvcc` or macOS Xcode SDK). Distributed multi-GPU training and high-throughput LLM GPU serving still belong in PyTorch, JAX, or dedicated inference engines.
-- Agent runtime modules (`llm.*`, `http.*`, `mcp.*`, `db.*`, `fs.*`, `str.*`, `time.*`, `io.*`, non-literal `json.*`, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`) run in the Interpreter and `mora build` bundler; calling them under `--vm`, `--native`, or `--shared` stops cleanly at compile time with diagnostic `E0501`.
+- Agent runtime modules (`llm.*`, `http.*`, `mcp.*`, `db.*`, `fs.*`, `str.*`, `os.*`, `proc.*`, `time.*`, `io.*`, non-literal `json.*`, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`, `map[K, V]`, `ProcResult`) run in the Interpreter and `mora build` bundler; calling them under `--vm`, `--native`, or `--shared` stops cleanly at compile time with diagnostic `E0501`.
 - On Windows `x86_64`, the `mora.exe` CLI and runtime work natively, while C99 native compilation (`--native` / `--shared`) currently needs MinGW-w64, MSYS2, or WSL because emitted C code uses `<pthread.h>`.
 
 ## What Mora Is Built With

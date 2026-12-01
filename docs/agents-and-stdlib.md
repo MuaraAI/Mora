@@ -124,20 +124,21 @@ Mora avoids heavy HTTP stack initialization when unnecessary:
 1. **Lazy TLS / `reqwest` initialization:** `RuntimeClient` stores `http: RefCell<Option<reqwest::Client>>` and isolates `reqwest_client` / `reqwest_send_boxed` / `reqwest_sse_stream` as `#[cold] #[inline(never)]`. Offline programs and plain HTTP endpoints never pay TLS client construction cost.
 2. **Direct HTTP/1.1 keep-alive pool (`fast_http_request` / `fast_http_sse_stream`):** Plain `http://` requests reuse up to `8` idle `TcpStream` connections per `(host, port)` (`30s` TTL, automatic 1-time stale socket retry), use `set_nodelay(true)`, write requests in a single `write_all`, and read chunked/`Content-Length` bodies and SSE token frames with zero-copy `read_buf`.
 3. **Coalesced HTTP server responses:** `http.serve` writes response status, headers, and body in a coalesced write buffer with persistent keep-alive connections.
-4. **Zero-`clap` hot dispatch (`src/cli.rs`):** `try_parse_fast_bundled_args` and `try_parse_fast_run_args` parse common `mora run` and bundled invocations before initializing full `clap` parser metadata.
+4. **Unified bundled argument dispatch (`src/bundler.rs` & `src/cli.rs`):** `split_bundled_runtime_args` parses leading `--trace` / `--json` flags cleanly and forwards trailing arguments straight to `os.args()`, while `try_parse_fast_run_args` handles common `mora run <file.mr>` calls without initializing `clap`.
 
 ---
 
-## 5. MCP Server (`mcp.*`), Embedded SQLite (`db.*`), JSON, Vault Strings, Filesystem & Python Bridge
+## 5. MCP Server (`mcp.*`), Embedded SQLite (`db.*`), JSON, Process/OS, Strings, Filesystem & Python Bridge
 
 | Namespace | Functions | Behavior & Errors |
 | --- | --- | --- |
 | **`mcp`** | `mcp.tool(name, desc, handler_fn)`, `mcp.serve_stdio(name, ver)`, `mcp.serve_http(addr, name, ver, [workers])` | First-class Model Context Protocol server (`JSON-RPC 2.0` stdio NDJSON/`Content-Length` and Streamable HTTP `GET /health` + `POST /mcp` with keep-alive + optional multi-worker threads). Auto-generates strict `inputSchema` from Mora `schema` params; errors raise `E0410` (`e.kind == "mcp"`). |
 | **`db`** | `db.exec`, `db.exec_params`, `db.query(p, sql, RowSchema)`, `db.query_params`, `db.put_vec`, `db.get_vec`, `db.load_vecs`, `db.vec_keys`, `db.delete_vec` | Bundled `rusqlite` SQLite WAL + raw `f32` vector BLOB store (`db.get_vec` / `db.load_vecs` require annotation `E0304`). SQL/DB failures raise `E0409` (`e.kind == "db"`). |
-| **`str`** | `str.split`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.trim`, `str.replace`, `str.slice`, `str.join` | Text manipulation & chunking helpers in Interpreter (`str(val)` remains available for string conversion). |
+| **`str`** | `str.split`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.trim`, `str.replace`, `str.slice`, `str.join`, `str.byte_at(s, idx) -> i64`, `str.from_byte(b: 0..=127) -> str` | Text manipulation, chunking, and byte-level inspection/emission helpers in Interpreter (`str(val)` remains available for string conversion; `str.from_byte` validates ASCII/1-byte UTF-8 `0..=127`). |
+| **`os` & `proc`** | `os.args() -> list[str]`, `os.exit(code: i64)`, `proc.run(cmd, args, [env: map[str, str]]) -> ProcResult` | CLI/bundled argument inspection, uncatchable immediate process exit (`os.exit` bypasses `try/catch`), and synchronous subprocess execution capturing `.status: i64`, `.stdout: str`, `.stderr: str` (`e.kind == "proc"` on spawn error). |
 | **`fs`** | `fs.read`, `fs.write`, `fs.exists`, `fs.list_dir`, `fs.mkdir`, `fs.remove`, `fs.is_dir` | File and directory I/O in Interpreter; OS failures raise `E0401` (`e.kind == "runtime"`). |
 | **`time` & `io`** | `time.now_ms() -> i64`, `time.sleep_ms(ms: i64)`, `io.eprint(val)`, `io.read_line() -> str` | Epoch milliseconds, async task sleep, stderr logging (safe for MCP stdio servers), and line input. |
-| **`json`** | `json.parse(raw: str, TargetType) -> TargetType`, `json.stringify(val) -> str` | `TargetType` supports `Schema`, `list[Schema]`, `f32[?N, D]`, `i64`, `f32`, `bool`, `str`. Invalid JSON or schema mismatches raise `E0403` (`e.kind == "json"`). |
+| **`json`** | `json.parse(raw: str, TargetType) -> TargetType`, `json.stringify(val) -> str` | `TargetType` supports `Schema`, `list[Schema]`, `map[str, V]`, `f32[?N, D]`, `i64`, `f32`, `bool`, `str`. Invalid JSON or schema mismatches raise `E0403` (`e.kind == "json"`). |
 | **`env`** | `env.get(key) -> str`, `env(key) -> str`, `env.get_or(key, default) -> str` | `env.get` / `env` raise `E0401` if unset. Also supported on `--vm` and `--native`. |
 | **`py`** | `py.eval(expr: str, TargetType) -> TargetType`, `py.call(mod: str, func: str, arg_or_list, TargetType) -> TargetType` | Executes via isolated `MORA_PYTHON_BIN` (`python3`) worker and strictly validates returned JSON (`E0406` / `e.kind == "python"`). |
 

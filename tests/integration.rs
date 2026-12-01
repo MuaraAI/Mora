@@ -3686,3 +3686,124 @@ fn p10_lsp_phase3_rename_code_actions_and_semantic_tokens() {
     let status = child.wait().unwrap();
     assert!(status.success());
 }
+
+#[test]
+fn p11_bootstrap_tahap0_1_map_os_proc_and_str_bytes() {
+    let dir = TempDirGuard::new("tahap0_1");
+    let script = dir.file("boot_probe.mr");
+    let c_src = dir.file("probe.c");
+    let c_exe = dir.file("probe_bin");
+    let bundle_bin = dir.file("boot_probe_bundle");
+
+    let mr_code = format!(
+        r##"fn main() {{
+    let args: list[str] = os.args()
+    var counts: map[str, i64] = {{}}
+    for a in args {{
+        counts[a] = counts.get(a, 0) + 1
+    }}
+    let first_byte: i64 = str.byte_at(args[0], 0)
+    let first_ch: str = str.from_byte(first_byte)
+    print("ARGS=" + str(len(args)) + " CH=" + first_ch + " CNT=" + str(counts["alpha"]))
+
+    let sh_res: ProcResult = proc.run("sh", ["-c", "printf '%s' \"$MORA_TAG\""], {{ "MORA_TAG": "boot01" }})
+    assert_eq(sh_res.status, 0)
+    assert_eq(sh_res.stdout, "boot01")
+
+    let c_code: str = "#include <stdio.h>\nint main(void) {{ printf(\"C_OK\"); return 0; }}\n"
+    fs.write({c_src_lit}, c_code)
+    let cc_res: ProcResult = proc.run("cc", [{c_src_lit}, "-o", {c_exe_lit}])
+    if cc_res.status == 0 {{
+        let run_c: ProcResult = proc.run({c_exe_lit}, [])
+        assert_eq(run_c.status, 0)
+        assert_eq(run_c.stdout, "C_OK")
+        print("CC=OK")
+    }}
+
+    try {{
+        os.exit(7)
+    }} catch err {{
+        print("UNEXPECTED_CATCH=" + err.message)
+    }}
+}}
+"##,
+        c_src_lit = serde_json::to_string(&c_src.to_string_lossy().as_ref()).unwrap(),
+        c_exe_lit = serde_json::to_string(&c_exe.to_string_lossy().as_ref()).unwrap(),
+    );
+    fs::write(&script, mr_code).expect("write script");
+
+    // 1. `mora run script.mr -- alpha --custom`
+    let run_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&script)
+        .arg("--")
+        .arg("alpha")
+        .arg("--custom")
+        .output()
+        .expect("run mora");
+    assert_eq!(
+        run_out.status.code(),
+        Some(7),
+        "expected exit code 7, stderr={}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert!(
+        run_out.stderr.is_empty(),
+        "expected silent os.exit, got stderr={}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let stdout_str = String::from_utf8_lossy(&run_out.stdout);
+    assert!(stdout_str.contains("ARGS=2 CH=a CNT=1"), "stdout={}", stdout_str);
+    assert!(!stdout_str.contains("UNEXPECTED_CATCH"), "stdout={}", stdout_str);
+
+    // 2. Standalone bundled executable via `mora-rt` forwards args & exits 7 silently
+    let bld = Command::new(mora_bin())
+        .arg("build")
+        .arg(&script)
+        .arg("-o")
+        .arg(&bundle_bin)
+        .arg("--runtime")
+        .arg(mora_rt_bin())
+        .output()
+        .expect("build bundle");
+    assert!(
+        bld.status.success(),
+        "bundle build failed: {}",
+        String::from_utf8_lossy(&bld.stderr)
+    );
+
+    let bundle_run = Command::new(&bundle_bin)
+        .arg("alpha")
+        .arg("--extra")
+        .output()
+        .expect("run bundled binary");
+    assert_eq!(bundle_run.status.code(), Some(7));
+    assert!(
+        bundle_run.stderr.is_empty(),
+        "expected silent bundled os.exit, got stderr={}",
+        String::from_utf8_lossy(&bundle_run.stderr)
+    );
+    let bundle_stdout = String::from_utf8_lossy(&bundle_run.stdout);
+    assert!(
+        bundle_stdout.contains("ARGS=2 CH=a CNT=1"),
+        "bundle_stdout={}",
+        bundle_stdout
+    );
+
+    // 3. VM backend rejects map literal with E0501
+    let vm_script = dir.file("vm_map.mr");
+    fs::write(
+        &vm_script,
+        "fn main() {\n    let m: map[str, i64] = { \"a\": 1 }\n    print(m.len())\n}\n",
+    )
+    .unwrap();
+    let vm_out = Command::new(mora_bin())
+        .arg("run")
+        .arg("--vm")
+        .arg(&vm_script)
+        .output()
+        .expect("run vm");
+    assert!(!vm_out.status.success());
+    let vm_err = String::from_utf8_lossy(&vm_out.stderr);
+    assert!(vm_err.contains("E0501"), "expected E0501, stderr={}", vm_err);
+}

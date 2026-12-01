@@ -25,8 +25,8 @@ This document states what **Mora v0.2.0** already delivers reliably today, where
 ## 2. Honest v0.2 Limitations
 
 - **GPU Compute Scope:** Vulkan 1.0 Compute (`--gpu=vulkan` / `--gpu=auto`) executes live GPU kernels across `GPU_MATMUL_FUSED`, 2D@2D `MatMul`, and matching-shape elementwise ops; `--gpu=cuda` and `--gpu=metal` emit compilable `.cu` / `.mm` runtimes and `--emit-gpu` kernels (host compilation requires NVIDIA `nvcc` or macOS Xcode Metal SDK). Distributed multi-GPU training and high-throughput LLM serving still belong in PyTorch, JAX, or dedicated inference engines.
-- **Interpreter/Native split (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `str.*`, `fs.*`, `time.*`, `io.*`, non-literal `json.*`, `py.*`, `gguf.save`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, `try`/`catch`, and `list[T]` only execute in the Interpreter / Bundler; calling them under `--vm` or `--native` is rejected cleanly at IR lowering (`E0501`).
-- **Daemon & Systems Orchestration Scope (Phase 4 Planned):** Always-on multi-channel OS daemon orchestrators (e.g. spawning child ACP coding agents over bidirectional stdio pipes, Unix domain sockets, or mutable shared `map[K, V]` event loops) currently await the Phase 4 stdlib primitives listed below.
+- **Interpreter/Native split (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `str.*`, `fs.*`, `os.*`, `proc.*`, `time.*`, `io.*`, non-literal `json.*`, `py.*`, `gguf.save`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, `try`/`catch`, `list[T]`, `map[K, V]`, and `ProcResult` only execute in the Interpreter / Bundler; calling them under `--vm` or `--native` is rejected cleanly at IR lowering (`E0501`).
+- **Daemon & Systems Orchestration Scope (Phase 4 In Progress):** Synchronous subprocess execution (`proc.run`), `os.args`/`os.exit`, `map[K, V]`, and byte helpers (`str.byte_at`/`str.from_byte`) are live on `main` (Tahap 0.1); streaming bidirectional stdio pipes, `chan[T]`/`select`, signals/`os.chmod`, Unix domain sockets, `http.request`/`http.sse`, `llm.chat`, `toml.parse`, and remote package registry remain planned below.
 
 ---
 
@@ -50,11 +50,11 @@ This document states what **Mora v0.2.0** already delivers reliably today, where
 - **Completed (Sprint 1): Native Package Manager & Manifest (`mora.toml` / `mora.lock`):** Added `mora init`, `mora pkg {list, check, add, lock}` (pure-Rust TOML parser + deterministic SHA-256 lockfile in `src/manifest.rs`), named imports (`import "pkg"` / `import "pkg/sub"`) alongside `./path.mr`, and default project entry discovery across `check`, `run`, `build`, and `ir`.
 - **Completed (Sprint 2): Richer LSP 3.17 Intelligence (`src/lsp.rs`):** Added cross-file `references`, `prepareRename`/`rename` (local shadowing-safe + workspace-wide `fn`/`schema`), `workspace/symbol`, package-aware `import "pkg"` definition jumps, quick-fix `codeAction` edits (`E0301`–`E0304`, `E0308`), and full `semanticTokens` aligned with [`DESIGN.md`](../DESIGN.md).
 
-### Phase 4: Systems & Daemon Orchestration (`v0.3` Planned)
-Expanding Mora from single-shot AI agents and MCP servers into always-on daemon & process orchestrators:
-1. **Subprocess & Bidirectional Pipe Management (`proc.*`):** Spawn child CLI/agent processes with explicit `env` maps, non-blocking line-by-line `stdin`/`stdout` JSON-RPC pipes, process-group `kill`, and timeout guards.
-2. **Mutable Hash Maps & Multi-Channel Concurrency (`map[K, V]`, `chan[T]`, `select`):** Built-in hash map type alongside cooperative channels and multi-source event `select` across concurrent async tasks.
-3. **OS Process Controls & Unix Domain Sockets (`os.*`, `unix.*`):** Access `os.args()`, file mode helpers (`os.chmod`), `SIGTERM`/`SIGINT` signal hooks, and filesystem-permissioned `unix.listen` / `unix.connect` sockets (`0600`/`0700`).
-4. **Generic HTTP Headers & SSE Client (`http.request`, `http.sse`):** Full custom-header HTTP calls (bearer tokens, webhook HMAC verification) and generic SSE streaming client beyond `llm.stream`.
-5. **Multi-Turn Tool Calling (`llm.chat`):** Structured message array conversations (`system`/`user`/`assistant`/`tool` roles) with OpenAI-compatible function/tool calling schemas.
-6. **TOML Stdlib & Remote Registry (`toml.parse`, `mora publish`):** Expose the pure-Rust TOML parser from [`src/manifest.rs`](../src/manifest.rs) as `toml.parse` and add remote package registry distribution to `mora pkg`.
+### Phase 4: Systems & Daemon Orchestration (`v0.3` In Progress)
+Expanding Mora from single-shot AI agents and MCP servers into self-hosting toolchain & always-on daemon/process orchestrators:
+1. **Stage 0.1 (Complete on `main`): Bootstrap & Core OS Primitives (`map[K, V]`, `proc.run`, `os.*`, `str` Bytes):** Added ordered CoW `map[K, V]` (`str`/`i64`/`bool` keys, `.get`/`.has`/`.remove`/`.keys`/`.values`/`.len`, `json.parse`/`stringify`), `ProcResult` & synchronous `proc.run(cmd, args, [env])`, `os.args()` / uncatchable `os.exit(code)`, unified `mora run ... -- <args>` + bundled arg forwarding, and `str.byte_at`/`str.from_byte`.
+2. **Subprocess Bidirectional Pipe Management (`proc.spawn`):** Non-blocking line-by-line `stdin`/`stdout` JSON-RPC pipes, process-group `kill`, and timeout guards beyond synchronous `proc.run`.
+3. **Multi-Channel Concurrency (`chan[T]`, `select`):** Cooperative typed channels and multi-source event `select` across concurrent async tasks.
+4. **OS Controls & Unix Domain Sockets (`os.chmod`, signals, `unix.*`):** File mode helpers, `SIGTERM`/`SIGINT` signal hooks, and filesystem-permissioned `unix.listen` / `unix.connect` sockets (`0600`/`0700`).
+5. **Generic HTTP Headers & SSE Client (`http.request`, `http.sse`):** Full custom-header HTTP calls (bearer tokens, webhook HMAC verification) and generic SSE streaming client beyond `llm.stream`.
+6. **Multi-Turn Tool Calling & TOML/Registry (`llm.chat`, `toml.parse`, `mora publish`):** Structured multi-role tool calling, pure-Rust `toml.parse` stdlib exposure from [`src/manifest.rs`](../src/manifest.rs), and remote package registry distribution in `mora pkg`.

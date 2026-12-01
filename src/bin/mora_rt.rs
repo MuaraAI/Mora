@@ -3,29 +3,11 @@
 
 use std::process::ExitCode;
 
-use mora::bundler::read_embedded_bundle;
+use mora::bundler::{read_embedded_bundle, split_bundled_runtime_args};
 use mora::diagnostic::{codes, Diagnostic, Severity};
 use mora::interpreter::run_program;
 use mora::runtime::{load_dotenv_for_target, RuntimeConfig};
 use mora::span::SourceFile;
-
-fn parse_rt_args() -> Result<(bool, bool), String> {
-    let mut trace = false;
-    let mut json = false;
-    for arg in std::env::args().skip(1) {
-        match arg.as_str() {
-            "--trace" if !trace => trace = true,
-            "--json" if !json => json = true,
-            other => {
-                return Err(format!(
-                    "argumen runtime tidak dikenal '{}'; hanya --trace dan --json yang didukung",
-                    other
-                ));
-            }
-        }
-    }
-    Ok((trace, json))
-}
 
 fn emit_diags(diags: &[Diagnostic], json: bool) {
     for d in diags {
@@ -64,13 +46,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let (trace, json) = match parse_rt_args() {
-        Ok(v) => v,
-        Err(msg) => {
-            eprintln!("mora-rt error: {}", msg);
-            return ExitCode::from(1);
-        }
-    };
+    let (trace, json, program_args) = split_bundled_runtime_args(std::env::args().skip(1));
 
     load_dotenv_for_target(None);
     let src_file = SourceFile::new(&filename, &source);
@@ -81,7 +57,16 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    if let Err(err) = run_program(&checked, RuntimeConfig { trace }) {
+    if let Err(err) = run_program(
+        &checked,
+        RuntimeConfig {
+            trace,
+            args: program_args,
+        },
+    ) {
+        if let Some(code) = err.exit_code {
+            return ExitCode::from((code & 0xff) as u8);
+        }
         emit_diags(&[err.to_diagnostic(Some(&src_file))], json);
         return ExitCode::from(1);
     }

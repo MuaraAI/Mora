@@ -82,7 +82,9 @@ pub enum TypeAnn {
     Str(Span),
     Request(Span),
     Response(Span),
+    ProcResult(Span),
     List(Box<TypeAnn>, Span),
+    Map(Box<TypeAnn>, Box<TypeAnn>, Span),
     Task(Box<TypeAnn>, Span),
     Tensor(Vec<DimAnn>, Span),
     Named(String, Span),
@@ -97,7 +99,9 @@ impl TypeAnn {
             | TypeAnn::Str(s)
             | TypeAnn::Request(s)
             | TypeAnn::Response(s)
+            | TypeAnn::ProcResult(s)
             | TypeAnn::List(_, s)
+            | TypeAnn::Map(_, _, s)
             | TypeAnn::Task(_, s)
             | TypeAnn::Tensor(_, s)
             | TypeAnn::Named(_, s) => *s,
@@ -225,6 +229,7 @@ pub enum ExprKind {
     StrLit(String),
     Ident(String),
     ListLit(Vec<Expr>),
+    MapLit(Vec<(Expr, Expr)>),
     StructLit {
         name: String,
         name_span: Span,

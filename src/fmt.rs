@@ -432,32 +432,74 @@ impl<'a> Formatter<'a> {
         None
     }
 
-    fn is_single_line_struct_lit(&self, open_idx: usize) -> bool {
-        // Must follow an identifier (like `Answer { ... }`) and not be preceded by `schema` on same line
-        let prev_is_ident = self
+    fn is_single_line_brace_lit(&self, open_idx: usize) -> bool {
+        let prev = self
             .line_buf
             .iter()
             .rev()
             .find(|(k, _)| !k.is_comment())
-            .is_some_and(|(k, _)| matches!(k, FmtKind::Word(w) if !matches!(w.as_str(), "else" | "try" | "catch")));
+            .map(|(k, _)| k);
         let line_has_schema = self
             .line_buf
             .iter()
             .any(|(k, _)| matches!(k, FmtKind::Word(w) if w == "schema"));
-        if !prev_is_ident || line_has_schema {
+        if line_has_schema {
+            return false;
+        }
+        let is_struct_head = matches!(
+            prev,
+            Some(FmtKind::Word(w)) if !matches!(w.as_str(), "else" | "try" | "catch" | "return")
+        );
+        let is_map_expr_head = matches!(
+            prev,
+            Some(
+                FmtKind::Eq
+                    | FmtKind::LParen
+                    | FmtKind::LBracket
+                    | FmtKind::Comma
+                    | FmtKind::Colon
+            )
+        ) || matches!(prev, Some(FmtKind::Word(w)) if w == "return");
+        if !is_struct_head && !is_map_expr_head {
             return false;
         }
 
-        // Check inside `{ ... }` up to matching `}`: no Newline/Semicolon, and either empty or `ident :`
+        // Check inside `{ ... }` up to matching `}`: no Newline/Semicolon, and either empty `{}` or key/field followed by `:`
         let mut j = open_idx + 1;
         let first_inner = self.items.get(j);
         let second_inner = self.items.get(j + 1);
-        let looks_like_struct_or_empty = match (first_inner, second_inner) {
-            (Some(FmtKind::RBrace), _) => true,
-            (Some(FmtKind::Word(_)), Some(FmtKind::Colon)) => true,
-            _ => false,
+        let looks_like_lit = if matches!(first_inner, Some(FmtKind::RBrace)) {
+            true
+        } else if is_struct_head {
+            matches!(
+                (first_inner, second_inner),
+                (Some(FmtKind::Word(_)), Some(FmtKind::Colon))
+            )
+        } else {
+            // Map literal expression before first `:` at brace depth 1
+            let mut k = j;
+            let mut inner_paren = 0usize;
+            let mut inner_bracket = 0usize;
+            let mut saw_colon = false;
+            while let Some(it) = self.items.get(k) {
+                match it {
+                    FmtKind::Newline | FmtKind::Semicolon | FmtKind::LBrace => break,
+                    FmtKind::RBrace if inner_paren == 0 && inner_bracket == 0 => break,
+                    FmtKind::LParen => inner_paren += 1,
+                    FmtKind::RParen => inner_paren = inner_paren.saturating_sub(1),
+                    FmtKind::LBracket => inner_bracket += 1,
+                    FmtKind::RBracket => inner_bracket = inner_bracket.saturating_sub(1),
+                    FmtKind::Colon if inner_paren == 0 && inner_bracket == 0 => {
+                        saw_colon = true;
+                        break;
+                    }
+                    _ => {}
+                }
+                k += 1;
+            }
+            saw_colon
         };
-        if !looks_like_struct_or_empty {
+        if !looks_like_lit {
             return false;
         }
 
@@ -675,7 +717,7 @@ impl<'a> Formatter<'a> {
                 }
                 FmtKind::LBrace => {
                     self.just_flushed_structural = false;
-                    if self.inline_brace_depth > 0 || self.is_single_line_struct_lit(i) {
+                    if self.inline_brace_depth > 0 || self.is_single_line_brace_lit(i) {
                         self.inline_brace_depth += 1;
                         self.push_token_to_line(FmtKind::LBrace);
                         i += 1;
@@ -835,5 +877,14 @@ return http.json(200,Ping{ok:true})
         let formatted = format_source("tests.mr", code).expect("format ok");
         assert_eq!(formatted, expected);
         assert_eq!(format_source("tests.mr", &formatted).unwrap(), expected);
+    }
+
+    #[test]
+    fn format_preserves_inline_map_literals() {
+        let code = "fn f() -> i64 {\nlet empty: map[str, i64]={}\nlet counts={\"a\":1,\"b\":2}\nreturn counts[\"a\"]\n}\n";
+        let formatted = format_source("map.mr", code).expect("format ok");
+        assert!(formatted.contains("let empty: map[str, i64] = {}"));
+        assert!(formatted.contains("let counts = { \"a\": 1, \"b\": 2 }"));
+        assert_eq!(format_source("map.mr", &formatted).unwrap(), formatted);
     }
 }

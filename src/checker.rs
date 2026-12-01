@@ -182,14 +182,18 @@ impl<'a> Checker<'a> {
                 | "io"
                 | "db"
                 | "time"
+                | "os"
+                | "proc"
                 | "i64"
                 | "f32"
                 | "bool"
                 | "list"
+                | "map"
                 | "Task"
                 | "error"
                 | "Request"
                 | "Response"
+                | "ProcResult"
         )
     }
 
@@ -535,6 +539,23 @@ impl<'a> Checker<'a> {
         false
     }
 
+    fn check_map_key_type(&mut self, span: Span, key_ty: &Type) -> bool {
+        if matches!(key_ty, Type::Str | Type::I64 | Type::Bool) {
+            true
+        } else {
+            self.error(
+                codes::E0306_TYPE_MISMATCH,
+                span,
+                format!(
+                    "key pada 'map[K, V]' hanya mendukung 'str', 'i64', atau 'bool', ditemukan {}",
+                    key_ty
+                ),
+                Some("gunakan key bertipe str, i64, atau bool pada map".to_string()),
+            );
+            false
+        }
+    }
+
     fn type_has_schema_cycle(
         &self,
         ty: &Type,
@@ -546,6 +567,10 @@ impl<'a> Checker<'a> {
             Type::List(inner) | Type::Task(inner) => {
                 self.type_has_schema_cycle(inner, visiting, visited)
             }
+            Type::Map(k, v) => {
+                self.type_has_schema_cycle(k, visiting, visited)
+                    || self.type_has_schema_cycle(v, visiting, visited)
+            }
             _ => false,
         }
     }
@@ -556,16 +581,24 @@ impl<'a> Checker<'a> {
             TypeAnn::F32(_) => Some(Type::F32),
             TypeAnn::Bool(_) => Some(Type::Bool),
             TypeAnn::Str(_) => Some(Type::Str),
-            TypeAnn::Request(sp) | TypeAnn::Response(sp) => {
+            TypeAnn::Request(sp) | TypeAnn::Response(sp) | TypeAnn::ProcResult(sp) => {
                 self.error(
                     codes::E0306_TYPE_MISMATCH,
                     *sp,
-                    "field schema tidak boleh bertipe Request atau Response",
+                    "field schema tidak boleh bertipe Request, Response, atau ProcResult",
                     None,
                 );
                 None
             }
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(self.resolve_schema_type(inner)?))),
+            TypeAnn::Map(k, v, sp) => {
+                let kt = self.resolve_schema_type(k)?;
+                if !self.check_map_key_type(*sp, &kt) {
+                    return None;
+                }
+                let vt = self.resolve_schema_type(v)?;
+                Some(Type::Map(Box::new(kt), Box::new(vt)))
+            }
             TypeAnn::Task(sp_inner, sp) => {
                 let _ = sp_inner;
                 self.error(
@@ -622,9 +655,18 @@ impl<'a> Checker<'a> {
             TypeAnn::Str(_) => Some(Type::Str),
             TypeAnn::Request(_) => Some(Type::Request),
             TypeAnn::Response(_) => Some(Type::Response),
+            TypeAnn::ProcResult(_) => Some(Type::ProcResult),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_sig_param_type(inner, sig_syms)?,
             ))),
+            TypeAnn::Map(k, v, sp) => {
+                let kt = self.resolve_sig_param_type(k, sig_syms)?;
+                if !self.check_map_key_type(*sp, &kt) {
+                    return None;
+                }
+                let vt = self.resolve_sig_param_type(v, sig_syms)?;
+                Some(Type::Map(Box::new(kt), Box::new(vt)))
+            }
             TypeAnn::Task(inner, _) => Some(Type::Task(Box::new(
                 self.resolve_sig_param_type(inner, sig_syms)?,
             ))),
@@ -681,9 +723,18 @@ impl<'a> Checker<'a> {
             TypeAnn::Str(_) => Some(Type::Str),
             TypeAnn::Request(_) => Some(Type::Request),
             TypeAnn::Response(_) => Some(Type::Response),
+            TypeAnn::ProcResult(_) => Some(Type::ProcResult),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_sig_return_type(inner, sig_syms)?,
             ))),
+            TypeAnn::Map(k, v, sp) => {
+                let kt = self.resolve_sig_return_type(k, sig_syms)?;
+                if !self.check_map_key_type(*sp, &kt) {
+                    return None;
+                }
+                let vt = self.resolve_sig_return_type(v, sig_syms)?;
+                Some(Type::Map(Box::new(kt), Box::new(vt)))
+            }
             TypeAnn::Task(inner, _) => Some(Type::Task(Box::new(
                 self.resolve_sig_return_type(inner, sig_syms)?,
             ))),
@@ -755,9 +806,18 @@ impl<'a> Checker<'a> {
             TypeAnn::Str(_) => Some(Type::Str),
             TypeAnn::Request(_) => Some(Type::Request),
             TypeAnn::Response(_) => Some(Type::Response),
+            TypeAnn::ProcResult(_) => Some(Type::ProcResult),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
             ))),
+            TypeAnn::Map(k, v, sp) => {
+                let kt = self.resolve_body_type_ann(k, sig_syms, runtime_syms)?;
+                if !self.check_map_key_type(*sp, &kt) {
+                    return None;
+                }
+                let vt = self.resolve_body_type_ann(v, sig_syms, runtime_syms)?;
+                Some(Type::Map(Box::new(kt), Box::new(vt)))
+            }
             TypeAnn::Task(inner, _) => Some(Type::Task(Box::new(
                 self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
             ))),
@@ -1072,29 +1132,47 @@ impl<'a> Checker<'a> {
                     } => {
                         self.check_root_mutable(object, *ispan, ctx);
                         let obj_ty = self.check_expr(object, None, ctx);
-                        let idx_ty = self.check_expr(index, Some(&Type::I64), ctx);
-                        if let Some(it) = idx_ty {
-                            if it != Type::I64 {
-                                self.error(
-                                    codes::E0306_TYPE_MISMATCH,
-                                    index.span,
-                                    format!("indeks list harus bertipe 'i64', ditemukan {}", it),
-                                    None,
-                                );
+                        let expected_idx = match &obj_ty {
+                            Some(Type::Map(k, _)) => k.as_ref().clone(),
+                            _ => Type::I64,
+                        };
+                        let idx_ty = self.check_expr(index, Some(&expected_idx), ctx);
+                        match (obj_ty, idx_ty) {
+                            (Some(Type::List(elem)), Some(it)) => {
+                                if it != Type::I64 {
+                                    self.error(
+                                        codes::E0306_TYPE_MISMATCH,
+                                        index.span,
+                                        format!("indeks list harus bertipe 'i64', ditemukan {}", it),
+                                        None,
+                                    );
+                                }
+                                Some(*elem)
                             }
-                        }
-                        match obj_ty {
-                            Some(Type::List(elem)) => Some(*elem),
-                            Some(other) => {
+                            (Some(Type::Map(k, v)), Some(it)) => {
+                                if it != *k {
+                                    self.error(
+                                        codes::E0306_TYPE_MISMATCH,
+                                        index.span,
+                                        format!("key map harus bertipe '{}', ditemukan {}", k, it),
+                                        None,
+                                    );
+                                }
+                                Some(*v)
+                            }
+                            (Some(other), _) => {
                                 self.error(
                                     codes::E0306_TYPE_MISMATCH,
                                     object.span,
-                                    format!("assignment indeks hanya didukung pada 'list[T]', ditemukan {}", other),
+                                    format!(
+                                        "assignment indeks hanya didukung pada 'list[T]' atau 'map[K, V]', ditemukan {}",
+                                        other
+                                    ),
                                     None,
                                 );
                                 None
                             }
-                            None => None,
+                            (None, _) => None,
                         }
                     }
                     AssignTarget::Field {
@@ -1385,6 +1463,9 @@ impl<'a> Checker<'a> {
                     _ => ad == vd,
                 })
             }
+            (Type::Map(ak, av), Type::Map(vk, vv)) => {
+                ak == vk && self.types_compatible_for_let(av, vv)
+            }
             _ => false,
         }
     }
@@ -1513,6 +1594,59 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Some(Type::List(Box::new(first_ty)))
+            }
+            ExprKind::MapLit(entries) => {
+                let (expected_k, expected_v) = match expected {
+                    Some(Type::Map(k, v)) => (Some(k.as_ref()), Some(v.as_ref())),
+                    _ => (None, None),
+                };
+                if entries.is_empty() {
+                    if let (Some(k), Some(v)) = (expected_k, expected_v) {
+                        return Some(Type::Map(Box::new(k.clone()), Box::new(v.clone())));
+                    } else {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            expr.span,
+                            "map kosong '{}' butuh anotasi tipe key dan value",
+                            Some("contoh: `let counts: map[str, i64] = {}`".to_string()),
+                        );
+                        return None;
+                    }
+                }
+                let first_k = self.check_expr(&entries[0].0, expected_k, ctx)?;
+                if !self.check_map_key_type(entries[0].0.span, &first_k) {
+                    return None;
+                }
+                let first_v = self.check_expr(&entries[0].1, expected_v, ctx)?;
+                for (k_expr, v_expr) in &entries[1..] {
+                    if let Some(kt) = self.check_expr(k_expr, Some(&first_k), ctx) {
+                        if kt != first_k {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                k_expr.span,
+                                format!(
+                                    "key map harus bertipe seragam: mengharapkan {}, ditemukan {}",
+                                    first_k, kt
+                                ),
+                                None,
+                            );
+                        }
+                    }
+                    if let Some(vt) = self.check_expr(v_expr, Some(&first_v), ctx) {
+                        if vt != first_v {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                v_expr.span,
+                                format!(
+                                    "value map harus bertipe seragam: mengharapkan {}, ditemukan {}",
+                                    first_v, vt
+                                ),
+                                None,
+                            );
+                        }
+                    }
+                }
+                Some(Type::Map(Box::new(first_k), Box::new(first_v)))
             }
             ExprKind::StructLit {
                 name,
@@ -1687,6 +1821,22 @@ impl<'a> Checker<'a> {
                             None
                         }
                     },
+                    Type::ProcResult => match field.as_str() {
+                        "status" => Some(Type::I64),
+                        "stdout" | "stderr" => Some(Type::Str),
+                        _ => {
+                            self.error(
+                                codes::E0307_UNDEFINED_SYMBOL,
+                                *field_span,
+                                format!(
+                                    "tipe 'ProcResult' hanya memiliki field 'status', 'stdout', 'stderr', bukan '{}'",
+                                    field
+                                ),
+                                None,
+                            );
+                            None
+                        }
+                    },
                     Type::Tensor(_) => {
                         if field == "shape" {
                             Some(Type::List(Box::new(Type::I64)))
@@ -1713,18 +1863,45 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Index { object, index } => {
                 let ot = self.check_expr(object, None, ctx)?;
-                let it = self.check_expr(index, Some(&Type::I64), ctx)?;
-                if it != Type::I64 {
-                    self.error(
-                        codes::E0306_TYPE_MISMATCH,
-                        index.span,
-                        format!("indeks harus bertipe 'i64', ditemukan {}", it),
-                        None,
-                    );
-                }
+                let expected_idx = match &ot {
+                    Type::Map(k, _) => k.as_ref().clone(),
+                    _ => Type::I64,
+                };
+                let it = self.check_expr(index, Some(&expected_idx), ctx)?;
                 match ot {
-                    Type::List(elem) => Some(*elem),
-                    Type::Tensor(dims) if dims.len() == 1 => Some(Type::F32),
+                    Type::List(elem) => {
+                        if it != Type::I64 {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                index.span,
+                                format!("indeks harus bertipe 'i64', ditemukan {}", it),
+                                None,
+                            );
+                        }
+                        Some(*elem)
+                    }
+                    Type::Map(k, v) => {
+                        if it != *k {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                index.span,
+                                format!("key map harus bertipe '{}', ditemukan {}", k, it),
+                                None,
+                            );
+                        }
+                        Some(*v)
+                    }
+                    Type::Tensor(dims) if dims.len() == 1 => {
+                        if it != Type::I64 {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                index.span,
+                                format!("indeks harus bertipe 'i64', ditemukan {}", it),
+                                None,
+                            );
+                        }
+                        Some(Type::F32)
+                    }
                     Type::Tensor(dims) => {
                         self.error(
                             codes::E0306_TYPE_MISMATCH,
@@ -1742,7 +1919,10 @@ impl<'a> Checker<'a> {
                         self.error(
                             codes::E0306_TYPE_MISMATCH,
                             object.span,
-                            format!("operator indeks '[]' hanya berlaku pada 'list[T]' atau 'f32[N]', ditemukan {}", other),
+                            format!(
+                                "operator indeks '[]' hanya berlaku pada 'list[T]', 'map[K, V]', atau 'f32[N]', ditemukan {}",
+                                other
+                            ),
                             None,
                         );
                         None
@@ -1928,7 +2108,7 @@ impl<'a> Checker<'a> {
                     }
                     return Some(Type::Void);
                 }
-                (Type::List(_) | Type::Str, "len") => {
+                (Type::List(_) | Type::Str | Type::Map(_, _), "len") => {
                     if !args.is_empty() {
                         self.error(
                             codes::E0311_INVALID_CALL,
@@ -1939,6 +2119,86 @@ impl<'a> Checker<'a> {
                         return None;
                     }
                     return Some(Type::I64);
+                }
+                (Type::Map(k, v), "get") => {
+                    if args.len() != 2 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.get' membutuhkan 2 argumen (key, default), ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &k, "key '.get'", ctx);
+                    self.expect_arg_type(&args[1], &v, "default '.get'", ctx);
+                    return Some(*v);
+                }
+                (Type::Map(k, _), "has") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.has' membutuhkan 1 argumen (key), ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &k, "key '.has'", ctx);
+                    return Some(Type::Bool);
+                }
+                (Type::Map(k, _), "remove") => {
+                    self.check_root_mutable(object, object.span, ctx);
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.remove' membutuhkan 1 argumen (key), ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &k, "key '.remove'", ctx);
+                    return Some(Type::Bool);
+                }
+                (Type::Map(k, _), "keys") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.keys()' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::List(k));
+                }
+                (Type::Map(_, v), "values") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.values()' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::List(v));
                 }
                 (Type::Request, "header") => {
                     if args.len() != 1 {
@@ -2009,13 +2269,13 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let t = self.check_expr(&args[0], None, ctx)?;
-                if matches!(t, Type::List(_) | Type::Str) {
+                if matches!(t, Type::List(_) | Type::Str | Type::Map(_, _)) {
                     return Some(Type::I64);
                 }
                 self.error(
                     codes::E0306_TYPE_MISMATCH,
                     args[0].span,
-                    format!("'len' mengharapkan 'list[...]' atau 'str', ditemukan {}", t),
+                    format!("'len' mengharapkan 'list[...]', 'map[...]', atau 'str', ditemukan {}", t),
                     None,
                 );
                 return None;
@@ -3927,6 +4187,90 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[1], &Type::Str, "sep 'str.join'", ctx);
                 Some(Type::Str)
             }
+            ("str", "byte_at") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'str.byte_at' membutuhkan 2 argumen (text: str, idx: i64), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "text 'str.byte_at'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "idx 'str.byte_at'", ctx);
+                Some(Type::I64)
+            }
+            ("str", "from_byte") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'str.from_byte' membutuhkan 1 argumen (byte: i64), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "byte 'str.from_byte'", ctx);
+                Some(Type::Str)
+            }
+            ("os", "args") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'os.args' tidak menerima argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::List(Box::new(Type::Str)))
+            }
+            ("os", "exit") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'os.exit' membutuhkan 1 argumen code (i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "code 'os.exit'", ctx);
+                Some(Type::Void)
+            }
+            ("proc", "run") => {
+                if args.len() != 2 && args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'proc.run' membutuhkan 2 atau 3 argumen (cmd: str, args: list[str], [env: map[str, str]]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "cmd 'proc.run'", ctx);
+                self.expect_arg_type(
+                    &args[1],
+                    &Type::List(Box::new(Type::Str)),
+                    "args 'proc.run'",
+                    ctx,
+                );
+                if args.len() == 3 {
+                    let env_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                    self.expect_arg_type(&args[2], &env_ty, "env 'proc.run'", ctx);
+                }
+                Some(Type::ProcResult)
+            }
             ("time", "now_ms") => {
                 if !args.is_empty() {
                     self.error(
@@ -4465,6 +4809,7 @@ impl<'a> Checker<'a> {
             Type::Void | Type::I64 | Type::F32 | Type::Bool | Type::Str | Type::Schema(_) => true,
             Type::Tensor(_) => true,
             Type::List(inner) => Self::is_mcp_serializable_type(inner),
+            Type::Map(k, v) => matches!(**k, Type::Str) && Self::is_mcp_serializable_type(v),
             _ => false,
         }
     }
@@ -4542,6 +4887,10 @@ impl<'a> Checker<'a> {
             (Type::List(p_in), Type::List(a_in)) => {
                 self.unify_call_arg(fn_name, param_name, p_in, a_in, sym_bindings, span);
             }
+            (Type::Map(pk, pv), Type::Map(ak, av)) => {
+                self.unify_call_arg(fn_name, param_name, pk, ak, sym_bindings, span);
+                self.unify_call_arg(fn_name, param_name, pv, av, sym_bindings, span);
+            }
             (Type::Task(p_in), Type::Task(a_in)) => {
                 self.unify_call_arg(fn_name, param_name, p_in, a_in, sym_bindings, span);
             }
@@ -4572,6 +4921,10 @@ impl<'a> Checker<'a> {
                     .collect(),
             ),
             Type::List(inner) => Type::List(Box::new(Self::substitute_type(inner, sym_bindings))),
+            Type::Map(k, v) => Type::Map(
+                Box::new(Self::substitute_type(k, sym_bindings)),
+                Box::new(Self::substitute_type(v, sym_bindings)),
+            ),
             Type::Task(inner) => Type::Task(Box::new(Self::substitute_type(inner, sym_bindings))),
             other => other.clone(),
         }
@@ -5130,5 +5483,95 @@ fn main() {
             check_code(bad_mcp_workers).unwrap_err()[0].code,
             codes::E0306_TYPE_MISMATCH
         );
+    }
+
+    #[test]
+    fn tahap0_1_map_os_proc_and_str_byte_checks() {
+        let ok = r#"
+fn use_map(m: map[str, i64]) -> i64 {
+    if m.has("k") {
+        return m["k"] + len(m)
+    }
+    return m.get("missing", 42)
+}
+
+fn main() {
+    let empty: map[str, i64] = {}
+    var counts: map[str, i64] = { "a": 1, "b": 2 }
+    counts["c"] = 3
+    let removed: bool = counts.remove("a")
+    let ks: list[str] = counts.keys()
+    let vs: list[i64] = counts.values()
+    let n: i64 = counts.len()
+
+    let ints: map[i64, str] = { 1: "one" }
+    let flags: map[bool, i64] = { true: 1, false: 0 }
+
+    let args: list[str] = os.args()
+    let b: i64 = str.byte_at("AZ", 0)
+    let ch: str = str.from_byte(b)
+    let env_map: map[str, str] = { "MORA_ENV": "1" }
+    let res: ProcResult = proc.run("echo", ["hello"], env_map)
+    let res2: ProcResult = proc.run("echo", args)
+    print(str(empty.len()) + str(removed) + str(len(ks)) + str(len(vs)) + str(n))
+    print(ints[1] + str(flags[true]) + ch + res.stdout + res.stderr + str(res2.status))
+    if false {
+        os.exit(0)
+    }
+}
+"#;
+        assert!(check_code(ok).is_ok(), "expected ok: {:?}", check_code(ok).err());
+
+        let unannotated_empty = r#"
+fn main() {
+    let m = {}
+    print(m)
+}
+"#;
+        assert!(check_code(unannotated_empty).is_err());
+
+        let bad_key = r#"
+fn main() {
+    let m: map[f32, i64] = {}
+    print(m)
+}
+"#;
+        assert_eq!(check_code(bad_key).unwrap_err()[0].code, codes::E0306_TYPE_MISMATCH);
+
+        let immut_assign = r#"
+fn main() {
+    let m: map[str, i64] = { "a": 1 }
+    m["b"] = 2
+}
+"#;
+        assert_eq!(
+            check_code(immut_assign).unwrap_err()[0].code,
+            codes::E0308_IMMUTABILITY
+        );
+
+        let immut_remove = r#"
+fn main() {
+    let m: map[str, i64] = { "a": 1 }
+    m.remove("a")
+}
+"#;
+        assert_eq!(
+            check_code(immut_remove).unwrap_err()[0].code,
+            codes::E0308_IMMUTABILITY
+        );
+
+        let bad_exit = r#"
+fn main() {
+    os.exit("1")
+}
+"#;
+        assert_eq!(check_code(bad_exit).unwrap_err()[0].code, codes::E0306_TYPE_MISMATCH);
+
+        let bad_proc_env = r#"
+fn main() {
+    let _r: ProcResult = proc.run("echo", ["hi"], { "K": 1 })
+}
+"#;
+        assert!(check_code(bad_proc_env).is_err());
     }
 }

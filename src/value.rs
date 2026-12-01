@@ -30,6 +30,30 @@ pub struct HttpResponse {
     pub body: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcOutput {
+    pub status: i64,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MapKey {
+    Str(String),
+    Int(i64),
+    Bool(bool),
+}
+
+impl fmt::Display for MapKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MapKey::Str(s) => write!(f, "{}", s),
+            MapKey::Int(v) => write!(f, "{}", v),
+            MapKey::Bool(b) => write!(f, "{}", b),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum Value {
     Int(i64),
@@ -37,6 +61,7 @@ pub enum Value {
     Bool(bool),
     Str(Rc<String>),
     List(Rc<Vec<Value>>),
+    Map(Rc<BTreeMap<MapKey, Value>>),
     Tensor(Rc<Tensor>),
     Schema {
         name: String,
@@ -48,6 +73,7 @@ pub enum Value {
     },
     Request(Rc<HttpRequest>),
     Response(Rc<HttpResponse>),
+    ProcResult(Rc<ProcOutput>),
     Task(TaskHandle),
     Void,
 }
@@ -66,11 +92,13 @@ impl fmt::Debug for Value {
             Value::Bool(v) => write!(f, "Bool({})", v),
             Value::Str(s) => write!(f, "Str({:?})", s),
             Value::List(xs) => write!(f, "List({:?})", xs),
+            Value::Map(m) => write!(f, "Map({:?})", m),
             Value::Tensor(t) => write!(f, "Tensor({:?})", t.shape),
             Value::Schema { name, fields } => write!(f, "{}({:?})", name, fields),
             Value::Error { kind, message } => write!(f, "Error({}: {})", kind, message),
             Value::Request(r) => write!(f, "Request({} {})", r.method, r.path),
             Value::Response(r) => write!(f, "Response({} {})", r.status, r.content_type),
+            Value::ProcResult(p) => write!(f, "ProcResult(status={})", p.status),
             Value::Task(_) => write!(f, "<Task>"),
             Value::Void => write!(f, "Void"),
         }
@@ -96,6 +124,23 @@ impl fmt::Display for Value {
                     }
                 }
                 write!(f, "]")
+            }
+            Value::Map(m) => {
+                write!(f, "{{")?;
+                for (i, (k, v)) in m.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    match k {
+                        MapKey::Str(s) => write!(f, "{:?}: ", s)?,
+                        other => write!(f, "{}: ", other)?,
+                    }
+                    match v {
+                        Value::Str(s) => write!(f, "{:?}", s.as_str())?,
+                        other => write!(f, "{}", other)?,
+                    }
+                }
+                write!(f, "}}")
             }
             Value::Tensor(t) => {
                 let dims: Vec<String> = t.shape.iter().map(|d| d.to_string()).collect();
@@ -129,6 +174,7 @@ impl fmt::Display for Value {
             Value::Error { kind, message } => write!(f, "error[{}]: {}", kind, message),
             Value::Request(r) => write!(f, "Request({} {})", r.method, r.path),
             Value::Response(r) => write!(f, "Response({}: {})", r.status, r.body),
+            Value::ProcResult(p) => write!(f, "ProcResult(status={})", p.status),
             Value::Task(_) => write!(f, "<Task>"),
             Value::Void => write!(f, "()"),
         }
@@ -143,6 +189,7 @@ impl PartialEq for Value {
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::List(a), Value::List(b)) => a == b,
+            (Value::Map(a), Value::Map(b)) => a == b,
             (Value::Tensor(a), Value::Tensor(b)) => a == b,
             (
                 Value::Schema {
@@ -166,6 +213,7 @@ impl PartialEq for Value {
             ) => ka == kb && ma == mb,
             (Value::Request(a), Value::Request(b)) => a == b,
             (Value::Response(a), Value::Response(b)) => a == b,
+            (Value::ProcResult(a), Value::ProcResult(b)) => a == b,
             (Value::Void, Value::Void) => true,
             _ => false,
         }
