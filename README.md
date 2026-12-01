@@ -6,7 +6,7 @@
 
 > Language: **English** | [Bahasa Indonesia](README_ID.md)
 
-Mora is a programming language by MuaraAI (`v0.2.0`, Apache-2.0) built for writing AI agents, MCP servers, and CPU/GPU tensor programs in plain `.mr` files. It catches matrix shape mismatches before your code runs, builds structured LLM outputs (`schema` and `llm.ask` / `llm.stream`), concurrency (`spawn` and `join`), embedded SQLite + vector store (`db.*`), MCP servers (`mcp.*`), and `mora.toml`/`mora.lock` local package management directly into the language, compiling either to a standalone app bundle (`1.20–3.74 MiB` via `mora-rt`) or a `~49 KiB` native C99 executable.
+Mora is a programming language by MuaraAI (`v0.2.0`, Apache-2.0) built for writing AI agents, MCP servers, and CPU/GPU tensor programs in plain `.mr` files. It catches matrix shape mismatches before your code runs, builds structured LLM outputs (`schema` and `llm.ask` / `llm.stream`), concurrency (`spawn` and `join`), embedded SQLite + vector store (`db.*`), MCP servers (`mcp.*`), and local workspace `mora.toml`/`mora.lock` `path` dependencies directly into the language, compiling either to a standalone `mora-rt` source bundle (`1.20–3.74 MiB`) or a `~49 KiB` native C99 executable (`--native`).
 
 ## Why Mora Exists: Problem and Solution
 
@@ -84,11 +84,12 @@ Mora v0.2 fits well if you are building:
 3. **Math kernels called from C or Python:** check tensor shapes in `.mr`, then export `.so` + `.h` headers via `mora build --shared --emit-header` for C, Rust, or Python `ctypes`.
 4. **Projects written with AI coding agents:** short `SKILL.md` rules, machine-readable `mora check --json` diagnostics, `mora fmt`, and `mora lsp` (diagnostics, hover, package-aware go-to-definition, cross-file rename, `codeAction` quick-fixes, `semanticTokens`) help coding agents catch and fix tensor errors before execution.
 
-Keep these v0.1 limits in mind before picking Mora for a workload:
+Keep these v0.2 limits in mind before picking Mora for a workload:
 
 - `--gpu=vulkan` runs live Vulkan 1.0 SPIR-V compute kernels (with automatic `MORA_GPU=0` CPU fallback), and `--gpu=cuda`/`--gpu=metal` emit standalone `.cu`/`.mm` host+kernel code (compiling CUDA or Metal binaries requires `nvcc` or macOS Xcode SDK). Distributed multi-GPU training and high-throughput LLM GPU serving still belong in PyTorch, JAX, or dedicated inference engines.
-- Agent runtime modules (`llm.*`, `http.*`, `mcp.*`, `db.*`, `fs.*`, `str.*`, `os.*`, `proc.*`, `time.*`, `io.*`, non-literal `json.*`, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`, `map[K, V]`, `ProcResult`) run in the Interpreter and `mora build` bundler; calling them under `--vm`, `--native`, or `--shared` stops cleanly at compile time with diagnostic `E0501`.
-- On Windows `x86_64`, the `mora.exe` CLI and runtime work natively, while C99 native compilation (`--native` / `--shared`) currently needs MinGW-w64, MSYS2, or WSL because emitted C code uses `<pthread.h>`.
+- `list[T]`, `map[K, V]`, `for-in`, full `schema`, `str.*`, `fs.*`, `os.{args, exit}`, `proc.run`/`ProcResult`, and `io.{eprint, read_line}` compile directly under `--native` (`E0501` under `--vm`), while network/agent/DB modules (`llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, non-literal `json.*`, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`) run in the Interpreter and `mora build` bundler (`mora build` appends checked `.mr` source onto `mora-rt`, not compiled bytecode; calling them under `--vm`, `--native`, or `--shared` stops cleanly with `E0501`).
+- `mora.toml` / `mora.lock` currently resolves local workspace `path` dependencies only (remote `git`/registry dependencies and package publishing remain planned in `v0.3`).
+- On Windows `x86_64`, the `mora.exe` CLI and runtime work natively, while C99 native compilation (`--native` / `--shared`) currently needs MinGW-w64, MSYS2, or WSL because emitted C code uses `<pthread.h>` and POSIX APIs for `os`/`proc`.
 
 ## What Mora Is Built With
 
@@ -283,6 +284,9 @@ Workload: batch embedding of 4 documents (`?N x ?D`), `vecs @ q` / `argmax` retr
 | `node_ts` (`node v26.13.1`) | 228 / 246 | Node v26 runtime | Runtime (exit `1`) | 311.80 ms | 104,184 KiB | 378.19 ms |
 | `python` (`3.14`+`httpx`+`numpy`) | 160 / 183 | Python venv + 3 PyPI | Runtime (exit `1`) | 791.68 ms | 60,576 KiB | 858.43 ms |
 
+> [!NOTE]
+> **Suite 1 Methodology Disclosure:** The offline `delay=0` speedup (`6.94 ms` vs `179.71 ms` for `rust_release`) measures plain `http://127.0.0.1` mock requests where Mora bypasses `clap` and lazily defers `reqwest` TLS setup, whereas the Rust baseline eagerly initializes `reqwest::Client` TLS pools up front. Against a real upstream server ([`docs/benchmarks.md`](docs/benchmarks.md#live-upstream-llm-test-deepseek-v41-flash--text-embedding-3-large)), end-to-end latency is I/O-bound (`11,159 ms` Mora vs `6,859 ms` Python / `6,977 ms` Node / `7,907 ms` Go / `15,631 ms` Rust).
+
 ### 2. Local Tensor Compute (`--native` vs Mojo 1.2, Julia 1.13, C99, NumPy, PyTorch CPU, `--vm`)
 
 Workload: deterministic 80-step 2-layer MLP (`64x512 -> 512x512 SiLU -> 512x256 ReLU`, `~4.03 GFLOPs` `f32`) with strict numerical checksum parity (`~22.657`, tolerance `< 1e-2`). Full report: [examples/compare/compute/README.md](examples/compare/compute/README.md) and [docs/benchmarks.md](docs/benchmarks.md).
@@ -301,6 +305,9 @@ Workload: deterministic 80-step 2-layer MLP (`64x512 -> 512x512 SiLU -> 512x256 
 | `julia` (`1.13.4` cold JIT, 3 runs) | 31 / 39 | Julia JIT + depot | Runtime error | 3,218.25 ms | 321,308 KiB | `22.657144` |
 | `pytorch_cpu` (`2.15.0+cpu`) | 27 / 38 | Python + Torch CPU | Runtime error | 3,731.35 ms | 254,612 KiB | `22.657185` |
 | `mora_vm` (`mora run --vm`, 1 run) | **26 / 28** | Shared `mora` CLI | **Compile-time (`E0301`)** | 11,571.36 ms | 8,596 KiB | `22.656294` |
+
+> [!NOTE]
+> **Suite 2 Methodology Disclosure:** `mora_native` (`356.56 ms`) uses multi-core `pthread` workers plus cache-tiled AVX2/FMA microkernels, while both `c99_o3` (`1,089.77 ms` un-tiled 3-loop C) and `mojo_native` (`416.81 ms` standalone `mojo 1.2`) run single-threaded. With equalized 1-thread execution (`MORA_NUM_THREADS=1`), `mora_native_1t` (`422.65 ms`) trails `mojo_native` (`416.81 ms`) slightly while requiring no external Modular `.so` libraries.
 
 ### 3. AI Second Brain + MCP Server (5 Languages / 8 Targets)
 

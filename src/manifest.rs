@@ -73,9 +73,7 @@ fn abs_norm(path: &Path) -> PathBuf {
 
 pub fn find_manifest(start: &Path) -> Option<PathBuf> {
     let abs = abs_norm(start);
-    let mut dir = if abs.is_file() {
-        abs.parent()?.to_path_buf()
-    } else if abs.extension().is_some() && !abs.is_dir() {
+    let mut dir = if abs.is_file() || (abs.extension().is_some() && !abs.is_dir()) {
         abs.parent()?.to_path_buf()
     } else {
         abs
@@ -622,11 +620,10 @@ pub fn sha256_hex(data: &[u8]) -> String {
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
-    for block in msg.chunks_exact(64) {
+    for block in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for i in 0..16 {
-            let j = i * 4;
-            w[i] = u32::from_be_bytes([block[j], block[j + 1], block[j + 2], block[j + 3]]);
+        for (slot, &b) in w.iter_mut().take(16).zip(block.as_chunks::<4>().0.iter()) {
+            *slot = u32::from_be_bytes(b);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);

@@ -251,9 +251,9 @@ fn merged_line_for_uri(source: &SourceFile, uri: &str, zero_based_line: usize) -
 
 fn location_for_span(source: &SourceFile, default_uri: &str, span: Span) -> Value {
     let (file_str, local_line) = source.locate_line(span.line);
-    let target_uri = if file_str == default_uri {
-        default_uri.to_string()
-    } else if diag_matches_uri(file_str, default_uri, uri_to_path(default_uri).as_deref()) {
+    let target_uri = if file_str == default_uri
+        || diag_matches_uri(file_str, default_uri, uri_to_path(default_uri).as_deref())
+    {
         default_uri.to_string()
     } else {
         path_to_uri(Path::new(file_str))
@@ -1029,7 +1029,9 @@ fn walk_block_for_index(
                     mutable: false,
                 };
                 out.local_defs.push((*var_span, var.clone(), info));
-                scopes.last_mut().unwrap().insert(var.clone(), info);
+                if let Some(scope) = scopes.last_mut() {
+                    scope.insert(var.clone(), info);
+                }
                 walk_block_for_index(body, scopes, out);
                 scopes.pop();
             }
@@ -1050,7 +1052,9 @@ fn walk_block_for_index(
                     mutable: false,
                 };
                 out.local_defs.push((*var_span, var.clone(), info));
-                scopes.last_mut().unwrap().insert(var.clone(), info);
+                if let Some(scope) = scopes.last_mut() {
+                    scope.insert(var.clone(), info);
+                }
                 walk_block_for_index(body, scopes, out);
                 scopes.pop();
             }
@@ -1078,7 +1082,9 @@ fn walk_block_for_index(
                 };
                 out.local_defs
                     .push((*catch_var_span, catch_var.clone(), info));
-                scopes.last_mut().unwrap().insert(catch_var.clone(), info);
+                if let Some(scope) = scopes.last_mut() {
+                    scope.insert(catch_var.clone(), info);
+                }
                 walk_block_for_index(catch_block, scopes, out);
                 scopes.pop();
             }
@@ -1208,7 +1214,7 @@ fn is_transpose_call(expr: &Expr) -> bool {
     )
 }
 
-fn tensor_ctor_parts<'a>(expr: &'a Expr) -> Option<(&'a str, &'a [Expr])> {
+fn tensor_ctor_parts(expr: &Expr) -> Option<(&str, &[Expr])> {
     if let ExprKind::Call { callee, args } = &expr.kind {
         if let ExprKind::Ident(n) = &callee.kind {
             if matches!(n.as_str(), "zeros" | "ones" | "rand") {
@@ -1539,6 +1545,7 @@ fn scan_comment_byte_ranges(text: &str) -> Vec<(usize, usize)> {
     ranges
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_multiline_semantic_token(
     text: &str,
     starts: &[usize],
@@ -2710,26 +2717,27 @@ impl LspServer {
                                 }
                             }
                             if let Some((callee_name, r_args)) = tensor_ctor_parts(right) {
-                                if !r_args.is_empty() && ls.iter().all(|d| d.parse::<usize>().is_ok())
-                                {
-                                    let new_dims = ls.join(", ");
-                                    let args_start = r_args[0].span.start;
-                                    let args_end = r_args.last().unwrap().span.end;
-                                    let title = format!(
-                                        "Update {}(...) dimensions to ({})",
-                                        callee_name, new_dims
-                                    );
-                                    if seen_titles.insert((title.clone(), *diag_line1)) {
-                                        let edit = json!({
-                                            "range": byte_range_to_lsp_range(&doc_text, &starts, args_start, args_end),
-                                            "newText": new_dims,
-                                        });
-                                        actions.push(make_action(
-                                            title,
-                                            vec![edit],
-                                            lsp_diag,
-                                            !can_transpose,
-                                        ));
+                                if let Some(last_arg) = r_args.last() {
+                                    if ls.iter().all(|d| d.parse::<usize>().is_ok()) {
+                                        let new_dims = ls.join(", ");
+                                        let args_start = r_args[0].span.start;
+                                        let args_end = last_arg.span.end;
+                                        let title = format!(
+                                            "Update {}(...) dimensions to ({})",
+                                            callee_name, new_dims
+                                        );
+                                        if seen_titles.insert((title.clone(), *diag_line1)) {
+                                            let edit = json!({
+                                                "range": byte_range_to_lsp_range(&doc_text, &starts, args_start, args_end),
+                                                "newText": new_dims,
+                                            });
+                                            actions.push(make_action(
+                                                title,
+                                                vec![edit],
+                                                lsp_diag,
+                                                !can_transpose,
+                                            ));
+                                        }
                                     }
                                 }
                             }
@@ -2851,7 +2859,7 @@ impl LspServer {
                                     } if name == &var_name && span.line <= *diag_line1 => Some(*span),
                                     _ => None,
                                 })
-                                .last();
+                                .next_back();
                             if let Some(let_span) = matching_let {
                                 if doc_text.get(let_span.start..let_span.start + 3) == Some("let") {
                                     let title =
@@ -3838,7 +3846,7 @@ mod tests {
         let mut decoded = Vec::new();
         let mut cur_line = 0u32;
         let mut cur_col = 0u32;
-        for chunk in data.chunks_exact(5) {
+        for chunk in data.as_chunks::<5>().0 {
             let dl = chunk[0].as_u64().unwrap() as u32;
             let dc = chunk[1].as_u64().unwrap() as u32;
             let len = chunk[2].as_u64().unwrap() as u32;
@@ -3936,9 +3944,15 @@ mod tests {
         let sem = server.handle_semantic_tokens_full(&json!({ "textDocument": { "uri": uri } }));
         let data = sem["data"].as_array().unwrap();
         assert_eq!(data.len() % 5, 0);
-        assert!(data.chunks_exact(5).any(|c| c[3].as_u64() == Some(ST_TYPE as u64)));
         assert!(data
-            .chunks_exact(5)
+            .as_chunks::<5>()
+            .0
+            .iter()
+            .any(|c| c[3].as_u64() == Some(ST_TYPE as u64)));
+        assert!(data
+            .as_chunks::<5>()
+            .0
+            .iter()
             .any(|c| c[3].as_u64() == Some(ST_NAMESPACE as u64)));
     }
 }

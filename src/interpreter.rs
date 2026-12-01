@@ -293,7 +293,7 @@ pub(crate) fn call_user_fn(
         let sig = shared.fn_sigs.get(&fn_name).cloned();
 
         let mut env = Env::new();
-        for (idx, (param, arg_val)) in decl.params.iter().zip(args.into_iter()).enumerate() {
+        for (idx, (param, arg_val)) in decl.params.iter().zip(args).enumerate() {
             if let Some(s) = &sig {
                 if let Some((_, pty)) = s.params.get(idx) {
                     bind_sig_dims(pty, &arg_val, &mut env.sig_dims)?;
@@ -1054,7 +1054,8 @@ fn eval_binary(
             Value::Float(a, ga),
             Value::Float(b, gb),
         ) => {
-            let ew = to_ew_op(op).unwrap();
+            let ew = to_ew_op(op)
+                .ok_or_else(|| RuntimeError::new("runtime", "operator elementwise tidak didukung"))?;
             let res = match ew {
                 ElementwiseOp::Add => a + b,
                 ElementwiseOp::Sub => a - b,
@@ -1085,7 +1086,8 @@ fn eval_binary(
             Value::Tensor(a),
             Value::Tensor(b),
         ) => {
-            let ew = to_ew_op(op).unwrap();
+            let ew = to_ew_op(op)
+                .ok_or_else(|| RuntimeError::new("runtime", "operator elementwise tidak didukung"))?;
             let mut out = a.broadcast_op(&b, ew)?;
             let mut tape = shared.tape.borrow_mut();
             let na = tape.active_node(a.grad);
@@ -1110,7 +1112,8 @@ fn eval_binary(
             Value::Tensor(a),
             Value::Float(s, gs),
         ) => {
-            let ew = to_ew_op(op).unwrap();
+            let ew = to_ew_op(op)
+                .ok_or_else(|| RuntimeError::new("runtime", "operator elementwise tidak didukung"))?;
             let mut out = a.scalar_op(s, false, ew);
             let mut tape = shared.tape.borrow_mut();
             let nt = tape.active_node(a.grad);
@@ -1136,7 +1139,8 @@ fn eval_binary(
             Value::Float(s, gs),
             Value::Tensor(b),
         ) => {
-            let ew = to_ew_op(op).unwrap();
+            let ew = to_ew_op(op)
+                .ok_or_else(|| RuntimeError::new("runtime", "operator elementwise tidak didukung"))?;
             let mut out = b.scalar_op(s, true, ew);
             let mut tape = shared.tape.borrow_mut();
             let nt = tape.active_node(b.grad);
@@ -2042,6 +2046,7 @@ async fn eval_call(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn call_namespace_eval(
     shared: Rc<SharedState>,
     ns: &str,
@@ -2841,13 +2846,11 @@ async fn call_namespace_eval(
             })?;
             let jval = {
                 let mut slot = shared.py_bridge.borrow_mut();
-                if slot.is_none() {
-                    *slot = Some(PythonBridge::spawn().map_err(|e| e.with_span(span))?);
-                }
-                slot.as_mut()
-                    .unwrap()
-                    .eval_json(expr.as_str())
-                    .map_err(|e| e.with_span(span))?
+                let bridge = match slot.as_mut() {
+                    Some(b) => b,
+                    None => slot.insert(PythonBridge::spawn().map_err(|e| e.with_span(span))?),
+                };
+                bridge.eval_json(expr.as_str()).map_err(|e| e.with_span(span))?
             };
             json_value_to_mora_value(&jval, &target_ty, &shared.schemas, runtime_dims, sig_dims)
                 .map_err(|e| e.with_span(span))
@@ -2867,11 +2870,11 @@ async fn call_namespace_eval(
             };
             let jval = {
                 let mut slot = shared.py_bridge.borrow_mut();
-                if slot.is_none() {
-                    *slot = Some(PythonBridge::spawn().map_err(|e| e.with_span(span))?);
-                }
-                slot.as_mut()
-                    .unwrap()
+                let bridge = match slot.as_mut() {
+                    Some(b) => b,
+                    None => slot.insert(PythonBridge::spawn().map_err(|e| e.with_span(span))?),
+                };
+                bridge
                     .call_json(module.as_str(), func.as_str(), py_arg.as_ref())
                     .map_err(|e| e.with_span(span))?
             };
@@ -3524,9 +3527,9 @@ test "assert_near fails with E0408" {
         .expect("runner ok");
         assert_eq!(results.len(), 4);
         assert!(results[0].passed, "expected test 0 to pass: {:?}", results[0].error);
-        for fail_idx in 1..4 {
-            assert!(!results[fail_idx].passed);
-            let err = results[fail_idx].error.as_ref().expect("error present");
+        for result in results.iter().skip(1).take(3) {
+            assert!(!result.passed);
+            let err = result.error.as_ref().expect("error present");
             let diag = err.to_diagnostic(Some(&src));
             assert_eq!(diag.code, crate::diagnostic::codes::E0408_ASSERTION);
         }

@@ -233,8 +233,9 @@ pub fn load_source_from_path_with_overrides(
     )?;
 
     if ordered.len() == 1 && ordered[0].import_lines.is_empty() {
-        let unit = ordered.pop().unwrap();
-        return Ok(SourceFile::new(entry_display, unit.content));
+        if let Some(unit) = ordered.pop() {
+            return Ok(SourceFile::new(entry_display, unit.content));
+        }
     }
 
     let mut merged = String::new();

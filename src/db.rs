@@ -413,8 +413,8 @@ fn decode_vec_blob(
         ));
     }
     let mut data = Vec::with_capacity(dim);
-    for chunk in blob.chunks_exact(4) {
-        data.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    for &b in blob.as_chunks::<4>().0 {
+        data.push(f32::from_le_bytes(b));
     }
     Tensor::from_vec(vec![dim], data)
 }
@@ -534,7 +534,9 @@ fn split_sql_statements(sql: &str) -> Vec<String> {
             i += 1;
             continue;
         }
-        let ch = sql[i..].chars().next().unwrap();
+        let Some(ch) = sql[i..].chars().next() else {
+            break;
+        };
         cur.push(ch);
         i += ch.len_utf8();
     }

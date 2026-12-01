@@ -11,7 +11,8 @@ Seluruh angka kecepatan, ukuran binary, dan memori di repository ini dihasilkan 
 
 ## Suite 1: Hybrid Tensor-RAG & AI Agent Konkurensi (5 Bahasa / 8 Target)
 
-Source dan harness lengkap: [`examples/compare/README_ID.md`](../examples/compare/README_ID.md) ([`bench.py`](../examples/compare/bench.py)).
+> [!IMPORTANT]
+> **Keterbukaan Metodologi:** Mode offline `delay=0` memakai server mock `http://127.0.0.1` polos tanpa TLS. Mora melewati `clap` dan menunda pembangunan `reqwest::Client` (TLS) secara lazy di kode `#[cold]`, memakai fast path `TcpStream` mentah untuk `http://`, sedangkan binary pembanding Rust dan Go menginisialisasi pool client TLS sejak awal proses. Lihat tabel **Tes Live LLM Upstream** di bawah untuk angka jaringan nyata.
 
 Beban kerja end-to-end yang identik di **Mora (`.mr`)**, **Go `1.27.4`**, **Rust (`tokio` + `reqwest`)**, **Bun `1.4.5` (`--compile` & `run`)**, **Node `v26.13.1` (native TS)**, dan **Python `3.14.10` (`numpy` + `pydantic` + `httpx`)**:
 1. Batch-embed 4 dokumen (`?N x ?D`).
@@ -68,6 +69,9 @@ Dijalankan 1 run per target ke `http://localhost:20128/v1` (`cmc/deepseek/deepse
 ## Suite 2: Komputasi Tensor Native (8 Target)
 
 Source dan harness lengkap: [`examples/compare/compute/README_ID.md`](../examples/compare/compute/README_ID.md) ([`bench_compute.py`](../examples/compare/compute/bench_compute.py)).
+
+> [!IMPORTANT]
+> **Keterbukaan Jumlah Thread & Optimasi:** `mora_native` (`356.56 ms`) memakai multi-core `pthread` + microkernel AVX2/FMA ter-tiling, sedangkan `c99_o3` (`1,089.77 ms` loop C 3-lapis naif tanpa OpenMP/tiling/BLAS) dan `mojo_native` (`416.81 ms` `mojo==1.2.0`) berjalan 1 thread. Gunakan **`mora_native_1t`** (`422.65 ms`, `MORA_NUM_THREADS=1`) sebagai pembanding 1-thread langsung terhadap `mojo_native`.
 
 Beban kerja 80-iterasi MLP 2-layer `f32` deterministik (`~4.03 GFLOPs` total: `x[64,512] -> 512x512 SiLU -> 512x256 ReLU`, checksum `~22.657`, toleransi parity `< 1e-2`):
 

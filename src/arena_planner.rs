@@ -158,11 +158,11 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
                 | IrInstr::ListSet { var, .. }
                 | IrInstr::ListPush { var, .. }
                 | IrInstr::MapSet { var, .. }
-                | IrInstr::MapRemove { var, .. } => {
-                    if stored_arena_vars.contains(var) {
-                        escapes_loop = true;
-                        break;
-                    }
+                | IrInstr::MapRemove { var, .. }
+                    if stored_arena_vars.contains(var) =>
+                {
+                    escapes_loop = true;
+                    break;
                 }
                 _ => {}
             }

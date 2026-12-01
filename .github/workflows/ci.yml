@@ -19,15 +19,24 @@ jobs:
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Run Rust unit and integration tests
-        run: cargo test
+      - name: Run Clippy lints across all targets and minimal mora-rt
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --no-default-features --bin mora-rt -- -D warnings
 
-      - name: Build optimized release binary
-        run: cargo build --release
+      - name: Run Rust unit and integration tests
+        run: cargo test --locked
+
+      - name: Build slim and full release binaries
+        run: |
+          cargo build --release --locked --no-default-features --bin mora-rt
+          cargo build --release --locked --bin mora --bin mora-rt
 
       - name: Verify canonical formatting of example .mr programs
         run: ./target/release/mora fmt --check examples/*.mr examples/tiny_llm/*.mr
@@ -40,3 +49,31 @@ jobs:
 
       - name: Verify SKILL.md stays within 400-line AI agent limit
         run: test "$(wc -l < SKILL.md)" -le 400
+
+  cross-os-build:
+    name: Cross-OS Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check all targets
+        run: cargo check --locked --all-targets
+
+      - name: Run library unit tests
+        run: cargo test --locked --lib
+
+      - name: Build slim and full release binaries
+        run: |
+          cargo build --release --locked --no-default-features --bin mora-rt
+          cargo build --release --locked --bin mora --bin mora-rt

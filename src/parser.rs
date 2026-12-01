@@ -23,6 +23,8 @@ struct Parser<'a> {
     errors: Vec<Diagnostic>,
 }
 
+type ParsedSignature = (String, Span, Vec<Param>, Option<TypeAnn>, Span);
+
 impl<'a> Parser<'a> {
     fn new(source: &'a SourceFile, tokens: &'a [Token]) -> Self {
         Self {
@@ -310,7 +312,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_fn_signature(&mut self) -> Option<(String, Span, Vec<Param>, Option<TypeAnn>, Span)> {
+    fn parse_fn_signature(&mut self) -> Option<ParsedSignature> {
         let (name, name_span) = self.expect_ident("nama fungsi")?;
         self.expect_kind(TokenKind::LParen, "'('", true)?;
         let mut params = Vec::new();

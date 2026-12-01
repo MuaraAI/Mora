@@ -11,7 +11,8 @@ All performance, binary size, and memory figures in this repository come from re
 
 ## Suite 1: Hybrid Tensor-RAG & Concurrent AI Agent (5 Languages / 8 Targets)
 
-Full source and harness: [`examples/compare/README.md`](../examples/compare/README.md) ([`bench.py`](../examples/compare/bench.py)).
+> [!IMPORTANT]
+> **Methodology Fairness Disclosure:** Offline `delay=0` uses plain `http://127.0.0.1` without TLS. Mora bypasses `clap` and defers `reqwest::Client` TLS initialization lazily in `#[cold]` code, using a raw `TcpStream` fast path on `http://`, whereas the Rust and Go comparison binaries initialize their full TLS/HTTP client pools eagerly at startup. See the **Live Upstream LLM Test** table below for real-world network timings.
 
 Identical end-to-end workload across **Mora (`.mr`)**, **Go `1.27.4`**, **Rust (`tokio` + `reqwest`)**, **Bun `1.4.5` (`--compile` & `run`)**, **Node `v26.13.1` (native TS)**, and **Python `3.14.10` (`numpy` + `pydantic` + `httpx`)**:
 1. Batch-embed 4 documents (`?N x ?D`).
@@ -68,6 +69,9 @@ Executed once per target against `http://localhost:20128/v1` (`cmc/deepseek/deep
 ## Suite 2: Native Tensor Compute (8 Targets)
 
 Full source and harness: [`examples/compare/compute/README.md`](../examples/compare/compute/README.md) ([`bench_compute.py`](../examples/compare/compute/bench_compute.py)).
+
+> [!IMPORTANT]
+> **Thread-Count & Optimization Disclosure:** `mora_native` (`356.56 ms`) uses multi-core `pthread` + cache-blocked AVX2/FMA microkernels, whereas `c99_o3` (`1,089.77 ms` naive 3-loop C without OpenMP/tiling/BLAS) and `mojo_native` (`416.81 ms` standalone `mojo==1.2.0`) execute single-threaded. Compare `mojo_native` directly against **`mora_native_1t`** (`422.65 ms`, `MORA_NUM_THREADS=1`) for single-thread parity.
 
 Deterministic 80-step 2-layer `f32` MLP (`~4.03 GFLOPs` total: `x[64,512] -> 512x512 SiLU -> 512x256 ReLU`, checksum `~22.657`, parity tolerance `< 1e-2`):
 

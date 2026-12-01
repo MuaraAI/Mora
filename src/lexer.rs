@@ -506,9 +506,13 @@ impl<'a> Lexer<'a> {
             };
             if exp_valid {
                 is_float = true;
-                raw.push(self.advance_char().unwrap());
+                if let Some(ch) = self.advance_char() {
+                    raw.push(ch);
+                }
                 if matches!(self.peek_byte(), Some(b'+' | b'-')) {
-                    raw.push(self.advance_char().unwrap());
+                    if let Some(ch) = self.advance_char() {
+                        raw.push(ch);
+                    }
                 }
                 while let Some(b) = self.peek_byte() {
                     if b.is_ascii_digit() {
@@ -596,6 +600,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::approx_constant)]
     fn lex_range_vs_float() {
         let src = SourceFile::new("test.mr", "0..50 3.14 1e-3");
         let tokens = lex(&src).expect("lex should succeed");

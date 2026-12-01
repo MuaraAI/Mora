@@ -451,11 +451,11 @@ impl Tensor {
         for r in 0..rows_q {
             let q_row = &self.data[r * d..(r + 1) * d];
             let mut max_s = f32::NEG_INFINITY;
-            for t in 0..klen {
+            for (t, score) in scores.iter_mut().enumerate().take(klen) {
                 let k_row = &k_cache.data[t * d..(t + 1) * d];
                 let dot: f32 = q_row.iter().zip(k_row.iter()).map(|(&a, &b)| a * b).sum();
                 let s = dot * scale;
-                scores[t] = s;
+                *score = s;
                 if s > max_s {
                     max_s = s;
                 }
@@ -468,8 +468,8 @@ impl Tensor {
             }
             let inv = 1.0f32 / sum_e;
             let o_row = &mut out[r * d..(r + 1) * d];
-            for t in 0..klen {
-                let w = scores[t] * inv;
+            for (t, &score) in scores.iter().enumerate().take(klen) {
+                let w = score * inv;
                 let v_row = &v_cache.data[t * d..(t + 1) * d];
                 for c in 0..d {
                     o_row[c] += w * v_row[c];
@@ -514,11 +514,11 @@ impl Tensor {
         for i in 0..seq {
             let q_row = &self.data[i * dim..(i + 1) * dim];
             let mut max_s = f32::NEG_INFINITY;
-            for j in 0..=i {
+            for (j, score) in scores.iter_mut().enumerate().take(i + 1) {
                 let k_row = &k.data[j * dim..(j + 1) * dim];
                 let dot: f32 = q_row.iter().zip(k_row.iter()).map(|(&a, &b)| a * b).sum();
                 let sc = dot * scale;
-                scores[j] = sc;
+                *score = sc;
                 if sc > max_s {
                     max_s = sc;
                 }
@@ -531,8 +531,8 @@ impl Tensor {
             }
             let inv = 1.0f32 / sum_e;
             let o_row = &mut out[i * dim..(i + 1) * dim];
-            for j in 0..=i {
-                let w = scores[j] * inv;
+            for (j, &score) in scores.iter().enumerate().take(i + 1) {
+                let w = score * inv;
                 let v_row = &v.data[j * dim..(j + 1) * dim];
                 for c in 0..dim {
                     o_row[c] += w * v_row[c];
@@ -832,7 +832,7 @@ impl Tensor {
                 let norm_q = norm_q.sqrt();
                 let mut out = vec![0.0f32; rows];
                 if norm_q > EPS {
-                    for r in 0..rows {
+                    for (r, out_r) in out.iter_mut().enumerate().take(rows) {
                         let row = &self.data[r * dim..(r + 1) * dim];
                         let mut dot = 0.0f64;
                         let mut nr = 0.0f64;
@@ -842,7 +842,7 @@ impl Tensor {
                             nr += af * af;
                         }
                         let denom = nr.sqrt() * norm_q;
-                        out[r] = if denom <= EPS { 0.0 } else { (dot / denom) as f32 };
+                        *out_r = if denom <= EPS { 0.0 } else { (dot / denom) as f32 };
                     }
                 }
                 Ok(MatmulOut::Tensor(Self::from_vec(vec![rows], out)?))
@@ -1056,13 +1056,13 @@ impl Tensor {
                 }
                 let (m, k) = (*m, *k1);
                 let mut out = vec![0.0f32; m];
-                for i in 0..m {
+                for (i, out_i) in out.iter_mut().enumerate().take(m) {
                     let mut acc = 0.0f32;
                     let row_a = i * k;
                     for p in 0..k {
                         acc += self.data[row_a + p] * rhs.data[p];
                     }
-                    out[i] = acc;
+                    *out_i = acc;
                 }
                 Ok(MatmulOut::Tensor(Self {
                     shape: vec![m],
@@ -1101,8 +1101,8 @@ impl Tensor {
                 for p in 0..k {
                     let a_p = self.data[p];
                     let row_b = p * n;
-                    for j in 0..n {
-                        out[j] += a_p * rhs.data[row_b + j];
+                    for (j, out_j) in out.iter_mut().enumerate().take(n) {
+                        *out_j += a_p * rhs.data[row_b + j];
                     }
                 }
                 Ok(MatmulOut::Tensor(Self {
@@ -1132,9 +1132,7 @@ pub fn broadcast_strides(shape: &[usize], max_rank: usize) -> Vec<usize> {
     }
     let mut padded = vec![0usize; max_rank];
     let offset = max_rank - rank;
-    for i in 0..rank {
-        padded[offset + i] = raw_strides[i];
-    }
+    padded[offset..(rank + offset)].copy_from_slice(&raw_strides[..rank]);
     padded
 }
 

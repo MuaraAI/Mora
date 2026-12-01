@@ -1000,7 +1000,7 @@ fn p2_gguf_quantized_local_inference() {
     }
     let b_data: Vec<f32> = (0..16).map(|i| if i == 7 { 2.0 } else { -5.0 }).collect();
     let aux_q4_data = vec![0.25f32; 32];
-    let aux_bf16_data = vec![0.5f32; 32];
+    let aux_bf16_data = [0.5f32; 32];
 
     let bytes = write_gguf_v3(
         &[("general.architecture", GgufMetaValue::Str("mora-mlp".into()))],
@@ -1033,7 +1033,8 @@ fn p2_gguf_quantized_local_inference() {
                     .collect(),
             },
         ],
-    );
+    )
+    .unwrap();
     fs::write(&gguf_path, bytes).unwrap();
 
     // 1. Run examples/local_gguf_inference.mr with zero API key
@@ -1618,7 +1619,7 @@ fn p3_transformer_primitives_and_native_gguf_llm_parity() {
             tok_emb[r * 32 + c] = ((r + c) % 5) as f32 * 0.25 - 0.3;
         }
     }
-    let rms_w = vec![1.0f32; 32];
+    let rms_w = [1.0f32; 32];
     let wq: Vec<f32> = (0..32 * 32).map(|i| ((i % 7) as f32 - 3.0) * 0.05).collect();
     let wk: Vec<f32> = (0..32 * 32).map(|i| ((i % 5) as f32 - 2.0) * 0.05).collect();
     let wv: Vec<f32> = (0..32 * 32).map(|i| ((i % 9) as f32 - 4.0) * 0.04).collect();
@@ -1688,7 +1689,8 @@ fn p3_transformer_primitives_and_native_gguf_llm_parity() {
                 raw_bytes: quantize_q4_0(&lm_head).unwrap(),
             },
         ],
-    );
+    )
+    .unwrap();
     fs::write(&gguf_path, bytes).unwrap();
 
     let interp_g = Command::new(mora_bin())
