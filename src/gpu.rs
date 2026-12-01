@@ -123,6 +123,8 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
             | IrInstr::TensorMean { src, .. }
             | IrInstr::TensorShape { src, .. }
             | IrInstr::ShapeLen { src, .. }
+            | IrInstr::ListLen { src, .. }
+            | IrInstr::ShapeToList { src, .. }
             | IrInstr::StrLen { src, .. }
             | IrInstr::AutogradTrack { src, .. }
             | IrInstr::AutogradDetach { src, .. }
@@ -222,7 +224,49 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                 }
             }
             IrInstr::FieldGet { obj, .. } => bump(*obj),
-            IrInstr::FieldSet { val, .. } => bump(*val),
+            IrInstr::FieldSet { path, val, .. } => {
+                for step in path {
+                    if let crate::ir::IrLValueStep::Index { idx, .. } = step {
+                        bump(*idx);
+                    }
+                }
+                bump(*val);
+            }
+            IrInstr::ListNew { items, .. } => {
+                for r in items {
+                    bump(*r);
+                }
+            }
+            IrInstr::ListGet { list, idx, .. } => {
+                bump(*list);
+                bump(*idx);
+            }
+            IrInstr::ListSet { path, idx, val, .. } => {
+                for step in path {
+                    if let crate::ir::IrLValueStep::Index { idx: ir, .. } = step {
+                        bump(*ir);
+                    }
+                }
+                bump(*idx);
+                bump(*val);
+            }
+            IrInstr::ListPush { path, val, .. } => {
+                for step in path {
+                    if let crate::ir::IrLValueStep::Index { idx: ir, .. } = step {
+                        bump(*ir);
+                    }
+                }
+                bump(*val);
+            }
+            IrInstr::ListAppend { list, val, .. } => {
+                bump(*list);
+                bump(*val);
+            }
+            IrInstr::StrOp { args, .. } => {
+                for r in args {
+                    bump(*r);
+                }
+            }
             IrInstr::Call { args, .. } | IrInstr::ExternCall { args, .. } => {
                 for (r, _) in args {
                     bump(*r);
