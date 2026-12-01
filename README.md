@@ -82,7 +82,7 @@ Mora v0.1 fits well if you are building:
 1. **CLI AI agents, MCP servers, and AI Second Brain tools:** `mora build` compiles `.mr` apps and `mora.toml` packages against `mora-rt` into a standalone executable (`~1.20 MiB` with `--slim` / `--no-default-features` or `~3.74 MiB` with bundled TLS + SQLite) featuring `llm.ask` schema retries, `llm.stream` SSE streaming, cooperative `spawn`/`join`, persistent HTTP/1.1 keep-alive pooling, multi-worker `http.serve`, embedded SQLite + vector store (`db.*`), and first-class `mcp.*` stdio/HTTP MCP servers (`6.03 ms` IDE cold start in Suite 3 benchmarks).
 2. **Offline CPU/GPU inference, training & quantized GGUF tools:** `mora build --native` turns `.mr` tensor code, reverse-mode autograd loops, and GGUF loaders (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`) into a `~49.4–74 KiB` dependency-free executable using multi-core `pthread` and AVX2/FMA or ARM NEON (`6.30 ms` min for 400-step XOR training in native C99), while `--gpu=vulkan` adds zero-header live Vulkan 1.0 SPIR-V GPU offloading (`63.2 KiB` ELF) and `--gpu=cuda`/`--gpu=metal` emit CUDA/Metal runtimes & kernels.
 3. **Math kernels called from C or Python:** check tensor shapes in `.mr`, then export `.so` + `.h` headers via `mora build --shared --emit-header` for C, Rust, or Python `ctypes`.
-4. **Projects written with AI coding agents:** short `SKILL.md` rules, machine-readable `mora check --json` diagnostics, `mora fmt`, and `mora lsp` help coding agents verify tensor dimensions before running code.
+4. **Projects written with AI coding agents:** short `SKILL.md` rules, machine-readable `mora check --json` diagnostics, `mora fmt`, and `mora lsp` (diagnostics, hover, package-aware go-to-definition, cross-file rename, `codeAction` quick-fixes, `semanticTokens`) help coding agents catch and fix tensor errors before execution.
 
 Keep these v0.1 limits in mind before picking Mora for a workload:
 
@@ -92,7 +92,7 @@ Keep these v0.1 limits in mind before picking Mora for a workload:
 
 ## What Mora Is Built With
 
-The `mora` toolchain and `mora-rt` runtime are written in **Rust (edition 2021)** (`src/`, 31 source files) compiled with `opt-level = "z"`, fat LTO, single codegen unit, `panic = "abort"`, and stripped symbols, yielding a **`4,645,408 B`** (`~4.43 MiB`) full `mora` compiler/CLI binary alongside dedicated **`3,917,344 B`** (`mora-rt` with TLS + SQLite) and **`1,258,424 B`** (`~1.20 MiB` `mora-rt --no-default-features` slim) bundle runners ([`Cargo.toml`](Cargo.toml)).
+The `mora` toolchain and `mora-rt` runtime are written in **Rust (edition 2021)** (`src/`, 31 source files) compiled with `opt-level = "z"`, fat LTO, single codegen unit, `panic = "abort"`, and stripped symbols, yielding a **`4,751,424 B`** (`~4.53 MiB`) full `mora` compiler/CLI binary alongside dedicated **`3,917,312 B`** (`mora-rt` with TLS + SQLite) and **`1,258,424 B`** (`~1.20 MiB` `mora-rt --no-default-features` slim) bundle runners ([`Cargo.toml`](Cargo.toml)).
 
 Only 6 direct crate dependencies sit in [`Cargo.toml`](Cargo.toml):
 - `clap` (CLI argument parsing; `mora run` and bundled executables bypass `clap` on the hot startup path)
@@ -160,7 +160,7 @@ Mora/
 |   |-- vm.rs, codegen_native.rs  Register Bytecode VM and multi-core SIMD/GPU C99 code generator
 |   |-- bundler.rs, bin/mora_rt.rs Trailer packer (`--slim`, `--runtime`) and stripped `mora-rt` bundle runner
 |   `-- cli.rs, fmt.rs, lsp.rs    Zero-clap hot CLI dispatch (`init`, `pkg`), canonical formatter, LSP 3.17 server
-|-- tests/integration.rs          32 end-to-end compiler, VM, C99 AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, and package tests
+|-- tests/integration.rs          33 end-to-end compiler, VM, C99 AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, pkg, and LSP 3.17 tests
 |-- docs/                         Bilingual guides (`*.md` EN and `*_ID.md` ID, 9 pairs)
 |-- examples/                     Verified `.mr` programs, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, and `compare/` suites
 |-- editors/                      Extensions and setups for VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs
@@ -262,7 +262,7 @@ MORA_ADDR="127.0.0.1:8080" ./target/release/mora run examples/agent_api.mr
 
 ## Measured Benchmarks
 
-All numbers below were measured on `x86_64` Linux (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 cores / 4 threads, AVX2/FMA, GCC `16.2.1`) using a C `posix_spawnp` + `wait4` harness (`CLOCK_MONOTONIC` wall clock and child-only `ru_maxrss`). The current Phase 3 Sprint 1 toolchain & runtime split measures **`4,645,408 B`** (`~4.43 MiB`) for `mora`, **`3,917,344 B`** (`~3.74 MiB`) for full `mora-rt`, and **`1,258,424 B`** (`~1.20 MiB`, `72.9%` smaller) for `mora-rt --no-default-features` (`mora-rt-slim`), `cargo test --offline` passes **77 unit + 32 integration tests**, and blind AI agent evaluation passed **5/5** tasks using only `SKILL.md` ([`evals/tasks.md`](evals/tasks.md)). *(Suites 1 & 2 below retain the exact recorded `v0.1.0` baseline measurements; Suite 3 and live Vulkan GPU scaling in `docs/benchmarks.md` reflect subsequent releases.)*
+All numbers below were measured on `x86_64` Linux (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 cores / 4 threads, AVX2/FMA, GCC `16.2.1`) using a C `posix_spawnp` + `wait4` harness (`CLOCK_MONOTONIC` wall clock and child-only `ru_maxrss`). The Phase 3 complete toolchain & runtime split measures **`4,751,424 B`** (`~4.53 MiB`) for `mora`, **`3,917,312 B`** (`~3.74 MiB`) for full `mora-rt`, and **`1,258,424 B`** (`~1.20 MiB`, `73.5%` smaller) for `mora-rt --no-default-features` (`mora-rt-slim`), `cargo test --offline` passes **80 unit + 33 integration tests**, and blind AI agent evaluation passed **5/5** tasks using only `SKILL.md` ([`evals/tasks.md`](evals/tasks.md)). *(Suites 1 & 2 below retain the exact recorded `v0.1.0` baseline measurements; Suite 3 and live Vulkan GPU scaling in `docs/benchmarks.md` reflect subsequent releases.)*
 
 ### 1. AI Agent and Hybrid Tensor-RAG (5 Languages / 8 Targets)
 

@@ -10,7 +10,7 @@ Mora is an AI-first language with compile-time tensor shape checking and native 
 - `mora init [dir] [--name pkg] [--json]` & `mora pkg <list|check|add|lock> ...`: Scaffold `mora.toml` + `src/main.mr`, register path dependencies (`add <name> --path <dir>`), verify package graph, and write SHA-256 `mora.lock`.
 - `mora fmt file.mr... [--check] [--stdout] [--json]`: Format `.mr` files canonically (preserving comments); `--check` exits `1` if formatting differs.
 - `mora test [paths...] [--filter substr] [--json]`: Discover and run `test "name" { ... }` blocks (isolated per test; files with only `test` blocks do not require `fn main()`).
-- `mora lsp`: Start the pure-Rust LSP 3.17 server over stdio (`publishDiagnostics`, `hover`, `definition`, `formatting`, `documentSymbol`, `completion`; see `editors/README.md`).
+- `mora lsp`: Start the pure-Rust LSP 3.17 server over stdio (`publishDiagnostics`, `hover`, `definition` incl. `mora.toml` packages, `references`, `rename`, `workspaceSymbol`, `codeAction` quick-fixes for `E0301`-`E0304`/`E0308`, `semanticTokens`, `formatting`, `documentSymbol`, `completion`; see `editors/README.md`).
 
 Env vars (never hardcode keys; `mora run`/`test` auto-loads `<file_dir>/.env` then `./.env` without overwriting shell env): `MORA_LLM_API_KEY`, `MORA_LLM_BASE_URL` (default `https://api.openai.com/v1`), `MORA_LLM_MODEL` (`gpt-4o-mini`), `MORA_EMBED_MODEL` (`text-embedding-3-small`), `MORA_LLM_MAX_RETRIES` (`2`, max `5`), `MORA_HTTP_WORKERS` (`1`, max `32`), `MORA_PYTHON_BIN` (default `python3`), `MORA_NUM_THREADS` (1..=32, native `pthread` GEMM thread cap), `MORA_GPU` (`0` disables GPU), `MORA_GPU_TRACE` (`1` logs GPU dispatches), `MORA_GPU_MIN_OPS`, `MORA_RT_BIN`.
 

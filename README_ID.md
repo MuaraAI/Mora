@@ -82,7 +82,7 @@ Mora v0.1 cocok dipilih jika Anda sedang membangun:
 1. **AI agent CLI, server MCP, dan AI Second Brain:** `mora build` membundel program `.mr` maupun paket `mora.toml` di atas runtime `mora-rt` menjadi executable mandiri (`~1.20 MiB` via `--slim` / `--no-default-features` atau `~3.74 MiB` dengan TLS + SQLite tersemat) lengkap dengan retry skema `llm.ask`, SSE streaming `llm.stream`, `spawn`/`join`, pool HTTP/1.1 keep-alive, `http.serve` multi-worker, SQLite + vector store (`db.*`), serta MCP server `stdio`/HTTP (`mcp.*`) (`6.03 ms` IDE cold start di Suite 3).
 2. **Binary inferensi CPU/GPU offline, autograd & model GGUF terkuantisasi:** `mora build --native` mengkompilasi logika tensor, loop training autograd, dan loader GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`) menjadi ELF mandiri `~49.4–74 KiB` bertenaga `pthread` multi-core serta AVX2/FMA atau ARM NEON (`6.30 ms` min untuk 400 epoch XOR di C99 native), sementara `--gpu=vulkan` menyematkan runtime GPU Vulkan 1.0 SPIR-V tanpa header (`63.2 KiB` ELF) dan `--gpu=cuda`/`--gpu=metal` menghasilkan runtime & kernel CUDA/Metal.
 3. **Kernel matematika untuk dipanggil dari C atau Python:** cek dimensi matriks di `.mr`, lalu ekspor `.so` + header `.h` lewat `mora build --shared --emit-header` untuk C, Rust, atau Python `ctypes`.
-4. **Proyek yang ditulis bersama AI coding agent:** spesifikasi ringkas `SKILL.md`, output diagnostik `mora check --json`, `mora fmt`, dan `mora lsp` membantu coding agent memperbaiki bug tensor sebelum kode dijalankan.
+4. **Proyek yang ditulis bersama AI coding agent:** spesifikasi ringkas `SKILL.md`, output diagnostik `mora check --json`, `mora fmt`, serta `mora lsp` (diagnostik, hover, definisi paket, rename lintas file, `codeAction` quick-fix, `semanticTokens`) membantu coding agent memperbaiki bug tensor sebelum kode dijalankan.
 
 Pertimbangkan juga batasan v0.1 berikut sebelum memakai Mora di produksi:
 
@@ -92,7 +92,7 @@ Pertimbangkan juga batasan v0.1 berikut sebelum memakai Mora di produksi:
 
 ## Dibuat Menggunakan Teknologi Apa
 
-Seluruh compiler, checker, VM, manajer paket, formatter, test runner, dan server LSP 3.17 ditulis dengan **Rust (edisi 2021)** (`src/`, 31 file sumber) serta dikompilasi dengan profil `opt-level = "z"`, fat LTO, `codegen-units = 1`, `panic = "abort"`, dan `strip = "symbols"`, menghasilkan binary penuh `mora` **`4,645,408 B`** (`~4.43 MiB`) bersama runner bundle khusus **`3,917,344 B`** (`mora-rt` dengan TLS + SQLite) dan **`1,258,424 B`** (`~1.20 MiB` `mora-rt --no-default-features` ramping) ([`Cargo.toml`](Cargo.toml)).
+Seluruh compiler, checker, VM, manajer paket, formatter, test runner, dan server LSP 3.17 ditulis dengan **Rust (edisi 2021)** (`src/`, 31 file sumber) serta dikompilasi dengan profil `opt-level = "z"`, fat LTO, `codegen-units = 1`, `panic = "abort"`, dan `strip = "symbols"`, menghasilkan binary penuh `mora` **`4,751,424 B`** (`~4.53 MiB`) bersama runner bundle khusus **`3,917,312 B`** (`mora-rt` dengan TLS + SQLite) dan **`1,258,424 B`** (`~1.20 MiB` `mora-rt --no-default-features` ramping) ([`Cargo.toml`](Cargo.toml)).
 
 Hanya 6 crate dependensi langsung di [`Cargo.toml`](Cargo.toml):
 - `clap` (parser argumen CLI; `mora run` dan binary bundle melewati `clap` pada jalur eksekusi cepat)
@@ -160,7 +160,7 @@ Mora/
 |   |-- vm.rs, codegen_native.rs  Register Bytecode VM dan generator C99 SIMD/GPU multi-core
 |   |-- bundler.rs, bin/mora_rt.rs Pembungkus trailer (`--slim`, `--runtime`) & binary runner khusus `mora-rt`
 |   `-- cli.rs, fmt.rs, lsp.rs    Dispatch CLI (`init`, `pkg`) tanpa `clap` di jalur cepat, formatter, LSP 3.17
-|-- tests/integration.rs          32 integration test end-to-end (checker, VM, AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, paket)
+|-- tests/integration.rs          33 integration test end-to-end (checker, VM, AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, paket, LSP 3.17)
 |-- docs/                         Panduan dwibahasa lengkap (`*.md` EN dan `*_ID.md` ID, 9 pasang)
 |-- examples/                     Program `.mr`, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, & `compare/`
 |-- editors/                      Paket ekstensi & setup VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs
@@ -261,7 +261,7 @@ MORA_ADDR="127.0.0.1:8080" ./target/release/mora run examples/agent_api.mr
 
 ## Benchmark Terukur
 
-Seluruh angka di bawah diukur di Linux `x86_64` (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 core / 4 thread, AVX2/FMA, GCC `16.2.1`) memakai harness C `posix_spawnp` + `wait4` (`CLOCK_MONOTONIC` dan `ru_maxrss` murni proses child). Pada Fase 3 Sprint 1, pemisahan toolchain & runtime mencatat ukuran **`4,645,408 B`** (`~4.43 MiB`) untuk `mora`, **`3,917,344 B`** (`~3.74 MiB`) untuk `mora-rt` penuh, serta **`1,258,424 B`** (`~1.20 MiB`, `72.9%` lebih kecil) untuk `mora-rt --no-default-features` (`mora-rt-slim`), seluruh **77 unit test + 32 integration test** lulus dengan `cargo test --offline`, dan evaluasi buta AI coding agent lulus **5/5** tugas memakai `SKILL.md` ([`evals/tasks_ID.md`](evals/tasks_ID.md)). *(Suite 1 & 2 di bawah mempertahankan angka baseline terukur `v0.1.0`; Suite 3 serta skala Vulkan GPU di `docs/benchmarks_ID.md` berasal dari rilis berikutnya.)*
+Seluruh angka di bawah diukur di Linux `x86_64` (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 core / 4 thread, AVX2/FMA, GCC `16.2.1`) memakai harness C `posix_spawnp` + `wait4` (`CLOCK_MONOTONIC` dan `ru_maxrss` murni proses child). Setelah Fase 3 tuntas, pemisahan toolchain & runtime mencatat ukuran **`4,751,424 B`** (`~4.53 MiB`) untuk `mora`, **`3,917,312 B`** (`~3.74 MiB`) untuk `mora-rt` penuh, serta **`1,258,424 B`** (`~1.20 MiB`, `73.5%` lebih kecil) untuk `mora-rt --no-default-features` (`mora-rt-slim`), seluruh **80 unit test + 33 integration test** lulus dengan `cargo test --offline`, dan evaluasi buta AI coding agent lulus **5/5** tugas memakai `SKILL.md` ([`evals/tasks_ID.md`](evals/tasks_ID.md)). *(Suite 1 & 2 di bawah mempertahankan angka baseline terukur `v0.1.0`; Suite 3 serta skala Vulkan GPU di `docs/benchmarks_ID.md` berasal dari rilis berikutnya.)*
 
 ### 1. AI Agent & Hybrid Tensor-RAG (5 Bahasa / 8 Target Eksekusi)
 

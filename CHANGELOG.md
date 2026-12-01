@@ -8,6 +8,11 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ## [Unreleased]
 
+### Added (Phase 3 Sprint 2: Richer LSP 3.17 Intelligence)
+- **Workspace Discovery & Cross-File Symbol Operations (`src/lsp.rs`):** Added `workspaceFolders` / `rootUri` scanning and transitive `mora.toml` package traversal to support package-aware `textDocument/definition` (`import "pkg"`), `textDocument/references`, `workspace/symbol`, `textDocument/prepareRename`, and cross-file AST lexical `textDocument/rename` (with local shadowing isolation and `-32602` validation on keywords/builtins). Also completed `argmax`, `l2_norm`, `cosine_sim`, `topk`, `sum`, `mean`, `len`, and `mcp`/`db`/`str`/`time`/`io` completions.
+- **Quick-Fix Code Actions (`src/lsp.rs`):** Implemented `textDocument/codeAction` (`codeActionKinds: ["quickfix"]`) emitting validated `WorkspaceEdit` fixes for `E0301` (`transpose(...)` / literal dims), `E0302` (`transpose(...)` / matching ctor dims), `E0303` (unify conflicting symbolic dims across function signatures), `E0304` (infer explicit `f32[...]` tensor boundary annotations), and `E0308` (`let` -> `var`).
+- **Semantic Tokens (`src/lsp.rs`):** Implemented `textDocument/semanticTokens/full` with full comment, AST scope, tensor `Dim` parameter (`Batch`, `?N`), Vermilion `@`, schema/field, parameter/local, and namespace/builtin classification aligned with [`DESIGN.md`](DESIGN.md).
+
 ### Added (Phase 3 Sprint 1: Slim `mora-rt` Runtime Split & Native Package Manager)
 - **Dedicated `mora-rt` Runtime Binary (`Cargo.toml`, `src/bin/mora_rt.rs`, `src/lib.rs`, `src/db.rs`, `src/runtime.rs`):** Feature-gated `cli = ["dep:clap"]`, `tls = ["dep:reqwest"]`, and `sqlite = ["dep:rusqlite"]` in `Cargo.toml` with zero new external crates (`Cargo.lock` untouched). Added `[[bin]] name = "mora-rt"` stripping `clap`, `lsp`, `fmt`, `codegen_native`, `gpu`, `ir`, `arena_planner`, and `vm` (plus clean compile-time stubs when built without `sqlite` / `tls`), yielding `3,917,344 B` (`mora-rt` default) and `1,258,424 B` (`~1.20 MiB`, `72.9%` smaller than `4,645,408 B` `mora`) with `--no-default-features` (`mora-rt-slim`). Bundling `examples/linear_relu.mr` against slim `mora-rt` produces a `1,258,853 B` standalone executable.
 - **Smart Runtime Selection (`src/bundler.rs`, `src/cli.rs`):** Added `BundleOptions` (`--slim`, `--runtime <bin>`, `MORA_RT_BIN`), AST capability detection (`program_uses_db`, `program_uses_https_literal`), and sibling `mora-rt-slim` / `mora-rt` lookup with transparent fallback to `mora` when `mora-rt` is absent.
@@ -32,7 +37,7 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 - **Benchmark Suite #3 & Examples:** Added `examples/second_brain_mcp.mr`, `examples/streaming_agent.mr`, and reproducible 8-target stdio MCP benchmark in `examples/compare/mcp/` (`mora_bundle`: `6.03 ms` cold start, `92` code LOC, `0` external deps).
 
 Planned next upgrades tracked in [`docs/roadmap.md`](docs/roadmap.md):
-- **Phase 3 Sprint 2: Richer LSP 3.17 Code Actions:** Quick-fixes, diagnostics actions, and workspace symbol navigation polish in `src/lsp.rs`.
+- **Post-v0.1 Roadmap:** Remote package registry distribution (Phase 1, Phase 2, and Phase 3 runtime split, local `mora.toml`/`mora.lock` package manager, and full LSP 3.17 intelligence are now complete).
 
 ---
 

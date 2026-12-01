@@ -8,6 +8,11 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ## [Unreleased]
 
+### Ditambahkan (Fase 3 Sprint 2: Fitur Lanjutan LSP 3.17)
+- **Penemuan Workspace & Operasi Simbol Lintas File (`src/lsp.rs`):** Menambahkan pemindaian `workspaceFolders` / `rootUri` dan graf paket `mora.toml` untuk mendukung lompat definisi ke `import "pkg"`, `textDocument/references`, `workspace/symbol`, `textDocument/prepareRename`, dan `textDocument/rename` lintas file berbasis ruang lingkup leksikal AST (aman terhadap *shadowing* lokal dan menolak keyword/builtin dengan `-32602`), serta melengkapi completion `argmax`/`l2_norm`/`cosine_sim`/`topk`/`sum`/`mean`/`len` dan namespace `mcp`/`db`/`str`/`time`/`io`.
+- **Code Actions Quick-Fix (`src/lsp.rs`):** Mengimplementasikan `textDocument/codeAction` (`quickfix`) yang menghasilkan `WorkspaceEdit` valid untuk `E0301` (`transpose(...)` / dimensi literal), `E0302` (`transpose(...)` / dimensi konstruktor), `E0303` (menyamakan dimensi simbolik di signature fungsi), `E0304` (anotasi shape eksplisit `f32[...]`), dan `E0308` (`let` -> `var`).
+- **Semantic Tokens (`src/lsp.rs`):** Mengimplementasikan `textDocument/semanticTokens/full` untuk komentar, cakupan AST, dimensi tensor `Batch`/`?N`, sorotan operator `@`, schema/field, parameter/variabel lokal, dan namespace/builtin selaras [`DESIGN_ID.md`](DESIGN_ID.md).
+
 ### Ditambahkan (Fase 3 Sprint 1: Pemisahan Runtime Ramping `mora-rt` & Manajer Paket Native)
 - **Binary Runtime Khusus `mora-rt` (`Cargo.toml`, `src/bin/mora_rt.rs`, `src/lib.rs`, `src/db.rs`, `src/runtime.rs`):** Menambahkan feature flag `cli = ["dep:clap"]`, `tls = ["dep:reqwest"]`, dan `sqlite = ["dep:rusqlite"]` di `Cargo.toml` tanpa satu pun crate baru (`Cargo.lock` tidak berubah). Binary `mora-rt` menanggalkan `clap`, `lsp`, `fmt`, `codegen_native`, `gpu`, `ir`, `arena_planner`, dan `vm` (serta stub bersih saat tanpa `sqlite` / `tls`), menghasilkan ukuran `3,917,344 B` (`mora-rt` default) dan `1,258,424 B` (`~1.20 MiB`, `72.9%` lebih kecil dari `mora` `4,645,408 B`) dengan `--no-default-features` (`mora-rt-slim`). Bundel `examples/linear_relu.mr` dengan `mora-rt` ramping menghasilkan executable mandiri `1,258,853 B`.
 - **Pemilihan Runtime Cerdas (`src/bundler.rs`, `src/cli.rs`):** Menambahkan `BundleOptions` (`--slim`, `--runtime <bin>`, `MORA_RT_BIN`), deteksi kebutuhan AST (`program_uses_db`, `program_uses_https_literal`), dan pencarian `mora-rt-slim` / `mora-rt` di direktori yang sama dengan fallback mulus ke `mora`.
@@ -32,7 +37,7 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 - **Benchmark Suite #3 & Contoh Program:** Menambahkan `examples/second_brain_mcp.mr`, `examples/streaming_agent.mr`, dan benchmark MCP stdio 8-target reproduksibel di `examples/compare/mcp/` (`mora_bundle`: cold start `6.03 ms`, `92` baris kode, `0` paket luar).
 
 Rencana pengembangan berikutnya di [`docs/roadmap_ID.md`](docs/roadmap_ID.md):
-- **Fase 3 Sprint 2: Code Actions LSP 3.17 Lanjutan:** Quick-fix, aksi diagnostik, dan penyempurnaan navigasi simbol workspace di `src/lsp.rs`.
+- **Roadmap Pasca-v0.1:** Distribusi registry paket jarak jauh (Fase 1, Fase 2, serta Fase 3 pemisahan runtime ramping, manajer paket lokal `mora.toml`/`mora.lock`, dan LSP 3.17 lengkap sudah selesai).
 
 ---
 

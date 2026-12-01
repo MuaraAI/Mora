@@ -3521,3 +3521,168 @@ fn main() {
     assert!(!bad_chk.status.success());
     assert!(String::from_utf8_lossy(&bad_chk.stderr).contains("E0204"));
 }
+
+#[test]
+fn p10_lsp_phase3_rename_code_actions_and_semantic_tokens() {
+    use mora::lsp::{path_to_uri, read_lsp_message, write_lsp_message};
+
+    let dir = TempDirGuard::new("p10_lsp_phase3");
+    let pkg_dir = dir.path.join("pkgs/mathpkg");
+    fs::create_dir_all(&pkg_dir).unwrap();
+    let pkg_lib = pkg_dir.join("lib.mr");
+    fs::write(&pkg_lib, "fn pkg_double(v: i64) -> i64 {\n    return v * 2\n}\n").unwrap();
+    fs::write(
+        dir.file("mora.toml"),
+        "[package]\nname = \"ws\"\nversion = \"0.1.0\"\nentry = \"main.mr\"\n\n[dependencies]\nmathpkg = \"pkgs/mathpkg/lib.mr\"\n",
+    )
+    .unwrap();
+
+    let helper_path = dir.file("helper.mr");
+    fs::write(
+        &helper_path,
+        "fn proj(x: f32[2, 3]) -> f32[2, 3] {\n    return relu(x)\n}\n",
+    )
+    .unwrap();
+    let main_path = dir.file("main.mr");
+    let main_src = "import \"./helper.mr\"\nimport \"mathpkg\"\nfn run(a: f32[2, 3], w: f32[5, 3]) -> f32[2, 5] {\n    let n = pkg_double(2)\n    let p = proj(a)\n    return p @ w\n}\n";
+    fs::write(&main_path, main_src).unwrap();
+
+    let root_uri = path_to_uri(&dir.path);
+    let helper_uri = path_to_uri(&helper_path);
+    let main_uri = path_to_uri(&main_path);
+    let pkg_uri = path_to_uri(&pkg_lib);
+
+    let mut child = Command::new(mora_bin())
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mora lsp");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+
+    let read_response = |id: i64, rdr: &mut BufReader<std::process::ChildStdout>| -> Value {
+        loop {
+            let msg = read_lsp_message(rdr)
+                .expect("read lsp frame")
+                .expect("unexpected EOF from mora lsp");
+            if msg.get("id").and_then(|v| v.as_i64()) == Some(id) {
+                return msg;
+            }
+        }
+    };
+
+    write_lsp_message(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "rootUri": root_uri }
+        }),
+    )
+    .unwrap();
+    let init = read_response(1, &mut reader);
+    let caps = &init["result"]["capabilities"];
+    assert!(caps["referencesProvider"].as_bool().unwrap());
+    assert!(caps["workspaceSymbolProvider"].as_bool().unwrap());
+    assert!(caps["codeActionProvider"].is_object());
+    assert!(caps["semanticTokensProvider"]["full"].as_bool().unwrap());
+
+    write_lsp_message(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+    )
+    .unwrap();
+    write_lsp_message(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": main_uri,
+                    "languageId": "mora",
+                    "version": 1,
+                    "text": main_src
+                }
+            }
+        }),
+    )
+    .unwrap();
+
+    // Go to definition into package import `"mathpkg"`
+    write_lsp_message(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0", "id": 2, "method": "textDocument/definition",
+            "params": { "textDocument": { "uri": main_uri }, "position": { "line": 1, "character": 10 } }
+        }),
+    )
+    .unwrap();
+    assert_eq!(read_response(2, &mut reader)["result"]["uri"].as_str(), Some(pkg_uri.as_str()));
+
+    // Cross-file rename `proj` -> `project_layer`
+    write_lsp_message(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0", "id": 3, "method": "textDocument/rename",
+            "params": {
+                "textDocument": { "uri": main_uri },
+                "position": { "line": 4, "character": 14 },
+                "newName": "project_layer"
+            }
+        }),
+    )
+    .unwrap();
+    let rename_resp = read_response(3, &mut reader);
+    let changes = rename_resp["result"]["changes"].as_object().unwrap();
+    assert!(changes.contains_key(&main_uri));
+    assert!(changes.contains_key(&helper_uri));
+
+    // CodeAction quick-fix for `p @ w` (`E0301`) on line 5
+    write_lsp_message(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0", "id": 4, "method": "textDocument/codeAction",
+            "params": {
+                "textDocument": { "uri": main_uri },
+                "range": { "start": { "line": 5, "character": 0 }, "end": { "line": 5, "character": 20 } },
+                "context": { "diagnostics": [] }
+            }
+        }),
+    )
+    .unwrap();
+    let actions = read_response(4, &mut reader)["result"].as_array().unwrap().clone();
+    assert!(!actions.is_empty());
+    assert!(actions[0]["title"].as_str().unwrap().contains("transpose"));
+
+    // Semantic tokens
+    write_lsp_message(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0", "id": 5, "method": "textDocument/semanticTokens/full",
+            "params": { "textDocument": { "uri": main_uri } }
+        }),
+    )
+    .unwrap();
+    let st_data = read_response(5, &mut reader)["result"]["data"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(!st_data.is_empty());
+    assert_eq!(st_data.len() % 5, 0);
+
+    write_lsp_message(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": null }),
+    )
+    .unwrap();
+    let _ = read_response(6, &mut reader);
+    write_lsp_message(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "exit", "params": null }),
+    )
+    .unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success());
+}

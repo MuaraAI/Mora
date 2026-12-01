@@ -2,7 +2,7 @@
 
 > Language: **English** | [Bahasa Indonesia](cli-and-diagnostics_ID.md)
 
-Every Mora compiler, bundler, AOT backend, package manager, formatter, test runner, and language server feature ships inside one `mora` binary (`v0.1.0`, `4,645,408 B` release build), alongside optional standalone bundle stub `mora-rt` (`3,917,344 B` full with TLS + SQLite, or `1,258,424 B` slim `--no-default-features`).
+Every Mora compiler, bundler, AOT backend, package manager, formatter, test runner, and language server feature ships inside one `mora` binary (`v0.1.0`, `4,751,424 B` release build), alongside optional standalone bundle stub `mora-rt` (`3,917,312 B` full with TLS + SQLite, or `1,258,424 B` slim `--no-default-features`).
 
 ---
 
@@ -125,9 +125,13 @@ Exact constants from [`src/diagnostic.rs`](../src/diagnostic.rs):
 
 - **`textDocumentSync` (`1` - Full)** with live diagnostics (`E0101`–`E0501`, including open editor buffer overrides across multi-file `import`s)
 - **`hoverProvider`:** displays inferred tensor shapes (`f32[Batch, D]`, `f32[?N, 1536]`), functions, schemas, Transformer builtins, and test assertions
-- **`definitionProvider`:** jumps across local bindings, imported symbols, and `import "./path.mr"` targets
+- **`definitionProvider`:** jumps across local bindings, imported symbols, `import "./path.mr"`, and `mora.toml` package `import "pkg"` targets
+- **`referencesProvider` & `renameProvider` (`prepareProvider`):** finds references and renames shadowing-safe locals or cross-file top-level `fn`/`schema` symbols across workspace `.mr` files and imported packages (rejecting keywords/builtins with JSON-RPC `-32602`)
+- **`workspaceSymbolProvider`:** searches `fn`, `extern fn`, `schema`, and `test "..."` symbols across the workspace
+- **`codeActionProvider` (`quickfix`):** automatic fixes for `E0301` (`transpose(...)` / matrix dims), `E0302` (elementwise dims / `transpose`), `E0303` (symbolic dimension unification), `E0304` (explicit tensor boundary shape annotations), and `E0308` (`let` -> `var`)
+- **`semanticTokensProvider` (`full`):** semantic token stream covering keywords, tensor `Dim` parameters (`Batch`, `?N`), Vermilion `@` highlight, functions, schemas, parameters, locals, fields, strings, numbers, and comments aligned with [`DESIGN.md`](../DESIGN.md)
 - **`documentFormattingProvider`:** canonical formatting via `mora fmt`
 - **`documentSymbolProvider`:** outlines `fn`, `extern fn`, `schema`, and `test "..."` blocks
-- **`completionProvider` (`triggerCharacters: ["."]`):** keywords, builtins (`l2_norm`, `cosine_sim`, `topk`), namespace methods (`llm.`, `mcp.`, `db.`, `str.`, `time.`, `io.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`), and in-scope symbols
+- **`completionProvider` (`triggerCharacters: ["."]`):** keywords, builtins (`argmax`, `l2_norm`, `cosine_sim`, `topk`, `sum`, `mean`, `len`), namespace methods (`llm.`, `mcp.`, `db.`, `str.`, `time.`, `io.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`), and in-scope symbols
 
 See the [Editor Integrations Hub](../editors/README.md) for pre-packaged setup across VS Code, Antigravity IDE, Zed, FluxCode, Neovim, Helix, Sublime Text, and Emacs.

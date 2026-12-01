@@ -5,7 +5,7 @@
 Seluruh angka kecepatan, ukuran binary, dan memori di repository ini dihasilkan oleh harness reproduksibel yang mengeksekusi proses child lewat wrapper C `posix_spawnp` + `wait4`, mengukur waktu dinding `CLOCK_MONOTONIC` serta memori puncak murni proses child (`ru_maxrss`).
 
 - **Mesin uji:** Linux `x86_64` (`Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz`, 2 core / 4 thread, AVX2/FMA), GCC `16.2.1`.
-- **Ukuran binary compiler & runtime terpisah:** Profil rilis `Cargo.toml` (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`) memangkas baseline `v0.1.0` ke `3,148,960 B` (~`3.00 MiB`). Pada Fase 3 Sprint 1 saat ini, binary penuh `mora` berukuran **`4,645,408 B`** (~`4.43 MiB`), stub runtime penuh `mora-rt` (TLS + SQLite, tanpa `clap`/LSP/codegen/VM) **`3,917,344 B`** (~`3.74 MiB`), dan stub ultra-ramping `--no-default-features` (`mora-rt-slim`, `http://` + penuh tensor/GGUF/autograd) menyusut **`72.9%`** menjadi **`1,258,424 B`** (~`1.20 MiB`; **`1,258,853 B`** untuk executable bundle `linear_relu.mr`).
+- **Ukuran binary compiler & runtime terpisah:** Profil rilis `Cargo.toml` (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`) memangkas baseline `v0.1.0` ke `3,148,960 B` (~`3.00 MiB`). Setelah Fase 3 tuntas (runtime terpisah, manajer paket, dan LSP 3.17 lengkap), binary penuh `mora` berukuran **`4,751,424 B`** (~`4.53 MiB`), stub runtime penuh `mora-rt` (TLS + SQLite, tanpa `clap`/LSP/codegen/VM) **`3,917,312 B`** (~`3.74 MiB`), dan stub ultra-ramping `--no-default-features` (`mora-rt-slim`, `http://` + penuh tensor/GGUF/autograd) menyusut **`73.5%`** menjadi **`1,258,424 B`** (~`1.20 MiB`; **`1,258,853 B`** untuk executable bundle `linear_relu.mr`).
 
 ---
 

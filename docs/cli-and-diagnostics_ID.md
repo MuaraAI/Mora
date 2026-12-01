@@ -2,7 +2,7 @@
 
 > Bahasa: [English](cli-and-diagnostics.md) | **Bahasa Indonesia**
 
-Seluruh kompiler, bundler, backend native AOT, manajer paket (`mora.toml`/`mora.lock`), formatter, test runner, dan server bahasa Mora tersedia dalam binary `mora` (`v0.1.0`, build rilis `4,645,408 B` termasuk SQLite & SPIR-V 1.0), ditemani binary runner ringan terpisah `mora-rt` (`3,917,344 B` penuh dengan TLS + SQLite, atau `1,258,424 B` / `~1.20 MiB` via `--no-default-features`).
+Seluruh kompiler, bundler, backend native AOT, manajer paket (`mora.toml`/`mora.lock`), formatter, test runner, dan server bahasa Mora tersedia dalam binary `mora` (`v0.1.0`, build rilis `4,751,424 B` termasuk SQLite & SPIR-V 1.0), ditemani binary runner ringan terpisah `mora-rt` (`3,917,312 B` penuh dengan TLS + SQLite, atau `1,258,424 B` / `~1.20 MiB` via `--no-default-features`).
 
 ---
 
@@ -125,9 +125,13 @@ Konstanta persis dari [`src/diagnostic.rs`](../src/diagnostic.rs):
 
 - **`textDocumentSync` (`1` - Full):** diagnostik langsung (`E0101`–`E0501`, mendukung buffer editor belum tersimpan lintas `import` multi-file)
 - **`hoverProvider`:** menampilkan shape tensor terinferensi (`f32[Batch, D]`, `f32[?N, 1536]`), signature fungsi, schema, builtin Transformer, & assertion
-- **`definitionProvider`:** lompat definisi antar binding lokal, simbol modul hasil `import`, dan path `import "./path.mr"`
+- **`definitionProvider`:** lompat definisi antar binding lokal, simbol modul hasil `import`, `import "./path.mr"`, serta target paket `mora.toml` `import "pkg"`
+- **`referencesProvider` & `renameProvider` (`prepareProvider`):** pencarian referensi dan rename binding lokal (aman shadowing) maupun `fn`/`schema` lintas file di seluruh workspace dan paket terimpor (menolak kata kunci/builtin dengan `-32602`)
+- **`workspaceSymbolProvider`:** pencarian simbol `fn`, `extern fn`, `schema`, dan `test "..."` lintas file workspace
+- **`codeActionProvider` (`quickfix`):** perbaikan otomatis `E0301` (`transpose(...)` / dimensi matriks), `E0302` (dimensi elementwise / `transpose`), `E0303` (penyatuan dimensi simbolik), `E0304` (anotasi shape eksplisit), dan `E0308` (`let` -> `var`)
+- **`semanticTokensProvider` (`full`):** token semantik penuh untuk kata kunci, parameter dimensi tensor (`Batch`, `?N`), sorotan `@`, fungsi, schema, parameter, variabel lokal, field, string, angka, dan komentar selaras [`DESIGN_ID.md`](../DESIGN_ID.md)
 - **`documentFormattingProvider`:** pemformatan kanonik lewat `mora fmt`
 - **`documentSymbolProvider`:** daftar simbol `fn`, `extern fn`, `schema`, dan `test "..."`
-- **`completionProvider` (`triggerCharacters: ["."]`):** kata kunci, builtin (`l2_norm`, `cosine_sim`, `topk`), metode namespace (`llm.`, `mcp.`, `db.`, `str.`, `time.`, `io.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`), & simbol user
+- **`completionProvider` (`triggerCharacters: ["."]`):** kata kunci, builtin (`argmax`, `l2_norm`, `cosine_sim`, `topk`, `sum`, `mean`, `len`), metode namespace (`llm.`, `mcp.`, `db.`, `str.`, `time.`, `io.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`), & simbol user
 
 Lihat [Pusat Integrasi Editor](../editors/README_ID.md) untuk pemasangan siap pakai di VS Code, Antigravity IDE, Zed, FluxCode, Neovim, Helix, Sublime Text, dan Emacs.
