@@ -511,6 +511,54 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_dim_ann(&mut self) -> Option<DimAnn> {
+        self.parse_dim_add()
+    }
+
+    fn parse_dim_add(&mut self) -> Option<DimAnn> {
+        let mut lhs = self.parse_dim_mul()?;
+        loop {
+            self.skip_newlines();
+            let op = match self.current().kind {
+                TokenKind::Plus => DimOp::Add,
+                TokenKind::Minus => DimOp::Sub,
+                _ => break,
+            };
+            self.advance();
+            let rhs = self.parse_dim_mul()?;
+            let span = lhs.span().merge(rhs.span());
+            lhs = DimAnn::BinOp {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+                span,
+            };
+        }
+        Some(lhs)
+    }
+
+    fn parse_dim_mul(&mut self) -> Option<DimAnn> {
+        let mut lhs = self.parse_dim_primary()?;
+        loop {
+            self.skip_newlines();
+            let op = match self.current().kind {
+                TokenKind::Star => DimOp::Mul,
+                TokenKind::Slash => DimOp::Div,
+                _ => break,
+            };
+            self.advance();
+            let rhs = self.parse_dim_primary()?;
+            let span = lhs.span().merge(rhs.span());
+            lhs = DimAnn::BinOp {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+                span,
+            };
+        }
+        Some(lhs)
+    }
+
+    fn parse_dim_primary(&mut self) -> Option<DimAnn> {
         self.skip_newlines();
         let tok = self.current().clone();
         match tok.kind {
@@ -536,15 +584,21 @@ impl<'a> Parser<'a> {
                 let (sym, sym_span) = self.expect_ident("nama dimensi runtime setelah '?'")?;
                 Some(DimAnn::Runtime(sym, tok.span.merge(sym_span)))
             }
+            TokenKind::LParen => {
+                self.advance();
+                let inner = self.parse_dim_ann()?;
+                self.expect_kind(TokenKind::RParen, "')'", true)?;
+                Some(inner)
+            }
             _ => {
                 self.error(
                     codes::E0202_EXPECTED_ELEMENT,
                     tok.span,
                     format!(
-                        "mengharapkan dimensi tensor (angka, simbol, atau ?Nama), ditemukan {}",
+                        "mengharapkan dimensi tensor (angka, simbol, ?Nama, atau ekspresi aritmetika), ditemukan {}",
                         tok.kind.describe()
                     ),
-                    Some("contoh: f32[4, 512], f32[Batch, 512], atau f32[?N, 1536]"),
+                    Some("contoh: f32[4, 512], f32[Batch, D * 4], atau f32[(H * Dh) / H]"),
                 );
                 None
             }
@@ -1276,5 +1330,29 @@ fn main() {
         let tokens = lex(&src).expect("lex ok");
         let prog = parse(&src, &tokens).expect("parse ok");
         assert_eq!(prog.items.len(), 1);
+    }
+
+    #[test]
+    fn parse_dim_arithmetic_expressions() {
+        let code = r#"
+fn attn(x: f32[Batch, D * 4], y: f32[Batch, A + B], z: f32[Batch, (H * Dh) / H]) -> f32[Batch, D] {
+    let r: f32[?N * 2] = ones(2)
+    return x
+}
+"#;
+        let src = SourceFile::new("dim_arith.mr", code);
+        let tokens = lex(&src).expect("lex ok");
+        let prog = parse(&src, &tokens).expect("parse ok");
+        let Item::Fn(f) = &prog.items[0] else {
+            panic!("expected fn");
+        };
+        let TypeAnn::Tensor(dims_x, _) = &f.params[0].ty else {
+            panic!("expected tensor");
+        };
+        assert!(matches!(dims_x[1], DimAnn::BinOp { op: DimOp::Mul, .. }));
+        let TypeAnn::Tensor(dims_z, _) = &f.params[2].ty else {
+            panic!("expected tensor");
+        };
+        assert!(matches!(dims_z[1], DimAnn::BinOp { op: DimOp::Div, .. }));
     }
 }

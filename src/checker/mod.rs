@@ -115,26 +115,23 @@ impl<'a> Checker<'a> {
         if a == b {
             return true;
         }
-        match (a, b) {
-            (Dim::Sym(_), Dim::Sym(_)) | (Dim::Runtime(_), Dim::Runtime(_)) => {
-                self.shape_error(
-                    codes::E0303_SYMBOLIC_DIM_CONFLICT,
-                    span,
-                    format!(
-                        "dimensi simbolik '{}' tidak terbukti sama ('{}' vs '{}')",
-                        op_name, a, b
-                    ),
-                    None,
-                );
-            }
-            _ => {
-                self.shape_error(
-                    codes::E0302_BROADCAST_SHAPE,
-                    span,
-                    format!("dimensi '{}' tidak cocok ('{}' vs '{}')", op_name, a, b),
-                    None,
-                );
-            }
+        if a.is_symbolic() || b.is_symbolic() {
+            self.shape_error(
+                codes::E0303_SYMBOLIC_DIM_CONFLICT,
+                span,
+                format!(
+                    "dimensi simbolik '{}' tidak terbukti sama ('{}' vs '{}')",
+                    op_name, a, b
+                ),
+                None,
+            );
+        } else {
+            self.shape_error(
+                codes::E0302_BROADCAST_SHAPE,
+                span,
+                format!("dimensi '{}' tidak cocok ('{}' vs '{}')", op_name, a, b),
+                None,
+            );
         }
         false
     }
@@ -619,18 +616,8 @@ impl<'a> Checker<'a> {
             TypeAnn::Tensor(dims, _) => {
                 let mut out = Vec::with_capacity(dims.len());
                 for d in dims {
-                    match d {
-                        DimAnn::Lit(n, _) => out.push(Dim::Lit(*n)),
-                        DimAnn::Sym(s, sp) | DimAnn::Runtime(s, sp) => {
-                            self.error(
-                                codes::E0305_UNBOUND_DIM,
-                                *sp,
-                                format!("dimensi '{}' pada field schema harus berupa angka literal", s),
-                                None,
-                            );
-                            return None;
-                        }
-                    }
+                    let dim = self.resolve_schema_dim(d)?;
+                    out.push(dim);
                 }
                 Some(Type::Tensor(out))
             }
@@ -680,25 +667,7 @@ impl<'a> Checker<'a> {
             TypeAnn::Tensor(dims, _) => {
                 let mut out = Vec::with_capacity(dims.len());
                 for d in dims {
-                    match d {
-                        DimAnn::Lit(n, _) => out.push(Dim::Lit(*n)),
-                        DimAnn::Sym(s, _) => {
-                            sig_syms.insert(s.clone());
-                            out.push(Dim::Sym(s.clone()));
-                        }
-                        DimAnn::Runtime(s, sp) => {
-                            self.shape_error(
-                                codes::E0305_UNBOUND_DIM,
-                                *sp,
-                                format!("dimensi runtime '?{}' tidak boleh dipakai di parameter fungsi", s),
-                                Some(format!(
-                                    "di signature fungsi, pakai simbol biasa '{}' (tanpa '?'); '?{}' hanya untuk 'let'/'var'",
-                                    s, s
-                                )),
-                            );
-                            return None;
-                        }
-                    }
+                    out.push(self.resolve_sig_param_dim(d, sig_syms)?);
                 }
                 Some(Type::Tensor(out))
             }
@@ -748,39 +717,7 @@ impl<'a> Checker<'a> {
             TypeAnn::Tensor(dims, _) => {
                 let mut out = Vec::with_capacity(dims.len());
                 for d in dims {
-                    match d {
-                        DimAnn::Lit(n, _) => out.push(Dim::Lit(*n)),
-                        DimAnn::Sym(s, sp) => {
-                            if !sig_syms.contains(s) {
-                                self.shape_error(
-                                    codes::E0305_UNBOUND_DIM,
-                                    *sp,
-                                    format!(
-                                        "dimensi simbolik '{}' pada return type tidak ada di parameter fungsi",
-                                        s
-                                    ),
-                                    Some(format!(
-                                        "tambahkan '{}' pada parameter tensor fungsi atau ganti dengan angka literal",
-                                        s
-                                    )),
-                                );
-                                return None;
-                            }
-                            out.push(Dim::Sym(s.clone()));
-                        }
-                        DimAnn::Runtime(s, sp) => {
-                            self.shape_error(
-                                codes::E0305_UNBOUND_DIM,
-                                *sp,
-                                format!(
-                                    "dimensi runtime '?{}' tidak boleh dipakai di return type fungsi",
-                                    s
-                                ),
-                                Some("kembalikan dimensi simbolik yang terikat di parameter atau angka literal".to_string()),
-                            );
-                            return None;
-                        }
-                    }
+                    out.push(self.resolve_sig_return_dim(d, sig_syms)?);
                 }
                 Some(Type::Tensor(out))
             }
@@ -831,47 +768,7 @@ impl<'a> Checker<'a> {
             TypeAnn::Tensor(dims, _) => {
                 let mut out = Vec::with_capacity(dims.len());
                 for d in dims {
-                    match d {
-                        DimAnn::Lit(n, _) => out.push(Dim::Lit(*n)),
-                        DimAnn::Sym(s, sp) => {
-                            if sig_syms.contains(s) {
-                                out.push(Dim::Sym(s.clone()));
-                            } else {
-                                self.shape_error(
-                                    codes::E0305_UNBOUND_DIM,
-                                    *sp,
-                                    format!(
-                                        "simbol dimensi '{}' tidak ada di signature fungsi ini",
-                                        s
-                                    ),
-                                    Some(format!(
-                                        "pakai '?{}' untuk dim yang baru diketahui saat runtime, atau angka literal",
-                                        s
-                                    )),
-                                );
-                                return None;
-                            }
-                        }
-                        DimAnn::Runtime(s, sp) => {
-                            if sig_syms.contains(s) {
-                                self.shape_error(
-                                    codes::E0305_UNBOUND_DIM,
-                                    *sp,
-                                    format!(
-                                        "simbol '?{}' bentrok dengan simbol signature '{}'",
-                                        s, s
-                                    ),
-                                    Some(format!(
-                                        "pakai '{}' tanpa '?' untuk mengacu ke simbol signature, atau gunakan nama lain seperti '?R_{}'",
-                                        s, s
-                                    )),
-                                );
-                                return None;
-                            }
-                            runtime_syms.insert(s.clone());
-                            out.push(Dim::Runtime(s.clone()));
-                        }
-                    }
+                    out.push(self.resolve_body_dim(d, sig_syms, runtime_syms)?);
                 }
                 Some(Type::Tensor(out))
             }
@@ -889,6 +786,219 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    fn resolve_dim_expr(
+        &mut self,
+        ann: &DimAnn,
+        kind: DimCtxKind<'_>,
+    ) -> Option<Dim> {
+        match ann {
+            DimAnn::Lit(n, _) => Some(Dim::Lit(*n)),
+            DimAnn::Sym(s, sp) => match kind {
+                DimCtxKind::Schema => {
+                    self.error(
+                        codes::E0305_UNBOUND_DIM,
+                        *sp,
+                        format!("dimensi '{}' pada field schema harus berupa angka literal", s),
+                        None,
+                    );
+                    None
+                }
+                DimCtxKind::SigParam(sig_syms) => {
+                    sig_syms.insert(s.clone());
+                    Some(Dim::Sym(s.clone()))
+                }
+                DimCtxKind::SigReturn(sig_syms) => {
+                    if !sig_syms.contains(s) {
+                        self.shape_error(
+                            codes::E0305_UNBOUND_DIM,
+                            *sp,
+                            format!(
+                                "dimensi simbolik '{}' pada return type tidak ada di parameter fungsi",
+                                s
+                            ),
+                            Some(format!(
+                                "tambahkan '{}' pada parameter tensor fungsi atau ganti dengan angka literal",
+                                s
+                            )),
+                        );
+                        return None;
+                    }
+                    Some(Dim::Sym(s.clone()))
+                }
+                DimCtxKind::Body { sig_syms, .. } => {
+                    if !sig_syms.contains(s) {
+                        self.shape_error(
+                            codes::E0305_UNBOUND_DIM,
+                            *sp,
+                            format!(
+                                "simbol dimensi '{}' tidak ada di signature fungsi ini",
+                                s
+                            ),
+                            Some(format!(
+                                "pakai '?{}' untuk dim yang baru diketahui saat runtime, atau angka literal",
+                                s
+                            )),
+                        );
+                        return None;
+                    }
+                    Some(Dim::Sym(s.clone()))
+                }
+            },
+            DimAnn::Runtime(s, sp) => match kind {
+                DimCtxKind::Schema => {
+                    self.error(
+                        codes::E0305_UNBOUND_DIM,
+                        *sp,
+                        format!("dimensi '{}' pada field schema harus berupa angka literal", s),
+                        None,
+                    );
+                    None
+                }
+                DimCtxKind::SigParam(_) => {
+                    self.shape_error(
+                        codes::E0305_UNBOUND_DIM,
+                        *sp,
+                        format!("dimensi runtime '?{}' tidak boleh dipakai di parameter fungsi", s),
+                        Some(format!(
+                            "di signature fungsi, pakai simbol biasa '{}' (tanpa '?'); '?{}' hanya untuk 'let'/'var'",
+                            s, s
+                        )),
+                    );
+                    None
+                }
+                DimCtxKind::SigReturn(_) => {
+                    self.shape_error(
+                        codes::E0305_UNBOUND_DIM,
+                        *sp,
+                        format!("dimensi runtime '?{}' tidak boleh dipakai di return type fungsi", s),
+                        Some("kembalikan dimensi simbolik yang terikat di parameter atau angka literal".to_string()),
+                    );
+                    None
+                }
+                DimCtxKind::Body {
+                    sig_syms,
+                    runtime_syms,
+                } => {
+                    if sig_syms.contains(s) {
+                        self.shape_error(
+                            codes::E0305_UNBOUND_DIM,
+                            *sp,
+                            format!("simbol '?{}' bentrok dengan simbol signature '{}'", s, s),
+                            Some(format!(
+                                "pakai '{}' tanpa '?' untuk mengacu ke simbol signature, atau gunakan nama lain seperti '?R_{}'",
+                                s, s
+                            )),
+                        );
+                        return None;
+                    }
+                    runtime_syms.insert(s.clone());
+                    Some(Dim::Runtime(s.clone()))
+                }
+            },
+            DimAnn::BinOp { op, lhs, rhs, span } => {
+                let mut kind = kind;
+                let l = self.resolve_dim_expr(lhs, kind.reborrow())?;
+                let r = self.resolve_dim_expr(rhs, kind)?;
+                if matches!(op, DimOp::Div) && r == Dim::Lit(0) {
+                    self.shape_error(
+                        codes::E0301_MATMUL_SHAPE,
+                        *span,
+                        "pembagian dimensi dengan 0 tidak diizinkan".to_string(),
+                        None,
+                    );
+                    return None;
+                }
+                if let (Dim::Lit(a), Dim::Lit(b)) = (&l, &r) {
+                    match op {
+                        DimOp::Add if a.checked_add(*b).is_none() => {
+                            self.shape_error(
+                                codes::E0301_MATMUL_SHAPE,
+                                *span,
+                                "overflow pada penjumlahan dimensi literal".to_string(),
+                                None,
+                            );
+                            return None;
+                        }
+                        DimOp::Sub if a < b => {
+                            self.shape_error(
+                                codes::E0301_MATMUL_SHAPE,
+                                *span,
+                                format!("hasil dimensi tidak boleh negatif: {} - {}", a, b),
+                                None,
+                            );
+                            return None;
+                        }
+                        DimOp::Mul if a.checked_mul(*b).is_none() => {
+                            self.shape_error(
+                                codes::E0301_MATMUL_SHAPE,
+                                *span,
+                                "overflow pada perkalian dimensi literal".to_string(),
+                                None,
+                            );
+                            return None;
+                        }
+                        DimOp::Div if !a.is_multiple_of(*b) => {
+                            self.shape_error(
+                                codes::E0301_MATMUL_SHAPE,
+                                *span,
+                                format!("pembagian dimensi tidak bulat: {} / {}", a, b),
+                                None,
+                            );
+                            return None;
+                        }
+                        _ => {}
+                    }
+                }
+                Some(Dim::bin_op(*op, l, r))
+            }
+        }
+    }
+
+    fn resolve_schema_dim(&mut self, ann: &DimAnn) -> Option<Dim> {
+        let dim = self.resolve_dim_expr(ann, DimCtxKind::Schema)?;
+        if !matches!(dim, Dim::Lit(_)) {
+            self.error(
+                codes::E0305_UNBOUND_DIM,
+                ann.span(),
+                format!("dimensi '{}' pada field schema harus berupa angka literal", dim),
+                None,
+            );
+            return None;
+        }
+        Some(dim)
+    }
+
+    fn resolve_sig_param_dim(
+        &mut self,
+        ann: &DimAnn,
+        sig_syms: &mut HashSet<String>,
+    ) -> Option<Dim> {
+        self.resolve_dim_expr(ann, DimCtxKind::SigParam(sig_syms))
+    }
+
+    fn resolve_sig_return_dim(
+        &mut self,
+        ann: &DimAnn,
+        sig_syms: &HashSet<String>,
+    ) -> Option<Dim> {
+        self.resolve_dim_expr(ann, DimCtxKind::SigReturn(sig_syms))
+    }
+
+    fn resolve_body_dim(
+        &mut self,
+        ann: &DimAnn,
+        sig_syms: &HashSet<String>,
+        runtime_syms: &mut HashSet<String>,
+    ) -> Option<Dim> {
+        self.resolve_dim_expr(
+            ann,
+            DimCtxKind::Body {
+                sig_syms,
+                runtime_syms,
+            },
+        )
     }
 
     fn resolve_type_arg_expr(&mut self, expr: &Expr, ctx: &mut FnCtx) -> Option<Type> {
@@ -986,13 +1096,100 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn unify_call_arg(
+    pub(super) fn unify_call_args_two_pass(
+        &mut self,
+        fn_name: &str,
+        entries: &[(&str, &Type, Option<Type>, Span)],
+        sym_bindings: &mut HashMap<String, Dim>,
+    ) {
+        for (_, param_ty, arg_opt, _) in entries {
+            if let Some(arg_ty) = arg_opt {
+                Self::collect_direct_dim_bindings(param_ty, arg_ty, sym_bindings);
+            }
+        }
+        for (_, param_ty, arg_opt, _) in entries {
+            if let Some(arg_ty) = arg_opt {
+                Self::solve_linear_dim_bindings(param_ty, arg_ty, sym_bindings);
+            }
+        }
+        let mut expr_bindings: HashMap<Dim, Dim> = HashMap::new();
+        for (pname, param_ty, arg_opt, span) in entries {
+            if let Some(arg_ty) = arg_opt {
+                self.unify_call_arg(
+                    fn_name,
+                    pname,
+                    param_ty,
+                    arg_ty,
+                    sym_bindings,
+                    &mut expr_bindings,
+                    *span,
+                );
+            }
+        }
+    }
+
+    fn collect_direct_dim_bindings(
+        param_ty: &Type,
+        arg_ty: &Type,
+        sym_bindings: &mut HashMap<String, Dim>,
+    ) {
+        match (param_ty, arg_ty) {
+            (Type::Tensor(p_dims), Type::Tensor(a_dims)) if p_dims.len() == a_dims.len() => {
+                for (pd, ad) in p_dims.iter().zip(a_dims.iter()) {
+                    if let Dim::Sym(sym) = pd {
+                        sym_bindings.entry(sym.clone()).or_insert_with(|| ad.clone());
+                    }
+                }
+            }
+            (Type::List(p_in), Type::List(a_in)) | (Type::Task(p_in), Type::Task(a_in)) => {
+                Self::collect_direct_dim_bindings(p_in, a_in, sym_bindings);
+            }
+            (Type::Map(pk, pv), Type::Map(ak, av)) => {
+                Self::collect_direct_dim_bindings(pk, ak, sym_bindings);
+                Self::collect_direct_dim_bindings(pv, av, sym_bindings);
+            }
+            _ => {}
+        }
+    }
+
+    fn solve_linear_dim_bindings(
+        param_ty: &Type,
+        arg_ty: &Type,
+        sym_bindings: &mut HashMap<String, Dim>,
+    ) {
+        match (param_ty, arg_ty) {
+            (Type::Tensor(p_dims), Type::Tensor(a_dims)) if p_dims.len() == a_dims.len() => {
+                for (pd, ad) in p_dims.iter().zip(a_dims.iter()) {
+                    if let Dim::Lit(target) = ad {
+                        let sub = pd.substitute(sym_bindings);
+                        if matches!(sub, Dim::BinOp { .. }) {
+                            if let Some((sym, val)) = sub.solve_linear_eq(*target) {
+                                sym_bindings.entry(sym).or_insert(Dim::Lit(val));
+                            }
+                        }
+                    }
+                }
+            }
+            (Type::List(p_in), Type::List(a_in)) | (Type::Task(p_in), Type::Task(a_in)) => {
+                Self::solve_linear_dim_bindings(p_in, a_in, sym_bindings);
+            }
+            (Type::Map(pk, pv), Type::Map(ak, av)) => {
+                Self::solve_linear_dim_bindings(pk, ak, sym_bindings);
+                Self::solve_linear_dim_bindings(pv, av, sym_bindings);
+            }
+            _ => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn unify_call_arg(
         &mut self,
         fn_name: &str,
         param_name: &str,
         param_ty: &Type,
         arg_ty: &Type,
         sym_bindings: &mut HashMap<String, Dim>,
+        expr_bindings: &mut HashMap<Dim, Dim>,
         span: Span,
     ) {
         match (param_ty, arg_ty) {
@@ -1010,61 +1207,120 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 for (pd, ad) in p_dims.iter().zip(a_dims.iter()) {
-                    match pd {
-                        Dim::Lit(expected_lit) => {
-                            if ad != &Dim::Lit(*expected_lit) {
-                                self.shape_error(
-                                    codes::E0301_MATMUL_SHAPE,
-                                    span,
-                                    format!(
-                                        "dimensi tensor tidak cocok pada parameter '{}' di '{}': mengharapkan {}, ditemukan {}",
-                                        param_name,
-                                        fn_name,
-                                        format_shape(p_dims),
-                                        format_shape(a_dims)
-                                    ),
-                                    Some(format!(
-                                        "pastikan dimensi bernilai {} (saat ini '{}')",
-                                        expected_lit, ad
-                                    )),
-                                );
-                                return;
-                            }
+                    if pd.has_runtime() {
+                        continue;
+                    }
+                    let mut expected = pd.substitute(sym_bindings);
+                    if let Dim::Sym(sym) = pd {
+                        if !sym_bindings.contains_key(sym) {
+                            sym_bindings.insert(sym.clone(), ad.clone());
+                            continue;
                         }
-                        Dim::Sym(sym) => {
-                            if let Some(prev) = sym_bindings.get(sym) {
-                                if prev != ad {
-                                    self.shape_error(
-                                        codes::E0303_SYMBOLIC_DIM_CONFLICT,
-                                        span,
-                                        format!(
-                                            "konflik dimensi simbolik '{}' saat memanggil '{}': sebelumnya terikat ke '{}', argumen '{}' memberi '{}'",
-                                            sym, fn_name, prev, param_name, ad
-                                        ),
-                                        Some(format!(
-                                            "pastikan semua argumen yang berbagi simbol '{}' memiliki dimensi yang sama",
-                                            sym
-                                        )),
-                                    );
-                                    return;
+                    }
+                    if &expected != ad {
+                        if matches!(pd, Dim::BinOp { .. }) && expected.has_sym() {
+                            let mut rem_syms = HashSet::new();
+                            expected.collect_syms(&mut rem_syms);
+                            if rem_syms.len() >= 2 {
+                                let bound_expr = expr_bindings
+                                    .entry(expected.clone())
+                                    .or_insert_with(|| ad.clone());
+                                if bound_expr == ad {
+                                    continue;
                                 }
-                            } else {
-                                sym_bindings.insert(sym.clone(), ad.clone());
+                                expected = bound_expr.clone();
                             }
                         }
-                        Dim::Runtime(_) => {}
+                        if matches!(pd, Dim::Lit(_))
+                            || (!expected.is_symbolic() && !ad.is_symbolic() && !pd.has_sym())
+                        {
+                            self.shape_error(
+                                codes::E0301_MATMUL_SHAPE,
+                                span,
+                                format!(
+                                    "dimensi tensor tidak cocok pada parameter '{}' di '{}': mengharapkan {}, ditemukan {}",
+                                    param_name,
+                                    fn_name,
+                                    format_shape(p_dims),
+                                    format_shape(a_dims)
+                                ),
+                                Some(format!(
+                                    "pastikan dimensi bernilai {} (saat ini '{}')",
+                                    expected, ad
+                                )),
+                            );
+                        } else if let Dim::Sym(sym) = pd {
+                            self.shape_error(
+                                codes::E0303_SYMBOLIC_DIM_CONFLICT,
+                                span,
+                                format!(
+                                    "konflik dimensi simbolik '{}' saat memanggil '{}': sebelumnya terikat ke '{}', argumen '{}' memberi '{}'",
+                                    sym, fn_name, expected, param_name, ad
+                                ),
+                                Some(format!(
+                                    "pastikan semua argumen yang berbagi simbol '{}' memiliki dimensi yang sama",
+                                    sym
+                                )),
+                            );
+                        } else {
+                            self.shape_error(
+                                codes::E0303_SYMBOLIC_DIM_CONFLICT,
+                                span,
+                                format!(
+                                    "dimensi simbolik tidak cocok pada parameter '{}' di '{}': mengharapkan '{}', ditemukan '{}'",
+                                    param_name, fn_name, expected, ad
+                                ),
+                                Some(format!(
+                                    "pastikan ekspresi dimensi '{}' menghasilkan '{}'",
+                                    pd, expected
+                                )),
+                            );
+                        }
+                        return;
                     }
                 }
             }
             (Type::List(p_in), Type::List(a_in)) => {
-                self.unify_call_arg(fn_name, param_name, p_in, a_in, sym_bindings, span);
+                self.unify_call_arg(
+                    fn_name,
+                    param_name,
+                    p_in,
+                    a_in,
+                    sym_bindings,
+                    expr_bindings,
+                    span,
+                );
             }
             (Type::Map(pk, pv), Type::Map(ak, av)) => {
-                self.unify_call_arg(fn_name, param_name, pk, ak, sym_bindings, span);
-                self.unify_call_arg(fn_name, param_name, pv, av, sym_bindings, span);
+                self.unify_call_arg(
+                    fn_name,
+                    param_name,
+                    pk,
+                    ak,
+                    sym_bindings,
+                    expr_bindings,
+                    span,
+                );
+                self.unify_call_arg(
+                    fn_name,
+                    param_name,
+                    pv,
+                    av,
+                    sym_bindings,
+                    expr_bindings,
+                    span,
+                );
             }
             (Type::Task(p_in), Type::Task(a_in)) => {
-                self.unify_call_arg(fn_name, param_name, p_in, a_in, sym_bindings, span);
+                self.unify_call_arg(
+                    fn_name,
+                    param_name,
+                    p_in,
+                    a_in,
+                    sym_bindings,
+                    expr_bindings,
+                    span,
+                );
             }
             _ => {
                 if param_ty != arg_ty {
@@ -1084,14 +1340,9 @@ impl<'a> Checker<'a> {
 
     fn substitute_type(ty: &Type, sym_bindings: &HashMap<String, Dim>) -> Type {
         match ty {
-            Type::Tensor(dims) => Type::Tensor(
-                dims.iter()
-                    .map(|d| match d {
-                        Dim::Sym(s) => sym_bindings.get(s).cloned().unwrap_or_else(|| d.clone()),
-                        other => other.clone(),
-                    })
-                    .collect(),
-            ),
+            Type::Tensor(dims) => {
+                Type::Tensor(dims.iter().map(|d| d.substitute(sym_bindings)).collect())
+            }
             Type::List(inner) => Type::List(Box::new(Self::substitute_type(inner, sym_bindings))),
             Type::Map(k, v) => Type::Map(
                 Box::new(Self::substitute_type(k, sym_bindings)),
@@ -1099,6 +1350,33 @@ impl<'a> Checker<'a> {
             ),
             Type::Task(inner) => Type::Task(Box::new(Self::substitute_type(inner, sym_bindings))),
             other => other.clone(),
+        }
+    }
+}
+
+enum DimCtxKind<'a> {
+    Schema,
+    SigParam(&'a mut HashSet<String>),
+    SigReturn(&'a HashSet<String>),
+    Body {
+        sig_syms: &'a HashSet<String>,
+        runtime_syms: &'a mut HashSet<String>,
+    },
+}
+
+impl<'a> DimCtxKind<'a> {
+    fn reborrow(&mut self) -> DimCtxKind<'_> {
+        match self {
+            DimCtxKind::Schema => DimCtxKind::Schema,
+            DimCtxKind::SigParam(s) => DimCtxKind::SigParam(s),
+            DimCtxKind::SigReturn(s) => DimCtxKind::SigReturn(s),
+            DimCtxKind::Body {
+                sig_syms,
+                runtime_syms,
+            } => DimCtxKind::Body {
+                sig_syms,
+                runtime_syms,
+            },
         }
     }
 }

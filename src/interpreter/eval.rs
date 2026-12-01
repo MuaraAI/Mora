@@ -209,16 +209,20 @@ fn eval_stmt<'a>(
     })
 }
 
+fn dim_ann_to_dim(ann: &DimAnn) -> Dim {
+    match ann {
+        DimAnn::Lit(n, _) => Dim::Lit(*n),
+        DimAnn::Sym(s, _) => Dim::Sym(s.clone()),
+        DimAnn::Runtime(s, _) => Dim::Runtime(s.clone()),
+        DimAnn::BinOp { op, lhs, rhs, .. } => {
+            Dim::bin_op(*op, dim_ann_to_dim(lhs), dim_ann_to_dim(rhs))
+        }
+    }
+}
+
 fn resolve_ann_dims(ann: &TypeAnn, _env: &Env) -> Vec<Dim> {
     match ann {
-        TypeAnn::Tensor(dims, _) => dims
-            .iter()
-            .map(|d| match d {
-                DimAnn::Lit(n, _) => Dim::Lit(*n),
-                DimAnn::Sym(s, _) => Dim::Sym(s.clone()),
-                DimAnn::Runtime(s, _) => Dim::Runtime(s.clone()),
-            })
-            .collect(),
+        TypeAnn::Tensor(dims, _) => dims.iter().map(dim_ann_to_dim).collect(),
         _ => Vec::new(),
     }
 }

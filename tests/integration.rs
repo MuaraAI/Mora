@@ -4370,3 +4370,160 @@ fn p14_v2_binary_ast_bundle_no_plaintext_and_parity() {
         err_txt
     );
 }
+
+#[test]
+fn p15_symbolic_dim_arithmetic_interp_vm_native_and_bundle() {
+    let dir = TempDirGuard::new("p15_sym_dim_arith");
+    let valid_mr = dir.file("valid_arith.mr");
+    let bad_mr = dir.file("bad_arith.mr");
+    let bundle_bin = dir.file("valid_arith_bundle");
+    let native_bin = dir.file("valid_arith_native");
+
+    fs::write(
+        &valid_mr,
+        r#"
+fn ffn(x: f32[Batch, D], w1: f32[D, D * 4], w2: f32[D * 4, D]) -> f32[Batch, D] {
+    return relu(x @ w1) @ w2
+}
+
+fn split_head(x: f32[Batch, (H * Dh) / H], w: f32[Dh, 2]) -> f32[Batch, 2] {
+    return x @ w
+}
+
+fn add_comm(a: f32[A + B, 2], b: f32[B + A, 2]) -> f32[A + B, 2] {
+    return a + b
+}
+
+fn main() {
+    let x = ones(2, 4)
+    let w1 = ones(4, 16)
+    let w2 = ones(16, 4)
+    let y = ffn(x, w1, w2)
+    let h = split_head(ones(2, 4), ones(4, 2))
+    let c = add_comm(ones(3, 2), ones(3, 2))
+    print(y.shape)
+    print(sum(y))
+    print(h.shape)
+    print(sum(h))
+    print(c.shape)
+    print(sum(c))
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        &bad_mr,
+        r#"
+fn ffn(x: f32[Batch, D], w1: f32[D, D * 4], w2: f32[D * 4, D]) -> f32[Batch, D] {
+    return relu(x @ w1) @ w2
+}
+
+fn main() {
+    let y = ffn(ones(2, 4), ones(4, 8), ones(16, 4))
+    print(y.shape)
+}
+"#,
+    )
+    .unwrap();
+
+    let chk_ok = Command::new(mora_bin())
+        .arg("check")
+        .arg(&valid_mr)
+        .output()
+        .unwrap();
+    assert!(
+        chk_ok.status.success(),
+        "valid symbolic dim arith check failed: {}",
+        String::from_utf8_lossy(&chk_ok.stderr)
+    );
+
+    let chk_bad = Command::new(mora_bin())
+        .arg("check")
+        .arg(&bad_mr)
+        .output()
+        .unwrap();
+    assert!(!chk_bad.status.success());
+    let bad_err = String::from_utf8_lossy(&chk_bad.stderr);
+    assert!(
+        bad_err.contains("E0303") || bad_err.contains("E0301"),
+        "expected E0303 or E0301, got: {}",
+        bad_err
+    );
+
+    let run_interp = Command::new(mora_bin())
+        .arg("run")
+        .arg(&valid_mr)
+        .output()
+        .unwrap();
+    assert!(
+        run_interp.status.success(),
+        "interp failed: {}",
+        String::from_utf8_lossy(&run_interp.stderr)
+    );
+
+    let run_vm = Command::new(mora_bin())
+        .arg("run")
+        .arg("--vm")
+        .arg(&valid_mr)
+        .output()
+        .unwrap();
+    assert!(
+        run_vm.status.success(),
+        "vm failed: {}",
+        String::from_utf8_lossy(&run_vm.stderr)
+    );
+    assert_eq!(run_vm.stdout, run_interp.stdout, "vm stdout mismatch");
+
+    let bld_bundle = Command::new(mora_bin())
+        .arg("build")
+        .arg(&valid_mr)
+        .arg("-o")
+        .arg(&bundle_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld_bundle.status.success(),
+        "bundle build failed: {}",
+        String::from_utf8_lossy(&bld_bundle.stderr)
+    );
+    let bundle_bytes = fs::read(&bundle_bin).unwrap();
+    assert!(
+        bundle_bytes.ends_with(b"MORA_BUNDLE_V02!"),
+        "expected MORA_BUNDLE_V02! trailer"
+    );
+    let run_bundle = Command::new(&bundle_bin).output().unwrap();
+    assert!(
+        run_bundle.status.success(),
+        "bundle run failed: {}",
+        String::from_utf8_lossy(&run_bundle.stderr)
+    );
+    assert_eq!(
+        run_bundle.stdout, run_interp.stdout,
+        "bundle stdout mismatch"
+    );
+
+    let bld_native = Command::new(mora_bin())
+        .arg("build")
+        .arg(&valid_mr)
+        .arg("--native")
+        .arg("-o")
+        .arg(&native_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld_native.status.success(),
+        "native build failed: {}",
+        String::from_utf8_lossy(&bld_native.stderr)
+    );
+    let run_native = Command::new(&native_bin).output().unwrap();
+    assert!(
+        run_native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&run_native.stderr)
+    );
+    assert_eq!(
+        run_native.stdout, run_interp.stdout,
+        "native stdout mismatch"
+    );
+}

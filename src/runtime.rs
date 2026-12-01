@@ -2151,6 +2151,22 @@ pub fn enforce_tensor_dims(
                     }
                 }
             }
+            Dim::BinOp { .. } => {
+                let expected = dim_spec
+                    .eval(sig_dims, runtime_dims)
+                    .map_err(|msg| RuntimeError::new("shape", msg))?;
+                if let Some(exp) = expected {
+                    if actual != exp {
+                        return Err(RuntimeError::new(
+                            "shape",
+                            format!(
+                                "ekspresi dimensi '{}' tidak cocok pada axis {}: mengharapkan {}, ditemukan {}",
+                                dim_spec, axis, exp, actual
+                            ),
+                        ));
+                    }
+                }
+            }
         }
     }
     Ok(())

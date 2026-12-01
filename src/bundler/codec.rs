@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use crate::ast::{
-    AssignTarget, BinaryOp, Block, DimAnn, ElseBranch, Expr, ExprKind, ExternFnDecl, FnDecl,
+    AssignTarget, BinaryOp, Block, DimAnn, DimOp, ElseBranch, Expr, ExprKind, ExternFnDecl, FnDecl,
     ImportDecl, Item, Param, Program, SchemaDecl, SchemaField, Stmt, TestDecl, TypeAnn, UnaryOp,
 };
 use crate::checker::{CheckedProgram, FnSig, SchemaDef};
@@ -112,6 +112,15 @@ impl Encoder {
         self.write_usize(sp.col);
     }
 
+    fn write_dim_op(&mut self, op: DimOp) {
+        self.write_u8(match op {
+            DimOp::Add => 0,
+            DimOp::Sub => 1,
+            DimOp::Mul => 2,
+            DimOp::Div => 3,
+        });
+    }
+
     fn write_dim(&mut self, dim: &Dim) -> Result<(), String> {
         match dim {
             Dim::Lit(n) => {
@@ -125,6 +134,12 @@ impl Encoder {
             Dim::Runtime(s) => {
                 self.write_u8(2);
                 self.write_str(s)?;
+            }
+            Dim::BinOp { op, lhs, rhs } => {
+                self.write_u8(3);
+                self.write_dim_op(*op);
+                self.write_dim(lhs)?;
+                self.write_dim(rhs)?;
             }
         }
         Ok(())
@@ -196,6 +211,13 @@ impl Encoder {
                 self.write_u8(2);
                 self.write_str(s)?;
                 self.write_span(*sp);
+            }
+            DimAnn::BinOp { op, lhs, rhs, span } => {
+                self.write_u8(3);
+                self.write_dim_op(*op);
+                self.write_dim_ann(lhs)?;
+                self.write_dim_ann(rhs)?;
+                self.write_span(*span);
             }
         }
         Ok(())
@@ -774,11 +796,29 @@ impl<'a> Decoder<'a> {
         })
     }
 
-    fn read_dim(&mut self) -> Result<Dim, String> {
+    fn read_dim_op(&mut self) -> Result<DimOp, String> {
+        match self.read_u8()? {
+            0 => Ok(DimOp::Add),
+            1 => Ok(DimOp::Sub),
+            2 => Ok(DimOp::Mul),
+            3 => Ok(DimOp::Div),
+            tag => Err(format!("tag DimOp bundle V2 tidak valid: {}", tag)),
+        }
+    }
+
+    fn read_dim(&mut self, depth: usize) -> Result<Dim, String> {
+        if depth > MAX_AST_DEPTH {
+            return Err("kedalaman Dim bundle V2 melebihi batas".to_string());
+        }
         match self.read_u8()? {
             0 => Ok(Dim::Lit(self.read_usize()?)),
             1 => Ok(Dim::Sym(self.read_str()?)),
             2 => Ok(Dim::Runtime(self.read_str()?)),
+            3 => Ok(Dim::BinOp {
+                op: self.read_dim_op()?,
+                lhs: Box::new(self.read_dim(depth + 1)?),
+                rhs: Box::new(self.read_dim(depth + 1)?),
+            }),
             tag => Err(format!("tag Dim bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -808,7 +848,7 @@ impl<'a> Decoder<'a> {
                 let count = self.read_count()?;
                 let mut dims = Vec::with_capacity(count.min(64));
                 for _ in 0..count {
-                    dims.push(self.read_dim()?);
+                    dims.push(self.read_dim(depth + 1)?);
                 }
                 Ok(Type::Tensor(dims))
             }
@@ -825,11 +865,20 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    fn read_dim_ann(&mut self) -> Result<DimAnn, String> {
+    fn read_dim_ann(&mut self, depth: usize) -> Result<DimAnn, String> {
+        if depth > MAX_AST_DEPTH {
+            return Err("kedalaman DimAnn bundle V2 melebihi batas".to_string());
+        }
         match self.read_u8()? {
             0 => Ok(DimAnn::Lit(self.read_usize()?, self.read_span()?)),
             1 => Ok(DimAnn::Sym(self.read_str()?, self.read_span()?)),
             2 => Ok(DimAnn::Runtime(self.read_str()?, self.read_span()?)),
+            3 => Ok(DimAnn::BinOp {
+                op: self.read_dim_op()?,
+                lhs: Box::new(self.read_dim_ann(depth + 1)?),
+                rhs: Box::new(self.read_dim_ann(depth + 1)?),
+                span: self.read_span()?,
+            }),
             tag => Err(format!("tag DimAnn bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -863,7 +912,7 @@ impl<'a> Decoder<'a> {
                 let count = self.read_count()?;
                 let mut dims = Vec::with_capacity(count.min(64));
                 for _ in 0..count {
-                    dims.push(self.read_dim_ann()?);
+                    dims.push(self.read_dim_ann(depth + 1)?);
                 }
                 Ok(TypeAnn::Tensor(dims, self.read_span()?))
             }

@@ -887,4 +887,13 @@ return http.json(200,Ping{ok:true})
         assert!(formatted.contains("let counts = { \"a\": 1, \"b\": 2 }"));
         assert_eq!(format_source("map.mr", &formatted).unwrap(), formatted);
     }
+
+    #[test]
+    fn format_preserves_dim_arithmetic() {
+        let code = "fn f(x: f32[Batch,D*4],y: f32[Batch,(H*Dh)/H])->f32[Batch,D*4]{\nreturn x\n}\n";
+        let formatted = format_source("dim.mr", code).expect("format ok");
+        assert!(formatted.contains("f32[Batch, D * 4]"));
+        assert!(formatted.contains("f32[Batch, (H * Dh) / H]"));
+        assert_eq!(format_source("dim.mr", &formatted).unwrap(), formatted);
+    }
 }

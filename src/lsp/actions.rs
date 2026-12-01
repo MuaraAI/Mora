@@ -233,6 +233,23 @@ pub(super) fn infer_e0304_shape(value: &Expr) -> String {
     "f32[?N, 1536]".to_string()
 }
 
+fn collect_dim_ann_matches(
+    d: &DimAnn,
+    is_runtime: bool,
+    old_name: &str,
+    out: &mut Vec<Span>,
+) {
+    match (is_runtime, d) {
+        (false, DimAnn::Sym(s, sp)) if s == old_name => out.push(*sp),
+        (true, DimAnn::Runtime(s, sp)) if s == old_name => out.push(*sp),
+        (_, DimAnn::BinOp { lhs, rhs, .. }) => {
+            collect_dim_ann_matches(lhs, is_runtime, old_name, out);
+            collect_dim_ann_matches(rhs, is_runtime, old_name, out);
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn collect_matching_dim_anns(
     ty: &TypeAnn,
     is_runtime: bool,
@@ -249,11 +266,7 @@ pub(super) fn collect_matching_dim_anns(
         }
         TypeAnn::Tensor(dims, _) => {
             for d in dims {
-                match (is_runtime, d) {
-                    (false, DimAnn::Sym(s, sp)) if s == old_name => out.push(*sp),
-                    (true, DimAnn::Runtime(s, sp)) if s == old_name => out.push(*sp),
-                    _ => {}
-                }
+                collect_dim_ann_matches(d, is_runtime, old_name, out);
             }
         }
         _ => {}

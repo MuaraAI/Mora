@@ -544,7 +544,7 @@ schema Entry {{
     score: f32
 }}
 
-fn secret_helper(x: f32[Batch, 4], w: f32[4, 2]) -> f32[Batch, 2] {{
+fn secret_helper(x: f32[Batch, D], w: f32[D, D * 2]) -> f32[Batch, D * 2] {{
     return relu(x @ w)
 }}
 
@@ -567,7 +567,7 @@ fn main() {{
         i = i + 1
     }}
     try {{
-        let t = secret_helper(ones(1, 4), ones(4, 2))
+        let t = secret_helper(ones(1, 4), ones(4, 8))
         print(t.shape)
     }} catch err {{
         print(err)

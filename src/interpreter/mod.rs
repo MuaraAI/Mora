@@ -300,12 +300,15 @@ pub(crate) fn call_user_fn(
         let sig = shared.fn_sigs.get(&fn_name).cloned();
 
         let mut env = Env::new();
-        for (idx, (param, arg_val)) in decl.params.iter().zip(args).enumerate() {
-            if let Some(s) = &sig {
-                if let Some((_, pty)) = s.params.get(idx) {
-                    bind_sig_dims(pty, &arg_val, &mut env.sig_dims)?;
-                }
+        if let Some(s) = &sig {
+            for ((_, pty), arg_val) in s.params.iter().zip(args.iter()) {
+                bind_sig_syms_only(pty, arg_val, &mut env.sig_dims)?;
             }
+            for ((_, pty), arg_val) in s.params.iter().zip(args.iter()) {
+                bind_sig_binop_dims(pty, arg_val, &mut env.sig_dims)?;
+            }
+        }
+        for (param, arg_val) in decl.params.iter().zip(args) {
             env.define(&param.name, arg_val);
         }
 
@@ -320,7 +323,7 @@ pub(crate) fn call_user_fn(
     })
 }
 
-fn bind_sig_dims(
+fn bind_sig_syms_only(
     ty: &Type,
     val: &Value,
     sig_dims: &mut HashMap<String, usize>,
@@ -348,7 +351,52 @@ fn bind_sig_dims(
         }
         (Type::List(inner), Value::List(items)) => {
             for item in items.iter() {
-                bind_sig_dims(inner, item, sig_dims)?;
+                bind_sig_syms_only(inner, item, sig_dims)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn bind_sig_binop_dims(
+    ty: &Type,
+    val: &Value,
+    sig_dims: &mut HashMap<String, usize>,
+) -> Result<(), RuntimeError> {
+    match (ty, val) {
+        (Type::Tensor(dims), Value::Tensor(t)) => {
+            for (d, &actual) in dims.iter().zip(t.shape.iter()) {
+                if matches!(d, Dim::BinOp { .. }) {
+                    let resolved: HashMap<String, Dim> = sig_dims
+                        .iter()
+                        .map(|(k, &v)| (k.clone(), Dim::Lit(v)))
+                        .collect();
+                    let sub = d.substitute(&resolved);
+                    if let Some((sym, val_u)) = sub.solve_linear_eq(actual) {
+                        sig_dims.entry(sym).or_insert(val_u);
+                    }
+                    if let Some(exp) = d
+                        .eval(sig_dims, &HashMap::new())
+                        .map_err(|msg| RuntimeError::new("shape", msg))?
+                    {
+                        if exp != actual {
+                            return Err(RuntimeError::new(
+                                "shape",
+                                format!(
+                                    "ekspresi dimensi '{}' tidak cocok saat runtime: mengharapkan {}, ditemukan {}",
+                                    d, exp, actual
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        (Type::List(inner), Value::List(items)) => {
+            for item in items.iter() {
+                bind_sig_binop_dims(inner, item, sig_dims)?;
             }
             Ok(())
         }

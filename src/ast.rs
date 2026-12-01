@@ -109,17 +109,34 @@ impl TypeAnn {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DimOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum DimAnn {
     Lit(usize, Span),
     Sym(String, Span),
     Runtime(String, Span),
+    BinOp {
+        op: DimOp,
+        lhs: Box<DimAnn>,
+        rhs: Box<DimAnn>,
+        span: Span,
+    },
 }
 
 impl DimAnn {
     pub fn span(&self) -> Span {
         match self {
-            DimAnn::Lit(_, s) | DimAnn::Sym(_, s) | DimAnn::Runtime(_, s) => *s,
+            DimAnn::Lit(_, s)
+            | DimAnn::Sym(_, s)
+            | DimAnn::Runtime(_, s)
+            | DimAnn::BinOp { span: s, .. } => *s,
         }
     }
 }
