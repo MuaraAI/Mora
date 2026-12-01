@@ -4,6 +4,10 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static GIT_TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageMeta {
@@ -14,10 +18,57 @@ pub struct PackageMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DependencySource {
+    Path(String),
+    Git {
+        url: String,
+        rev: Option<String>,
+        branch: Option<String>,
+        tag: Option<String>,
+        subdir: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DependencySpec {
     pub name: String,
-    pub path: String,
+    pub source: DependencySource,
     pub entry: Option<String>,
+}
+
+impl DependencySpec {
+    pub fn display_source(&self) -> String {
+        match &self.source {
+            DependencySource::Path(p) => p.clone(),
+            DependencySource::Git {
+                url,
+                rev,
+                branch,
+                tag,
+                subdir,
+            } => {
+                let mut parts = vec![format!("git: {}", url)];
+                if let Some(r) = rev {
+                    parts.push(format!("rev={}", r));
+                } else if let Some(b) = branch {
+                    parts.push(format!("branch={}", b));
+                } else if let Some(t) = tag {
+                    parts.push(format!("tag={}", t));
+                }
+                if let Some(s) = subdir {
+                    parts.push(format!("subdir={}", s));
+                }
+                parts.join(" ")
+            }
+        }
+    }
+
+    pub fn path_str(&self) -> Option<&str> {
+        match &self.source {
+            DependencySource::Path(p) => Some(p.as_str()),
+            DependencySource::Git { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +80,12 @@ pub struct MoraManifest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockedDep {
     pub name: String,
-    pub path: String,
+    pub source_kind: String,
+    pub path: Option<String>,
+    pub git: Option<String>,
+    pub git_ref: Option<String>,
+    pub rev: Option<String>,
+    pub subdir: Option<String>,
     pub entry_rel: String,
     pub sha256: String,
 }
@@ -281,11 +337,21 @@ pub fn parse_manifest(src: &str) -> Result<MoraManifest, String> {
                     let pairs = split_inline_table_pairs(inner)
                         .map_err(|e| format!("mora.toml baris {}: {}", line_no, e))?;
                     let mut dep_path: Option<String> = None;
+                    let mut dep_git: Option<String> = None;
+                    let mut dep_rev: Option<String> = None;
+                    let mut dep_branch: Option<String> = None;
+                    let mut dep_tag: Option<String> = None;
+                    let mut dep_subdir: Option<String> = None;
                     let mut dep_entry: Option<String> = None;
                     for (pk, pv) in pairs {
                         let pstr = parse_toml_str(&pv, line_no)?;
                         match pk.as_str() {
                             "path" => dep_path = Some(pstr),
+                            "git" => dep_git = Some(pstr),
+                            "rev" => dep_rev = Some(pstr),
+                            "branch" => dep_branch = Some(pstr),
+                            "tag" => dep_tag = Some(pstr),
+                            "subdir" => dep_subdir = Some(pstr),
                             "entry" => dep_entry = Some(pstr),
                             other => {
                                 return Err(format!(
@@ -295,27 +361,25 @@ pub fn parse_manifest(src: &str) -> Result<MoraManifest, String> {
                             }
                         }
                     }
-                    let path = dep_path.ok_or_else(|| {
-                        format!(
-                            "mora.toml baris {}: dependency '{}' wajib memiliki `path = \"...\"`",
-                            line_no, key
-                        )
-                    })?;
-                    dependencies.insert(
-                        key.to_string(),
-                        DependencySpec {
-                            name: key.to_string(),
-                            path,
-                            entry: dep_entry,
-                        },
-                    );
+                    let spec = build_dependency_spec(
+                        key,
+                        dep_path,
+                        dep_git,
+                        dep_rev,
+                        dep_branch,
+                        dep_tag,
+                        dep_subdir,
+                        dep_entry,
+                        &format!("mora.toml baris {}", line_no),
+                    )?;
+                    dependencies.insert(key.to_string(), spec);
                 } else {
                     let path = parse_toml_str(val, line_no)?;
                     dependencies.insert(
                         key.to_string(),
                         DependencySpec {
                             name: key.to_string(),
-                            path,
+                            source: DependencySource::Path(path),
                             entry: None,
                         },
                     );
@@ -337,6 +401,153 @@ pub fn parse_manifest(src: &str) -> Result<MoraManifest, String> {
         },
         dependencies,
     })
+}
+
+fn validate_git_url(url: &str, ctx: &str, dep_name: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err(format!(
+            "{}: URL git untuk dependency '{}' tidak boleh kosong",
+            ctx, dep_name
+        ));
+    }
+    if trimmed.starts_with('-')
+        || trimmed.chars().any(|c| c == '\0' || c == '\n' || c == '\r')
+    {
+        return Err(format!(
+            "{}: URL git '{}' untuk dependency '{}' tidak valid",
+            ctx, trimmed, dep_name
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_git_ref(raw: &str, kind: &str, ctx: &str, dep_name: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!(
+            "{}: {} git untuk dependency '{}' tidak boleh kosong",
+            ctx, kind, dep_name
+        ));
+    }
+    if trimmed.starts_with('-')
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(format!(
+            "{}: {} git '{}' untuk dependency '{}' tidak valid",
+            ctx, kind, trimmed, dep_name
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_rel_subdir(raw: &str, ctx: &str, dep_name: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || trimmed.chars().any(|c| c.is_control())
+        || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':')
+    {
+        return Err(format!(
+            "{}: subdir '{}' pada dependency '{}' harus path relatif yang valid",
+            ctx, trimmed, dep_name
+        ));
+    }
+    let p = Path::new(trimmed);
+    for comp in p.components() {
+        if matches!(
+            comp,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
+            return Err(format!(
+                "{}: subdir '{}' pada dependency '{}' tidak boleh keluar dari repo ('..')",
+                ctx, trimmed, dep_name
+            ));
+        }
+    }
+    Ok(trimmed.replace('\\', "/"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_dependency_spec(
+    name: &str,
+    path: Option<String>,
+    git: Option<String>,
+    rev: Option<String>,
+    branch: Option<String>,
+    tag: Option<String>,
+    subdir: Option<String>,
+    entry: Option<String>,
+    ctx: &str,
+) -> Result<DependencySpec, String> {
+    match (path, git) {
+        (Some(_), Some(_)) => Err(format!(
+            "{}: dependency '{}' tidak boleh memiliki `path` dan `git` sekaligus",
+            ctx, name
+        )),
+        (None, None) => Err(format!(
+            "{}: dependency '{}' wajib memiliki `path = \"...\"` atau `git = \"...\"`",
+            ctx, name
+        )),
+        (Some(p), None) => {
+            if rev.is_some() || branch.is_some() || tag.is_some() || subdir.is_some() {
+                return Err(format!(
+                    "{}: field `rev`/`branch`/`tag`/`subdir` pada '{}' hanya berlaku untuk dependency `git`",
+                    ctx, name
+                ));
+            }
+            if p.trim().is_empty() {
+                return Err(format!(
+                    "{}: path dependency '{}' tidak boleh kosong",
+                    ctx, name
+                ));
+            }
+            Ok(DependencySpec {
+                name: name.to_string(),
+                source: DependencySource::Path(p.trim().to_string()),
+                entry: entry.map(|s| s.trim().to_string()),
+            })
+        }
+        (None, Some(g)) => {
+            let url = validate_git_url(&g, ctx, name)?;
+            let ref_count = [rev.is_some(), branch.is_some(), tag.is_some()]
+                .into_iter()
+                .filter(|b| *b)
+                .count();
+            if ref_count > 1 {
+                return Err(format!(
+                    "{}: dependency git '{}' hanya boleh menentukan salah satu dari `rev`, `branch`, atau `tag`",
+                    ctx, name
+                ));
+            }
+            let rev = rev
+                .map(|r| validate_git_ref(&r, "rev", ctx, name))
+                .transpose()?;
+            let branch = branch
+                .map(|b| validate_git_ref(&b, "branch", ctx, name))
+                .transpose()?;
+            let tag = tag
+                .map(|t| validate_git_ref(&t, "tag", ctx, name))
+                .transpose()?;
+            let subdir = subdir
+                .map(|s| validate_rel_subdir(&s, ctx, name))
+                .transpose()?;
+            Ok(DependencySpec {
+                name: name.to_string(),
+                source: DependencySource::Git {
+                    url,
+                    rev,
+                    branch,
+                    tag,
+                    subdir,
+                },
+                entry: entry.map(|s| s.trim().to_string()),
+            })
+        }
+    }
 }
 
 fn escape_toml_str(s: &str) -> String {
@@ -363,20 +574,37 @@ pub fn render_manifest(m: &MoraManifest) -> String {
     }
     out.push_str("\n[dependencies]\n");
     for (name, dep) in &m.dependencies {
-        if let Some(ref e) = dep.entry {
-            out.push_str(&format!(
-                "{} = {{ path = \"{}\", entry = \"{}\" }}\n",
-                name,
-                escape_toml_str(&dep.path),
-                escape_toml_str(e)
-            ));
-        } else {
-            out.push_str(&format!(
-                "{} = {{ path = \"{}\" }}\n",
-                name,
-                escape_toml_str(&dep.path)
-            ));
+        let mut fields = Vec::new();
+        match &dep.source {
+            DependencySource::Path(p) => {
+                fields.push(format!("path = \"{}\"", escape_toml_str(p)));
+            }
+            DependencySource::Git {
+                url,
+                rev,
+                branch,
+                tag,
+                subdir,
+            } => {
+                fields.push(format!("git = \"{}\"", escape_toml_str(url)));
+                if let Some(r) = rev {
+                    fields.push(format!("rev = \"{}\"", escape_toml_str(r)));
+                }
+                if let Some(b) = branch {
+                    fields.push(format!("branch = \"{}\"", escape_toml_str(b)));
+                }
+                if let Some(t) = tag {
+                    fields.push(format!("tag = \"{}\"", escape_toml_str(t)));
+                }
+                if let Some(s) = subdir {
+                    fields.push(format!("subdir = \"{}\"", escape_toml_str(s)));
+                }
+            }
         }
+        if let Some(ref e) = dep.entry {
+            fields.push(format!("entry = \"{}\"", escape_toml_str(e)));
+        }
+        out.push_str(&format!("{} = {{ {} }}\n", name, fields.join(", ")));
     }
     out
 }
@@ -396,21 +624,404 @@ pub fn is_path_import(raw_spec: &str) -> bool {
             && raw_spec.as_bytes()[1] == b':')
 }
 
-fn resolve_dep_entry_file(
+fn git_cache_root(cache_override: Option<&Path>) -> PathBuf {
+    if let Some(dir) = cache_override {
+        return dir.to_path_buf();
+    }
+    if let Ok(p) = std::env::var("MORA_PKG_CACHE") {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(home) = std::env::var("MORA_HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("git");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join(".mora").join("git");
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let trimmed = profile.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join(".mora").join("git");
+        }
+    }
+    std::env::temp_dir().join("mora-git-cache")
+}
+
+fn git_repo_slug(dep_name: &str, url: &str) -> String {
+    let sanitized: String = dep_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let digest = sha256_hex(url.as_bytes());
+    let short_hash = digest.get(..16).unwrap_or(&digest);
+    format!("{}-{}", sanitized, short_hash)
+}
+
+fn run_git_cmd(args: &[&str], index_override: Option<&Path>, ctx: &str) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.args(args).env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(idx_path) = index_override {
+        cmd.env("GIT_INDEX_FILE", idx_path);
+    }
+    let output = cmd.output().map_err(|e| {
+        format!(
+            "gagal menjalankan `git` untuk {} ({}): pastikan `git` terpasang dan berada di PATH",
+            ctx, e
+        )
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!(
+            "perintah `git` gagal saat {}: {}",
+            ctx,
+            if stderr.is_empty() {
+                format!("exit code {:?}", output.status.code())
+            } else {
+                stderr
+            }
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn apply_git_subdir(root: &Path, subdir: Option<&str>, dep_name: &str) -> Result<PathBuf, String> {
+    match subdir {
+        Some(sub) => {
+            let joined = normalize_path(&root.join(sub));
+            if !joined.is_dir() {
+                return Err(format!(
+                    "subdir '{}' pada dependency git '{}' tidak ditemukan di '{}'",
+                    sub,
+                    dep_name,
+                    joined.display()
+                ));
+            }
+            Ok(joined)
+        }
+        None => Ok(root.to_path_buf()),
+    }
+}
+
+fn fetch_bare_repo(repo_dir: &Path, dep_name: &str) -> Result<(), String> {
+    let repo_str = repo_dir.to_string_lossy();
+    run_git_cmd(
+        &[
+            "--git-dir",
+            repo_str.as_ref(),
+            "fetch",
+            "--prune",
+            "--tags",
+            "origin",
+            "+refs/heads/*:refs/heads/*",
+            "+refs/tags/*:refs/tags/*",
+        ],
+        None,
+        &format!("fetch dependency git '{}'", dep_name),
+    )?;
+    Ok(())
+}
+
+fn resolve_git_commit(
+    repo_dir: &Path,
+    rev: Option<&str>,
+    branch: Option<&str>,
+    tag: Option<&str>,
+) -> Option<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(r) = rev {
+        candidates.push(format!("{}^{{commit}}", r));
+    } else if let Some(t) = tag {
+        candidates.push(format!("refs/tags/{}^{{commit}}", t));
+        candidates.push(format!("{}^{{commit}}", t));
+    } else if let Some(b) = branch {
+        candidates.push(format!("refs/heads/{}^{{commit}}", b));
+        candidates.push(format!("refs/remotes/origin/{}^{{commit}}", b));
+    } else {
+        candidates.push("HEAD^{commit}".to_string());
+    }
+
+    let repo_str = repo_dir.to_string_lossy();
+    for cand in candidates {
+        if let Ok(sha) = run_git_cmd(
+            &[
+                "--git-dir",
+                repo_str.as_ref(),
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &cand,
+            ],
+            None,
+            "resolve commit",
+        ) {
+            let trimmed = sha.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_git_root(
+    dep_name: &str,
+    url: &str,
+    rev: Option<&str>,
+    branch: Option<&str>,
+    tag: Option<&str>,
+    subdir: Option<&str>,
+    locked_pin: Option<&LockedDep>,
+    refresh: bool,
+    cache_override: Option<&Path>,
+) -> Result<(PathBuf, String), String> {
+    let requested_ref = if let Some(r) = rev {
+        Some(format!("rev:{}", r))
+    } else if let Some(b) = branch {
+        Some(format!("branch:{}", b))
+    } else {
+        tag.map(|t| format!("tag:{}", t))
+    };
+
+    let cache_root = git_cache_root(cache_override);
+    let slug = git_repo_slug(dep_name, url);
+    let repos_dir = cache_root.join("repos");
+    let checkouts_dir = cache_root.join("checkouts");
+    let repo_dir = repos_dir.join(&slug);
+
+    let mut effective_rev = rev.map(str::to_string);
+    if !refresh && effective_rev.is_none() {
+        if let Some(pin) = locked_pin {
+            if pin.source_kind == "git"
+                && pin.git.as_deref() == Some(url)
+                && pin.git_ref == requested_ref
+            {
+                if let Some(ref pinned_sha) = pin.rev {
+                    let short_sha = pinned_sha.get(..12).unwrap_or(pinned_sha);
+                    let checkout_dir = checkouts_dir.join(format!("{}-{}", slug, short_sha));
+                    let marker = checkout_dir.join(".mora-checked-out");
+                    if let Ok(existing) = fs::read_to_string(&marker) {
+                        if existing.trim() == pinned_sha.as_str() {
+                            let root = apply_git_subdir(&checkout_dir, subdir, dep_name)?;
+                            return Ok((root, pinned_sha.clone()));
+                        }
+                    }
+                    effective_rev = Some(pinned_sha.clone());
+                }
+            }
+        }
+    }
+
+    let mut did_fetch = false;
+    if !repo_dir.exists() {
+        fs::create_dir_all(&repos_dir).map_err(|e| {
+            format!(
+                "gagal membuat direktori cache git '{}': {}",
+                repos_dir.display(),
+                e
+            )
+        })?;
+        let seq = GIT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let staging_repo = repos_dir.join(format!("{}.tmp.{}.{}", slug, std::process::id(), seq));
+        let _ = fs::remove_dir_all(&staging_repo);
+        let staging_str = staging_repo.to_string_lossy().into_owned();
+        if let Err(err) = run_git_cmd(
+            &["clone", "--bare", "--", url, &staging_str],
+            None,
+            &format!("clone dependency git '{}' ({})", dep_name, url),
+        ) {
+            let _ = fs::remove_dir_all(&staging_repo);
+            return Err(err);
+        }
+        if fs::rename(&staging_repo, &repo_dir).is_err() {
+            let _ = fs::remove_dir_all(&staging_repo);
+            if !repo_dir.exists() {
+                return Err(format!(
+                    "gagal memindahkan cache bare repo '{}' ke '{}'",
+                    staging_repo.display(),
+                    repo_dir.display()
+                ));
+            }
+        }
+        did_fetch = true;
+    } else if refresh {
+        fetch_bare_repo(&repo_dir, dep_name)?;
+        did_fetch = true;
+    }
+
+    let sha = match resolve_git_commit(&repo_dir, effective_rev.as_deref(), branch, tag) {
+        Some(s) => s,
+        None => {
+            if !did_fetch {
+                fetch_bare_repo(&repo_dir, dep_name)?;
+                resolve_git_commit(&repo_dir, effective_rev.as_deref(), branch, tag)
+            } else {
+                None
+            }
+            .ok_or_else(|| {
+                format!(
+                    "gagal menemukan commit/ref git untuk dependency '{}' ({}, rev/branch/tag={:?})",
+                    dep_name, url, requested_ref
+                )
+            })?
+        }
+    };
+
+    let short_sha = sha.get(..12).unwrap_or(&sha);
+    let checkout_dir = checkouts_dir.join(format!("{}-{}", slug, short_sha));
+    let marker = checkout_dir.join(".mora-checked-out");
+    let already_ready = fs::read_to_string(&marker)
+        .map(|s| s.trim() == sha.as_str())
+        .unwrap_or(false);
+
+    if !already_ready {
+        fs::create_dir_all(&checkouts_dir).map_err(|e| {
+            format!(
+                "gagal membuat direktori checkout '{}': {}",
+                checkouts_dir.display(),
+                e
+            )
+        })?;
+        let seq = GIT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let staging_dir = checkouts_dir.join(format!(
+            "{}-{}.tmp.{}.{}",
+            slug,
+            short_sha,
+            std::process::id(),
+            seq
+        ));
+        let temp_idx = checkouts_dir.join(format!(
+            "{}-{}.idx.{}.{}",
+            slug,
+            short_sha,
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::remove_dir_all(&staging_dir);
+        let _ = fs::remove_file(&temp_idx);
+        fs::create_dir_all(&staging_dir).map_err(|e| {
+            format!(
+                "gagal membuat staging checkout '{}': {}",
+                staging_dir.display(),
+                e
+            )
+        })?;
+
+        let repo_str = repo_dir.to_string_lossy().into_owned();
+        let stage_str = staging_dir.to_string_lossy().into_owned();
+        let res = run_git_cmd(
+            &[
+                "-c",
+                "core.autocrlf=false",
+                "--git-dir",
+                &repo_str,
+                "--work-tree",
+                &stage_str,
+                "checkout",
+                "--force",
+                &sha,
+                "--",
+                ".",
+            ],
+            Some(&temp_idx),
+            &format!("checkout commit '{}' untuk '{}'", short_sha, dep_name),
+        );
+        let _ = fs::remove_file(&temp_idx);
+        if let Err(err) = res {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(err);
+        }
+        if let Err(e) = fs::write(staging_dir.join(".mora-checked-out"), format!("{}\n", sha)) {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(format!(
+                "gagal menulis penanda checkout '{}': {}",
+                staging_dir.display(),
+                e
+            ));
+        }
+        if fs::rename(&staging_dir, &checkout_dir).is_err() {
+            let _ = fs::remove_dir_all(&staging_dir);
+            let raced_ok = fs::read_to_string(&marker)
+                .map(|s| s.trim() == sha.as_str())
+                .unwrap_or(false);
+            if !raced_ok {
+                return Err(format!(
+                    "gagal memindahkan checkout '{}' ke '{}'",
+                    staging_dir.display(),
+                    checkout_dir.display()
+                ));
+            }
+        }
+    }
+
+    let root = apply_git_subdir(&checkout_dir, subdir, dep_name)?;
+    Ok((root, sha))
+}
+
+fn resolve_dep_root_with_cache(
     dep_name: &str,
     dep: &DependencySpec,
     manifest_dir: &Path,
+    lock_map: Option<&BTreeMap<String, LockedDep>>,
+    refresh: bool,
+    cache_override: Option<&Path>,
+) -> Result<(PathBuf, Option<String>), String> {
+    match &dep.source {
+        DependencySource::Path(raw_path) => {
+            let dep_root = normalize_path(&manifest_dir.join(raw_path));
+            if !dep_root.exists() {
+                return Err(format!(
+                    "lokasi paket dependensi '{}' ('{}') tidak ditemukan",
+                    dep_name,
+                    dep_root.display()
+                ));
+            }
+            Ok((dep_root, None))
+        }
+        DependencySource::Git {
+            url,
+            rev,
+            branch,
+            tag,
+            subdir,
+        } => {
+            let pin = lock_map.and_then(|m| m.get(dep_name));
+            let (root, sha) = resolve_git_root(
+                dep_name,
+                url,
+                rev.as_deref(),
+                branch.as_deref(),
+                tag.as_deref(),
+                subdir.as_deref(),
+                pin,
+                refresh,
+                cache_override,
+            )?;
+            Ok((root, Some(sha)))
+        }
+    }
+}
+
+fn resolve_entry_inside_root(
+    dep_name: &str,
+    dep: &DependencySpec,
+    dep_root: &Path,
     subpath: Option<&str>,
 ) -> Result<PathBuf, String> {
-    let dep_root = normalize_path(&manifest_dir.join(&dep.path));
-    if !dep_root.exists() {
-        return Err(format!(
-            "lokasi paket dependensi '{}' ('{}') tidak ditemukan",
-            dep_name,
-            dep_root.display()
-        ));
-    }
-
     if let Some(sub) = subpath {
         if dep_root.is_file() {
             return Err(format!(
@@ -440,7 +1051,7 @@ fn resolve_dep_entry_file(
     }
 
     if dep_root.is_file() {
-        return Ok(dep_root);
+        return Ok(dep_root.to_path_buf());
     }
 
     if let Some(ref custom_entry) = dep.entry {
@@ -485,6 +1096,14 @@ fn resolve_dep_entry_file(
 }
 
 pub fn resolve_package_import(from_dir: &Path, raw_spec: &str) -> Result<Option<PathBuf>, String> {
+    resolve_package_import_with_cache(from_dir, raw_spec, None)
+}
+
+pub fn resolve_package_import_with_cache(
+    from_dir: &Path,
+    raw_spec: &str,
+    cache_override: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
     if is_path_import(raw_spec) {
         return Ok(None);
     }
@@ -505,14 +1124,23 @@ pub fn resolve_package_import(from_dir: &Path, raw_spec: &str) -> Result<Option<
     let manifest = load_manifest(&manifest_path)?;
     let dep = manifest.dependencies.get(pkg_name).ok_or_else(|| {
         format!(
-            "paket '{}' belum terdaftar di [dependencies] dalam '{}' (tambahkan lewat `mora pkg add {} --path <dir>`)",
+            "paket '{}' belum terdaftar di [dependencies] dalam '{}' (tambahkan lewat `mora pkg add {} --path <dir>` atau `--git <url>`)",
             pkg_name,
             manifest_path.display(),
             pkg_name
         )
     })?;
     let manifest_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
-    let resolved = resolve_dep_entry_file(pkg_name, dep, manifest_dir, subpath)?;
+    let lock_map = load_lockfile(manifest_dir);
+    let (dep_root, _) = resolve_dep_root_with_cache(
+        pkg_name,
+        dep,
+        manifest_dir,
+        lock_map.as_ref(),
+        false,
+        cache_override,
+    )?;
+    let resolved = resolve_entry_inside_root(pkg_name, dep, &dep_root, subpath)?;
     Ok(Some(resolved))
 }
 
@@ -576,19 +1204,77 @@ pub fn add_dependency(
     dep_path: &str,
     entry: Option<&str>,
 ) -> Result<(), String> {
-    let dep_name = name.trim();
+    let spec = build_dependency_spec(
+        name.trim(),
+        Some(dep_path.to_string()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        entry.map(str::to_string),
+        "mora pkg add",
+    )?;
+    add_dependency_spec_with_cache(manifest_path, spec, None)
+}
+
+pub fn add_dependency_spec(manifest_path: &Path, spec: DependencySpec) -> Result<(), String> {
+    add_dependency_spec_with_cache(manifest_path, spec, None)
+}
+
+pub fn add_dependency_spec_with_cache(
+    manifest_path: &Path,
+    mut spec: DependencySpec,
+    cache_override: Option<&Path>,
+) -> Result<(), String> {
+    let dep_name = spec.name.trim().to_string();
     if dep_name.is_empty() || dep_name.contains('/') || dep_name.contains('\\') {
-        return Err(format!("nama paket dependensi tidak valid: '{}'", name));
+        return Err(format!("nama paket dependensi tidak valid: '{}'", spec.name));
     }
-    let mut manifest = load_manifest(manifest_path)?;
-    let spec = DependencySpec {
-        name: dep_name.to_string(),
-        path: dep_path.trim().to_string(),
-        entry: entry.map(|s| s.trim().to_string()),
+    spec.name = dep_name.clone();
+    let validated = match &spec.source {
+        DependencySource::Path(p) => build_dependency_spec(
+            &dep_name,
+            Some(p.clone()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            spec.entry.clone(),
+            "mora pkg add",
+        )?,
+        DependencySource::Git {
+            url,
+            rev,
+            branch,
+            tag,
+            subdir,
+        } => build_dependency_spec(
+            &dep_name,
+            None,
+            Some(url.clone()),
+            rev.clone(),
+            branch.clone(),
+            tag.clone(),
+            subdir.clone(),
+            spec.entry.clone(),
+            "mora pkg add",
+        )?,
     };
+
+    let mut manifest = load_manifest(manifest_path)?;
     let manifest_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
-    let _ = resolve_dep_entry_file(dep_name, &spec, manifest_dir, None)?;
-    manifest.dependencies.insert(dep_name.to_string(), spec);
+    let (dep_root, _) = resolve_dep_root_with_cache(
+        &dep_name,
+        &validated,
+        manifest_dir,
+        None,
+        true,
+        cache_override,
+    )?;
+    let _ = resolve_entry_inside_root(&dep_name, &validated, &dep_root, None)?;
+    manifest.dependencies.insert(dep_name, validated);
     fs::write(manifest_path, render_manifest(&manifest))
         .map_err(|e| format!("gagal memperbarui '{}': {}", manifest_path.display(), e))
 }
@@ -674,7 +1360,146 @@ pub fn sha256_hex(data: &[u8]) -> String {
     hex
 }
 
+pub fn parse_lockfile(src: &str) -> Result<BTreeMap<String, LockedDep>, String> {
+    let mut out = BTreeMap::new();
+    let mut cur_name: Option<String> = None;
+    let mut cur_source: Option<String> = None;
+    let mut cur_path: Option<String> = None;
+    let mut cur_git: Option<String> = None;
+    let mut cur_ref: Option<String> = None;
+    let mut cur_rev: Option<String> = None;
+    let mut cur_subdir: Option<String> = None;
+    let mut cur_entry: Option<String> = None;
+    let mut cur_sha256: Option<String> = None;
+    let mut in_pkg = false;
+
+    let flush_pkg = |out: &mut BTreeMap<String, LockedDep>,
+                     in_pkg: bool,
+                     name: &mut Option<String>,
+                     source: &mut Option<String>,
+                     path: &mut Option<String>,
+                     git: &mut Option<String>,
+                     git_ref: &mut Option<String>,
+                     rev: &mut Option<String>,
+                     subdir: &mut Option<String>,
+                     entry: &mut Option<String>,
+                     sha256: &mut Option<String>|
+     -> Result<(), String> {
+        if !in_pkg {
+            return Ok(());
+        }
+        let n = name
+            .take()
+            .ok_or_else(|| "mora.lock: entri [[package]] tanpa `name`".to_string())?;
+        let e = entry
+            .take()
+            .ok_or_else(|| format!("mora.lock: paket '{}' tanpa `entry`", n))?;
+        let s = sha256
+            .take()
+            .ok_or_else(|| format!("mora.lock: paket '{}' tanpa `sha256`", n))?;
+        let p = path.take();
+        let g = git.take();
+        let kind = source.take().unwrap_or_else(|| {
+            if g.is_some() {
+                "git".to_string()
+            } else {
+                "path".to_string()
+            }
+        });
+        out.insert(
+            n.clone(),
+            LockedDep {
+                name: n,
+                source_kind: kind,
+                path: p,
+                git: g,
+                git_ref: git_ref.take(),
+                rev: rev.take(),
+                subdir: subdir.take(),
+                entry_rel: e,
+                sha256: s,
+            },
+        );
+        Ok(())
+    };
+
+    for (idx, raw_line) in src.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = strip_toml_comment(raw_line);
+        if line.is_empty() {
+            continue;
+        }
+        if line == "[[package]]" {
+            flush_pkg(
+                &mut out,
+                in_pkg,
+                &mut cur_name,
+                &mut cur_source,
+                &mut cur_path,
+                &mut cur_git,
+                &mut cur_ref,
+                &mut cur_rev,
+                &mut cur_subdir,
+                &mut cur_entry,
+                &mut cur_sha256,
+            )?;
+            in_pkg = true;
+            continue;
+        }
+        let Some((rk, rv)) = line.split_once('=') else {
+            return Err(format!("mora.lock baris {}: sintaks tidak valid", line_no));
+        };
+        let key = rk.trim();
+        let val = rv.trim();
+        if !in_pkg {
+            continue;
+        }
+        let sval = parse_toml_str(val, line_no)?;
+        match key {
+            "name" => cur_name = Some(sval),
+            "source" => cur_source = Some(sval),
+            "path" => cur_path = Some(sval),
+            "git" => cur_git = Some(sval),
+            "ref" => cur_ref = Some(sval),
+            "rev" => cur_rev = Some(sval),
+            "subdir" => cur_subdir = Some(sval),
+            "entry" => cur_entry = Some(sval),
+            "sha256" => cur_sha256 = Some(sval),
+            _ => {}
+        }
+    }
+
+    flush_pkg(
+        &mut out,
+        in_pkg,
+        &mut cur_name,
+        &mut cur_source,
+        &mut cur_path,
+        &mut cur_git,
+        &mut cur_ref,
+        &mut cur_rev,
+        &mut cur_subdir,
+        &mut cur_entry,
+        &mut cur_sha256,
+    )?;
+
+    Ok(out)
+}
+
+fn load_lockfile(manifest_dir: &Path) -> Option<BTreeMap<String, LockedDep>> {
+    let lock_path = manifest_dir.join("mora.lock");
+    let raw = fs::read_to_string(lock_path).ok()?;
+    parse_lockfile(&raw).ok()
+}
+
 pub fn write_lockfile(manifest_path: &Path) -> Result<(PathBuf, Vec<LockedDep>), String> {
+    write_lockfile_with_cache(manifest_path, None)
+}
+
+pub fn write_lockfile_with_cache(
+    manifest_path: &Path,
+    cache_override: Option<&Path>,
+) -> Result<(PathBuf, Vec<LockedDep>), String> {
     let root_manifest = load_manifest(manifest_path)?;
     let root_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
     let mut locked = BTreeMap::new();
@@ -686,9 +1511,12 @@ pub fn write_lockfile(manifest_path: &Path) -> Result<(PathBuf, Vec<LockedDep>),
         root_dir: &Path,
         visited: &mut HashSet<PathBuf>,
         locked: &mut BTreeMap<String, LockedDep>,
+        cache_override: Option<&Path>,
     ) -> Result<(), String> {
         for (name, dep) in &manifest.dependencies {
-            let entry_path = resolve_dep_entry_file(name, dep, manifest_dir, None)?;
+            let (dep_root, resolved_sha) =
+                resolve_dep_root_with_cache(name, dep, manifest_dir, None, true, cache_override)?;
+            let entry_path = resolve_entry_inside_root(name, dep, &dep_root, None)?;
             let canon = fs::canonicalize(&entry_path).unwrap_or_else(|_| entry_path.clone());
             if !visited.insert(canon.clone()) {
                 continue;
@@ -697,40 +1525,110 @@ pub fn write_lockfile(manifest_path: &Path) -> Result<(PathBuf, Vec<LockedDep>),
                 format!("gagal membaca file dependensi '{}': {}", entry_path.display(), e)
             })?;
             let hash = sha256_hex(&bytes);
-            let rel_entry = entry_path
-                .strip_prefix(root_dir)
-                .unwrap_or(&entry_path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            locked.insert(
-                name.clone(),
-                LockedDep {
-                    name: name.clone(),
-                    path: dep.path.clone(),
-                    entry_rel: rel_entry,
-                    sha256: hash,
-                },
-            );
 
-            let dep_root = normalize_path(&manifest_dir.join(&dep.path));
+            let dep_record = match &dep.source {
+                DependencySource::Path(p) => {
+                    let rel_entry = entry_path
+                        .strip_prefix(root_dir)
+                        .unwrap_or(&entry_path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    LockedDep {
+                        name: name.clone(),
+                        source_kind: "path".to_string(),
+                        path: Some(p.clone()),
+                        git: None,
+                        git_ref: None,
+                        rev: None,
+                        subdir: None,
+                        entry_rel: rel_entry,
+                        sha256: hash,
+                    }
+                }
+                DependencySource::Git {
+                    url,
+                    rev,
+                    branch,
+                    tag,
+                    subdir,
+                } => {
+                    let rel_entry = entry_path
+                        .strip_prefix(&dep_root)
+                        .unwrap_or(&entry_path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let git_ref = if let Some(r) = rev {
+                        Some(format!("rev:{}", r))
+                    } else if let Some(b) = branch {
+                        Some(format!("branch:{}", b))
+                    } else {
+                        tag.as_ref().map(|t| format!("tag:{}", t))
+                    };
+                    LockedDep {
+                        name: name.clone(),
+                        source_kind: "git".to_string(),
+                        path: None,
+                        git: Some(url.clone()),
+                        git_ref,
+                        rev: resolved_sha,
+                        subdir: subdir.clone(),
+                        entry_rel: rel_entry,
+                        sha256: hash,
+                    }
+                }
+            };
+            locked.insert(name.clone(), dep_record);
+
             let sub_manifest_path = dep_root.join("mora.toml");
             if sub_manifest_path.is_file() {
                 let sub_m = load_manifest(&sub_manifest_path)?;
-                collect_deps(&sub_m, &dep_root, root_dir, visited, locked)?;
+                collect_deps(
+                    &sub_m,
+                    &dep_root,
+                    root_dir,
+                    visited,
+                    locked,
+                    cache_override,
+                )?;
             }
         }
         Ok(())
     }
 
-    collect_deps(&root_manifest, root_dir, root_dir, &mut visited, &mut locked)?;
+    collect_deps(
+        &root_manifest,
+        root_dir,
+        root_dir,
+        &mut visited,
+        &mut locked,
+        cache_override,
+    )?;
 
     let deps: Vec<LockedDep> = locked.into_values().collect();
     let mut lock_text = String::from("# Generated by `mora pkg lock`\nversion = 1\n");
     for d in &deps {
         lock_text.push_str(&format!(
-            "\n[[package]]\nname = \"{}\"\npath = \"{}\"\nentry = \"{}\"\nsha256 = \"{}\"\n",
+            "\n[[package]]\nname = \"{}\"\nsource = \"{}\"\n",
             escape_toml_str(&d.name),
-            escape_toml_str(&d.path),
+            escape_toml_str(&d.source_kind),
+        ));
+        if let Some(ref p) = d.path {
+            lock_text.push_str(&format!("path = \"{}\"\n", escape_toml_str(p)));
+        }
+        if let Some(ref g) = d.git {
+            lock_text.push_str(&format!("git = \"{}\"\n", escape_toml_str(g)));
+        }
+        if let Some(ref r) = d.git_ref {
+            lock_text.push_str(&format!("ref = \"{}\"\n", escape_toml_str(r)));
+        }
+        if let Some(ref sha) = d.rev {
+            lock_text.push_str(&format!("rev = \"{}\"\n", escape_toml_str(sha)));
+        }
+        if let Some(ref sub) = d.subdir {
+            lock_text.push_str(&format!("subdir = \"{}\"\n", escape_toml_str(sub)));
+        }
+        lock_text.push_str(&format!(
+            "entry = \"{}\"\nsha256 = \"{}\"\n",
             escape_toml_str(&d.entry_rel),
             d.sha256
         ));
@@ -745,7 +1643,6 @@ pub fn write_lockfile(manifest_path: &Path) -> Result<(PathBuf, Vec<LockedDep>),
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     static SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -753,7 +1650,8 @@ mod tests {
     impl PkgTmpDir {
         fn new(tag: &str) -> Self {
             let n = SEQ.fetch_add(1, Ordering::Relaxed);
-            let p = std::env::temp_dir().join(format!("mora_pkg_{}_{}_{}", tag, std::process::id(), n));
+            let p =
+                std::env::temp_dir().join(format!("mora_pkg_{}_{}_{}", tag, std::process::id(), n));
             let _ = fs::remove_dir_all(&p);
             fs::create_dir_all(&p).unwrap();
             Self(p)
@@ -763,6 +1661,31 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn path_to_file_url(dir: &Path) -> String {
+        let s = dir.to_string_lossy().replace('\\', "/");
+        if s.starts_with('/') {
+            format!("file://{}", s)
+        } else {
+            format!("file:///{}", s)
+        }
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=MoraTest", "-c", "user.email=test@mora.invalid", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
     #[test]
@@ -786,17 +1709,45 @@ entry = "src/app.mr"
 [dependencies]
 utils = { path = "./libs/utils", entry = "lib.mr" }
 prompts = "./libs/prompts"
+net = { git = "https://github.com/MuaraAI/net.git", tag = "v0.1.0", subdir = "pkg" }
 "#;
         let parsed = parse_manifest(raw).unwrap();
         assert_eq!(parsed.package.name, "agent_app");
         assert_eq!(parsed.package.version, "0.2.0");
         assert_eq!(parsed.package.entry, "src/app.mr");
         assert_eq!(parsed.dependencies["utils"].entry.as_deref(), Some("lib.mr"));
-        assert_eq!(parsed.dependencies["prompts"].path, "./libs/prompts");
+        assert_eq!(
+            parsed.dependencies["prompts"].path_str(),
+            Some("./libs/prompts")
+        );
+        assert_eq!(
+            parsed.dependencies["net"].source,
+            DependencySource::Git {
+                url: "https://github.com/MuaraAI/net.git".to_string(),
+                rev: None,
+                branch: None,
+                tag: Some("v0.1.0".to_string()),
+                subdir: Some("pkg".to_string()),
+            }
+        );
 
         let rendered = render_manifest(&parsed);
         let reparsed = parse_manifest(&rendered).unwrap();
         assert_eq!(parsed, reparsed);
+
+        // Validation errors on invalid dependency combinations
+        let invalid_cases = [
+            "[package]\nname = \"a\"\n[dependencies]\nbad = { entry = \"lib.mr\" }\n",
+            "[package]\nname = \"a\"\n[dependencies]\nbad = { path = \"./x\", git = \"https://example.com/a.git\" }\n",
+            "[package]\nname = \"a\"\n[dependencies]\nbad = { path = \"./x\", tag = \"v1\" }\n",
+            "[package]\nname = \"a\"\n[dependencies]\nbad = { git = \"https://example.com/a.git\", tag = \"v1\", branch = \"main\" }\n",
+            "[package]\nname = \"a\"\n[dependencies]\nbad = { git = \"--upload-pack=evil\" }\n",
+            "[package]\nname = \"a\"\n[dependencies]\nbad = { git = \"https://example.com/a.git\", tag = \"-evil\" }\n",
+            "[package]\nname = \"a\"\n[dependencies]\nbad = { git = \"https://example.com/a.git\", subdir = \"../escape\" }\n",
+        ];
+        for bad in invalid_cases {
+            assert!(parse_manifest(bad).is_err(), "expected error for:\n{}", bad);
+        }
     }
 
     #[test]
@@ -813,24 +1764,214 @@ prompts = "./libs/prompts"
             "[package]\nname = \"vec_math\"\nversion = \"0.1.0\"\nentry = \"src/lib.mr\"\n",
         )
         .unwrap();
-        fs::write(lib_dir.join("src/lib.mr"), "fn double(x: i64) -> i64 {\n    return x * 2\n}\n").unwrap();
-        fs::write(lib_dir.join("src/extra.mr"), "fn triple(x: i64) -> i64 {\n    return x * 3\n}\n").unwrap();
+        fs::write(
+            lib_dir.join("src/lib.mr"),
+            "fn double(x: i64) -> i64 {\n    return x * 2\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            lib_dir.join("src/extra.mr"),
+            "fn triple(x: i64) -> i64 {\n    return x * 3\n}\n",
+        )
+        .unwrap();
 
         add_dependency(&manifest_path, "vec_math", "./deps/vec_math", None).unwrap();
 
         let src_dir = app_dir.join("src");
-        let resolved_main = resolve_package_import(&src_dir, "vec_math").unwrap().unwrap();
+        let resolved_main = resolve_package_import(&src_dir, "vec_math")
+            .unwrap()
+            .unwrap();
         assert_eq!(resolved_main, normalize_path(&lib_dir.join("src/lib.mr")));
 
-        let resolved_sub = resolve_package_import(&src_dir, "vec_math/extra").unwrap().unwrap();
+        let resolved_sub = resolve_package_import(&src_dir, "vec_math/extra")
+            .unwrap()
+            .unwrap();
         assert_eq!(resolved_sub, normalize_path(&lib_dir.join("src/extra.mr")));
 
-        assert!(resolve_package_import(&src_dir, "./local.mr").unwrap().is_none());
+        assert!(resolve_package_import(&src_dir, "./local.mr")
+            .unwrap()
+            .is_none());
         assert!(resolve_package_import(&src_dir, "missing_pkg").is_err());
 
         let (lock_path, deps) = write_lockfile(&manifest_path).unwrap();
         assert!(lock_path.is_file());
         assert_eq!(deps.len(), 1);
         assert_eq!(deps[0].sha256.len(), 64);
+        assert_eq!(deps[0].source_kind, "path");
+    }
+
+    #[test]
+    fn manifest_git_dependency_parse_resolve_lock_and_pinning() {
+        let tmp = PkgTmpDir::new("git_deps");
+        let cache_dir = tmp.0.join("git_cache");
+        let upstream = tmp.0.join("upstream_repo");
+        fs::create_dir_all(upstream.join("src")).unwrap();
+        fs::create_dir_all(upstream.join("subpkg/src")).unwrap();
+
+        git_in(&upstream, &["init", "-b", "main"]);
+        fs::write(
+            upstream.join("mora.toml"),
+            "[package]\nname = \"gmath\"\nversion = \"0.1.0\"\nentry = \"src/lib.mr\"\n",
+        )
+        .unwrap();
+        fs::write(
+            upstream.join("src/lib.mr"),
+            "fn pkg_ver() -> i64 {\n    return 1\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            upstream.join("subpkg/mora.toml"),
+            "[package]\nname = \"subpkg\"\nversion = \"0.1.0\"\nentry = \"src/lib.mr\"\n",
+        )
+        .unwrap();
+        fs::write(
+            upstream.join("subpkg/src/lib.mr"),
+            "fn sub_val() -> i64 {\n    return 100\n}\n",
+        )
+        .unwrap();
+        git_in(&upstream, &["add", "."]);
+        git_in(&upstream, &["commit", "-m", "v1"]);
+        git_in(&upstream, &["tag", "v0.1.0"]);
+        let sha1 = git_in(&upstream, &["rev-parse", "HEAD"]);
+
+        fs::write(
+            upstream.join("src/lib.mr"),
+            "fn pkg_ver() -> i64 {\n    return 2\n}\n",
+        )
+        .unwrap();
+        git_in(&upstream, &["add", "src/lib.mr"]);
+        git_in(&upstream, &["commit", "-m", "v2"]);
+        let sha2 = git_in(&upstream, &["rev-parse", "HEAD"]);
+        assert_ne!(sha1, sha2);
+
+        let url = path_to_file_url(&upstream);
+        let app_dir = tmp.0.join("app");
+        let manifest_path = init_project(&app_dir, Some("git_consumer")).unwrap();
+        let src_dir = app_dir.join("src");
+
+        // 1. Tag resolution -> sha1
+        add_dependency_spec_with_cache(
+            &manifest_path,
+            DependencySpec {
+                name: "gmath_tag".to_string(),
+                source: DependencySource::Git {
+                    url: url.clone(),
+                    rev: None,
+                    branch: None,
+                    tag: Some("v0.1.0".to_string()),
+                    subdir: None,
+                },
+                entry: None,
+            },
+            Some(&cache_dir),
+        )
+        .unwrap();
+        let p_tag = resolve_package_import_with_cache(&src_dir, "gmath_tag", Some(&cache_dir))
+            .unwrap()
+            .unwrap();
+        assert!(fs::read_to_string(&p_tag).unwrap().contains("return 1"));
+
+        // 2. Explicit rev -> sha1
+        add_dependency_spec_with_cache(
+            &manifest_path,
+            DependencySpec {
+                name: "gmath_rev".to_string(),
+                source: DependencySource::Git {
+                    url: url.clone(),
+                    rev: Some(sha1.clone()),
+                    branch: None,
+                    tag: None,
+                    subdir: None,
+                },
+                entry: None,
+            },
+            Some(&cache_dir),
+        )
+        .unwrap();
+        let p_rev = resolve_package_import_with_cache(&src_dir, "gmath_rev", Some(&cache_dir))
+            .unwrap()
+            .unwrap();
+        assert!(fs::read_to_string(&p_rev).unwrap().contains("return 1"));
+
+        // 3. Branch + subdir -> sha2
+        add_dependency_spec_with_cache(
+            &manifest_path,
+            DependencySpec {
+                name: "gmath_branch".to_string(),
+                source: DependencySource::Git {
+                    url: url.clone(),
+                    rev: None,
+                    branch: Some("main".to_string()),
+                    tag: None,
+                    subdir: None,
+                },
+                entry: None,
+            },
+            Some(&cache_dir),
+        )
+        .unwrap();
+        add_dependency_spec_with_cache(
+            &manifest_path,
+            DependencySpec {
+                name: "gsub".to_string(),
+                source: DependencySource::Git {
+                    url: url.clone(),
+                    rev: None,
+                    branch: Some("main".to_string()),
+                    tag: None,
+                    subdir: Some("subpkg".to_string()),
+                },
+                entry: None,
+            },
+            Some(&cache_dir),
+        )
+        .unwrap();
+        let p_sub = resolve_package_import_with_cache(&src_dir, "gsub", Some(&cache_dir))
+            .unwrap()
+            .unwrap();
+        assert!(fs::read_to_string(&p_sub).unwrap().contains("return 100"));
+
+        // 4. Write lockfile & verify sha256 + exact rev pinning without machine cache path leaks
+        let (lock_path, locked_deps) =
+            write_lockfile_with_cache(&manifest_path, Some(&cache_dir)).unwrap();
+        assert_eq!(locked_deps.len(), 4);
+        let lock_txt = fs::read_to_string(&lock_path).unwrap();
+        assert!(
+            !lock_txt.contains(cache_dir.to_string_lossy().as_ref()),
+            "mora.lock must not leak local cache path: {}",
+            lock_txt
+        );
+        let reparsed_lock = parse_lockfile(&lock_txt).unwrap();
+        assert_eq!(reparsed_lock["gmath_branch"].rev.as_deref(), Some(sha2.as_str()));
+        assert_eq!(reparsed_lock["gmath_branch"].entry_rel, "src/lib.mr");
+
+        // 5. Upstream pushes commit 3 on main -> resolve still uses pinned sha2 until lock refresh
+        fs::write(
+            upstream.join("src/lib.mr"),
+            "fn pkg_ver() -> i64 {\n    return 3\n}\n",
+        )
+        .unwrap();
+        git_in(&upstream, &["add", "src/lib.mr"]);
+        git_in(&upstream, &["commit", "-m", "v3"]);
+        let sha3 = git_in(&upstream, &["rev-parse", "HEAD"]);
+
+        let pinned_path =
+            resolve_package_import_with_cache(&src_dir, "gmath_branch", Some(&cache_dir))
+                .unwrap()
+                .unwrap();
+        assert!(fs::read_to_string(&pinned_path).unwrap().contains("return 2"));
+
+        let (_, refreshed_deps) =
+            write_lockfile_with_cache(&manifest_path, Some(&cache_dir)).unwrap();
+        let b_dep = refreshed_deps
+            .iter()
+            .find(|d| d.name == "gmath_branch")
+            .unwrap();
+        assert_eq!(b_dep.rev.as_deref(), Some(sha3.as_str()));
+        let updated_path =
+            resolve_package_import_with_cache(&src_dir, "gmath_branch", Some(&cache_dir))
+                .unwrap()
+                .unwrap();
+        assert!(fs::read_to_string(&updated_path).unwrap().contains("return 3"));
     }
 }

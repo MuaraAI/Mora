@@ -6,7 +6,7 @@
 
 > Bahasa: [English](README.md) | **Bahasa Indonesia**
 
-Mora adalah bahasa pemrograman dari MuaraAI (`v0.2.0`, Apache-2.0) untuk menulis program AI agent, MCP server, dan komputasi tensor CPU/GPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur (`schema`, `llm.ask`, `llm.stream`), konkurensi (`spawn` dan `join`), SQLite + vector store tersemat (`db.*`), MCP server (`mcp.*`), serta dependensi lokal workspace `mora.toml`/`mora.lock` (`path`) langsung di inti bahasa, lalu mengkompilasinya menjadi bundel source `mora-rt` mandiri (`1.20–3.74 MiB`) atau executable C99 native `~49 KiB` (`--native`).
+Mora adalah bahasa pemrograman dari MuaraAI (`v0.2.0`, Apache-2.0) untuk menulis program AI agent, MCP server, dan komputasi tensor CPU/GPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur (`schema`, `llm.ask`, `llm.stream`), konkurensi (`spawn` dan `join`), SQLite + vector store tersemat (`db.*`), MCP server (`mcp.*`), serta dependensi `mora.toml`/`mora.lock` (`path` dan `git`) langsung di inti bahasa, lalu mengkompilasinya menjadi bundel AST biner `mora-rt` mandiri (`1.20–3.74 MiB`) atau executable C99 native `~49 KiB` (`--native`).
 
 ## Masalah yang Dipecahkan & Cara Kerja Mora
 
@@ -88,7 +88,7 @@ Pertimbangkan juga batasan v0.2 berikut sebelum memakai Mora di produksi:
 
 - `--gpu=vulkan` mengeksekusi kernel SPIR-V Vulkan 1.0 secara live (dengan fallback CPU otomatis saat `MORA_GPU=0`), sedangkan `--gpu=cuda` dan `--gpu=metal` memancarkan kode `.cu`/`.mm` (kompilasi ke binary membutuhkan `nvcc` atau macOS Xcode SDK). Training multi-GPU terdistribusi dan serving GPU throughput tinggi masih lebih tepat di PyTorch, JAX, atau engine inferensi khusus.
 - `list[T]`, `map[K, V]`, `for-in`, `schema` penuh, `str.*`, `fs.*`, `os.{args, exit}`, `proc.run`/`ProcResult`, dan `io.{eprint, read_line}` sudah dikompilasi langsung lewat `--native` (`E0501` di `--vm`), sedangkan modul jaringan/agent/DB (`llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, `json.*` non-literal, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`) berjalan di mode Interpreter dan bundler `mora build` (`mora build` menyematkan binary AST tercek `MORA_BUNDLE_V02!` dengan checksum serta stream masking di atas `mora-rt`, sehingga eksekusi berjalan langsung tanpa parsing ulang source dan teks `.mr` mentah tidak bocor lewat `strings`, walau masking biner ini bukan DRM kriptografis; memakainya dengan `--vm`, `--native`, atau `--shared` ditolak bersih dengan kode `E0501`).
-- `mora.toml` / `mora.lock` saat ini khusus mendukung dependensi `path` lokal workspace (dukungan `git` dan registry jarak jauh dijadwalkan di `v0.3`).
+- `mora.toml` / `mora.lock` mendukung dependensi `path` lokal dan dependensi `git` (`git`, `rev`, `branch`, `tag`, `subdir`, `entry`) lengkap dengan pinning commit di `mora.lock` serta cache checkout lokal (`MORA_PKG_CACHE` / `~/.mora/git`); registry paket terpusat dijadwalkan di `v0.3`.
 - Di Windows `x86_64`, CLI dan runtime `mora.exe` berjalan native penuh, sementara kompilasi C99 `--native` / `--shared` saat ini memerlukan MinGW-w64, MSYS2, atau WSL karena kode C hasil emisi memakai `<pthread.h>` dan API POSIX untuk `os`/`proc`.
 
 ## Dibuat Menggunakan Teknologi Apa
@@ -161,7 +161,7 @@ Mora/
 |   |-- vm.rs, codegen_native/    Register Bytecode VM dan generator C99 SIMD/GPU multi-core + runtime `.c`
 |   |-- bundler/, bin/mora_rt.rs  Pembungkus AST biner V2 (`MORA_BUNDLE_V02!`, `--slim`, `--runtime`) & binary runner `mora-rt`
 |   `-- cli.rs, fmt.rs, lsp/      Dispatch CLI (`init`, `pkg`) tanpa `clap` di jalur cepat, formatter, LSP 3.17
-|-- tests/integration.rs          38 integration test end-to-end (checker, VM, AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, paket, LSP 3.17)
+|-- tests/integration.rs          39 integration test end-to-end (checker, VM, AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, paket, LSP 3.17)
 |-- docs/                         Panduan dwibahasa lengkap (`*.md` EN dan `*_ID.md` ID, 9 pasang)
 |-- examples/                     Program `.mr`, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, & `compare/`
 |-- editors/                      Paket ekstensi & setup VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs
