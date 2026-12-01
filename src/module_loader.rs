@@ -18,11 +18,26 @@ struct LoadedUnit {
 }
 
 fn clean_display_path(path: &Path) -> String {
+    let mut prefix: Option<String> = None;
+    let mut has_root = false;
     let mut parts: Vec<String> = Vec::new();
     let is_abs = path.is_absolute();
     for comp in path.components() {
         match comp {
-            Component::RootDir => {}
+            Component::Prefix(p) => {
+                let s = p.as_os_str().to_string_lossy();
+                let cleaned = if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+                    format!(r"\\{}", unc)
+                } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+                    rest.to_string()
+                } else {
+                    s.into_owned()
+                };
+                prefix = Some(cleaned);
+            }
+            Component::RootDir => {
+                has_root = true;
+            }
             Component::CurDir => {}
             Component::ParentDir => {
                 if let Some(last) = parts.last() {
@@ -31,15 +46,27 @@ fn clean_display_path(path: &Path) -> String {
                         continue;
                     }
                 }
-                if !is_abs {
+                if !is_abs && !has_root {
                     parts.push("..".to_string());
                 }
             }
             Component::Normal(os) => parts.push(os.to_string_lossy().into_owned()),
-            Component::Prefix(p) => parts.push(p.as_os_str().to_string_lossy().into_owned()),
         }
     }
-    if is_abs {
+    if let Some(pref) = prefix {
+        let pref = pref.replace('\\', "/");
+        if parts.is_empty() {
+            if has_root {
+                format!("{}/", pref)
+            } else {
+                pref
+            }
+        } else if has_root {
+            format!("{}/{}", pref, parts.join("/"))
+        } else {
+            format!("{}{}", pref, parts.join("/"))
+        }
+    } else if is_abs || has_root {
         format!("/{}", parts.join("/"))
     } else if parts.is_empty() {
         ".".to_string()
@@ -233,8 +260,9 @@ pub fn load_source_from_path_with_overrides(
     )?;
 
     if ordered.len() == 1 && ordered[0].import_lines.is_empty() {
-        let unit = ordered.pop().unwrap();
-        return Ok(SourceFile::new(entry_display, unit.content));
+        if let Some(unit) = ordered.pop() {
+            return Ok(SourceFile::new(entry_display, unit.content));
+        }
     }
 
     let mut merged = String::new();

@@ -310,11 +310,7 @@ fn run_checked_source(
 
     if let Err(err) = run_program(
         &checked,
-        RuntimeConfig {
-            trace,
-            args,
-            ..Default::default()
-        },
+        RuntimeConfig { trace, args },
     ) {
         if let Some(code) = err.exit_code {
             return ExitCode::from((code & 0xff) as u8);
@@ -428,11 +424,7 @@ fn execute_run(
         execute_run_vm_cold(&src_file, &checked, json)
     } else if let Err(err) = run_program(
         &checked,
-        RuntimeConfig {
-            trace,
-            args,
-            ..Default::default()
-        },
+        RuntimeConfig { trace, args },
     ) {
         if let Some(code) = err.exit_code {
             return ExitCode::from((code & 0xff) as u8);
@@ -850,7 +842,9 @@ fn execute_clap_cli() -> ExitCode {
     }
 }
 
-fn discover_test_files(paths: &[PathBuf]) -> (Vec<(PathBuf, bool)>, Vec<(String, String)>) {
+type DiscoveredTests = (Vec<(PathBuf, bool)>, Vec<(String, String)>);
+
+fn discover_test_files(paths: &[PathBuf]) -> DiscoveredTests {
     fn walk_mr_dir(
         dir: &Path,
         out: &mut BTreeMap<PathBuf, bool>,

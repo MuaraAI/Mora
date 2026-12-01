@@ -29,10 +29,14 @@ pub struct RuntimeConfig {
     pub args: Vec<String>,
 }
 
+type HttpPoolMap = HashMap<(String, u16), Vec<(TcpStream, Instant)>>;
+type BoxedHttpResponseFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(u16, String), RuntimeError>> + 'a>>;
+
 pub struct RuntimeClient {
     #[cfg(feature = "tls")]
     http: RefCell<Option<reqwest::Client>>,
-    pool: RefCell<HashMap<(String, u16), Vec<(TcpStream, Instant)>>>,
+    pool: RefCell<HttpPoolMap>,
     reused_conns: Cell<usize>,
     pub trace: bool,
 }
@@ -178,10 +182,9 @@ fn parse_plain_http_url(url: &str) -> Option<(String, u16, String, String)> {
         let suffix = &authority[close_idx + 1..];
         let port = if suffix.is_empty() {
             80
-        } else if let Some(p_str) = suffix.strip_prefix(':') {
-            p_str.parse::<u16>().ok().filter(|p| *p != 0)?
         } else {
-            return None;
+            let p_str = suffix.strip_prefix(':')?;
+            p_str.parse::<u16>().ok().filter(|p| *p != 0)?
         };
         let host_header = if port == 80 {
             format!("[{}]", host)
@@ -844,9 +847,7 @@ impl RuntimeClient {
         bearer: Option<&'a str>,
         body: Option<&'a str>,
         err_kind: &'static str,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<(u16, String), RuntimeError>> + 'a>,
-    > {
+    ) -> BoxedHttpResponseFuture<'a> {
         Box::pin(async move {
             let client = self.reqwest_client()?;
             let mut req = if method == "POST" {
@@ -894,9 +895,7 @@ impl RuntimeClient {
         _bearer: Option<&'a str>,
         _body: Option<&'a str>,
         err_kind: &'static str,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<(u16, String), RuntimeError>> + 'a>,
-    > {
+    ) -> BoxedHttpResponseFuture<'a> {
         Box::pin(async move {
             Err(RuntimeError::new(
                 err_kind,
@@ -908,6 +907,7 @@ impl RuntimeClient {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_and_read_head(
         &self,
         host: &str,
@@ -2207,7 +2207,7 @@ fn tensor_to_json_rec(data: &[f32], shape: &[usize], axis: usize) -> Result<Json
         return Ok(JsonValue::Array(arr));
     }
     let count = shape[axis];
-    let stride = if count == 0 { 0 } else { data.len() / count };
+    let stride = data.len().checked_div(count).unwrap_or(0);
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let slice = &data[i * stride..(i + 1) * stride];

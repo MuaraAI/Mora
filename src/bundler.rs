@@ -264,7 +264,9 @@ pub fn read_embedded_bundle() -> Result<Option<(String, String)>, String> {
     if &trailer[8..] != BUNDLE_MAGIC {
         return Ok(None);
     }
-    let len_bytes: [u8; 8] = trailer[..8].try_into().unwrap();
+    let len_bytes: [u8; 8] = trailer[..8]
+        .try_into()
+        .map_err(|_| "header panjang bundle tidak valid".to_string())?;
     let payload_len = u64::from_le_bytes(len_bytes);
     if payload_len == 0
         || payload_len > MAX_BUNDLE_BYTES as u64

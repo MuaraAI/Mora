@@ -3767,10 +3767,17 @@ fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::IoReadLine { dst, .. } => {
                 types[dst.0] = IrType::Str;
             }
-            IrInstr::Call { dst, ret_ty, .. } | IrInstr::ExternCall { dst, ret_ty, .. } => {
-                if *ret_ty != IrType::Void {
-                    types[dst.0] = ret_ty.clone();
-                }
+            IrInstr::Call {
+                dst,
+                ret_ty,
+                ..
+            }
+            | IrInstr::ExternCall {
+                dst,
+                ret_ty,
+                ..
+            } if *ret_ty != IrType::Void => {
+                types[dst.0] = ret_ty.clone();
             }
             _ => {}
         }
@@ -3832,7 +3839,7 @@ fn type_contains_cow_rec(
             if !visiting.insert(name.clone()) {
                 return false;
             }
-            let found = schema_map.get(name).map_or(false, |s| {
+            let found = schema_map.get(name).is_some_and(|s| {
                 s.fields
                     .iter()
                     .any(|(_, ft)| type_contains_cow_rec(ft, schema_map, visiting))
@@ -3940,21 +3947,18 @@ fn program_uses_sys(program: &IrProgram) -> bool {
                 {
                     return true;
                 }
-                IrInstr::Binary { lhs_ty, .. }
-                    if matches!(lhs_ty, IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_)) =>
-                {
-                    return true;
-                }
-                IrInstr::Print { ty, .. }
-                    if matches!(ty, IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_)) =>
-                {
-                    return true;
-                }
-                IrInstr::ToStr { src_ty, .. }
-                    if matches!(src_ty, IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_)) =>
-                {
-                    return true;
-                }
+                IrInstr::Binary {
+                    lhs_ty: IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_),
+                    ..
+                } => return true,
+                IrInstr::Print {
+                    ty: IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_),
+                    ..
+                } => return true,
+                IrInstr::ToStr {
+                    src_ty: IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_),
+                    ..
+                } => return true,
                 IrInstr::CastInt { src_ty, .. } | IrInstr::CastFloat { src_ty, .. }
                     if *src_ty == IrType::Str =>
                 {
@@ -3998,7 +4002,7 @@ fn collect_schema_deps_rec(
     }
 }
 
-fn topo_sort_schemas<'a>(schemas: &'a [IrSchema]) -> Vec<&'a IrSchema> {
+fn topo_sort_schemas(schemas: &[IrSchema]) -> Vec<&IrSchema> {
     let mut schema_map = BTreeMap::new();
     for s in schemas {
         schema_map.insert(s.name.clone(), s);

@@ -939,7 +939,9 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
     while let Some(frame) = frames.last_mut() {
         let func = &prog.functions[frame.fn_idx];
         if frame.pc >= func.code.len() {
-            let popped = frames.pop().unwrap();
+            let popped = frames
+                .pop()
+                .ok_or_else(|| RuntimeError::new("runtime", "call stack VM kosong"))?;
             let _ = popped.ret_dst;
             if frames.is_empty() {
                 break;
@@ -1539,7 +1541,9 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 let ret_val = opt_reg
                     .map(|r| frame.regs[r.0].clone())
                     .unwrap_or(VmVal::Void);
-                let popped = frames.pop().unwrap();
+                let popped = frames
+                    .pop()
+                    .ok_or_else(|| RuntimeError::new("runtime", "call stack VM kosong"))?;
                 if let Some(caller) = frames.last_mut() {
                     if let Some(dst) = popped.ret_dst {
                         caller.regs[dst.0] = ret_val;
@@ -1606,7 +1610,8 @@ fn vm_binary(
             VmVal::Float(a, ga),
             VmVal::Float(b, gb),
         ) => {
-            let ew = vm_to_ew_op(op).unwrap();
+            let ew = vm_to_ew_op(op)
+                .ok_or_else(|| RuntimeError::new("runtime", "operator elementwise VM tidak didukung"))?;
             let res = match ew {
                 ElementwiseOp::Add => a + b,
                 ElementwiseOp::Sub => a - b,
@@ -1636,7 +1641,8 @@ fn vm_binary(
             VmVal::Tensor(a),
             VmVal::Tensor(b),
         ) => {
-            let ew = vm_to_ew_op(op).unwrap();
+            let ew = vm_to_ew_op(op)
+                .ok_or_else(|| RuntimeError::new("runtime", "operator elementwise VM tidak didukung"))?;
             let mut out = a.broadcast_op(&b, ew)?;
             let na = tape.active_node(a.grad);
             let nb = tape.active_node(b.grad);
@@ -1660,7 +1666,8 @@ fn vm_binary(
             VmVal::Tensor(a),
             VmVal::Float(s, gs),
         ) => {
-            let ew = vm_to_ew_op(op).unwrap();
+            let ew = vm_to_ew_op(op)
+                .ok_or_else(|| RuntimeError::new("runtime", "operator elementwise VM tidak didukung"))?;
             let mut out = a.scalar_op(s, false, ew);
             let nt = tape.active_node(a.grad);
             let ns = tape.active_node(gs);
@@ -1685,7 +1692,8 @@ fn vm_binary(
             VmVal::Float(s, gs),
             VmVal::Tensor(b),
         ) => {
-            let ew = vm_to_ew_op(op).unwrap();
+            let ew = vm_to_ew_op(op)
+                .ok_or_else(|| RuntimeError::new("runtime", "operator elementwise VM tidak didukung"))?;
             let mut out = b.scalar_op(s, true, ew);
             let nt = tape.active_node(b.grad);
             let ns = tape.active_node(gs);

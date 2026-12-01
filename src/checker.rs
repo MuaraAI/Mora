@@ -948,12 +948,10 @@ impl<'a> Checker<'a> {
                     try_block,
                     catch_block,
                     ..
-                } => {
-                    if Self::block_definitely_returns(try_block)
-                        && Self::block_definitely_returns(catch_block)
-                    {
-                        return true;
-                    }
+                } if Self::block_definitely_returns(try_block)
+                    && Self::block_definitely_returns(catch_block) =>
+                {
+                    return true;
                 }
                 _ => {}
             }
@@ -2654,7 +2652,7 @@ impl<'a> Checker<'a> {
                         return None;
                     }
                 };
-                let d_last = x_dims.last().unwrap();
+                let d_last = x_dims.last()?;
                 if !self.check_dim_eq(span, "rmsnorm", d_last, &w_dims[0]) {
                     return None;
                 }
@@ -2924,9 +2922,10 @@ impl<'a> Checker<'a> {
                         return None;
                     }
                 };
+                let q_last = q_dims.last()?;
                 if !self.check_dim_eq(span, "kv_attention", &k_dims[0], &v_dims[0])
                     || !self.check_dim_eq(span, "kv_attention", &k_dims[1], &v_dims[1])
-                    || !self.check_dim_eq(span, "kv_attention", q_dims.last().unwrap(), &k_dims[1])
+                    || !self.check_dim_eq(span, "kv_attention", q_last, &k_dims[1])
                 {
                     return None;
                 }

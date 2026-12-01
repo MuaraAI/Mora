@@ -249,10 +249,8 @@ impl AutogradTape {
                 let op = self.nodes[idx].op.clone();
                 match op {
                     TapeOp::Leaf => {}
-                    TapeOp::ScalarNeg { a } => {
-                        if let Some(pa) = a {
-                            self.accum_scalar(pa, -g);
-                        }
+                    TapeOp::ScalarNeg { a: Some(pa) } => {
+                        self.accum_scalar(pa, -g);
                     }
                     TapeOp::ScalarScalarBin {
                         op,
@@ -307,20 +305,16 @@ impl AutogradTape {
                             self.accum_tensor(pb, &gb);
                         }
                     }
-                    TapeOp::Sum { a, a_shape } => {
-                        if let Some(pa) = a {
-                            let len: usize = a_shape.iter().product();
-                            let ga = vec![g; len];
-                            self.accum_tensor(pa, &ga);
-                        }
+                    TapeOp::Sum { a: Some(pa), a_shape } => {
+                        let len: usize = a_shape.iter().product();
+                        let ga = vec![g; len];
+                        self.accum_tensor(pa, &ga);
                     }
-                    TapeOp::Mean { a, a_shape } => {
-                        if let Some(pa) = a {
-                            let len: usize = a_shape.iter().product();
-                            let scale = if len > 0 { g / (len as f32) } else { 0.0 };
-                            let ga = vec![scale; len];
-                            self.accum_tensor(pa, &ga);
-                        }
+                    TapeOp::Mean { a: Some(pa), a_shape } => {
+                        let len: usize = a_shape.iter().product();
+                        let scale = if len > 0 { g / (len as f32) } else { 0.0 };
+                        let ga = vec![scale; len];
+                        self.accum_tensor(pa, &ga);
                     }
                     TapeOp::MseLoss {
                         pred,
@@ -389,11 +383,9 @@ impl AutogradTape {
 
                 match op {
                     TapeOp::Leaf => {}
-                    TapeOp::Neg { a } => {
-                        if let Some(pa) = a {
-                            let ga: Vec<f32> = grad_out.iter().map(|&v| -v).collect();
-                            self.accum_tensor(pa, &ga);
-                        }
+                    TapeOp::Neg { a: Some(pa) } => {
+                        let ga: Vec<f32> = grad_out.iter().map(|&v| -v).collect();
+                        self.accum_tensor(pa, &ga);
                     }
                     TapeOp::ElemBin {
                         op,
@@ -573,10 +565,9 @@ impl AutogradTape {
                                 }
                                 if let Some(pb) = b {
                                     let mut gb = vec![0.0f32; k];
-                                    for i in 0..m {
-                                        let gi = grad_out[i];
-                                        for p in 0..k {
-                                            gb[p] += a_val.data[i * k + p] * gi;
+                                    for (i, &gi) in grad_out.iter().enumerate().take(m) {
+                                        for (p, gb_p) in gb.iter_mut().enumerate().take(k) {
+                                            *gb_p += a_val.data[i * k + p] * gi;
                                         }
                                     }
                                     self.accum_tensor(pb, &gb);
@@ -586,12 +577,12 @@ impl AutogradTape {
                                 let (k, n) = (*k, *n);
                                 if let Some(pa) = a {
                                     let mut ga = vec![0.0f32; k];
-                                    for p in 0..k {
+                                    for (p, ga_p) in ga.iter_mut().enumerate().take(k) {
                                         let mut acc = 0.0f32;
-                                        for j in 0..n {
-                                            acc += b_val.data[p * n + j] * grad_out[j];
+                                        for (j, &gj) in grad_out.iter().enumerate().take(n) {
+                                            acc += b_val.data[p * n + j] * gj;
                                         }
-                                        ga[p] = acc;
+                                        *ga_p = acc;
                                     }
                                     self.accum_tensor(pa, &ga);
                                 }
@@ -609,106 +600,90 @@ impl AutogradTape {
                             _ => {}
                         }
                     }
-                    TapeOp::Relu { a, a_val } => {
-                        if let Some(pa) = a {
-                            let ga: Vec<f32> = grad_out
-                                .iter()
-                                .zip(a_val.data.iter())
-                                .map(|(&g, &x)| if x > 0.0 { g } else { 0.0 })
-                                .collect();
-                            self.accum_tensor(pa, &ga);
-                        }
+                    TapeOp::Relu { a: Some(pa), a_val } => {
+                        let ga: Vec<f32> = grad_out
+                            .iter()
+                            .zip(a_val.data.iter())
+                            .map(|(&g, &x)| if x > 0.0 { g } else { 0.0 })
+                            .collect();
+                        self.accum_tensor(pa, &ga);
                     }
-                    TapeOp::Transpose { a } => {
-                        if let Some(pa) = a {
-                            if out_shape.len() == 2 {
-                                let rows_out = out_shape[0]; // original N
-                                let cols_out = out_shape[1]; // original M
-                                let mut ga = vec![0.0f32; rows_out * cols_out];
-                                for r in 0..rows_out {
-                                    for c in 0..cols_out {
-                                        ga[c * rows_out + r] = grad_out[r * cols_out + c];
-                                    }
-                                }
-                                self.accum_tensor(pa, &ga);
-                            }
-                        }
-                    }
-                    TapeOp::Exp { a, out_val } => {
-                        if let Some(pa) = a {
-                            let ga: Vec<f32> = grad_out
-                                .iter()
-                                .zip(out_val.data.iter())
-                                .map(|(&g, &y)| g * y)
-                                .collect();
-                            self.accum_tensor(pa, &ga);
-                        }
-                    }
-                    TapeOp::Log { a, a_val } => {
-                        if let Some(pa) = a {
-                            let ga: Vec<f32> = grad_out
-                                .iter()
-                                .zip(a_val.data.iter())
-                                .map(|(&g, &x)| g / x)
-                                .collect();
-                            self.accum_tensor(pa, &ga);
-                        }
-                    }
-                    TapeOp::Sigmoid { a, out_val } => {
-                        if let Some(pa) = a {
-                            let ga: Vec<f32> = grad_out
-                                .iter()
-                                .zip(out_val.data.iter())
-                                .map(|(&g, &y)| g * y * (1.0 - y))
-                                .collect();
-                            self.accum_tensor(pa, &ga);
-                        }
-                    }
-                    TapeOp::Silu { a, a_val } => {
-                        if let Some(pa) = a {
-                            let ga: Vec<f32> = grad_out
-                                .iter()
-                                .zip(a_val.data.iter())
-                                .map(|(&g, &x)| {
-                                    let sig = if x >= 0.0 {
-                                        1.0 / (1.0 + (-x).exp())
-                                    } else {
-                                        let e = x.exp();
-                                        e / (1.0 + e)
-                                    };
-                                    g * sig * (1.0 + x * (1.0 - sig))
-                                })
-                                .collect();
-                            self.accum_tensor(pa, &ga);
-                        }
-                    }
-                    TapeOp::Tanh { a, out_val } => {
-                        if let Some(pa) = a {
-                            let ga: Vec<f32> = grad_out
-                                .iter()
-                                .zip(out_val.data.iter())
-                                .map(|(&g, &y)| g * (1.0 - y * y))
-                                .collect();
-                            self.accum_tensor(pa, &ga);
-                        }
-                    }
-                    TapeOp::Softmax { a, out_val } => {
-                        if let Some(pa) = a {
-                            let cols = *out_shape.last().unwrap_or(&0);
-                            let rows = if cols > 0 { out_val.data.len() / cols } else { 0 };
-                            let mut ga = vec![0.0f32; out_val.data.len()];
-                            for r in 0..rows {
-                                let off = r * cols;
-                                let mut dot = 0.0f32;
-                                for c in 0..cols {
-                                    dot += grad_out[off + c] * out_val.data[off + c];
-                                }
-                                for c in 0..cols {
-                                    ga[off + c] = out_val.data[off + c] * (grad_out[off + c] - dot);
+                    TapeOp::Transpose { a: Some(pa) } => {
+                        if out_shape.len() == 2 {
+                            let rows_out = out_shape[0]; // original N
+                            let cols_out = out_shape[1]; // original M
+                            let mut ga = vec![0.0f32; rows_out * cols_out];
+                            for r in 0..rows_out {
+                                for c in 0..cols_out {
+                                    ga[c * rows_out + r] = grad_out[r * cols_out + c];
                                 }
                             }
                             self.accum_tensor(pa, &ga);
                         }
+                    }
+                    TapeOp::Exp { a: Some(pa), out_val } => {
+                        let ga: Vec<f32> = grad_out
+                            .iter()
+                            .zip(out_val.data.iter())
+                            .map(|(&g, &y)| g * y)
+                            .collect();
+                        self.accum_tensor(pa, &ga);
+                    }
+                    TapeOp::Log { a: Some(pa), a_val } => {
+                        let ga: Vec<f32> = grad_out
+                            .iter()
+                            .zip(a_val.data.iter())
+                            .map(|(&g, &x)| g / x)
+                            .collect();
+                        self.accum_tensor(pa, &ga);
+                    }
+                    TapeOp::Sigmoid { a: Some(pa), out_val } => {
+                        let ga: Vec<f32> = grad_out
+                            .iter()
+                            .zip(out_val.data.iter())
+                            .map(|(&g, &y)| g * y * (1.0 - y))
+                            .collect();
+                        self.accum_tensor(pa, &ga);
+                    }
+                    TapeOp::Silu { a: Some(pa), a_val } => {
+                        let ga: Vec<f32> = grad_out
+                            .iter()
+                            .zip(a_val.data.iter())
+                            .map(|(&g, &x)| {
+                                let sig = if x >= 0.0 {
+                                    1.0 / (1.0 + (-x).exp())
+                                } else {
+                                    let e = x.exp();
+                                    e / (1.0 + e)
+                                };
+                                g * sig * (1.0 + x * (1.0 - sig))
+                            })
+                            .collect();
+                        self.accum_tensor(pa, &ga);
+                    }
+                    TapeOp::Tanh { a: Some(pa), out_val } => {
+                        let ga: Vec<f32> = grad_out
+                            .iter()
+                            .zip(out_val.data.iter())
+                            .map(|(&g, &y)| g * (1.0 - y * y))
+                            .collect();
+                        self.accum_tensor(pa, &ga);
+                    }
+                    TapeOp::Softmax { a: Some(pa), out_val } => {
+                        let cols = *out_shape.last().unwrap_or(&0);
+                        let rows = out_val.data.len().checked_div(cols).unwrap_or(0);
+                        let mut ga = vec![0.0f32; out_val.data.len()];
+                        for r in 0..rows {
+                            let off = r * cols;
+                            let mut dot = 0.0f32;
+                            for c in 0..cols {
+                                dot += grad_out[off + c] * out_val.data[off + c];
+                            }
+                            for c in 0..cols {
+                                ga[off + c] = out_val.data[off + c] * (grad_out[off + c] - dot);
+                            }
+                        }
+                        self.accum_tensor(pa, &ga);
                     }
                     _ => {}
                 }
@@ -772,6 +747,7 @@ mod tests {
     use super::*;
     use crate::tensor::MatmulOut;
 
+    #[allow(clippy::too_many_arguments)]
     fn eval_forward(
         tape: &mut AutogradTape,
         x: &Tensor,

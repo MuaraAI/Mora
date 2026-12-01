@@ -1300,7 +1300,7 @@ impl<'a> Lowerer<'a> {
                 if !visiting.insert(name.clone()) {
                     return true;
                 }
-                let ok = self.checked.schemas.get(name).map_or(false, |d| {
+                let ok = self.checked.schemas.get(name).is_some_and(|d| {
                     d.fields
                         .iter()
                         .all(|(_, ft)| self.schema_is_native(ft, visiting))
@@ -2839,20 +2839,19 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 }
             }
             if field == "push" {
-                if let Some((var_id, obj_ty, steps, _)) = self.lower_lvalue_path(object) {
-                    if let Type::List(elem_sem) = obj_ty {
-                        let (mut val_reg, _) =
-                            self.lower_expr_expected(&args[0], Some(&elem_sem));
-                        val_reg = self.coerce_shape_to_list(val_reg);
-                        let elem_ir = self.parent.type_to_ir(&elem_sem, span);
-                        self.instrs.push(IrInstr::ListPush {
-                            var: var_id,
-                            path: steps,
-                            val: val_reg,
-                            elem_ty: elem_ir,
-                        });
-                        return (self.alloc_reg(), Type::Void);
-                    }
+                if let Some((var_id, Type::List(elem_sem), steps, _)) =
+                    self.lower_lvalue_path(object)
+                {
+                    let (mut val_reg, _) = self.lower_expr_expected(&args[0], Some(&elem_sem));
+                    val_reg = self.coerce_shape_to_list(val_reg);
+                    let elem_ir = self.parent.type_to_ir(&elem_sem, span);
+                    self.instrs.push(IrInstr::ListPush {
+                        var: var_id,
+                        path: steps,
+                        val: val_reg,
+                        elem_ty: elem_ir,
+                    });
+                    return (self.alloc_reg(), Type::Void);
                 }
             }
             if field == "get" {
@@ -2891,22 +2890,22 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 }
             }
             if field == "remove" {
-                if let Some((var_id, obj_ty, steps, _)) = self.lower_lvalue_path(object) {
-                    if let Type::Map(k_sem, v_sem) = obj_ty {
-                        let (key_r, _) = self.lower_expr_expected(&args[0], Some(&k_sem));
-                        let key_ir = self.parent.type_to_ir(&k_sem, span);
-                        let val_ir = self.parent.type_to_ir(&v_sem, span);
-                        let dst = self.alloc_reg();
-                        self.instrs.push(IrInstr::MapRemove {
-                            dst,
-                            var: var_id,
-                            path: steps,
-                            key: key_r,
-                            key_ty: key_ir,
-                            val_ty: val_ir,
-                        });
-                        return (dst, Type::Bool);
-                    }
+                if let Some((var_id, Type::Map(k_sem, v_sem), steps, _)) =
+                    self.lower_lvalue_path(object)
+                {
+                    let (key_r, _) = self.lower_expr_expected(&args[0], Some(&k_sem));
+                    let key_ir = self.parent.type_to_ir(&k_sem, span);
+                    let val_ir = self.parent.type_to_ir(&v_sem, span);
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::MapRemove {
+                        dst,
+                        var: var_id,
+                        path: steps,
+                        key: key_r,
+                        key_ty: key_ir,
+                        val_ty: val_ir,
+                    });
+                    return (dst, Type::Bool);
                 }
             }
             if field == "keys" {
@@ -3334,5 +3333,127 @@ fn substitute_dims(ty: &Type, map: &HashMap<String, Dim>) -> Type {
                 .collect(),
         ),
         other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::check_source;
+
+    #[test]
+    fn lower_tensor_mlp_and_shape_list_coercion() {
+        let code = r#"
+fn step(x: f32[2, 4], w: f32[4, 3]) -> list[i64] {
+    let h = relu(x @ w)
+    let shp = h.shape
+    let first: i64 = shp[0]
+    print(first)
+    return shp
+}
+fn main() {
+    let out = step(zeros(2, 4), ones(4, 3))
+    print(out.len())
+}
+"#;
+        let src = SourceFile::new("ir_tensor.mr", code);
+        let checked = check_source("ir_tensor.mr", code).unwrap();
+        let ir = lower_program(&src, &checked).unwrap();
+        let rendered = format!("{}", ir);
+        assert!(rendered.contains("TENSOR_ZEROS"));
+        assert!(rendered.contains("BIN MatMul"));
+        assert!(rendered.contains("TENSOR_RELU"));
+        assert!(rendered.contains("TENSOR_SHAPE"));
+        assert!(rendered.contains("SHAPE_INDEX"));
+        assert!(rendered.contains("SHAPE_TO_LIST"));
+        assert!(rendered.contains("LIST_LEN"));
+    }
+
+    #[test]
+    fn lower_sys_map_fs_os_proc_io_and_for_in() {
+        let code = r#"
+schema Node {
+    name: str
+    tags: list[str]
+}
+fn main() {
+    var xs: list[Node] = [Node { name: "a", tags: [] }]
+    xs.push(Node { name: "b", tags: ["t"] })
+    for n in xs {
+        print(n)
+    }
+    var m: map[str, i64] = { "x": 1 }
+    m["y"] = 2
+    let v: i64 = m["x"]
+    let vd: i64 = m.get("z", 0)
+    let has_y: bool = m.has("y")
+    let rm: bool = m.remove("x")
+    let ks: list[str] = m.keys()
+    let vs: list[i64] = m.values()
+    let joined: str = str.join(ks, ",")
+    let args: list[str] = os.args()
+    if !fs.exists("tmp_ir_check") {
+        fs.mkdir("tmp_ir_check")
+    }
+    let line: str = io.read_line()
+    let res: ProcResult = proc.run("echo", args, { "K": joined })
+    io.eprint(res.status + v + vd + vs.len() + str(has_y).len() + str(rm).len() + line.len())
+    if false {
+        os.exit(1)
+    }
+}
+"#;
+        let src = SourceFile::new("ir_sys.mr", code);
+        let checked = check_source("ir_sys.mr", code).unwrap();
+        let ir = lower_program(&src, &checked).unwrap();
+        let rendered = format!("{}", ir);
+        for needle in [
+            "schema Node",
+            "LIST_NEW<",
+            "LIST_PUSH<",
+            "MAP_NEW<str, i64>",
+            "MAP_SET<str, i64>",
+            "MAP_GET<str, i64>",
+            "MAP_GET_OR<str, i64>",
+            "MAP_HAS<str>",
+            "MAP_REMOVE<str, i64>",
+            "MAP_KEYS<str>",
+            "MAP_VALUES<i64>",
+            "STR_JOIN(",
+            "OS_ARGS()",
+            "FS_EXISTS(",
+            "FS_MKDIR(",
+            "IO_READ_LINE()",
+            "PROC_RUN(",
+            "FIELD_GET",
+            "EPRINT ",
+            "OS_EXIT ",
+            "LOOP_START",
+        ] {
+            assert!(rendered.contains(needle), "missing {} in:\n{}", needle, rendered);
+        }
+    }
+
+    #[test]
+    fn lower_rejects_interpreter_only_features_with_e0501() {
+        let cases = [
+            ("try_catch", "fn main() {\n    try {\n        print(1)\n    } catch e {\n        print(e.message)\n    }\n}\n"),
+            ("spawn", "fn w() -> i64 { return 1 }\nfn main() {\n    let h = spawn w()\n    print(join(h))\n}\n"),
+            ("time_now", "fn main() {\n    print(time.now_ms())\n}\n"),
+            ("http_get", "fn main() {\n    print(http.get(\"http://localhost\"))\n}\n"),
+            ("db_exec", "fn main() {\n    print(db.exec(\":memory:\", \"SELECT 1\"))\n}\n"),
+            ("llm_ask", "fn main() {\n    print(llm.ask(\"hi\"))\n}\n"),
+        ];
+        for (name, code) in cases {
+            let src = SourceFile::new(format!("{}.mr", name), code);
+            let checked = check_source(&format!("{}.mr", name), code).unwrap();
+            let err = lower_program(&src, &checked).unwrap_err();
+            assert!(
+                err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+                "{} expected E0501, got {:?}",
+                name,
+                err
+            );
+        }
     }
 }

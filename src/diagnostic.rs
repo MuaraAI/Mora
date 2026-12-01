@@ -134,8 +134,8 @@ pub struct RuntimeError {
     pub kind: String,
     pub code: &'static str,
     pub message: String,
-    pub span: Option<Span>,
-    pub help: Option<String>,
+    pub span: Option<Box<Span>>,
+    pub help: Option<Box<str>>,
     pub exit_code: Option<i32>,
 }
 
@@ -178,25 +178,26 @@ impl RuntimeError {
 
     pub fn with_span(mut self, span: Span) -> Self {
         if self.span.is_none() {
-            self.span = Some(span);
+            self.span = Some(Box::new(span));
         }
         self
     }
 
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
-        self.help = Some(help.into());
+        self.help = Some(help.into().into_boxed_str());
         self
     }
 
     pub fn to_diagnostic(&self, source: Option<&SourceFile>) -> Diagnostic {
-        match (source, self.span) {
+        let help = self.help.as_deref().map(str::to_string);
+        match (source, self.span.as_deref().copied()) {
             (Some(src), Some(sp)) => Diagnostic::from_source(
                 self.code,
                 self.kind.clone(),
                 self.message.clone(),
                 src,
                 sp,
-                self.help.clone(),
+                help,
             ),
             (Some(src), None) => Diagnostic {
                 code: self.code.to_string(),
@@ -208,7 +209,7 @@ impl RuntimeError {
                 col: 0,
                 end_col: 0,
                 snippet: String::new(),
-                help: self.help.clone(),
+                help,
             },
             (None, Some(sp)) => Diagnostic {
                 code: self.code.to_string(),
@@ -220,7 +221,7 @@ impl RuntimeError {
                 col: sp.col,
                 end_col: sp.col + 1,
                 snippet: String::new(),
-                help: self.help.clone(),
+                help,
             },
             (None, None) => Diagnostic {
                 code: self.code.to_string(),
@@ -232,7 +233,7 @@ impl RuntimeError {
                 col: 0,
                 end_col: 0,
                 snippet: String::new(),
-                help: self.help.clone(),
+                help,
             },
         }
     }

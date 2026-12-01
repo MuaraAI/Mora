@@ -67,9 +67,7 @@ pub(crate) async fn handle_mcp_jsonrpc(
     };
 
     // Notifications carry no request id and must not emit a response per JSON-RPC 2.0 / MCP.
-    let Some(id_val) = obj.get("id").cloned() else {
-        return None;
-    };
+    let id_val = obj.get("id").cloned()?;
     if id_val.is_null() && method.starts_with("notifications/") {
         return None;
     }

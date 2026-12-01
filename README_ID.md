@@ -6,7 +6,7 @@
 
 > Bahasa: [English](README.md) | **Bahasa Indonesia**
 
-Mora adalah bahasa pemrograman dari MuaraAI (`v0.2.0`, Apache-2.0) untuk menulis program AI agent, MCP server, dan komputasi tensor CPU/GPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur (`schema`, `llm.ask`, `llm.stream`), konkurensi (`spawn` dan `join`), SQLite + vector store tersemat (`db.*`), MCP server (`mcp.*`), serta manajemen paket `mora.toml`/`mora.lock` langsung di inti bahasa, lalu mengkompilasinya menjadi bundel aplikasi mandiri (`1.20–3.74 MiB` via `mora-rt`) atau executable C99 native `~49 KiB`.
+Mora adalah bahasa pemrograman dari MuaraAI (`v0.2.0`, Apache-2.0) untuk menulis program AI agent, MCP server, dan komputasi tensor CPU/GPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur (`schema`, `llm.ask`, `llm.stream`), konkurensi (`spawn` dan `join`), SQLite + vector store tersemat (`db.*`), MCP server (`mcp.*`), serta dependensi lokal workspace `mora.toml`/`mora.lock` (`path`) langsung di inti bahasa, lalu mengkompilasinya menjadi bundel source `mora-rt` mandiri (`1.20–3.74 MiB`) atau executable C99 native `~49 KiB` (`--native`).
 
 ## Masalah yang Dipecahkan & Cara Kerja Mora
 
@@ -84,11 +84,12 @@ Mora v0.2 cocok dipilih jika Anda sedang membangun:
 3. **Kernel matematika untuk dipanggil dari C atau Python:** cek dimensi matriks di `.mr`, lalu ekspor `.so` + header `.h` lewat `mora build --shared --emit-header` untuk C, Rust, atau Python `ctypes`.
 4. **Proyek yang ditulis bersama AI coding agent:** spesifikasi ringkas `SKILL.md`, output diagnostik `mora check --json`, `mora fmt`, serta `mora lsp` (diagnostik, hover, definisi paket, rename lintas file, `codeAction` quick-fix, `semanticTokens`) membantu coding agent memperbaiki bug tensor sebelum kode dijalankan.
 
-Pertimbangkan juga batasan v0.1 berikut sebelum memakai Mora di produksi:
+Pertimbangkan juga batasan v0.2 berikut sebelum memakai Mora di produksi:
 
 - `--gpu=vulkan` mengeksekusi kernel SPIR-V Vulkan 1.0 secara live (dengan fallback CPU otomatis saat `MORA_GPU=0`), sedangkan `--gpu=cuda` dan `--gpu=metal` memancarkan kode `.cu`/`.mm` (kompilasi ke binary membutuhkan `nvcc` atau macOS Xcode SDK). Training multi-GPU terdistribusi dan serving GPU throughput tinggi masih lebih tepat di PyTorch, JAX, atau engine inferensi khusus.
-- Fitur runtime penuh agent (`llm.*`, `http.*`, `mcp.*`, `db.*`, `fs.*`, `str.*`, `os.*`, `proc.*`, `time.*`, `io.*`, `json.*` non-literal, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`, `list[T]`, `map[K, V]`, `ProcResult`) berjalan di mode Interpreter dan bundler `mora build`; memakainya bersama flag `--vm`, `--native`, atau `--shared` akan ditolak saat kompilasi dengan kode `E0501`.
-- Di Windows `x86_64`, CLI dan runtime `mora.exe` berjalan native penuh, sementara kompilasi C99 `--native` / `--shared` saat ini memerlukan MinGW-w64, MSYS2, atau WSL karena kode C hasil emisi memakai `<pthread.h>`.
+- `list[T]`, `map[K, V]`, `for-in`, `schema` penuh, `str.*`, `fs.*`, `os.{args, exit}`, `proc.run`/`ProcResult`, dan `io.{eprint, read_line}` sudah dikompilasi langsung lewat `--native` (`E0501` di `--vm`), sedangkan modul jaringan/agent/DB (`llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, `json.*` non-literal, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`) berjalan di mode Interpreter dan bundler `mora build` (`mora build` menyematkan source `.mr` tercek di atas `mora-rt`, bukan bytecode kompilasi; memakainya dengan `--vm`, `--native`, atau `--shared` ditolak bersih dengan kode `E0501`).
+- `mora.toml` / `mora.lock` saat ini khusus mendukung dependensi `path` lokal workspace (dukungan `git` dan registry jarak jauh dijadwalkan di `v0.3`).
+- Di Windows `x86_64`, CLI dan runtime `mora.exe` berjalan native penuh, sementara kompilasi C99 `--native` / `--shared` saat ini memerlukan MinGW-w64, MSYS2, atau WSL karena kode C hasil emisi memakai `<pthread.h>` dan API POSIX untuk `os`/`proc`.
 
 ## Dibuat Menggunakan Teknologi Apa
 
@@ -282,6 +283,9 @@ Beban kerja: batch embedding 4 dokumen (`?N x ?D`), retrieval `vecs @ q` / `argm
 | `node_ts` (`node v26.13.1`) | 228 / 246 | Runtime Node v26 | Runtime (exit `1`) | 311.80 ms | 104,184 KiB | 378.19 ms |
 | `python` (`3.14`+`httpx`+`numpy`) | 160 / 183 | Python venv + 3 PyPI | Runtime (exit `1`) | 791.68 ms | 60,576 KiB | 858.43 ms |
 
+> [!NOTE]
+> **Keterbukaan Metodologi Suite 1:** Selisih waktu offline `delay=0` (`6.94 ms` vs `179.71 ms` pada `rust_release`) terjadi karena pengujian lokal memakai `http://127.0.0.1` polos: Mora melewati `clap` serta menunda inisialisasi TLS `reqwest` secara lazy, sedangkan baseline Rust memuat pool TLS `reqwest::Client` sejak startup. Pada skenario server upstream nyata ([`docs/benchmarks_ID.md`](docs/benchmarks_ID.md#tes-live-llm-upstream-deepseek-v41-flash--text-embedding-3-large)), latensi didominasi I/O (`11,159 ms` Mora vs `6,859 ms` Python / `6,977 ms` Node / `7,907 ms` Go / `15,631 ms` Rust).
+
 ### 2. Komputasi Tensor Lokal (`--native` vs Mojo 1.2, Julia 1.13, C99, NumPy, PyTorch CPU, `--vm`)
 
 Beban kerja: 80 iterasi MLP 2-layer deterministik (`64x512 -> 512x512 SiLU -> 512x256 ReLU`, `~4.03 GFLOPs` `f32`) dengan pengecekan checksum numerik ketat (`~22.657`, toleransi `< 1e-2`). Laporan lengkap: [examples/compare/compute/README_ID.md](examples/compare/compute/README_ID.md) dan [docs/benchmarks_ID.md](docs/benchmarks_ID.md).
@@ -300,6 +304,9 @@ Beban kerja: 80 iterasi MLP 2-layer deterministik (`64x512 -> 512x512 SiLU -> 51
 | `julia` (`1.13.4` cold JIT, 3 run) | 31 / 39 | Julia JIT + depot | Error runtime | 3,218.25 ms | 321,308 KiB | `22.657144` |
 | `pytorch_cpu` (`2.15.0+cpu`) | 27 / 38 | Python + Torch CPU | Error runtime | 3,731.35 ms | 254,612 KiB | `22.657185` |
 | `mora_vm` (`mora run --vm`, 1 run) | **26 / 28** | CLI `mora` bersama | **Compile-time (`E0301`)** | 11,571.36 ms | 8,596 KiB | `22.656294` |
+
+> [!NOTE]
+> **Keterbukaan Metodologi Suite 2:** `mora_native` (`356.56 ms`) memakai multi-core `pthread` + microkernel AVX2/FMA ter-tiling, sedangkan `c99_o3` (`1,089.77 ms` loop 3-lapis naif) dan `mojo_native` (`416.81 ms` `mojo 1.2` standalone) berjalan 1 thread. Saat dikunci sama-sama 1 thread (`MORA_NUM_THREADS=1`), `mora_native_1t` (`422.65 ms`) berada tipis di belakang `mojo_native` (`416.81 ms`) namun tanpa ketergantungan library `.so` eksternal Modular.
 
 ### 3. AI Second Brain + MCP Server (5 Bahasa / 8 Target Eksekusi)
 
@@ -334,7 +341,7 @@ Seluruh panduan tersedia dalam Bahasa Indonesia (`*_ID.md`) dan Bahasa Inggris. 
 | Native AOT, GPU, VM & C FFI | [docs/native-aot-and-vm_ID.md](docs/native-aot-and-vm_ID.md) | [docs/native-aot-and-vm.md](docs/native-aot-and-vm.md) | Mora IR, fusi GPU (`--gpu`), Arena Planner O(1), `--vm`, `--native`, `--shared`, `extern fn` |
 | CLI, Diagnostik & LSP | [docs/cli-and-diagnostics_ID.md](docs/cli-and-diagnostics_ID.md) | [docs/cli-and-diagnostics.md](docs/cli-and-diagnostics.md) | Flag (`--gpu`, `--emit-gpu`), `--json`, `--trace`, `E0101`–`E0501`, LSP 3.17 |
 | Benchmark & Metodologi | [docs/benchmarks_ID.md](docs/benchmarks_ID.md) | [docs/benchmarks.md](docs/benchmarks.md) | Laporan Suite 1 Agent, Suite 2 Compute (+ Vulkan GPU), & Suite 3 MCP Server |
-| Cakupan v0.1 & Roadmap | [docs/roadmap_ID.md](docs/roadmap_ID.md) | [docs/roadmap.md](docs/roadmap.md) | Fase 1-2 selesai, batasan jujur, & rencana runtime ramping `< 1 MB` `mora-rt` Fase 3 |
+| Cakupan v0.2 & Roadmap | [docs/roadmap_ID.md](docs/roadmap_ID.md) | [docs/roadmap.md](docs/roadmap.md) | Fase 1-3 selesai, Fase 4 (Tahap 0.1-0.2b), batasan jujur & rencana berikutnya |
 | Integrasi Editor | [editors/README_ID.md](editors/README_ID.md) | [editors/README.md](editors/README.md) | VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs |
 | Sistem Desain Visual | [DESIGN_ID.md](DESIGN_ID.md) | [DESIGN.md](DESIGN.md) | Palet Graphite & Vermilion, token WCAG 2.1, geometri logo G1 |
 

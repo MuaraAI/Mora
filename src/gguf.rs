@@ -165,6 +165,15 @@ impl<'a> Cursor<'a> {
         Ok(slice)
     }
 
+    fn read_array<const N: usize>(&mut self) -> Result<[u8; N], RuntimeError> {
+        self.read_bytes(N)?.try_into().map_err(|_| {
+            RuntimeError::new(
+                "runtime",
+                format!("ukuran field GGUF tidak cocok (butuh {} byte)", N),
+            )
+        })
+    }
+
     fn read_u8(&mut self) -> Result<u8, RuntimeError> {
         Ok(self.read_bytes(1)?[0])
     }
@@ -174,43 +183,35 @@ impl<'a> Cursor<'a> {
     }
 
     fn read_u16(&mut self) -> Result<u16, RuntimeError> {
-        let b: [u8; 2] = self.read_bytes(2)?.try_into().unwrap();
-        Ok(u16::from_le_bytes(b))
+        Ok(u16::from_le_bytes(self.read_array::<2>()?))
     }
 
     fn read_i16(&mut self) -> Result<i16, RuntimeError> {
-        let b: [u8; 2] = self.read_bytes(2)?.try_into().unwrap();
-        Ok(i16::from_le_bytes(b))
+        Ok(i16::from_le_bytes(self.read_array::<2>()?))
     }
 
     fn read_u32(&mut self) -> Result<u32, RuntimeError> {
-        let b: [u8; 4] = self.read_bytes(4)?.try_into().unwrap();
-        Ok(u32::from_le_bytes(b))
+        Ok(u32::from_le_bytes(self.read_array::<4>()?))
     }
 
     fn read_i32(&mut self) -> Result<i32, RuntimeError> {
-        let b: [u8; 4] = self.read_bytes(4)?.try_into().unwrap();
-        Ok(i32::from_le_bytes(b))
+        Ok(i32::from_le_bytes(self.read_array::<4>()?))
     }
 
     fn read_u64(&mut self) -> Result<u64, RuntimeError> {
-        let b: [u8; 8] = self.read_bytes(8)?.try_into().unwrap();
-        Ok(u64::from_le_bytes(b))
+        Ok(u64::from_le_bytes(self.read_array::<8>()?))
     }
 
     fn read_i64(&mut self) -> Result<i64, RuntimeError> {
-        let b: [u8; 8] = self.read_bytes(8)?.try_into().unwrap();
-        Ok(i64::from_le_bytes(b))
+        Ok(i64::from_le_bytes(self.read_array::<8>()?))
     }
 
     fn read_f32(&mut self) -> Result<f32, RuntimeError> {
-        let b: [u8; 4] = self.read_bytes(4)?.try_into().unwrap();
-        Ok(f32::from_le_bytes(b))
+        Ok(f32::from_le_bytes(self.read_array::<4>()?))
     }
 
     fn read_f64(&mut self) -> Result<f64, RuntimeError> {
-        let b: [u8; 8] = self.read_bytes(8)?.try_into().unwrap();
-        Ok(f64::from_le_bytes(b))
+        Ok(f64::from_le_bytes(self.read_array::<8>()?))
     }
 
     fn read_str(&mut self) -> Result<String, RuntimeError> {
@@ -421,7 +422,7 @@ impl GgufFile {
             GgmlType::F32 => numel.checked_mul(4),
             GgmlType::F16 | GgmlType::BF16 => numel.checked_mul(2),
             GgmlType::Q8_0 => {
-                if numel % 32 != 0 {
+                if !numel.is_multiple_of(32) {
                     return Err(RuntimeError::new(
                         "runtime",
                         format!(
@@ -433,7 +434,7 @@ impl GgufFile {
                 (numel / 32).checked_mul(34)
             }
             GgmlType::Q4_0 => {
-                if numel % 32 != 0 {
+                if !numel.is_multiple_of(32) {
                     return Err(RuntimeError::new(
                         "runtime",
                         format!(
@@ -445,7 +446,7 @@ impl GgufFile {
                 (numel / 32).checked_mul(18)
             }
             GgmlType::Q4K => {
-                if numel % 256 != 0 {
+                if !numel.is_multiple_of(256) {
                     return Err(RuntimeError::new(
                         "runtime",
                         format!(
@@ -457,7 +458,7 @@ impl GgufFile {
                 (numel / 256).checked_mul(144)
             }
             GgmlType::Q6K => {
-                if numel % 256 != 0 {
+                if !numel.is_multiple_of(256) {
                     return Err(RuntimeError::new(
                         "runtime",
                         format!(
@@ -572,8 +573,7 @@ pub fn f32_to_bf16(val: f32) -> u16 {
 
 fn dequantize_f32(raw: &[u8], numel: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(numel);
-    for chunk in raw.chunks_exact(4) {
-        let b: [u8; 4] = chunk.try_into().unwrap();
+    for &b in raw.as_chunks::<4>().0 {
         out.push(f32::from_le_bytes(b));
     }
     out
@@ -581,8 +581,7 @@ fn dequantize_f32(raw: &[u8], numel: usize) -> Vec<f32> {
 
 fn dequantize_f16(raw: &[u8], numel: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(numel);
-    for chunk in raw.chunks_exact(2) {
-        let b: [u8; 2] = chunk.try_into().unwrap();
+    for &b in raw.as_chunks::<2>().0 {
         out.push(f16_to_f32(u16::from_le_bytes(b)));
     }
     out
@@ -590,8 +589,7 @@ fn dequantize_f16(raw: &[u8], numel: usize) -> Vec<f32> {
 
 fn dequantize_bf16(raw: &[u8], numel: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(numel);
-    for chunk in raw.chunks_exact(2) {
-        let b: [u8; 2] = chunk.try_into().unwrap();
+    for &b in raw.as_chunks::<2>().0 {
         out.push(bf16_to_f32(u16::from_le_bytes(b)));
     }
     out
@@ -599,7 +597,7 @@ fn dequantize_bf16(raw: &[u8], numel: usize) -> Vec<f32> {
 
 fn dequantize_q8_0(raw: &[u8], numel: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(numel);
-    for block in raw.chunks_exact(34) {
+    for block in raw.as_chunks::<34>().0 {
         let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
         for &q in &block[2..34] {
             out.push((q as i8 as f32) * scale);
@@ -610,7 +608,7 @@ fn dequantize_q8_0(raw: &[u8], numel: usize) -> Vec<f32> {
 
 fn dequantize_q4_0(raw: &[u8], numel: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; numel];
-    for (b_idx, block) in raw.chunks_exact(18).enumerate() {
+    for (b_idx, block) in raw.as_chunks::<18>().0.iter().enumerate() {
         let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
         let base = b_idx * 32;
         for j in 0..16 {
@@ -637,7 +635,7 @@ fn get_scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
 
 fn dequantize_q4_k(raw: &[u8], numel: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; numel];
-    for (b_idx, block) in raw.chunks_exact(144).enumerate() {
+    for (b_idx, block) in raw.as_chunks::<144>().0.iter().enumerate() {
         let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
         let dmin = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
         let scales = &block[4..16];
@@ -663,7 +661,7 @@ fn dequantize_q4_k(raw: &[u8], numel: usize) -> Vec<f32> {
 
 fn dequantize_q6_k(raw: &[u8], numel: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; numel];
-    for (b_idx, block) in raw.chunks_exact(210).enumerate() {
+    for (b_idx, block) in raw.as_chunks::<210>().0.iter().enumerate() {
         let ql = &block[0..128];
         let qh = &block[128..192];
         let scales = &block[192..208];
@@ -676,7 +674,7 @@ fn dequantize_q6_k(raw: &[u8], numel: usize) -> Vec<f32> {
             let sc_h = &scales[half * 8..half * 8 + 8];
             for l in 0..32 {
                 let is = l / 16;
-                let q1 = (((ql_h[l] & 0x0F) | (((qh_h[l] >> 0) & 3) << 4)) as i32) - 32;
+                let q1 = (((ql_h[l] & 0x0F) | ((qh_h[l] & 3) << 4)) as i32) - 32;
                 let q2 = (((ql_h[l + 32] & 0x0F) | (((qh_h[l] >> 2) & 3) << 4)) as i32) - 32;
                 let q3 = (((ql_h[l] >> 4) | (((qh_h[l] >> 4) & 3) << 4)) as i32) - 32;
                 let q4 = (((ql_h[l + 32] >> 4) | (((qh_h[l] >> 6) & 3) << 4)) as i32) - 32;
@@ -691,11 +689,11 @@ fn dequantize_q6_k(raw: &[u8], numel: usize) -> Vec<f32> {
 }
 
 pub fn quantize_q4_k(data: &[f32]) -> Result<Vec<u8>, String> {
-    if data.len() % 256 != 0 {
+    if !data.len().is_multiple_of(256) {
         return Err("quantize_q4_k membutuhkan panjang data kelipatan 256".to_string());
     }
     let mut out = Vec::with_capacity((data.len() / 256) * 144);
-    for block in data.chunks_exact(256) {
+    for block in data.as_chunks::<256>().0 {
         let mut scales_f = [0.0f32; 8];
         let mut mins_f = [0.0f32; 8];
         let mut max_scale = 0.0f32;
@@ -788,11 +786,11 @@ pub fn quantize_q4_k(data: &[f32]) -> Result<Vec<u8>, String> {
 }
 
 pub fn quantize_q6_k(data: &[f32]) -> Result<Vec<u8>, String> {
-    if data.len() % 256 != 0 {
+    if !data.len().is_multiple_of(256) {
         return Err("quantize_q6_k membutuhkan panjang data kelipatan 256".to_string());
     }
     let mut out = Vec::with_capacity((data.len() / 256) * 210);
-    for block in data.chunks_exact(256) {
+    for block in data.as_chunks::<256>().0 {
         let mut scales_f = [0.0f32; 16];
         let mut max_s = 0.0f32;
         for k in 0..16 {
@@ -856,11 +854,11 @@ pub fn quantize_q6_k(data: &[f32]) -> Result<Vec<u8>, String> {
 }
 
 pub fn quantize_q8_0(data: &[f32]) -> Result<Vec<u8>, String> {
-    if data.len() % 32 != 0 {
+    if !data.len().is_multiple_of(32) {
         return Err("quantize_q8_0 membutuhkan panjang data kelipatan 32".to_string());
     }
     let mut out = Vec::with_capacity((data.len() / 32) * 34);
-    for block in data.chunks_exact(32) {
+    for block in data.as_chunks::<32>().0 {
         let amax = block.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
         let d = amax / 127.0;
         let id = if d != 0.0 { 1.0 / d } else { 0.0 };
@@ -874,11 +872,11 @@ pub fn quantize_q8_0(data: &[f32]) -> Result<Vec<u8>, String> {
 }
 
 pub fn quantize_q4_0(data: &[f32]) -> Result<Vec<u8>, String> {
-    if data.len() % 32 != 0 {
+    if !data.len().is_multiple_of(32) {
         return Err("quantize_q4_0 membutuhkan panjang data kelipatan 32".to_string());
     }
     let mut out = Vec::with_capacity((data.len() / 32) * 18);
-    for block in data.chunks_exact(32) {
+    for block in data.as_chunks::<32>().0 {
         let mut amax = 0.0f32;
         let mut max_signed = 0.0f32;
         for &v in block {
@@ -976,7 +974,7 @@ fn write_meta_kv(buf: &mut Vec<u8>, key: &str, val: &GgufMetaValue) {
 pub fn write_gguf_v3(
     metadata: &[(&str, GgufMetaValue)],
     tensors: &[GgufWriteTensor<'_>],
-) -> Vec<u8> {
+) -> Result<Vec<u8>, RuntimeError> {
     let mut out = Vec::new();
     out.extend_from_slice(GGUF_MAGIC);
     out.extend_from_slice(&3u32.to_le_bytes());
@@ -996,21 +994,25 @@ pub fn write_gguf_v3(
         }
         out.extend_from_slice(&(t.ggml_type as u32).to_le_bytes());
         out.extend_from_slice(&(cur_offset as u64).to_le_bytes());
-        let padded_len = align_up(t.raw_bytes.len(), DEFAULT_ALIGNMENT).unwrap();
-        cur_offset += padded_len;
+        let padded_len = align_up(t.raw_bytes.len(), DEFAULT_ALIGNMENT)?;
+        cur_offset = cur_offset
+            .checked_add(padded_len)
+            .ok_or_else(|| RuntimeError::new("runtime", "ukuran tensor GGUF overflow"))?;
     }
 
-    let data_start = align_up(out.len(), DEFAULT_ALIGNMENT).unwrap();
+    let data_start = align_up(out.len(), DEFAULT_ALIGNMENT)?;
     out.resize(data_start, 0);
 
     for t in tensors {
         let start = out.len();
         out.extend_from_slice(&t.raw_bytes);
-        let padded_end = start + align_up(t.raw_bytes.len(), DEFAULT_ALIGNMENT).unwrap();
+        let padded_end = start
+            .checked_add(align_up(t.raw_bytes.len(), DEFAULT_ALIGNMENT)?)
+            .ok_or_else(|| RuntimeError::new("runtime", "ukuran data GGUF overflow"))?;
         out.resize(padded_end, 0);
     }
 
-    out
+    Ok(out)
 }
 
 pub fn encode_tensor_bytes(tensor: &Tensor, quant: GgmlType) -> Result<Vec<u8>, RuntimeError> {
@@ -1037,9 +1039,12 @@ pub fn encode_tensor_bytes(tensor: &Tensor, quant: GgmlType) -> Result<Vec<u8>, 
     }
 }
 
-fn load_existing_gguf_parts(
-    path: &Path,
-) -> Result<(BTreeMap<String, GgufMetaValue>, Vec<(String, Vec<usize>, GgmlType, Vec<u8>)>), RuntimeError> {
+type ExistingGgufParts = (
+    BTreeMap<String, GgufMetaValue>,
+    Vec<(String, Vec<usize>, GgmlType, Vec<u8>)>,
+);
+
+fn load_existing_gguf_parts(path: &Path) -> Result<ExistingGgufParts, RuntimeError> {
     if !path.exists() {
         return Ok((BTreeMap::new(), Vec::new()));
     }
@@ -1070,7 +1075,7 @@ fn write_gguf_parts(
             raw_bytes: raw.clone(),
         })
         .collect();
-    let bytes = write_gguf_v3(&meta_refs, &tensor_refs);
+    let bytes = write_gguf_v3(&meta_refs, &tensor_refs)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| {
@@ -1163,7 +1168,8 @@ mod tests {
                     raw_bytes: raw_q4,
                 },
             ],
-        );
+        )
+        .unwrap();
 
         let gguf = GgufFile::from_bytes(bytes).unwrap();
         assert_eq!(gguf.version, 3);
@@ -1279,7 +1285,8 @@ mod tests {
                     raw_bytes: raw_q6k,
                 },
             ],
-        );
+        )
+        .unwrap();
 
         let gf = GgufFile::from_bytes(bytes).unwrap();
         let t_q4k = gf.load_tensor("w_q4k").unwrap();
@@ -1341,7 +1348,7 @@ mod tests {
         // u1 = 40 (low=8, hi=2), u2 = 20 (low=4, hi=1), u3 = 50 (low=2, hi=3), u4 = 12 (low=12, hi=0)
         blk_q6k[64 + 16] = (8u8 & 0x0F) | ((2u8 & 0x0F) << 4);
         blk_q6k[64 + 32 + 16] = (4u8 & 0x0F) | ((12u8 & 0x0F) << 4);
-        blk_q6k[128 + 32 + 16] = 2u8 | (1u8 << 2) | (3u8 << 4) | (0u8 << 6);
+        blk_q6k[128 + 32 + 16] = 2u8 | (1u8 << 2) | (3u8 << 4);
         let out_q6k = dequantize_q6_k(&blk_q6k, 256);
         // idx 128+16 = 144: d*(3)*(40-32) = 0.5*3*8 = 12.0
         // idx 128+48 = 176: d*(-2)*(20-32) = 0.5*(-2)*(-12) = 12.0
