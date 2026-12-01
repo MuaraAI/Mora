@@ -152,6 +152,7 @@ impl RuntimeError {
             "assertion" => codes::E0408_ASSERTION,
             "db" => codes::E0409_DB,
             "mcp" => codes::E0410_MCP,
+            "native" => codes::E0501_NATIVE_UNSUPPORTED,
             _ => codes::E0401_RUNTIME,
         };
         Self {

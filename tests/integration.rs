@@ -3998,17 +3998,285 @@ fn assert_eq_check(a: list[str], b: list[str]) {
     assert!(out_txt.contains("SHAPE=5 LIST=[2, 3] EQ=true"));
     assert!(out_txt.contains("Program { meta: Meta { count: 6, name: \"demo\" }, tokens: [Token { kind: \"KW\", lexeme: \"FN\", line: 1 }"));
 
-    // Verify os.* / proc.* / map still emit E0501 under --native until Tahap 0.2b
-    let e0501_os = dir.file("e0501_os.mr");
-    fs::write(&e0501_os, "fn main() {\n    print(os.args())\n}\n").unwrap();
+    // Verify time.* still emits E0501 under --native
+    let e0501_time = dir.file("e0501_time.mr");
+    fs::write(&e0501_time, "fn main() {\n    print(time.now_ms())\n}\n").unwrap();
     let e0501_out = Command::new(mora_bin())
         .arg("build")
-        .arg(&e0501_os)
+        .arg(&e0501_time)
         .arg("-o")
-        .arg(dir.file("e0501_os_bin"))
+        .arg(dir.file("e0501_time_bin"))
         .arg("--native")
         .output()
         .unwrap();
     assert!(!e0501_out.status.success());
     assert!(String::from_utf8_lossy(&e0501_out.stderr).contains("E0501"));
+}
+
+#[test]
+fn p13_native_tahap0_2b_map_fs_os_proc_io() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let dir = TempDirGuard::new("tahap0_2b_native");
+    let script = dir.file("sys_parity.mr");
+    let native_bin = dir.file("sys_parity_bin");
+
+    let code = r#"
+schema Entry {
+    tag: str
+    count: i64
+}
+
+fn run_all() {
+    let args: list[str] = os.args()
+    let work: str = args[0]
+    let line1: str = io.read_line()
+    let line2: str = io.read_line()
+    print("ARGS=" + str(args.len()) + "|" + args[1] + "|" + args[2])
+    print("STDIN=" + line1 + "|" + line2)
+    io.eprint("ERR_MSG:" + line1)
+    io.eprint(123)
+
+    // 1. Maps: str/i64/bool keys, duplicate keys, empty {}, CoW isolation, nested schema/list mutation
+    var scores: map[str, i64] = { "beta": 20, "alpha": 10, "alpha": 15 }
+    let snap_scores: map[str, i64] = scores
+    scores["gamma"] = 30
+    scores["beta"] = 25
+    let rem_hit: bool = scores.remove("alpha")
+    let rem_miss: bool = scores.remove("none")
+    print("SCORES=" + str(scores) + " SNAP=" + str(snap_scores))
+    print("MAP_OPS=" + str(scores.len()) + "|" + str(len(scores)) + "|" + str(scores.has("beta")) + "|" + str(scores.has("alpha")) + "|" + str(scores.get("beta", -1)) + "|" + str(scores.get("missing", -1)) + "|" + str(rem_hit) + "|" + str(rem_miss))
+    print("KEYS=" + str(scores.keys()) + " VALS=" + str(scores.values()))
+
+    let empty_m: map[str, i64] = {}
+    print("EMPTY_EQ=" + str(str(empty_m) == "{}") + "|" + str(empty_m.len() == 0) + "|" + str(str(scores) == str(snap_scores)) + "|" + str(str(scores) != str(snap_scores)))
+
+    let imap: map[i64, str] = { 10: "ten", -2: "neg", 0: "zero" }
+    print("IMAP=" + str(imap) + " K=" + str(imap.keys()) + " V=" + str(imap[-2]))
+
+    var bmap: map[bool, list[i64]] = { true: [1, 2], false: [9] }
+    let bsnap: map[bool, list[i64]] = bmap
+    bmap[true].push(3)
+    var vals_view: list[list[i64]] = bmap.values()
+    vals_view[0].push(99)
+    print("BMAP=" + str(bmap) + " BSNAP=" + str(bsnap) + " VALVIEW=" + str(vals_view))
+
+    var smap: map[str, Entry] = { "k": Entry { tag: "init", count: 1 } }
+    let ssnap: map[str, Entry] = smap
+    smap["k"].count = 42
+    print("SMAP=" + str(smap) + " SSNAP=" + str(ssnap))
+
+    // 2. Filesystem operations
+    let nested_dir: str = work + "/sub/inner"
+    fs.mkdir(nested_dir)
+    let file_b: str = nested_dir + "/b.txt"
+    let file_a: str = nested_dir + "/a.txt"
+    fs.write(file_a, "hello-a")
+    fs.write(file_b, "hello-b\nline2")
+    fs.write(work + "/sub/auto_dir/c.txt", "nested-auto")
+    let dir_entries: list[str] = fs.list_dir(nested_dir)
+    print("FS_EXISTS=" + str(fs.exists(file_a)) + "|" + str(fs.is_dir(nested_dir)) + "|" + str(fs.is_dir(file_a)) + "|" + str(fs.exists(work + "/nope")))
+    print("FS_LIST=" + str(dir_entries) + " READ=" + fs.read(file_b))
+    fs.remove(file_a)
+    print("FS_AFTER_RM_FILE=" + str(fs.exists(file_a)) + "|" + str(fs.list_dir(nested_dir)))
+    fs.remove(work + "/sub")
+    print("FS_AFTER_RM_DIR=" + str(fs.exists(work + "/sub")))
+
+    // 3. Process execution
+    let p_ok: ProcResult = proc.run("/bin/sh", ["-c", "printf 'out:%s:%s' \"$1\" \"$MORA_ENV_VAL\"; printf 'err:%s' \"$MORA_ENV_VAL\" >&2", "sh", "argX"], { "MORA_ENV_VAL": "mora123" })
+    let p_same: ProcResult = proc.run("/bin/sh", ["-c", "printf 'out:%s:%s' \"$1\" \"$MORA_ENV_VAL\"; printf 'err:%s' \"$MORA_ENV_VAL\" >&2", "sh", "argX"], { "MORA_ENV_VAL": "mora123" })
+    let p_fail: ProcResult = proc.run("/bin/sh", ["-c", "echo fail-out; echo fail-err >&2; exit 7"], {})
+    print("PROC_OK=" + str(p_ok) + "|" + str(p_ok.status) + "|" + p_ok.stdout + "|" + p_ok.stderr)
+    print("PROC_FAIL=" + str(p_fail.status) + "|" + str.trim(p_fail.stdout) + "|" + str.trim(p_fail.stderr))
+    print("PROC_EQ=" + str(str(p_ok) == str(p_same)) + "|" + str(p_ok.status != p_fail.status))
+}
+
+fn main() {
+    run_all()
+}
+"#;
+    fs::write(&script, code).unwrap();
+
+    let interp_work = dir.file("work_interp");
+    let native_work = dir.file("work_native");
+    fs::create_dir_all(&interp_work).unwrap();
+    fs::create_dir_all(&native_work).unwrap();
+
+    let stdin_payload = b"hello stdin\r\nsecond line\n";
+
+    let mut interp_cmd = Command::new(mora_bin())
+        .arg("run")
+        .arg(&script)
+        .arg("--")
+        .arg(&interp_work)
+        .arg("argA")
+        .arg("argB")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn interpreter");
+    interp_cmd
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(stdin_payload)
+        .unwrap();
+    let interp_out = interp_cmd.wait_with_output().expect("wait interpreter");
+    assert!(
+        interp_out.status.success(),
+        "interpreter failed: {}",
+        String::from_utf8_lossy(&interp_out.stderr)
+    );
+
+    let bld_out = Command::new(mora_bin())
+        .arg("build")
+        .arg(&script)
+        .arg("-o")
+        .arg(&native_bin)
+        .arg("--native")
+        .output()
+        .expect("build native");
+    assert!(
+        bld_out.status.success(),
+        "native build failed: {}",
+        String::from_utf8_lossy(&bld_out.stderr)
+    );
+
+    let mut nat_cmd = Command::new(&native_bin)
+        .arg(&native_work)
+        .arg("argA")
+        .arg("argB")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn native");
+    nat_cmd
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(stdin_payload)
+        .unwrap();
+    let nat_out = nat_cmd.wait_with_output().expect("wait native");
+    assert!(
+        nat_out.status.success(),
+        "native failed: {}",
+        String::from_utf8_lossy(&nat_out.stderr)
+    );
+
+    let interp_stdout = String::from_utf8_lossy(&interp_out.stdout);
+    let nat_stdout = String::from_utf8_lossy(&nat_out.stdout);
+    assert_eq!(nat_stdout, interp_stdout, "stdout mismatch");
+    assert_eq!(
+        String::from_utf8_lossy(&nat_out.stderr),
+        String::from_utf8_lossy(&interp_out.stderr),
+        "stderr mismatch"
+    );
+    assert!(nat_stdout.contains("ARGS=3|argA|argB"));
+    assert!(nat_stdout.contains("STDIN=hello stdin|second line"));
+    assert!(nat_stdout.contains("SCORES={\"beta\": 25, \"gamma\": 30} SNAP={\"alpha\": 15, \"beta\": 20}"));
+    assert!(nat_stdout.contains("EMPTY_EQ=true|true|false|true"));
+    assert!(nat_stdout.contains("BMAP={false: [9], true: [1, 2, 3]} BSNAP={false: [9], true: [1, 2]}"));
+    assert!(nat_stdout.contains("PROC_OK=ProcResult(status=0)|0|out:argX:mora123|err:mora123"));
+    assert!(nat_stdout.contains("PROC_FAIL=7|fail-out|fail-err"));
+    assert!(nat_stdout.contains("PROC_EQ=true|true"));
+
+    // 4. os.exit(42) flushes stdout/stderr and returns exact code
+    let exit_mr = dir.file("exit_code.mr");
+    let exit_bin = dir.file("exit_code_bin");
+    fs::write(
+        &exit_mr,
+        "fn main() {\n    print(\"before_exit\")\n    io.eprint(\"err_before_exit\")\n    os.exit(42)\n    print(\"after_exit\")\n}\n",
+    )
+    .unwrap();
+    let bld_exit = Command::new(mora_bin())
+        .arg("build")
+        .arg(&exit_mr)
+        .arg("-o")
+        .arg(&exit_bin)
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(bld_exit.status.success(), "{}", String::from_utf8_lossy(&bld_exit.stderr));
+    let run_exit = Command::new(&exit_bin).output().unwrap();
+    assert_eq!(run_exit.status.code(), Some(42));
+    assert_eq!(String::from_utf8_lossy(&run_exit.stdout), "before_exit\n");
+    assert_eq!(String::from_utf8_lossy(&run_exit.stderr), "err_before_exit\n");
+
+    // 5. proc.run on nonexistent binary fails at runtime with E0401
+    let bad_proc_mr = dir.file("bad_proc.mr");
+    let bad_proc_bin = dir.file("bad_proc_bin");
+    fs::write(
+        &bad_proc_mr,
+        "fn main() {\n    let r = proc.run(\"__mora_nonexistent_cmd_xyz__\", [])\n    print(r.status)\n}\n",
+    )
+    .unwrap();
+    let bld_bad_proc = Command::new(mora_bin())
+        .arg("build")
+        .arg(&bad_proc_mr)
+        .arg("-o")
+        .arg(&bad_proc_bin)
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(bld_bad_proc.status.success());
+    let run_bad_proc = Command::new(&bad_proc_bin).output().unwrap();
+    assert!(!run_bad_proc.status.success());
+    assert!(String::from_utf8_lossy(&run_bad_proc.stderr).contains("E0401"));
+
+    // 6. Missing map key indexing fails at runtime with E0401
+    let bad_key_mr = dir.file("bad_key.mr");
+    let bad_key_bin = dir.file("bad_key_bin");
+    fs::write(
+        &bad_key_mr,
+        "fn main() {\n    let m: map[str, i64] = { \"a\": 1 }\n    print(m[\"missing\"])\n}\n",
+    )
+    .unwrap();
+    let bld_bad_key = Command::new(mora_bin())
+        .arg("build")
+        .arg(&bad_key_mr)
+        .arg("-o")
+        .arg(&bad_key_bin)
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(bld_bad_key.status.success());
+    let run_bad_key = Command::new(&bad_key_bin).output().unwrap();
+    assert!(!run_bad_key.status.success());
+    assert!(String::from_utf8_lossy(&run_bad_key.stderr).contains("E0401"));
+
+    // 7. try/catch still fails --native with E0501, and fs.read fails --vm with E0501
+    let try_mr = dir.file("e0501_try.mr");
+    fs::write(
+        &try_mr,
+        "fn main() {\n    try {\n        print(1)\n    } catch e {\n        print(e.message)\n    }\n}\n",
+    )
+    .unwrap();
+    let nat_try = Command::new(mora_bin())
+        .arg("build")
+        .arg(&try_mr)
+        .arg("-o")
+        .arg(dir.file("e0501_try_bin"))
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(!nat_try.status.success());
+    assert!(String::from_utf8_lossy(&nat_try.stderr).contains("E0501"));
+
+    let vm_fs_mr = dir.file("e0501_vm_fs.mr");
+    fs::write(
+        &vm_fs_mr,
+        "fn main() {\n    print(fs.exists(\".\"))\n}\n",
+    )
+    .unwrap();
+    let vm_fs = Command::new(mora_bin())
+        .arg("run")
+        .arg("--vm")
+        .arg(&vm_fs_mr)
+        .output()
+        .unwrap();
+    assert!(!vm_fs.status.success());
+    assert!(String::from_utf8_lossy(&vm_fs.stderr).contains("E0501"));
 }

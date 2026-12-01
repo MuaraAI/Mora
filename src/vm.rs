@@ -775,8 +775,18 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                     });
                 }
                 IrInstr::FieldGet {
-                    dst, obj, field, ..
+                    dst,
+                    obj,
+                    schema,
+                    field,
+                    ..
                 } => {
+                    if schema == "ProcResult" {
+                        return Err(RuntimeError::new(
+                            "native",
+                            "fitur ProcResult belum didukung di --vm; gunakan interpreter atau --native",
+                        ));
+                    }
                     code.push(VmOp::FieldGet {
                         dst: *dst,
                         obj: *obj,
@@ -792,10 +802,11 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                             crate::ir::IrLValueStep::Field { field, .. } => {
                                 field_names.push(field.clone());
                             }
-                            crate::ir::IrLValueStep::Index { .. } => {
+                            crate::ir::IrLValueStep::Index { .. }
+                            | crate::ir::IrLValueStep::MapIndex { .. } => {
                                 return Err(RuntimeError::new(
-                                    "runtime",
-                                    "mutasi elemen list[T] belum didukung di --vm; gunakan interpreter atau --native",
+                                    "native",
+                                    "mutasi elemen list[T] / map[K, V] belum didukung di --vm; gunakan interpreter atau --native",
                                 ));
                             }
                         }
@@ -813,10 +824,25 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::ListPush { .. }
                 | IrInstr::ListAppend { .. }
                 | IrInstr::ShapeToList { .. }
-                | IrInstr::StrOp { .. } => {
+                | IrInstr::StrOp { .. }
+                | IrInstr::MapNew { .. }
+                | IrInstr::MapLen { .. }
+                | IrInstr::MapGet { .. }
+                | IrInstr::MapGetOr { .. }
+                | IrInstr::MapHas { .. }
+                | IrInstr::MapSet { .. }
+                | IrInstr::MapRemove { .. }
+                | IrInstr::MapKeys { .. }
+                | IrInstr::MapValues { .. }
+                | IrInstr::FsOp { .. }
+                | IrInstr::OsArgs { .. }
+                | IrInstr::OsExit { .. }
+                | IrInstr::ProcRun { .. }
+                | IrInstr::Eprint { .. }
+                | IrInstr::IoReadLine { .. } => {
                     return Err(RuntimeError::new(
-                        "runtime",
-                        "fitur list[T] / str.* belum didukung di --vm; gunakan interpreter atau --native",
+                        "native",
+                        "fitur list[T] / map[K, V] / str.* / fs.* / os.* / proc.* / io.* belum didukung di --vm; gunakan interpreter atau --native",
                     ));
                 }
                 IrInstr::Call {
