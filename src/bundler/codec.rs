@@ -1,0 +1,1387 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use std::collections::HashMap;
+
+use crate::ast::{
+    AssignTarget, BinaryOp, Block, DimAnn, ElseBranch, Expr, ExprKind, ExternFnDecl, FnDecl,
+    ImportDecl, Item, Param, Program, SchemaDecl, SchemaField, Stmt, TestDecl, TypeAnn, UnaryOp,
+};
+use crate::checker::{CheckedProgram, FnSig, SchemaDef};
+use crate::span::{SourceFile, SourceSegment, Span};
+use crate::types::{Dim, Type};
+
+const V2_FORMAT_VERSION: u32 = 2;
+const V2_HEADER_LEN: usize = 12;
+const V2_MASK_SEED: u64 = 0x4D4F_5241_5630_3221;
+const MAX_AST_DEPTH: usize = 256;
+const MAX_COLLECTION_LEN: usize = 1_000_000;
+
+#[derive(Debug, Clone)]
+pub(super) struct V2CheckedBundle {
+    pub(super) filename: String,
+    pub(super) segments: Vec<SourceSegment>,
+    pub(super) checked: CheckedProgram,
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn xor_mask_in_place(buf: &mut [u8], seed: u64) {
+    let mut state = seed;
+    for chunk in buf.chunks_mut(8) {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        let key_bytes = z.to_le_bytes();
+        for (dst, key_b) in chunk.iter_mut().zip(key_bytes.iter()) {
+            *dst ^= *key_b;
+        }
+    }
+}
+
+struct Encoder {
+    strings: Vec<String>,
+    intern_map: HashMap<String, u32>,
+    body: Vec<u8>,
+}
+
+impl Encoder {
+    fn new() -> Self {
+        Self {
+            strings: Vec::new(),
+            intern_map: HashMap::new(),
+            body: Vec::with_capacity(4096),
+        }
+    }
+
+    fn write_u8(&mut self, b: u8) {
+        self.body.push(b);
+    }
+
+    fn write_bool(&mut self, b: bool) {
+        self.body.push(if b { 1 } else { 0 });
+    }
+
+    fn write_varint(&mut self, val: u64) {
+        write_varint_to(&mut self.body, val);
+    }
+
+    fn write_usize(&mut self, val: usize) {
+        self.write_varint(val as u64);
+    }
+
+    fn write_i64(&mut self, val: i64) {
+        let zigzag = ((val << 1) ^ (val >> 63)) as u64;
+        self.write_varint(zigzag);
+    }
+
+    fn write_f32(&mut self, val: f32) {
+        self.body.extend_from_slice(&val.to_le_bytes());
+    }
+
+    fn intern(&mut self, s: &str) -> Result<u32, String> {
+        if let Some(&idx) = self.intern_map.get(s) {
+            return Ok(idx);
+        }
+        let idx = u32::try_from(self.strings.len())
+            .map_err(|_| "jumlah string unik dalam bundle melebihi batas u32".to_string())?;
+        self.strings.push(s.to_string());
+        self.intern_map.insert(s.to_string(), idx);
+        Ok(idx)
+    }
+
+    fn write_str(&mut self, s: &str) -> Result<(), String> {
+        let idx = self.intern(s)?;
+        self.write_varint(idx as u64);
+        Ok(())
+    }
+
+    fn write_span(&mut self, sp: Span) {
+        self.write_usize(sp.start);
+        self.write_usize(sp.end);
+        self.write_usize(sp.line);
+        self.write_usize(sp.col);
+    }
+
+    fn write_dim(&mut self, dim: &Dim) -> Result<(), String> {
+        match dim {
+            Dim::Lit(n) => {
+                self.write_u8(0);
+                self.write_usize(*n);
+            }
+            Dim::Sym(s) => {
+                self.write_u8(1);
+                self.write_str(s)?;
+            }
+            Dim::Runtime(s) => {
+                self.write_u8(2);
+                self.write_str(s)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_type(&mut self, ty: &Type) -> Result<(), String> {
+        match ty {
+            Type::I64 => self.write_u8(0),
+            Type::F32 => self.write_u8(1),
+            Type::Bool => self.write_u8(2),
+            Type::Str => self.write_u8(3),
+            Type::Void => self.write_u8(4),
+            Type::Error => self.write_u8(5),
+            Type::Request => self.write_u8(6),
+            Type::Response => self.write_u8(7),
+            Type::ProcResult => self.write_u8(8),
+            Type::List(inner) => {
+                self.write_u8(9);
+                self.write_type(inner)?;
+            }
+            Type::Map(k, v) => {
+                self.write_u8(10);
+                self.write_type(k)?;
+                self.write_type(v)?;
+            }
+            Type::Task(inner) => {
+                self.write_u8(11);
+                self.write_type(inner)?;
+            }
+            Type::Schema(name) => {
+                self.write_u8(12);
+                self.write_str(name)?;
+            }
+            Type::Tensor(dims) => {
+                self.write_u8(13);
+                self.write_usize(dims.len());
+                for d in dims {
+                    self.write_dim(d)?;
+                }
+            }
+            Type::UncheckedTensor { rank, source } => {
+                self.write_u8(14);
+                match rank {
+                    Some(r) => {
+                        self.write_bool(true);
+                        self.write_usize(*r);
+                    }
+                    None => self.write_bool(false),
+                }
+                self.write_str(source)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_dim_ann(&mut self, ann: &DimAnn) -> Result<(), String> {
+        match ann {
+            DimAnn::Lit(n, sp) => {
+                self.write_u8(0);
+                self.write_usize(*n);
+                self.write_span(*sp);
+            }
+            DimAnn::Sym(s, sp) => {
+                self.write_u8(1);
+                self.write_str(s)?;
+                self.write_span(*sp);
+            }
+            DimAnn::Runtime(s, sp) => {
+                self.write_u8(2);
+                self.write_str(s)?;
+                self.write_span(*sp);
+            }
+        }
+        Ok(())
+    }
+
+    fn write_type_ann(&mut self, ann: &TypeAnn) -> Result<(), String> {
+        match ann {
+            TypeAnn::I64(sp) => {
+                self.write_u8(0);
+                self.write_span(*sp);
+            }
+            TypeAnn::F32(sp) => {
+                self.write_u8(1);
+                self.write_span(*sp);
+            }
+            TypeAnn::Bool(sp) => {
+                self.write_u8(2);
+                self.write_span(*sp);
+            }
+            TypeAnn::Str(sp) => {
+                self.write_u8(3);
+                self.write_span(*sp);
+            }
+            TypeAnn::Request(sp) => {
+                self.write_u8(4);
+                self.write_span(*sp);
+            }
+            TypeAnn::Response(sp) => {
+                self.write_u8(5);
+                self.write_span(*sp);
+            }
+            TypeAnn::ProcResult(sp) => {
+                self.write_u8(6);
+                self.write_span(*sp);
+            }
+            TypeAnn::List(inner, sp) => {
+                self.write_u8(7);
+                self.write_type_ann(inner)?;
+                self.write_span(*sp);
+            }
+            TypeAnn::Map(k, v, sp) => {
+                self.write_u8(8);
+                self.write_type_ann(k)?;
+                self.write_type_ann(v)?;
+                self.write_span(*sp);
+            }
+            TypeAnn::Task(inner, sp) => {
+                self.write_u8(9);
+                self.write_type_ann(inner)?;
+                self.write_span(*sp);
+            }
+            TypeAnn::Tensor(dims, sp) => {
+                self.write_u8(10);
+                self.write_usize(dims.len());
+                for d in dims {
+                    self.write_dim_ann(d)?;
+                }
+                self.write_span(*sp);
+            }
+            TypeAnn::Named(name, sp) => {
+                self.write_u8(11);
+                self.write_str(name)?;
+                self.write_span(*sp);
+            }
+        }
+        Ok(())
+    }
+
+    fn write_param(&mut self, param: &Param) -> Result<(), String> {
+        self.write_str(&param.name)?;
+        self.write_span(param.name_span);
+        self.write_type_ann(&param.ty)?;
+        self.write_span(param.span);
+        Ok(())
+    }
+
+    fn write_block(&mut self, block: &Block) -> Result<(), String> {
+        self.write_usize(block.stmts.len());
+        for stmt in &block.stmts {
+            self.write_stmt(stmt)?;
+        }
+        self.write_span(block.span);
+        Ok(())
+    }
+
+    fn write_assign_target(&mut self, target: &AssignTarget) -> Result<(), String> {
+        match target {
+            AssignTarget::Var { name, span } => {
+                self.write_u8(0);
+                self.write_str(name)?;
+                self.write_span(*span);
+            }
+            AssignTarget::Index {
+                object,
+                index,
+                span,
+            } => {
+                self.write_u8(1);
+                self.write_expr(object)?;
+                self.write_expr(index)?;
+                self.write_span(*span);
+            }
+            AssignTarget::Field {
+                object,
+                field,
+                field_span,
+                span,
+            } => {
+                self.write_u8(2);
+                self.write_expr(object)?;
+                self.write_str(field)?;
+                self.write_span(*field_span);
+                self.write_span(*span);
+            }
+        }
+        Ok(())
+    }
+
+    fn write_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
+        match stmt {
+            Stmt::Let {
+                name,
+                name_span,
+                mutable,
+                ty,
+                value,
+                span,
+            } => {
+                self.write_u8(0);
+                self.write_str(name)?;
+                self.write_span(*name_span);
+                self.write_bool(*mutable);
+                match ty {
+                    Some(t) => {
+                        self.write_bool(true);
+                        self.write_type_ann(t)?;
+                    }
+                    None => self.write_bool(false),
+                }
+                self.write_expr(value)?;
+                self.write_span(*span);
+            }
+            Stmt::Assign {
+                target,
+                value,
+                span,
+            } => {
+                self.write_u8(1);
+                self.write_assign_target(target)?;
+                self.write_expr(value)?;
+                self.write_span(*span);
+            }
+            Stmt::If {
+                cond,
+                then_block,
+                else_branch,
+                span,
+            } => {
+                self.write_u8(2);
+                self.write_expr(cond)?;
+                self.write_block(then_block)?;
+                match else_branch {
+                    None => self.write_u8(0),
+                    Some(ElseBranch::Block(b)) => {
+                        self.write_u8(1);
+                        self.write_block(b)?;
+                    }
+                    Some(ElseBranch::If(s)) => {
+                        self.write_u8(2);
+                        self.write_stmt(s)?;
+                    }
+                }
+                self.write_span(*span);
+            }
+            Stmt::ForIn {
+                var,
+                var_span,
+                iter,
+                body,
+                span,
+            } => {
+                self.write_u8(3);
+                self.write_str(var)?;
+                self.write_span(*var_span);
+                self.write_expr(iter)?;
+                self.write_block(body)?;
+                self.write_span(*span);
+            }
+            Stmt::ForRange {
+                var,
+                var_span,
+                start,
+                end,
+                body,
+                span,
+            } => {
+                self.write_u8(4);
+                self.write_str(var)?;
+                self.write_span(*var_span);
+                self.write_expr(start)?;
+                self.write_expr(end)?;
+                self.write_block(body)?;
+                self.write_span(*span);
+            }
+            Stmt::While { cond, body, span } => {
+                self.write_u8(5);
+                self.write_expr(cond)?;
+                self.write_block(body)?;
+                self.write_span(*span);
+            }
+            Stmt::Return(expr, span) => {
+                self.write_u8(6);
+                match expr {
+                    Some(e) => {
+                        self.write_bool(true);
+                        self.write_expr(e)?;
+                    }
+                    None => self.write_bool(false),
+                }
+                self.write_span(*span);
+            }
+            Stmt::Break(span) => {
+                self.write_u8(7);
+                self.write_span(*span);
+            }
+            Stmt::Continue(span) => {
+                self.write_u8(8);
+                self.write_span(*span);
+            }
+            Stmt::TryCatch {
+                try_block,
+                catch_var,
+                catch_var_span,
+                catch_block,
+                span,
+            } => {
+                self.write_u8(9);
+                self.write_block(try_block)?;
+                self.write_str(catch_var)?;
+                self.write_span(*catch_var_span);
+                self.write_block(catch_block)?;
+                self.write_span(*span);
+            }
+            Stmt::ExprStmt(expr, span) => {
+                self.write_u8(10);
+                self.write_expr(expr)?;
+                self.write_span(*span);
+            }
+        }
+        Ok(())
+    }
+
+    fn write_expr(&mut self, expr: &Expr) -> Result<(), String> {
+        self.write_span(expr.span);
+        match &expr.kind {
+            ExprKind::IntLit(v) => {
+                self.write_u8(0);
+                self.write_i64(*v);
+            }
+            ExprKind::FloatLit(v) => {
+                self.write_u8(1);
+                self.write_f32(*v);
+            }
+            ExprKind::BoolLit(v) => {
+                self.write_u8(2);
+                self.write_bool(*v);
+            }
+            ExprKind::StrLit(s) => {
+                self.write_u8(3);
+                self.write_str(s)?;
+            }
+            ExprKind::Ident(name) => {
+                self.write_u8(4);
+                self.write_str(name)?;
+            }
+            ExprKind::ListLit(items) => {
+                self.write_u8(5);
+                self.write_usize(items.len());
+                for item in items {
+                    self.write_expr(item)?;
+                }
+            }
+            ExprKind::MapLit(entries) => {
+                self.write_u8(6);
+                self.write_usize(entries.len());
+                for (k, v) in entries {
+                    self.write_expr(k)?;
+                    self.write_expr(v)?;
+                }
+            }
+            ExprKind::StructLit {
+                name,
+                name_span,
+                fields,
+            } => {
+                self.write_u8(7);
+                self.write_str(name)?;
+                self.write_span(*name_span);
+                self.write_usize(fields.len());
+                for (fname, fspan, fval) in fields {
+                    self.write_str(fname)?;
+                    self.write_span(*fspan);
+                    self.write_expr(fval)?;
+                }
+            }
+            ExprKind::TypeArg(ty) => {
+                self.write_u8(8);
+                self.write_type_ann(ty)?;
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                self.write_u8(9);
+                self.write_u8(match op {
+                    UnaryOp::Neg => 0,
+                    UnaryOp::Not => 1,
+                });
+                self.write_expr(inner)?;
+            }
+            ExprKind::Binary { op, left, right } => {
+                self.write_u8(10);
+                self.write_u8(match op {
+                    BinaryOp::Add => 0,
+                    BinaryOp::Sub => 1,
+                    BinaryOp::Mul => 2,
+                    BinaryOp::Div => 3,
+                    BinaryOp::Mod => 4,
+                    BinaryOp::MatMul => 5,
+                    BinaryOp::Eq => 6,
+                    BinaryOp::NotEq => 7,
+                    BinaryOp::Lt => 8,
+                    BinaryOp::LtEq => 9,
+                    BinaryOp::Gt => 10,
+                    BinaryOp::GtEq => 11,
+                    BinaryOp::And => 12,
+                    BinaryOp::Or => 13,
+                });
+                self.write_expr(left)?;
+                self.write_expr(right)?;
+            }
+            ExprKind::Call { callee, args } => {
+                self.write_u8(11);
+                self.write_expr(callee)?;
+                self.write_usize(args.len());
+                for arg in args {
+                    self.write_expr(arg)?;
+                }
+            }
+            ExprKind::Field {
+                object,
+                field,
+                field_span,
+            } => {
+                self.write_u8(12);
+                self.write_expr(object)?;
+                self.write_str(field)?;
+                self.write_span(*field_span);
+            }
+            ExprKind::Index { object, index } => {
+                self.write_u8(13);
+                self.write_expr(object)?;
+                self.write_expr(index)?;
+            }
+            ExprKind::Spawn(inner) => {
+                self.write_u8(14);
+                self.write_expr(inner)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_item(&mut self, item: &Item) -> Result<(), String> {
+        match item {
+            Item::Import(imp) => {
+                self.write_u8(0);
+                self.write_str(&imp.path)?;
+                self.write_span(imp.span);
+            }
+            Item::Schema(sc) => {
+                self.write_u8(1);
+                self.write_str(&sc.name)?;
+                self.write_span(sc.name_span);
+                self.write_usize(sc.fields.len());
+                for fld in &sc.fields {
+                    self.write_str(&fld.name)?;
+                    self.write_span(fld.name_span);
+                    self.write_type_ann(&fld.ty)?;
+                    self.write_span(fld.span);
+                }
+                self.write_span(sc.span);
+            }
+            Item::Fn(func) => {
+                self.write_u8(2);
+                self.write_str(&func.name)?;
+                self.write_span(func.name_span);
+                self.write_usize(func.params.len());
+                for param in &func.params {
+                    self.write_param(param)?;
+                }
+                match &func.return_type {
+                    Some(ret) => {
+                        self.write_bool(true);
+                        self.write_type_ann(ret)?;
+                    }
+                    None => self.write_bool(false),
+                }
+                self.write_block(&func.body)?;
+                self.write_span(func.span);
+            }
+            Item::ExternFn(ef) => {
+                self.write_u8(3);
+                self.write_str(&ef.name)?;
+                self.write_span(ef.name_span);
+                self.write_usize(ef.params.len());
+                for param in &ef.params {
+                    self.write_param(param)?;
+                }
+                match &ef.return_type {
+                    Some(ret) => {
+                        self.write_bool(true);
+                        self.write_type_ann(ret)?;
+                    }
+                    None => self.write_bool(false),
+                }
+                self.write_span(ef.span);
+            }
+            Item::Test(t) => {
+                self.write_u8(4);
+                self.write_str(&t.name)?;
+                self.write_span(t.name_span);
+                self.write_block(&t.body)?;
+                self.write_span(t.span);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn write_varint_to(buf: &mut Vec<u8>, mut val: u64) {
+    loop {
+        let mut byte = (val & 0x7f) as u8;
+        val >>= 7;
+        if val != 0 {
+            byte |= 0x80;
+        }
+        buf.push(byte);
+        if val == 0 {
+            break;
+        }
+    }
+}
+
+struct Decoder<'a> {
+    data: &'a [u8],
+    pos: usize,
+    strings: Vec<String>,
+}
+
+impl<'a> Decoder<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            pos: 0,
+            strings: Vec::new(),
+        }
+    }
+
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.pos)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, String> {
+        let b = *self
+            .data
+            .get(self.pos)
+            .ok_or_else(|| "payload bundle V2 terpotong".to_string())?;
+        self.pos += 1;
+        Ok(b)
+    }
+
+    fn read_bool(&mut self) -> Result<bool, String> {
+        match self.read_u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(format!("nilai boolean bundle V2 tidak valid: {}", other)),
+        }
+    }
+
+    fn read_varint(&mut self) -> Result<u64, String> {
+        let mut out: u64 = 0;
+        let mut shift: u32 = 0;
+        loop {
+            let b = self.read_u8()?;
+            if shift >= 64 || (shift == 63 && (b & 0x7e) != 0) {
+                return Err("varint dalam bundle V2 overflow".to_string());
+            }
+            out |= ((b & 0x7f) as u64) << shift;
+            if (b & 0x80) == 0 {
+                return Ok(out);
+            }
+            shift += 7;
+        }
+    }
+
+    fn read_usize(&mut self) -> Result<usize, String> {
+        let v = self.read_varint()?;
+        usize::try_from(v).map_err(|_| "ukuran integer melebihi kapasitas platform".to_string())
+    }
+
+    fn read_count(&mut self) -> Result<usize, String> {
+        let count = self.read_usize()?;
+        if count > MAX_COLLECTION_LEN || count > self.remaining() {
+            return Err(format!("jumlah elemen bundle V2 tidak valid: {}", count));
+        }
+        Ok(count)
+    }
+
+    fn read_i64(&mut self) -> Result<i64, String> {
+        let zigzag = self.read_varint()?;
+        Ok(((zigzag >> 1) as i64) ^ -((zigzag & 1) as i64))
+    }
+
+    fn read_f32(&mut self) -> Result<f32, String> {
+        let end = self
+            .pos
+            .checked_add(4)
+            .ok_or_else(|| "offset float overflow".to_string())?;
+        let slice = self
+            .data
+            .get(self.pos..end)
+            .ok_or_else(|| "payload float bundle V2 terpotong".to_string())?;
+        self.pos = end;
+        let arr: [u8; 4] = slice
+            .try_into()
+            .map_err(|_| "gagal membaca f32 bundle V2".to_string())?;
+        Ok(f32::from_le_bytes(arr))
+    }
+
+    fn read_string_table(&mut self) -> Result<(), String> {
+        let count = self.read_count()?;
+        let mut table = Vec::with_capacity(count.min(1024));
+        for _ in 0..count {
+            let byte_len = self.read_usize()?;
+            if byte_len > self.remaining() {
+                return Err("panjang string dalam tabel bundle V2 terpotong".to_string());
+            }
+            let end = self
+                .pos
+                .checked_add(byte_len)
+                .ok_or_else(|| "offset string overflow".to_string())?;
+            let slice = self
+                .data
+                .get(self.pos..end)
+                .ok_or_else(|| "isi string bundle V2 terpotong".to_string())?;
+            self.pos = end;
+            let s = std::str::from_utf8(slice)
+                .map_err(|_| "string bundle V2 bukan UTF-8 valid".to_string())?;
+            table.push(s.to_string());
+        }
+        self.strings = table;
+        Ok(())
+    }
+
+    fn read_str(&mut self) -> Result<String, String> {
+        let idx = self.read_usize()?;
+        self.strings
+            .get(idx)
+            .cloned()
+            .ok_or_else(|| format!("indeks string bundle V2 di luar batas: {}", idx))
+    }
+
+    fn read_span(&mut self) -> Result<Span, String> {
+        Ok(Span {
+            start: self.read_usize()?,
+            end: self.read_usize()?,
+            line: self.read_usize()?,
+            col: self.read_usize()?,
+        })
+    }
+
+    fn read_dim(&mut self) -> Result<Dim, String> {
+        match self.read_u8()? {
+            0 => Ok(Dim::Lit(self.read_usize()?)),
+            1 => Ok(Dim::Sym(self.read_str()?)),
+            2 => Ok(Dim::Runtime(self.read_str()?)),
+            tag => Err(format!("tag Dim bundle V2 tidak valid: {}", tag)),
+        }
+    }
+
+    fn read_type(&mut self, depth: usize) -> Result<Type, String> {
+        if depth > MAX_AST_DEPTH {
+            return Err("kedalaman Type bundle V2 melebihi batas".to_string());
+        }
+        match self.read_u8()? {
+            0 => Ok(Type::I64),
+            1 => Ok(Type::F32),
+            2 => Ok(Type::Bool),
+            3 => Ok(Type::Str),
+            4 => Ok(Type::Void),
+            5 => Ok(Type::Error),
+            6 => Ok(Type::Request),
+            7 => Ok(Type::Response),
+            8 => Ok(Type::ProcResult),
+            9 => Ok(Type::List(Box::new(self.read_type(depth + 1)?))),
+            10 => Ok(Type::Map(
+                Box::new(self.read_type(depth + 1)?),
+                Box::new(self.read_type(depth + 1)?),
+            )),
+            11 => Ok(Type::Task(Box::new(self.read_type(depth + 1)?))),
+            12 => Ok(Type::Schema(self.read_str()?)),
+            13 => {
+                let count = self.read_count()?;
+                let mut dims = Vec::with_capacity(count.min(64));
+                for _ in 0..count {
+                    dims.push(self.read_dim()?);
+                }
+                Ok(Type::Tensor(dims))
+            }
+            14 => {
+                let rank = if self.read_bool()? {
+                    Some(self.read_usize()?)
+                } else {
+                    None
+                };
+                let source = self.read_str()?;
+                Ok(Type::UncheckedTensor { rank, source })
+            }
+            tag => Err(format!("tag Type bundle V2 tidak valid: {}", tag)),
+        }
+    }
+
+    fn read_dim_ann(&mut self) -> Result<DimAnn, String> {
+        match self.read_u8()? {
+            0 => Ok(DimAnn::Lit(self.read_usize()?, self.read_span()?)),
+            1 => Ok(DimAnn::Sym(self.read_str()?, self.read_span()?)),
+            2 => Ok(DimAnn::Runtime(self.read_str()?, self.read_span()?)),
+            tag => Err(format!("tag DimAnn bundle V2 tidak valid: {}", tag)),
+        }
+    }
+
+    fn read_type_ann(&mut self, depth: usize) -> Result<TypeAnn, String> {
+        if depth > MAX_AST_DEPTH {
+            return Err("kedalaman TypeAnn bundle V2 melebihi batas".to_string());
+        }
+        match self.read_u8()? {
+            0 => Ok(TypeAnn::I64(self.read_span()?)),
+            1 => Ok(TypeAnn::F32(self.read_span()?)),
+            2 => Ok(TypeAnn::Bool(self.read_span()?)),
+            3 => Ok(TypeAnn::Str(self.read_span()?)),
+            4 => Ok(TypeAnn::Request(self.read_span()?)),
+            5 => Ok(TypeAnn::Response(self.read_span()?)),
+            6 => Ok(TypeAnn::ProcResult(self.read_span()?)),
+            7 => Ok(TypeAnn::List(
+                Box::new(self.read_type_ann(depth + 1)?),
+                self.read_span()?,
+            )),
+            8 => Ok(TypeAnn::Map(
+                Box::new(self.read_type_ann(depth + 1)?),
+                Box::new(self.read_type_ann(depth + 1)?),
+                self.read_span()?,
+            )),
+            9 => Ok(TypeAnn::Task(
+                Box::new(self.read_type_ann(depth + 1)?),
+                self.read_span()?,
+            )),
+            10 => {
+                let count = self.read_count()?;
+                let mut dims = Vec::with_capacity(count.min(64));
+                for _ in 0..count {
+                    dims.push(self.read_dim_ann()?);
+                }
+                Ok(TypeAnn::Tensor(dims, self.read_span()?))
+            }
+            11 => Ok(TypeAnn::Named(self.read_str()?, self.read_span()?)),
+            tag => Err(format!("tag TypeAnn bundle V2 tidak valid: {}", tag)),
+        }
+    }
+
+    fn read_param(&mut self, depth: usize) -> Result<Param, String> {
+        Ok(Param {
+            name: self.read_str()?,
+            name_span: self.read_span()?,
+            ty: self.read_type_ann(depth + 1)?,
+            span: self.read_span()?,
+        })
+    }
+
+    fn read_block(&mut self, depth: usize) -> Result<Block, String> {
+        if depth > MAX_AST_DEPTH {
+            return Err("kedalaman Block bundle V2 melebihi batas".to_string());
+        }
+        let count = self.read_count()?;
+        let mut stmts = Vec::with_capacity(count.min(1024));
+        for _ in 0..count {
+            stmts.push(self.read_stmt(depth + 1)?);
+        }
+        let span = self.read_span()?;
+        Ok(Block { stmts, span })
+    }
+
+    fn read_assign_target(&mut self, depth: usize) -> Result<AssignTarget, String> {
+        match self.read_u8()? {
+            0 => Ok(AssignTarget::Var {
+                name: self.read_str()?,
+                span: self.read_span()?,
+            }),
+            1 => Ok(AssignTarget::Index {
+                object: self.read_expr(depth + 1)?,
+                index: self.read_expr(depth + 1)?,
+                span: self.read_span()?,
+            }),
+            2 => Ok(AssignTarget::Field {
+                object: self.read_expr(depth + 1)?,
+                field: self.read_str()?,
+                field_span: self.read_span()?,
+                span: self.read_span()?,
+            }),
+            tag => Err(format!("tag AssignTarget bundle V2 tidak valid: {}", tag)),
+        }
+    }
+
+    fn read_stmt(&mut self, depth: usize) -> Result<Stmt, String> {
+        if depth > MAX_AST_DEPTH {
+            return Err("kedalaman Stmt bundle V2 melebihi batas".to_string());
+        }
+        match self.read_u8()? {
+            0 => {
+                let name = self.read_str()?;
+                let name_span = self.read_span()?;
+                let mutable = self.read_bool()?;
+                let ty = if self.read_bool()? {
+                    Some(self.read_type_ann(depth + 1)?)
+                } else {
+                    None
+                };
+                let value = self.read_expr(depth + 1)?;
+                let span = self.read_span()?;
+                Ok(Stmt::Let {
+                    name,
+                    name_span,
+                    mutable,
+                    ty,
+                    value,
+                    span,
+                })
+            }
+            1 => Ok(Stmt::Assign {
+                target: self.read_assign_target(depth + 1)?,
+                value: self.read_expr(depth + 1)?,
+                span: self.read_span()?,
+            }),
+            2 => {
+                let cond = self.read_expr(depth + 1)?;
+                let then_block = self.read_block(depth + 1)?;
+                let else_branch = match self.read_u8()? {
+                    0 => None,
+                    1 => Some(ElseBranch::Block(self.read_block(depth + 1)?)),
+                    2 => Some(ElseBranch::If(Box::new(self.read_stmt(depth + 1)?))),
+                    tag => return Err(format!("tag ElseBranch bundle V2 tidak valid: {}", tag)),
+                };
+                let span = self.read_span()?;
+                Ok(Stmt::If {
+                    cond,
+                    then_block,
+                    else_branch,
+                    span,
+                })
+            }
+            3 => Ok(Stmt::ForIn {
+                var: self.read_str()?,
+                var_span: self.read_span()?,
+                iter: self.read_expr(depth + 1)?,
+                body: self.read_block(depth + 1)?,
+                span: self.read_span()?,
+            }),
+            4 => Ok(Stmt::ForRange {
+                var: self.read_str()?,
+                var_span: self.read_span()?,
+                start: self.read_expr(depth + 1)?,
+                end: self.read_expr(depth + 1)?,
+                body: self.read_block(depth + 1)?,
+                span: self.read_span()?,
+            }),
+            5 => Ok(Stmt::While {
+                cond: self.read_expr(depth + 1)?,
+                body: self.read_block(depth + 1)?,
+                span: self.read_span()?,
+            }),
+            6 => {
+                let expr = if self.read_bool()? {
+                    Some(self.read_expr(depth + 1)?)
+                } else {
+                    None
+                };
+                let span = self.read_span()?;
+                Ok(Stmt::Return(expr, span))
+            }
+            7 => Ok(Stmt::Break(self.read_span()?)),
+            8 => Ok(Stmt::Continue(self.read_span()?)),
+            9 => Ok(Stmt::TryCatch {
+                try_block: self.read_block(depth + 1)?,
+                catch_var: self.read_str()?,
+                catch_var_span: self.read_span()?,
+                catch_block: self.read_block(depth + 1)?,
+                span: self.read_span()?,
+            }),
+            10 => Ok(Stmt::ExprStmt(
+                self.read_expr(depth + 1)?,
+                self.read_span()?,
+            )),
+            tag => Err(format!("tag Stmt bundle V2 tidak valid: {}", tag)),
+        }
+    }
+
+    fn read_expr(&mut self, depth: usize) -> Result<Expr, String> {
+        if depth > MAX_AST_DEPTH {
+            return Err("kedalaman Expr bundle V2 melebihi batas".to_string());
+        }
+        let span = self.read_span()?;
+        let kind = match self.read_u8()? {
+            0 => ExprKind::IntLit(self.read_i64()?),
+            1 => ExprKind::FloatLit(self.read_f32()?),
+            2 => ExprKind::BoolLit(self.read_bool()?),
+            3 => ExprKind::StrLit(self.read_str()?),
+            4 => ExprKind::Ident(self.read_str()?),
+            5 => {
+                let count = self.read_count()?;
+                let mut items = Vec::with_capacity(count.min(1024));
+                for _ in 0..count {
+                    items.push(self.read_expr(depth + 1)?);
+                }
+                ExprKind::ListLit(items)
+            }
+            6 => {
+                let count = self.read_count()?;
+                let mut entries = Vec::with_capacity(count.min(1024));
+                for _ in 0..count {
+                    entries.push((self.read_expr(depth + 1)?, self.read_expr(depth + 1)?));
+                }
+                ExprKind::MapLit(entries)
+            }
+            7 => {
+                let name = self.read_str()?;
+                let name_span = self.read_span()?;
+                let count = self.read_count()?;
+                let mut fields = Vec::with_capacity(count.min(1024));
+                for _ in 0..count {
+                    fields.push((
+                        self.read_str()?,
+                        self.read_span()?,
+                        self.read_expr(depth + 1)?,
+                    ));
+                }
+                ExprKind::StructLit {
+                    name,
+                    name_span,
+                    fields,
+                }
+            }
+            8 => ExprKind::TypeArg(self.read_type_ann(depth + 1)?),
+            9 => {
+                let op = match self.read_u8()? {
+                    0 => UnaryOp::Neg,
+                    1 => UnaryOp::Not,
+                    tag => return Err(format!("tag UnaryOp bundle V2 tidak valid: {}", tag)),
+                };
+                ExprKind::Unary {
+                    op,
+                    expr: Box::new(self.read_expr(depth + 1)?),
+                }
+            }
+            10 => {
+                let op = match self.read_u8()? {
+                    0 => BinaryOp::Add,
+                    1 => BinaryOp::Sub,
+                    2 => BinaryOp::Mul,
+                    3 => BinaryOp::Div,
+                    4 => BinaryOp::Mod,
+                    5 => BinaryOp::MatMul,
+                    6 => BinaryOp::Eq,
+                    7 => BinaryOp::NotEq,
+                    8 => BinaryOp::Lt,
+                    9 => BinaryOp::LtEq,
+                    10 => BinaryOp::Gt,
+                    11 => BinaryOp::GtEq,
+                    12 => BinaryOp::And,
+                    13 => BinaryOp::Or,
+                    tag => return Err(format!("tag BinaryOp bundle V2 tidak valid: {}", tag)),
+                };
+                ExprKind::Binary {
+                    op,
+                    left: Box::new(self.read_expr(depth + 1)?),
+                    right: Box::new(self.read_expr(depth + 1)?),
+                }
+            }
+            11 => {
+                let callee = Box::new(self.read_expr(depth + 1)?);
+                let count = self.read_count()?;
+                let mut args = Vec::with_capacity(count.min(1024));
+                for _ in 0..count {
+                    args.push(self.read_expr(depth + 1)?);
+                }
+                ExprKind::Call { callee, args }
+            }
+            12 => ExprKind::Field {
+                object: Box::new(self.read_expr(depth + 1)?),
+                field: self.read_str()?,
+                field_span: self.read_span()?,
+            },
+            13 => ExprKind::Index {
+                object: Box::new(self.read_expr(depth + 1)?),
+                index: Box::new(self.read_expr(depth + 1)?),
+            },
+            14 => ExprKind::Spawn(Box::new(self.read_expr(depth + 1)?)),
+            tag => return Err(format!("tag ExprKind bundle V2 tidak valid: {}", tag)),
+        };
+        Ok(Expr { kind, span })
+    }
+
+    fn read_item(&mut self) -> Result<Item, String> {
+        match self.read_u8()? {
+            0 => Ok(Item::Import(ImportDecl {
+                path: self.read_str()?,
+                span: self.read_span()?,
+            })),
+            1 => {
+                let name = self.read_str()?;
+                let name_span = self.read_span()?;
+                let count = self.read_count()?;
+                let mut fields = Vec::with_capacity(count.min(1024));
+                for _ in 0..count {
+                    fields.push(SchemaField {
+                        name: self.read_str()?,
+                        name_span: self.read_span()?,
+                        ty: self.read_type_ann(1)?,
+                        span: self.read_span()?,
+                    });
+                }
+                let span = self.read_span()?;
+                Ok(Item::Schema(SchemaDecl {
+                    name,
+                    name_span,
+                    fields,
+                    span,
+                }))
+            }
+            2 => {
+                let name = self.read_str()?;
+                let name_span = self.read_span()?;
+                let pcount = self.read_count()?;
+                let mut params = Vec::with_capacity(pcount.min(1024));
+                for _ in 0..pcount {
+                    params.push(self.read_param(0)?);
+                }
+                let return_type = if self.read_bool()? {
+                    Some(self.read_type_ann(1)?)
+                } else {
+                    None
+                };
+                let body = self.read_block(1)?;
+                let span = self.read_span()?;
+                Ok(Item::Fn(FnDecl {
+                    name,
+                    name_span,
+                    params,
+                    return_type,
+                    body,
+                    span,
+                }))
+            }
+            3 => {
+                let name = self.read_str()?;
+                let name_span = self.read_span()?;
+                let pcount = self.read_count()?;
+                let mut params = Vec::with_capacity(pcount.min(1024));
+                for _ in 0..pcount {
+                    params.push(self.read_param(0)?);
+                }
+                let return_type = if self.read_bool()? {
+                    Some(self.read_type_ann(1)?)
+                } else {
+                    None
+                };
+                let span = self.read_span()?;
+                Ok(Item::ExternFn(ExternFnDecl {
+                    name,
+                    name_span,
+                    params,
+                    return_type,
+                    span,
+                }))
+            }
+            4 => Ok(Item::Test(TestDecl {
+                name: self.read_str()?,
+                name_span: self.read_span()?,
+                body: self.read_block(1)?,
+                span: self.read_span()?,
+            })),
+            tag => Err(format!("tag Item bundle V2 tidak valid: {}", tag)),
+        }
+    }
+}
+
+pub(super) fn encode_v2_payload(
+    source_file: &SourceFile,
+    checked: &CheckedProgram,
+) -> Result<Vec<u8>, String> {
+    let mut enc = Encoder::new();
+    enc.write_str(&source_file.name)?;
+    enc.write_usize(source_file.segments.len());
+    for seg in &source_file.segments {
+        enc.write_str(&seg.file)?;
+        enc.write_usize(seg.merged_start_line);
+        enc.write_usize(seg.line_count);
+    }
+
+    let mut schema_names: Vec<&String> = checked.schemas.keys().collect();
+    schema_names.sort();
+    enc.write_usize(schema_names.len());
+    for sname in schema_names {
+        let def = &checked.schemas[sname];
+        enc.write_str(&def.name)?;
+        enc.write_usize(def.fields.len());
+        for (fname, fty) in &def.fields {
+            enc.write_str(fname)?;
+            enc.write_type(fty)?;
+        }
+    }
+
+    let mut fn_names: Vec<&String> = checked.functions.keys().collect();
+    fn_names.sort();
+    enc.write_usize(fn_names.len());
+    for fname in fn_names {
+        let sig = &checked.functions[fname];
+        enc.write_str(&sig.name)?;
+        enc.write_usize(sig.params.len());
+        for (pname, pty) in &sig.params {
+            enc.write_str(pname)?;
+            enc.write_type(pty)?;
+        }
+        enc.write_type(&sig.return_type)?;
+        enc.write_bool(sig.is_extern);
+    }
+
+    let mut type_arg_keys: Vec<(usize, usize)> =
+        checked.resolved_type_args.keys().copied().collect();
+    type_arg_keys.sort();
+    enc.write_usize(type_arg_keys.len());
+    for key in type_arg_keys {
+        enc.write_usize(key.0);
+        enc.write_usize(key.1);
+        enc.write_type(&checked.resolved_type_args[&key])?;
+    }
+
+    enc.write_usize(checked.program.items.len());
+    for item in &checked.program.items {
+        enc.write_item(item)?;
+    }
+
+    let mut unmasked = Vec::with_capacity(enc.strings.len() * 16 + enc.body.len() + 16);
+    write_varint_to(&mut unmasked, enc.strings.len() as u64);
+    for s in &enc.strings {
+        write_varint_to(&mut unmasked, s.len() as u64);
+        unmasked.extend_from_slice(s.as_bytes());
+    }
+    unmasked.extend_from_slice(&enc.body);
+
+    let checksum = fnv1a_64(&unmasked);
+    xor_mask_in_place(&mut unmasked, checksum ^ V2_MASK_SEED);
+
+    let mut out = Vec::with_capacity(V2_HEADER_LEN + unmasked.len());
+    out.extend_from_slice(&V2_FORMAT_VERSION.to_le_bytes());
+    out.extend_from_slice(&checksum.to_le_bytes());
+    out.extend_from_slice(&unmasked);
+    Ok(out)
+}
+
+pub(super) fn decode_v2_payload(bytes: &[u8]) -> Result<V2CheckedBundle, String> {
+    if bytes.len() < V2_HEADER_LEN {
+        return Err("header payload bundle V2 terpotong".to_string());
+    }
+    let ver_arr: [u8; 4] = bytes[0..4]
+        .try_into()
+        .map_err(|_| "header versi bundle V2 tidak valid".to_string())?;
+    let version = u32::from_le_bytes(ver_arr);
+    if version != V2_FORMAT_VERSION {
+        return Err(format!("versi format bundle V2 tidak didukung: {}", version));
+    }
+
+    let sum_arr: [u8; 8] = bytes[4..12]
+        .try_into()
+        .map_err(|_| "header checksum bundle V2 tidak valid".to_string())?;
+    let checksum = u64::from_le_bytes(sum_arr);
+
+    let mut unmasked = bytes[V2_HEADER_LEN..].to_vec();
+    xor_mask_in_place(&mut unmasked, checksum ^ V2_MASK_SEED);
+    if fnv1a_64(&unmasked) != checksum {
+        return Err("checksum bundle V2 tidak cocok (payload rusak)".to_string());
+    }
+
+    let mut dec = Decoder::new(&unmasked);
+    dec.read_string_table()?;
+
+    let filename = dec.read_str()?;
+    let seg_count = dec.read_count()?;
+    let mut segments = Vec::with_capacity(seg_count.min(1024));
+    for _ in 0..seg_count {
+        segments.push(SourceSegment {
+            file: dec.read_str()?,
+            merged_start_line: dec.read_usize()?,
+            line_count: dec.read_usize()?,
+        });
+    }
+
+    let schema_count = dec.read_count()?;
+    let mut schemas = HashMap::with_capacity(schema_count.min(1024));
+    for _ in 0..schema_count {
+        let name = dec.read_str()?;
+        let field_count = dec.read_count()?;
+        let mut fields = Vec::with_capacity(field_count.min(1024));
+        let mut field_map = HashMap::with_capacity(field_count.min(1024));
+        for _ in 0..field_count {
+            let fname = dec.read_str()?;
+            let fty = dec.read_type(0)?;
+            field_map.insert(fname.clone(), fty.clone());
+            fields.push((fname, fty));
+        }
+        schemas.insert(
+            name.clone(),
+            SchemaDef {
+                name,
+                fields,
+                field_map,
+            },
+        );
+    }
+
+    let fn_count = dec.read_count()?;
+    let mut functions = HashMap::with_capacity(fn_count.min(1024));
+    for _ in 0..fn_count {
+        let name = dec.read_str()?;
+        let pcount = dec.read_count()?;
+        let mut params = Vec::with_capacity(pcount.min(1024));
+        for _ in 0..pcount {
+            params.push((dec.read_str()?, dec.read_type(0)?));
+        }
+        let return_type = dec.read_type(0)?;
+        let is_extern = dec.read_bool()?;
+        functions.insert(
+            name.clone(),
+            FnSig {
+                name,
+                params,
+                return_type,
+                is_extern,
+            },
+        );
+    }
+
+    let ta_count = dec.read_count()?;
+    let mut resolved_type_args = HashMap::with_capacity(ta_count.min(1024));
+    for _ in 0..ta_count {
+        let start = dec.read_usize()?;
+        let end = dec.read_usize()?;
+        let ty = dec.read_type(0)?;
+        resolved_type_args.insert((start, end), ty);
+    }
+
+    let item_count = dec.read_count()?;
+    let mut items = Vec::with_capacity(item_count.min(1024));
+    for _ in 0..item_count {
+        items.push(dec.read_item()?);
+    }
+
+    if dec.pos != unmasked.len() {
+        return Err("data berlebih di akhir payload bundle V2".to_string());
+    }
+
+    Ok(V2CheckedBundle {
+        filename,
+        segments,
+        checked: CheckedProgram {
+            program: Program { items },
+            schemas,
+            functions,
+            resolved_type_args,
+            ident_types: HashMap::new(),
+            ident_defs: HashMap::new(),
+        },
+    })
+}

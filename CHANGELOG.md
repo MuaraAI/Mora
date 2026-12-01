@@ -8,6 +8,10 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ## [Unreleased]
 
+### Refactored & Upgraded (Audit P1.1 & P1.2: Modular Architecture & Binary AST Bundle)
+- **`MORA_BUNDLE_V02!` Binary AST Bundler (`src/bundler/mod.rs`, `src/bundler/codec.rs`, `src/bin/mora_rt.rs`, `src/cli.rs`):** Upgraded `mora build` from plaintext V1 JSON source trailers (`MORA_BUNDLE_V01!`) to a zero-dependency binary AST + pre-checked type metadata format (`MORA_BUNDLE_V02!`) with string interning, FNV-1a checksum verification, depth/collection bounds checks, and stream masking so executables skip lex/parse/check at startup and avoid raw `.mr` text leakage via `strings` (preserving legacy `MORA_BUNDLE_V01!` decoding compatibility).
+- **Modularized Core Modules & Extracted C99 Runtimes (`src/codegen_native/`, `src/checker/`, `src/lsp/`, `src/interpreter/`):** Split the 4 largest compiler/runtime files into focused submodules and extracted the 5 embedded C99 runtime templates into lintable `.c` files under `src/codegen_native/runtime/` via `include_str!()`.
+
 ### Fixed & Hardened (Audit P0 Hardening, CI & Documentation Clarity)
 - **Zero Production `.unwrap()` & Smaller `RuntimeError` (`src/diagnostic.rs`, `src/gguf.rs`, `src/bundler.rs`, `src/checker.rs`, `src/db.rs`, `src/interpreter.rs`, `src/lexer.rs`, `src/lsp.rs`, `src/module_loader.rs`, `src/vm.rs`):** Boxed `RuntimeError::{span, help}` to eliminate `result_large_err`, converted `write_gguf_v3` overflow checks into `Result` propagation, and eliminated all remaining `.unwrap()` calls across production Rust paths.
 - **Zero-Warning `clippy` & Local `ir.rs` Unit Tests (`src/ir.rs`, `src/*.rs`, `tests/integration.rs`):** Resolved all `cargo clippy --all-targets` and `--no-default-features --bin mora-rt` warnings (`-D warnings` clean) and added local lowering/E0501 unit tests in `src/ir.rs`.

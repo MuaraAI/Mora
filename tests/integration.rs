@@ -4282,3 +4282,91 @@ fn main() {
     assert!(!vm_fs.status.success());
     assert!(String::from_utf8_lossy(&vm_fs.stderr).contains("E0501"));
 }
+
+#[test]
+fn p14_v2_binary_ast_bundle_no_plaintext_and_parity() {
+    let dir = TempDirGuard::new("p14_v2_bundle");
+    let lib_mr = dir.file("lib_secret.mr");
+    let app_mr = dir.file("app.mr");
+    let out_bin = dir.file("app_v2_bin");
+    let sentinel = "MORA_V2_PROMPT_SENTINEL_77412";
+
+    fs::write(
+        &lib_mr,
+        "schema Note {\n    tag: str\n}\n\nfn helper_fmt(prefix: str, val: str) -> str {\n    return prefix + \":\" + val\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        &app_mr,
+        format!(
+            "import \"./lib_secret.mr\"\n\nfn main() {{\n    let args = os.args()\n    let note = Note {{ tag: \"{}\" }}\n    print(helper_fmt(\"secret\", note.tag))\n    if args.len() > 0 && args[0] == \"boom\" {{\n        let m: map[str, i64] = {{ \"a\": 1 }}\n        print(m[\"missing\"])\n    }}\n}}\n",
+            sentinel
+        ),
+    )
+    .unwrap();
+
+    let run_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "mora run failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+
+    let bld_out = Command::new(mora_bin())
+        .arg("build")
+        .arg(&app_mr)
+        .arg("-o")
+        .arg(&out_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld_out.status.success(),
+        "mora build failed: {}",
+        String::from_utf8_lossy(&bld_out.stderr)
+    );
+
+    let bin_bytes = fs::read(&out_bin).unwrap();
+    assert!(
+        bin_bytes.ends_with(b"MORA_BUNDLE_V02!"),
+        "expected MORA_BUNDLE_V02! trailer"
+    );
+    assert!(
+        !bin_bytes
+            .windows(b"fn helper_fmt".len())
+            .any(|w| w == b"fn helper_fmt"),
+        "compiled bundle must not contain plaintext source function"
+    );
+    assert!(
+        !bin_bytes
+            .windows(sentinel.len())
+            .any(|w| w == sentinel.as_bytes()),
+        "compiled bundle must not contain plaintext secret sentinel"
+    );
+
+    let bin_run = Command::new(&out_bin).output().unwrap();
+    assert!(
+        bin_run.status.success(),
+        "v2 bundled executable failed: {}",
+        String::from_utf8_lossy(&bin_run.stderr)
+    );
+    assert_eq!(bin_run.stdout, run_out.stdout);
+
+    // Check `--trace` + error reporting with segments (`app.mr:line:col`) on missing map key
+    let err_run = Command::new(&out_bin)
+        .arg("--json")
+        .arg("--")
+        .arg("boom")
+        .output()
+        .unwrap();
+    assert!(!err_run.status.success());
+    let err_txt = String::from_utf8_lossy(&err_run.stderr);
+    assert!(
+        err_txt.contains("E0401") && err_txt.contains("app.mr"),
+        "expected JSON diagnostic with E0401 & app.mr location, got: {}",
+        err_txt
+    );
+}

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
+mod codec;
+
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -8,14 +10,30 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::ast::{Block, ElseBranch, Expr, ExprKind, Item, Program, Stmt};
+use crate::checker::CheckedProgram;
 use crate::diagnostic::{codes, Diagnostic, Severity};
+use crate::span::{SourceFile, SourceSegment};
 
-const BUNDLE_MAGIC: &[u8; 16] = b"MORA_BUNDLE_V01!";
+pub const BUNDLE_MAGIC_V1: &[u8; 16] = b"MORA_BUNDLE_V01!";
+pub const BUNDLE_MAGIC_V2: &[u8; 16] = b"MORA_BUNDLE_V02!";
 const TRAILER_LEN: usize = 8 + 16;
 const MAX_BUNDLE_BYTES: usize = 64 * 1024 * 1024;
 
+#[derive(Debug, Clone)]
+pub enum EmbeddedBundle {
+    V1Source {
+        filename: String,
+        source: String,
+    },
+    V2Checked {
+        filename: String,
+        segments: Vec<SourceSegment>,
+        checked: Box<CheckedProgram>,
+    },
+}
+
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
-struct BundlePayload {
+struct LegacyBundlePayload {
     filename: String,
     source: String,
 }
@@ -190,18 +208,28 @@ pub fn program_uses_https_literal(program: &Program) -> bool {
     })
 }
 
-pub fn find_bundle_start(bytes: &[u8]) -> Option<usize> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BundleFormat {
+    V1,
+    V2,
+}
+
+fn detect_bundle_trailer(bytes: &[u8]) -> Option<(BundleFormat, usize, usize)> {
     if bytes.len() < TRAILER_LEN {
         return None;
     }
     let magic_start = bytes.len() - 16;
-    if &bytes[magic_start..] != BUNDLE_MAGIC {
+    let format = if &bytes[magic_start..] == BUNDLE_MAGIC_V2 {
+        BundleFormat::V2
+    } else if &bytes[magic_start..] == BUNDLE_MAGIC_V1 {
+        BundleFormat::V1
+    } else {
         return None;
-    }
+    };
     let len_bytes: [u8; 8] = bytes[bytes.len() - TRAILER_LEN..magic_start]
         .try_into()
         .ok()?;
-    let payload_len = u64::from_le_bytes(len_bytes) as usize;
+    let payload_len = usize::try_from(u64::from_le_bytes(len_bytes)).ok()?;
     if payload_len == 0 || payload_len > MAX_BUNDLE_BYTES {
         return None;
     }
@@ -209,40 +237,73 @@ pub fn find_bundle_start(bytes: &[u8]) -> Option<usize> {
     if bytes.len() < total {
         return None;
     }
-    Some(bytes.len() - total)
+    Some((format, bytes.len() - total, bytes.len() - TRAILER_LEN))
 }
 
-pub fn encode_bundle(base_exe: &[u8], filename: &str, source: &str) -> Result<Vec<u8>, String> {
+pub fn find_bundle_start(bytes: &[u8]) -> Option<usize> {
+    detect_bundle_trailer(bytes).map(|(_, start, _)| start)
+}
+
+fn append_trailer(base_exe: &[u8], payload_bytes: &[u8], magic: &[u8; 16]) -> Result<Vec<u8>, String> {
+    if payload_bytes.len() > MAX_BUNDLE_BYTES {
+        return Err("ukuran payload melebihi batas bundle 64 MiB".to_string());
+    }
     let base_len = find_bundle_start(base_exe).unwrap_or(base_exe.len());
-    let payload = BundlePayload {
+    let mut out = Vec::with_capacity(base_len + payload_bytes.len() + TRAILER_LEN);
+    out.extend_from_slice(&base_exe[..base_len]);
+    out.extend_from_slice(payload_bytes);
+    out.extend_from_slice(&(payload_bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(magic);
+    Ok(out)
+}
+
+/// Encodes a pre-checked V2 binary AST bundle (`MORA_BUNDLE_V02!`).
+pub fn encode_checked_bundle(
+    base_exe: &[u8],
+    source_file: &SourceFile,
+    checked: &CheckedProgram,
+) -> Result<Vec<u8>, String> {
+    let payload_bytes = codec::encode_v2_payload(source_file, checked)?;
+    append_trailer(base_exe, &payload_bytes, BUNDLE_MAGIC_V2)
+}
+
+/// Encodes a legacy V1 JSON source bundle (`MORA_BUNDLE_V01!`) for backward-compatibility tests.
+pub fn encode_bundle(base_exe: &[u8], filename: &str, source: &str) -> Result<Vec<u8>, String> {
+    let payload = LegacyBundlePayload {
         filename: filename.to_string(),
         source: source.to_string(),
     };
     let payload_bytes = serde_json::to_vec(&payload)
         .map_err(|e| format!("gagal encode payload bundle: {}", e))?;
-    if payload_bytes.len() > MAX_BUNDLE_BYTES {
-        return Err("ukuran source melebihi batas bundle 64 MiB".to_string());
-    }
-
-    let mut out = Vec::with_capacity(base_len + payload_bytes.len() + TRAILER_LEN);
-    out.extend_from_slice(&base_exe[..base_len]);
-    out.extend_from_slice(&payload_bytes);
-    out.extend_from_slice(&(payload_bytes.len() as u64).to_le_bytes());
-    out.extend_from_slice(BUNDLE_MAGIC);
-    Ok(out)
+    append_trailer(base_exe, &payload_bytes, BUNDLE_MAGIC_V1)
 }
 
-pub fn decode_bundle_from_bytes(bytes: &[u8]) -> Result<Option<(String, String)>, String> {
-    let Some(payload_start) = find_bundle_start(bytes) else {
+pub fn decode_bundle_from_bytes(bytes: &[u8]) -> Result<Option<EmbeddedBundle>, String> {
+    let Some((format, payload_start, payload_end)) = detect_bundle_trailer(bytes) else {
         return Ok(None);
     };
-    let payload_end = bytes.len() - TRAILER_LEN;
-    let payload: BundlePayload = serde_json::from_slice(&bytes[payload_start..payload_end])
-        .map_err(|e| format!("payload bundle rusak: {}", e))?;
-    Ok(Some((payload.filename, payload.source)))
+    let slice = &bytes[payload_start..payload_end];
+    match format {
+        BundleFormat::V2 => {
+            let v2 = codec::decode_v2_payload(slice)?;
+            Ok(Some(EmbeddedBundle::V2Checked {
+                filename: v2.filename,
+                segments: v2.segments,
+                checked: Box::new(v2.checked),
+            }))
+        }
+        BundleFormat::V1 => {
+            let payload: LegacyBundlePayload = serde_json::from_slice(slice)
+                .map_err(|e| format!("payload bundle JSON tidak valid: {}", e))?;
+            Ok(Some(EmbeddedBundle::V1Source {
+                filename: payload.filename,
+                source: payload.source,
+            }))
+        }
+    }
 }
 
-pub fn read_embedded_bundle() -> Result<Option<(String, String)>, String> {
+pub fn read_embedded_bundle() -> Result<Option<EmbeddedBundle>, String> {
     let exe_path = std::env::current_exe()
         .map_err(|e| format!("gagal menemukan path executable: {}", e))?;
     let mut file = File::open(&exe_path)
@@ -261,9 +322,14 @@ pub fn read_embedded_bundle() -> Result<Option<(String, String)>, String> {
     file.read_exact(&mut trailer)
         .map_err(|e| format!("gagal membaca trailer bundle: {}", e))?;
 
-    if &trailer[8..] != BUNDLE_MAGIC {
+    let format = if &trailer[8..] == BUNDLE_MAGIC_V2 {
+        BundleFormat::V2
+    } else if &trailer[8..] == BUNDLE_MAGIC_V1 {
+        BundleFormat::V1
+    } else {
         return Ok(None);
-    }
+    };
+
     let len_bytes: [u8; 8] = trailer[..8]
         .try_into()
         .map_err(|_| "header panjang bundle tidak valid".to_string())?;
@@ -282,9 +348,24 @@ pub fn read_embedded_bundle() -> Result<Option<(String, String)>, String> {
     file.read_exact(&mut payload_buf)
         .map_err(|e| format!("gagal membaca payload bundle: {}", e))?;
 
-    let payload: BundlePayload = serde_json::from_slice(&payload_buf)
-        .map_err(|e| format!("payload bundle JSON tidak valid: {}", e))?;
-    Ok(Some((payload.filename, payload.source)))
+    match format {
+        BundleFormat::V2 => {
+            let v2 = codec::decode_v2_payload(&payload_buf)?;
+            Ok(Some(EmbeddedBundle::V2Checked {
+                filename: v2.filename,
+                segments: v2.segments,
+                checked: Box::new(v2.checked),
+            }))
+        }
+        BundleFormat::V1 => {
+            let payload: LegacyBundlePayload = serde_json::from_slice(&payload_buf)
+                .map_err(|e| format!("payload bundle JSON tidak valid: {}", e))?;
+            Ok(Some(EmbeddedBundle::V1Source {
+                filename: payload.filename,
+                source: payload.source,
+            }))
+        }
+    }
 }
 
 fn sibling_exe(base_exe: &Path, stem: &str) -> PathBuf {
@@ -365,7 +446,11 @@ pub fn build_bundle_with_options(
     opts: &BundleOptions,
 ) -> Result<(), BuildError> {
     let filename = source_path.to_string_lossy().into_owned();
-    let (src_file, checked) = crate::check_file(source_path).map_err(BuildError::Diagnostics)?;
+    let (mut src_file, checked) =
+        crate::check_file(source_path).map_err(BuildError::Diagnostics)?;
+    if src_file.name.is_empty() {
+        src_file.name = filename;
+    }
 
     if !checked.functions.contains_key("main") {
         return Err(BuildError::Diagnostics(vec![Diagnostic {
@@ -399,7 +484,7 @@ pub fn build_bundle_with_options(
     })?;
 
     let bundled_bytes =
-        encode_bundle(&exe_bytes, &filename, &src_file.content).map_err(BuildError::Io)?;
+        encode_checked_bundle(&exe_bytes, &src_file, &checked).map_err(BuildError::Io)?;
 
     if let Some(parent) = output_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -445,20 +530,148 @@ pub fn build_bundle_with_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::check_source;
+    use crate::interpreter::run_program_capturing;
+    use crate::runtime::RuntimeConfig;
 
     #[test]
-    fn bundle_roundtrip_and_re_bundle_strip() {
-        let fake_exe = b"ELF_FAKE_BINARY_CONTENT";
-        let bundled1 = encode_bundle(fake_exe, "app.mr", "fn main() { print(1) }").unwrap();
-        let (name1, src1) = decode_bundle_from_bytes(&bundled1).unwrap().unwrap();
-        assert_eq!(name1, "app.mr");
-        assert_eq!(src1, "fn main() { print(1) }");
+    fn v2_checked_bundle_roundtrip_and_no_plaintext_leak() {
+        let secret_sentinel = "MORA_SECRET_PROMPT_SENTINEL_99182";
+        let code = format!(
+            r#"
+schema Entry {{
+    label: str
+    score: f32
+}}
 
-        // Re-bundling from an already-bundled executable strips old trailer cleanly
-        let bundled2 = encode_bundle(&bundled1, "app2.mr", "fn main() { print(2) }").unwrap();
-        assert_eq!(find_bundle_start(&bundled2), Some(fake_exe.len()));
-        let (name2, src2) = decode_bundle_from_bytes(&bundled2).unwrap().unwrap();
-        assert_eq!(name2, "app2.mr");
-        assert_eq!(src2, "fn main() { print(2) }");
+fn secret_helper(x: f32[Batch, 4], w: f32[4, 2]) -> f32[Batch, 2] {{
+    return relu(x @ w)
+}}
+
+fn compute_tag(v: i64) -> i64 {{
+    return v + 1
+}}
+
+fn main() {{
+    var counts: map[str, i64] = {{ "init": 1 }}
+    counts["ok"] = 2
+    var items: list[Entry] = [Entry {{ label: "a", score: 1.5 }}]
+    items.push(Entry {{ label: "b", score: 2.5 }})
+    var acc = 0
+    for item in items {{
+        acc = acc + 1
+    }}
+    var i = 0
+    while i < 2 {{
+        acc = acc + i
+        i = i + 1
+    }}
+    try {{
+        let t = secret_helper(ones(1, 4), ones(4, 2))
+        print(t.shape)
+    }} catch err {{
+        print(err)
+    }}
+    let task = spawn compute_tag(counts["ok"])
+    print("{}")
+    print(acc)
+    print(join(task))
+}}
+"#,
+            secret_sentinel
+        );
+
+        let src = SourceFile::with_segments(
+            "app.mr",
+            code.clone(),
+            vec![SourceSegment {
+                file: "app.mr".to_string(),
+                merged_start_line: 1,
+                line_count: 35,
+            }],
+        );
+        let checked = check_source("app.mr", &code).unwrap();
+        let direct_out = run_program_capturing(&checked, RuntimeConfig::default()).unwrap();
+
+        let fake_exe = b"ELF_FAKE_BINARY_CONTENT";
+        let bundled = encode_checked_bundle(fake_exe, &src, &checked).unwrap();
+        assert!(bundled.ends_with(BUNDLE_MAGIC_V2));
+
+        let payload_slice = &bundled[fake_exe.len()..bundled.len() - TRAILER_LEN];
+        assert!(
+            !payload_slice
+                .windows(b"fn secret_helper".len())
+                .any(|w| w == b"fn secret_helper"),
+            "V2 payload must not leak plaintext source"
+        );
+        assert!(
+            !payload_slice
+                .windows(secret_sentinel.len())
+                .any(|w| w == secret_sentinel.as_bytes()),
+            "V2 payload must not leak plaintext prompt sentinel"
+        );
+
+        let decoded = decode_bundle_from_bytes(&bundled).unwrap().unwrap();
+        let EmbeddedBundle::V2Checked {
+            filename,
+            segments,
+            checked: decoded_checked,
+        } = decoded
+        else {
+            panic!("expected V2Checked bundle");
+        };
+        assert_eq!(filename, "app.mr");
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].file, "app.mr");
+
+        let decoded_out =
+            run_program_capturing(&decoded_checked, RuntimeConfig::default()).unwrap();
+        assert_eq!(decoded_out, direct_out);
+    }
+
+    #[test]
+    fn v2_bundle_rejects_corrupted_checksum_and_truncated_payload() {
+        let code = "fn main() { print(42) }\n";
+        let src = SourceFile::new("app.mr", code);
+        let checked = check_source("app.mr", code).unwrap();
+        let fake_exe = b"ELF_FAKE_BINARY_CONTENT";
+        let mut bundled = encode_checked_bundle(fake_exe, &src, &checked).unwrap();
+
+        let corrupt_idx = fake_exe.len() + 14;
+        bundled[corrupt_idx] ^= 0x5a;
+        let err = decode_bundle_from_bytes(&bundled).unwrap_err();
+        assert!(
+            err.contains("checksum"),
+            "expected checksum failure, got: {}",
+            err
+        );
+
+        let truncated = &bundled[..bundled.len() - 3];
+        assert!(decode_bundle_from_bytes(truncated).unwrap().is_none());
+    }
+
+    #[test]
+    fn v2_and_v1_re_bundle_strip_and_legacy_compat() {
+        let fake_exe = b"ELF_FAKE_BINARY_CONTENT";
+        let v1_bundle = encode_bundle(fake_exe, "legacy.mr", "fn main() { print(1) }").unwrap();
+        assert!(v1_bundle.ends_with(BUNDLE_MAGIC_V1));
+        let Some(EmbeddedBundle::V1Source { filename, source }) =
+            decode_bundle_from_bytes(&v1_bundle).unwrap()
+        else {
+            panic!("expected V1Source");
+        };
+        assert_eq!(filename, "legacy.mr");
+        assert_eq!(source, "fn main() { print(1) }");
+
+        let v2_code = "fn main() { print(2) }";
+        let v2_src = SourceFile::new("app2.mr", v2_code);
+        let v2_checked = check_source("app2.mr", v2_code).unwrap();
+        let re_bundled = encode_checked_bundle(&v1_bundle, &v2_src, &v2_checked).unwrap();
+        assert_eq!(find_bundle_start(&re_bundled), Some(fake_exe.len()));
+        assert!(re_bundled.ends_with(BUNDLE_MAGIC_V2));
+
+        let re_bundled_again =
+            encode_checked_bundle(&re_bundled, &v2_src, &v2_checked).unwrap();
+        assert_eq!(find_bundle_start(&re_bundled_again), Some(fake_exe.len()));
     }
 }
