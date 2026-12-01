@@ -110,12 +110,44 @@ fn percent_decode(s: &str) -> String {
 pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let stripped = rest.strip_prefix("localhost/").map_or(rest, |p| p);
-    let path_str = if rest.starts_with("localhost/") {
+    let decoded = if rest.starts_with("localhost/") {
         format!("/{}", percent_decode(stripped))
     } else {
         percent_decode(stripped)
     };
-    Some(PathBuf::from(path_str))
+    let clean = if let [b'/', drive, b':', ..] = decoded.as_bytes() {
+        if drive.is_ascii_alphabetic() {
+            &decoded[1..]
+        } else {
+            &decoded
+        }
+    } else {
+        &decoded
+    };
+    Some(PathBuf::from(clean))
+}
+
+fn encode_path_str_to_uri(raw: &str) -> String {
+    let normalized = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!("//{}", unc.replace('\\', "/"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.replace('\\', "/")
+    } else {
+        raw.replace('\\', "/")
+    };
+    let mut encoded = String::with_capacity(normalized.len() + 8);
+    encoded.push_str("file://");
+    if !normalized.starts_with('/') {
+        encoded.push('/');
+    }
+    for &b in normalized.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~' | b':') {
+            encoded.push(b as char);
+        } else {
+            encoded.push_str(&format!("%{:02X}", b));
+        }
+    }
+    encoded
 }
 
 pub fn path_to_uri(path: &Path) -> String {
@@ -128,17 +160,7 @@ pub fn path_to_uri(path: &Path) -> String {
                 .join(path)
         }
     });
-    let raw = abs.to_string_lossy();
-    let mut encoded = String::with_capacity(raw.len() + 8);
-    encoded.push_str("file://");
-    for &b in raw.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~' | b':') {
-            encoded.push(b as char);
-        } else {
-            encoded.push_str(&format!("%{:02X}", b));
-        }
-    }
-    encoded
+    encode_path_str_to_uri(&abs.to_string_lossy())
 }
 
 fn same_path_or_file(a: &Path, b: &Path) -> bool {
@@ -3954,5 +3976,33 @@ mod tests {
             .0
             .iter()
             .any(|c| c[3].as_u64() == Some(ST_NAMESPACE as u64)));
+    }
+
+    #[test]
+    fn lsp_uri_roundtrip_unix_and_windows() {
+        assert_eq!(
+            encode_path_str_to_uri("/tmp/a b/main.mr"),
+            "file:///tmp/a%20b/main.mr"
+        );
+        assert_eq!(
+            encode_path_str_to_uri(r"\\?\C:\Users\runneradmin\helper.mr"),
+            "file:///C:/Users/runneradmin/helper.mr"
+        );
+        assert_eq!(
+            encode_path_str_to_uri("C:/Users/runneradmin/helper.mr"),
+            "file:///C:/Users/runneradmin/helper.mr"
+        );
+        assert_eq!(
+            uri_to_path("file:///tmp/a%20b/main.mr"),
+            Some(PathBuf::from("/tmp/a b/main.mr"))
+        );
+        assert_eq!(
+            uri_to_path("file:///C:/Users/runneradmin/helper.mr"),
+            Some(PathBuf::from("C:/Users/runneradmin/helper.mr"))
+        );
+        assert_eq!(
+            uri_to_path("file:///c%3A/Users/runneradmin/helper.mr"),
+            Some(PathBuf::from("c:/Users/runneradmin/helper.mr"))
+        );
     }
 }

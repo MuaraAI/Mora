@@ -1098,8 +1098,7 @@ impl Tensor {
                 }
                 let (k, n) = (*k1, *n);
                 let mut out = vec![0.0f32; n];
-                for p in 0..k {
-                    let a_p = self.data[p];
+                for (p, &a_p) in self.data.iter().enumerate().take(k) {
                     let row_b = p * n;
                     for (j, out_j) in out.iter_mut().enumerate().take(n) {
                         *out_j += a_p * rhs.data[row_b + j];
