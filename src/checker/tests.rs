@@ -1,0 +1,625 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+    use super::*;
+    use crate::lexer::lex;
+    use crate::parser::parse;
+
+    fn check_code(code: &str) -> Result<CheckedProgram, Vec<Diagnostic>> {
+        let src = SourceFile::new("test.mr", code);
+        let tokens = lex(&src).expect("lex ok");
+        let prog = parse(&src, &tokens).expect("parse ok");
+        check(&src, prog)
+    }
+
+    #[test]
+    fn linear_relu_passes_and_shape_error_fails() {
+        let ok_code = r#"
+fn linear_relu(x: f32[Batch, 512], w: f32[512, 256], b: f32[256]) -> f32[Batch, 256] {
+    let hidden = x @ w + b
+    return relu(hidden)
+}
+
+fn main() {
+    let x = zeros(4, 512)
+    let w = rand(512, 256)
+    let b = zeros(256)
+    let out = linear_relu(x, w, b)
+    print(out.shape)
+}
+"#;
+        assert!(check_code(ok_code).is_ok());
+
+        let bad_code = r#"
+fn linear_relu(x: f32[Batch, 512], w: f32[512, 256], b: f32[256]) -> f32[Batch, 256] {
+    let hidden = x @ w + b
+    return relu(hidden)
+}
+
+fn main() {
+    let x = zeros(4, 512)
+    let w = rand(256, 128)
+    let b = zeros(256)
+    let out = linear_relu(x, w, b)
+    print(out.shape)
+}
+"#;
+        let errs = check_code(bad_code).unwrap_err();
+        assert!(!errs.is_empty());
+        assert_eq!(errs[0].code, codes::E0301_MATMUL_SHAPE);
+        assert!(errs[0].help.is_some());
+    }
+
+    #[test]
+    fn symbolic_dim_mismatch_and_call_site_conflict() {
+        let body_mismatch = r#"
+fn bad(x: f32[N, A], y: f32[B, 64]) -> f32[N, 64] {
+    return x @ y
+}
+"#;
+        let errs = check_code(body_mismatch).unwrap_err();
+        assert_eq!(errs[0].code, codes::E0303_SYMBOLIC_DIM_CONFLICT);
+        assert!(errs[0].help.as_ref().unwrap().contains("pakai nama dim yang sama"));
+
+        let call_conflict = r#"
+fn dot(a: f32[D], b: f32[D]) -> f32 {
+    return a @ b
+}
+fn main() {
+    let r = dot(zeros(128), zeros(64))
+    print(r)
+}
+"#;
+        let errs = check_code(call_conflict).unwrap_err();
+        assert_eq!(errs[0].code, codes::E0303_SYMBOLIC_DIM_CONFLICT);
+    }
+
+    #[test]
+    fn runtime_dim_question_mark_and_boundary_annotation_rules() {
+        let missing_ann = r#"
+fn main() {
+    let vecs = llm.embed(["hi"])
+    print(vecs.shape)
+}
+"#;
+        let errs = check_code(missing_ann).unwrap_err();
+        assert_eq!(errs[0].code, codes::E0304_UNANNOTATED_BOUNDARY);
+
+        let missing_question = r#"
+fn main() {
+    let vecs: f32[N, 1536] = llm.embed(["hi"])
+    print(vecs.shape)
+}
+"#;
+        let errs = check_code(missing_question).unwrap_err();
+        assert_eq!(errs[0].code, codes::E0305_UNBOUND_DIM);
+        assert!(errs[0].help.as_ref().unwrap().contains("?N"));
+
+        let non_literal_rand = r#"
+fn make(n: i64) -> f32[4, 128] {
+    let t = rand(n, 128)
+    return zeros(4, 128)
+}
+"#;
+        let errs = check_code(non_literal_rand).unwrap_err();
+        assert_eq!(errs[0].code, codes::E0304_UNANNOTATED_BOUNDARY);
+
+        let valid_rag = r#"
+schema Answer {
+    text: str
+    confidence: f32
+}
+
+fn top_doc(docs: list[str], vecs: f32[N, D], q: f32[D]) -> str {
+    let scores = vecs @ q
+    return docs[argmax(scores)]
+}
+
+fn main() {
+    let docs = ["a", "b"]
+    let vecs: f32[?N, 1536] = llm.embed(docs)
+    let q: f32[1536] = llm.embed_one("q")
+    let ctx = top_doc(docs, vecs, q)
+    let ans: Answer = llm.ask(ctx, Answer)
+    print(ans.text)
+}
+"#;
+        assert!(check_code(valid_rag).is_ok());
+    }
+
+    #[test]
+    fn immutability_and_spawn_join_checks() {
+        let immut = r#"
+fn main() {
+    let x = 1
+    x = 2
+}
+"#;
+        let errs = check_code(immut).unwrap_err();
+        assert_eq!(errs[0].code, codes::E0308_IMMUTABILITY);
+
+        let spawn_ok = r#"
+fn ask_one(i: i64) -> str {
+    return llm.ask("item " + str(i))
+}
+fn main() {
+    var tasks: list[Task[str]] = []
+    for i in 0..5 {
+        tasks.push(spawn ask_one(i))
+    }
+    for t in tasks {
+        let out: str = join(t)
+        print(out)
+    }
+}
+"#;
+        assert!(check_code(spawn_ok).is_ok());
+    }
+
+    #[test]
+    fn while_loop_checks_bool_condition() {
+        let ok = r#"
+fn main() {
+    var i = 0
+    while i < 5 {
+        if i == 2 {
+            break
+        }
+        i = i + 1
+    }
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad = r#"
+fn main() {
+    while 123 {
+        break
+    }
+}
+"#;
+        let errs = check_code(bad).unwrap_err();
+        assert_eq!(errs[0].code, codes::E0306_TYPE_MISMATCH);
+    }
+
+    #[test]
+    fn http_serve_validates_handler_signature() {
+        let ok = r#"
+schema Ping {
+    ok: bool
+}
+fn handle(req: Request) -> Response {
+    let h = req.header("X-Test")
+    if req.path == "/ping" {
+        return http.json(200, Ping { ok: true })
+    }
+    return http.text(404, "missing:" + h)
+}
+fn main() {
+    http.serve("127.0.0.1:8080", handle)
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad_sig = r#"
+fn wrong(x: i64) -> str {
+    return str(x)
+}
+fn main() {
+    http.serve("127.0.0.1:8080", wrong)
+}
+"#;
+        let errs = check_code(bad_sig).unwrap_err();
+        assert_eq!(errs[0].code, codes::E0306_TYPE_MISMATCH);
+        assert!(errs[0].help.as_ref().unwrap().contains("fn handle(req: Request) -> Response"));
+    }
+
+    #[test]
+    fn gguf_load_requires_shape_annotation() {
+        let missing = r#"
+fn main() {
+    let w = gguf.load("model.gguf", "blk.0.w")
+    print(w.shape)
+}
+"#;
+        let errs = check_code(missing).unwrap_err();
+        assert_eq!(errs[0].code, codes::E0304_UNANNOTATED_BOUNDARY);
+
+        let ok = r#"
+fn main() {
+    let names = gguf.tensors("model.gguf")
+    let arch = gguf.meta("model.gguf", "general.architecture")
+    let w: f32[32, 16] = gguf.load("model.gguf", "blk.0.w")
+    let b: f32[?D] = gguf.load("model.gguf", "blk.0.b")
+    print(arch + str(len(names)))
+    print(w.shape)
+    print(b.shape)
+}
+"#;
+        assert!(check_code(ok).is_ok());
+    }
+
+    #[test]
+    fn autograd_and_diff_tensor_ops_shape_checked() {
+        let ok = r#"
+fn main() {
+    autograd.reset()
+    let x: f32[2, 3] = json.parse("[[1,2,3],[4,5,6]]", f32[2, 3])
+    let w: f32[3, 2] = autograd.track(rand(3, 2))
+    let b = ones(2)
+    let wt = transpose(w)
+    let h = sigmoid(tanh(x @ w + b))
+    let sm = softmax(h)
+    let l1 = mse_loss(sm, zeros(2, 2))
+    let l2 = cross_entropy(h, zeros(2, 2))
+    let loss = l1 + l2 + mean(exp(h)) + mean(log(sm + 0.01))
+    autograd.backward(loss)
+    let gw = autograd.grad(w)
+    let wd = autograd.detach(w) - 0.1 * gw
+    print(wt.shape)
+    print(wd.shape)
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad_mse = r#"
+fn main() {
+    let a = zeros(2, 3)
+    let b = zeros(2, 4)
+    print(mse_loss(a, b))
+}
+"#;
+        let errs = check_code(bad_mse).unwrap_err();
+        assert_eq!(errs[0].code, codes::E0302_BROADCAST_SHAPE);
+    }
+
+    #[test]
+    fn python_bridge_types_and_boundary_checks() {
+        let ok = r#"
+schema PyStat {
+    root: f32
+    label: str
+}
+fn main() {
+    let s: f32 = py.call("math", "sqrt", 9.0, f32)
+    let p: PyStat = py.eval("{'root': 3.0, 'label': 'ok'}", PyStat)
+    let t: f32[?N, 2] = py.eval("[[1, 2], [3, 4]]", f32[?N, 2])
+    print(str(s) + ":" + p.label)
+    print(t.shape)
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad_mismatch = r#"
+schema PyStat {
+    root: f32
+    label: str
+}
+fn main() {
+    let t: f32[2, 2] = py.eval("{'root': 1.0, 'label': 'x'}", PyStat)
+    print(t.shape)
+}
+"#;
+        let errs = check_code(bad_mismatch).unwrap_err();
+        assert_eq!(errs[0].code, codes::E0306_TYPE_MISMATCH);
+
+        let bad_arg = r#"
+fn main() {
+    let x = zeros(2)
+    let r = py.call("math", "sqrt", x + x, f32)
+    let u = zeros(0)
+    let r2: f32 = py.call("bad", "fn", zeros(2), f32)
+    print(str(r) + str(r2) + str(argmax(u)))
+}
+"#;
+        assert!(check_code(bad_arg).is_ok());
+
+        let bad_void_arg = r#"
+fn helper() {
+    print("hi")
+}
+fn main() {
+    let s: str = py.call("os", "getcwd", helper(), str)
+    print(s)
+}
+"#;
+        let err_void = check_code(bad_void_arg).unwrap_err();
+        assert_eq!(err_void[0].code, codes::E0306_TYPE_MISMATCH);
+    }
+
+    #[test]
+    fn extern_fn_ffi_validation() {
+        let ok = r#"
+extern fn c_weighted_sum(a: f32, b: f32) -> f32
+extern fn c_scale(x: f32[N, M], k: f32) -> f32[N, M]
+
+fn main() {
+    let x = ones(2, 3)
+    let y = c_scale(x, 2.0)
+    print(c_weighted_sum(1.0, 2.0))
+    print(y.shape)
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad_list = r#"
+extern fn bad_take(xs: list[str]) -> i64
+fn main() {
+    print(bad_take(["a"]))
+}
+"#;
+        let errs = check_code(bad_list).unwrap_err();
+        assert_eq!(errs[0].code, codes::E0306_TYPE_MISMATCH);
+    }
+
+    #[test]
+    fn transformer_primitives_shape_checked() {
+        let ok = r#"
+fn step_block(x: f32[D], w: f32[D], table: f32[V, D], kc: f32[MaxS, D], vc: f32[MaxS, D], id: i64, pos: i64) -> f32[D] {
+    let e = embed(table, id)
+    let n = rmsnorm(x + e, w, 0.00001)
+    let r = rope(silu(n), pos, 10000.0)
+    let kc2 = cache_write(kc, pos, r)
+    let vc2 = cache_write(vc, pos, n)
+    return kv_attention(r, kc2, vc2, pos + 1)
+}
+fn main() {
+    let x = ones(4)
+    let w = ones(4)
+    let tbl = ones(8, 4)
+    let kc = zeros(16, 4)
+    let vc = zeros(16, 4)
+    let y = step_block(x, w, tbl, kc, vc, 1, 0)
+    let q = ones(3, 4)
+    let ca = causal_attention(q, q, q)
+    print(y.shape)
+    print(ca.shape)
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad_rms = r#"
+fn main() {
+    let x = ones(2, 4)
+    let w = ones(8)
+    print(rmsnorm(x, w, 0.00001))
+}
+"#;
+        assert_eq!(check_code(bad_rms).unwrap_err()[0].code, codes::E0302_BROADCAST_SHAPE);
+
+        let bad_rope_odd = r#"
+fn main() {
+    let x = ones(3)
+    print(rope(x, 0, 10000.0))
+}
+"#;
+        assert_eq!(check_code(bad_rope_odd).unwrap_err()[0].code, codes::E0302_BROADCAST_SHAPE);
+
+        let bad_causal = r#"
+fn main() {
+    let q = ones(2, 4)
+    let k = ones(3, 4)
+    print(causal_attention(q, k, q))
+}
+"#;
+        assert_eq!(check_code(bad_causal).unwrap_err()[0].code, codes::E0302_BROADCAST_SHAPE);
+    }
+
+    #[test]
+    fn phase1_second_brain_and_mcp_checks() {
+        let ok = r#"
+schema NoteRow {
+    id: i64
+    title: str
+}
+schema AskIn {
+    query: str
+    k: i64
+}
+schema AskOut {
+    hits: list[NoteRow]
+    top_score: f32
+}
+fn handle_ask(inp: AskIn) -> AskOut {
+    let docs: f32[?N, ?D] = db.load_vecs(":memory:", "vecs")
+    let one: f32[?D] = db.get_vec(":memory:", "vecs", "k1")
+    let nrm = l2_norm(one)
+    let scores = cosine_sim(docs, one)
+    let idxs = topk(scores, inp.k)
+    let best = scores[idxs[0]]
+    let _parts = str.split(str.lower(inp.query), " ")
+    let _joined = str.join(_parts, "-")
+    let _now = time.now_ms()
+    io.eprint(nrm)
+    let rows = db.query_params(":memory:", "SELECT id, title FROM notes WHERE title = ?1", [str.trim(inp.query)], NoteRow)
+    return AskOut { hits: rows, top_score: best }
+}
+fn main() {
+    mcp.tool("ask", "Search notes", handle_ask)
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad_unannotated = r#"
+fn main() {
+    let m = db.load_vecs(":memory:", "vecs")
+    print(m)
+}
+"#;
+        assert_eq!(
+            check_code(bad_unannotated).unwrap_err()[0].code,
+            codes::E0304_UNANNOTATED_BOUNDARY
+        );
+
+        let bad_vec = r#"
+fn main() {
+    let v = db.get_vec(":memory:", "vecs", "k1")
+    print(v)
+}
+"#;
+        assert_eq!(
+            check_code(bad_vec).unwrap_err()[0].code,
+            codes::E0304_UNANNOTATED_BOUNDARY
+        );
+
+        let bad_mcp_sig = r#"
+fn wrong(a: str, b: str) -> str {
+    return a + b
+}
+fn main() {
+    mcp.tool("wrong", "Bad handler", wrong)
+}
+"#;
+        assert_eq!(
+            check_code(bad_mcp_sig).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }
+
+    #[test]
+    fn phase1_sprint2_stream_and_multi_worker_checks() {
+        let ok = r#"
+fn on_tok(chunk: str) {
+    io.eprint(chunk)
+}
+fn handle(req: Request) -> Response {
+    return http.text(200, req.path)
+}
+fn main() {
+    let a: str = llm.stream("hi")
+    let b: str = llm.stream("hi", on_tok)
+    print(a + b)
+    if false {
+        http.serve("127.0.0.1:0", handle, 4)
+        mcp.serve_http("127.0.0.1:0", "srv", "0.1.0", 2)
+    }
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad_cb = r#"
+fn bad_tok(chunk: str) -> i64 {
+    return len(chunk)
+}
+fn main() {
+    let _s = llm.stream("hi", bad_tok)
+}
+"#;
+        assert_eq!(
+            check_code(bad_cb).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let bad_workers = r#"
+fn handle(req: Request) -> Response {
+    return http.text(200, "ok")
+}
+fn main() {
+    http.serve("127.0.0.1:0", handle, "four")
+}
+"#;
+        assert_eq!(
+            check_code(bad_workers).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let bad_mcp_workers = r#"
+fn main() {
+    mcp.serve_http("127.0.0.1:0", "srv", "0.1.0", true)
+}
+"#;
+        assert_eq!(
+            check_code(bad_mcp_workers).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }
+
+    #[test]
+    fn tahap0_1_map_os_proc_and_str_byte_checks() {
+        let ok = r#"
+fn use_map(m: map[str, i64]) -> i64 {
+    if m.has("k") {
+        return m["k"] + len(m)
+    }
+    return m.get("missing", 42)
+}
+
+fn main() {
+    let empty: map[str, i64] = {}
+    var counts: map[str, i64] = { "a": 1, "b": 2 }
+    counts["c"] = 3
+    let removed: bool = counts.remove("a")
+    let ks: list[str] = counts.keys()
+    let vs: list[i64] = counts.values()
+    let n: i64 = counts.len()
+
+    let ints: map[i64, str] = { 1: "one" }
+    let flags: map[bool, i64] = { true: 1, false: 0 }
+
+    let args: list[str] = os.args()
+    let b: i64 = str.byte_at("AZ", 0)
+    let ch: str = str.from_byte(b)
+    let env_map: map[str, str] = { "MORA_ENV": "1" }
+    let res: ProcResult = proc.run("echo", ["hello"], env_map)
+    let res2: ProcResult = proc.run("echo", args)
+    print(str(empty.len()) + str(removed) + str(len(ks)) + str(len(vs)) + str(n))
+    print(ints[1] + str(flags[true]) + ch + res.stdout + res.stderr + str(res2.status))
+    if false {
+        os.exit(0)
+    }
+}
+"#;
+        assert!(check_code(ok).is_ok(), "expected ok: {:?}", check_code(ok).err());
+
+        let unannotated_empty = r#"
+fn main() {
+    let m = {}
+    print(m)
+}
+"#;
+        assert!(check_code(unannotated_empty).is_err());
+
+        let bad_key = r#"
+fn main() {
+    let m: map[f32, i64] = {}
+    print(m)
+}
+"#;
+        assert_eq!(check_code(bad_key).unwrap_err()[0].code, codes::E0306_TYPE_MISMATCH);
+
+        let immut_assign = r#"
+fn main() {
+    let m: map[str, i64] = { "a": 1 }
+    m["b"] = 2
+}
+"#;
+        assert_eq!(
+            check_code(immut_assign).unwrap_err()[0].code,
+            codes::E0308_IMMUTABILITY
+        );
+
+        let immut_remove = r#"
+fn main() {
+    let m: map[str, i64] = { "a": 1 }
+    m.remove("a")
+}
+"#;
+        assert_eq!(
+            check_code(immut_remove).unwrap_err()[0].code,
+            codes::E0308_IMMUTABILITY
+        );
+
+        let bad_exit = r#"
+fn main() {
+    os.exit("1")
+}
+"#;
+        assert_eq!(check_code(bad_exit).unwrap_err()[0].code, codes::E0306_TYPE_MISMATCH);
+
+        let bad_proc_env = r#"
+fn main() {
+    let _r: ProcResult = proc.run("echo", ["hi"], { "K": 1 })
+}
+"#;
+        assert!(check_code(bad_proc_env).is_err());
+    }

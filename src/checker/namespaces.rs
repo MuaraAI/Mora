@@ -1,0 +1,1392 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use crate::ast::*;
+use crate::diagnostic::codes;
+use crate::span::Span;
+use crate::types::Type;
+
+use super::{Checker, FnCtx};
+
+impl<'a> Checker<'a> {
+    pub(super) fn check_namespace_call(
+        &mut self,
+        ns: &str,
+        method: &str,
+        args: &[Expr],
+        span: Span,
+        field_span: Span,
+        ctx: &mut FnCtx,
+    ) -> Option<Type> {
+        match (ns, method) {
+            ("llm", "ask") => match args.len() {
+                1 => {
+                    let pt = self.check_expr(&args[0], Some(&Type::Str), ctx)?;
+                    if pt != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("prompt 'llm.ask' harus bertipe 'str', ditemukan {}", pt),
+                            None,
+                        );
+                        return None;
+                    }
+                    Some(Type::Str)
+                }
+                2 => {
+                    let pt = self.check_expr(&args[0], Some(&Type::Str), ctx)?;
+                    if pt != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("prompt 'llm.ask' harus bertipe 'str', ditemukan {}", pt),
+                            None,
+                        );
+                        return None;
+                    }
+                    let ExprKind::Ident(schema_name) = &args[1].kind else {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[1].span,
+                            "argumen kedua 'llm.ask' harus berupa nama schema",
+                            Some("contoh: `llm.ask(\"prompt\", Answer)`".to_string()),
+                        );
+                        return None;
+                    };
+                    if self.schemas.contains_key(schema_name) {
+                        Some(Type::Schema(schema_name.clone()))
+                    } else {
+                        self.error(
+                            codes::E0307_UNDEFINED_SYMBOL,
+                            args[1].span,
+                            format!("schema '{}' tidak ditemukan", schema_name),
+                            None,
+                        );
+                        None
+                    }
+                }
+                n => {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'llm.ask' menerima 1 atau 2 argumen, ditemukan {}", n),
+                        None,
+                    );
+                    None
+                }
+            },
+            ("llm", "stream") => match args.len() {
+                1 => {
+                    self.expect_arg_type(&args[0], &Type::Str, "prompt 'llm.stream'", ctx);
+                    Some(Type::Str)
+                }
+                2 => {
+                    self.expect_arg_type(&args[0], &Type::Str, "prompt 'llm.stream'", ctx);
+                    let ExprKind::Ident(cb_name) = &args[1].kind else {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[1].span,
+                            "argumen kedua 'llm.stream' harus berupa nama fungsi callback",
+                            Some("contoh callback: fn on_chunk(chunk: str) { ... }".to_string()),
+                        );
+                        return None;
+                    };
+                    let Some(sig) = self.functions.get(cb_name).cloned() else {
+                        self.error(
+                            codes::E0307_UNDEFINED_SYMBOL,
+                            args[1].span,
+                            format!("fungsi callback '{}' tidak ditemukan", cb_name),
+                            None,
+                        );
+                        return None;
+                    };
+                    if sig.params.len() != 1
+                        || sig.params[0].1 != Type::Str
+                        || sig.return_type != Type::Void
+                    {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[1].span,
+                            format!(
+                                "signature callback '{}' tidak cocok untuk 'llm.stream'",
+                                cb_name
+                            ),
+                            Some("callback llm.stream harus bertanda tangan: fn on_chunk(chunk: str)".to_string()),
+                        );
+                        return None;
+                    }
+                    Some(Type::Str)
+                }
+                n => {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'llm.stream' menerima 1 atau 2 argumen, ditemukan {}", n),
+                        None,
+                    );
+                    None
+                }
+            },
+            ("llm", "embed") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'llm.embed' membutuhkan 1 argumen list[str], ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let expected = Type::List(Box::new(Type::Str));
+                let at = self.check_expr(&args[0], Some(&expected), ctx)?;
+                if at != expected {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("'llm.embed' mengharapkan 'list[str]', ditemukan {}", at),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::UncheckedTensor {
+                    rank: Some(2),
+                    source: "llm.embed".to_string(),
+                })
+            }
+            ("llm", "embed_one") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'llm.embed_one' membutuhkan 1 argumen str, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let at = self.check_expr(&args[0], Some(&Type::Str), ctx)?;
+                if at != Type::Str {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("'llm.embed_one' mengharapkan 'str', ditemukan {}", at),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::UncheckedTensor {
+                    rank: Some(1),
+                    source: "llm.embed_one".to_string(),
+                })
+            }
+            ("json", "parse") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'json.parse' membutuhkan 2 argumen (json_str, TargetType), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let st = self.check_expr(&args[0], Some(&Type::Str), ctx)?;
+                if st != Type::Str {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("argumen pertama 'json.parse' harus 'str', ditemukan {}", st),
+                        None,
+                    );
+                    return None;
+                }
+                self.resolve_type_arg_expr(&args[1], ctx)
+            }
+            ("json", "stringify") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'json.stringify' membutuhkan 1 argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.check_expr(&args[0], None, ctx)?;
+                Some(Type::Str)
+            }
+            ("http", "get") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.get' membutuhkan 1 argumen url (str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let ut = self.check_expr(&args[0], Some(&Type::Str), ctx)?;
+                if ut != Type::Str {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("URL 'http.get' harus bertipe 'str', ditemukan {}", ut),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Str)
+            }
+            ("http", "post") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.post' membutuhkan 2 argumen (url, body), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let ut = self.check_expr(&args[0], Some(&Type::Str), ctx)?;
+                if ut != Type::Str {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("URL 'http.post' harus bertipe 'str', ditemukan {}", ut),
+                        None,
+                    );
+                    return None;
+                }
+                let bt = self.check_expr(&args[1], Some(&Type::Str), ctx)?;
+                if bt != Type::Str {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[1].span,
+                        format!("body 'http.post' harus bertipe 'str', ditemukan {}", bt),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Str)
+            }
+            ("http", "get_json") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.get_json' membutuhkan 2 argumen (url, TargetType), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let ut = self.check_expr(&args[0], Some(&Type::Str), ctx)?;
+                if ut != Type::Str {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("URL 'http.get_json' harus bertipe 'str', ditemukan {}", ut),
+                        None,
+                    );
+                    return None;
+                }
+                self.resolve_type_arg_expr(&args[1], ctx)
+            }
+            ("http", "text") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.text' membutuhkan 2 argumen (status: i64, body: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                if let Some(st) = self.check_expr(&args[0], Some(&Type::I64), ctx) {
+                    if st != Type::I64 {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("status 'http.text' harus bertipe 'i64', ditemukan {}", st),
+                            None,
+                        );
+                    }
+                }
+                if let Some(bt) = self.check_expr(&args[1], Some(&Type::Str), ctx) {
+                    if bt != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[1].span,
+                            format!("body 'http.text' harus bertipe 'str', ditemukan {}", bt),
+                            None,
+                        );
+                    }
+                }
+                Some(Type::Response)
+            }
+            ("http", "json") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.json' membutuhkan 2 argumen (status: i64, val), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                if let Some(st) = self.check_expr(&args[0], Some(&Type::I64), ctx) {
+                    if st != Type::I64 {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("status 'http.json' harus bertipe 'i64', ditemukan {}", st),
+                            None,
+                        );
+                    }
+                }
+                if let Some(vt) = self.check_expr(&args[1], None, ctx) {
+                    if matches!(
+                        vt,
+                        Type::Void
+                            | Type::Error
+                            | Type::Request
+                            | Type::Response
+                            | Type::Task(_)
+                            | Type::UncheckedTensor { .. }
+                    ) {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[1].span,
+                            format!("tipe '{}' tidak dapat diserialisasi ke JSON oleh 'http.json'", vt),
+                            None,
+                        );
+                    }
+                }
+                Some(Type::Response)
+            }
+            ("http", "response") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'http.response' membutuhkan 3 argumen (status: i64, content_type: str, body: str), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                if let Some(st) = self.check_expr(&args[0], Some(&Type::I64), ctx) {
+                    if st != Type::I64 {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("status 'http.response' harus bertipe 'i64', ditemukan {}", st),
+                            None,
+                        );
+                    }
+                }
+                if let Some(ct) = self.check_expr(&args[1], Some(&Type::Str), ctx) {
+                    if ct != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[1].span,
+                            format!("content_type 'http.response' harus bertipe 'str', ditemukan {}", ct),
+                            None,
+                        );
+                    }
+                }
+                if let Some(bt) = self.check_expr(&args[2], Some(&Type::Str), ctx) {
+                    if bt != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[2].span,
+                            format!("body 'http.response' harus bertipe 'str', ditemukan {}", bt),
+                            None,
+                        );
+                    }
+                }
+                Some(Type::Response)
+            }
+            ("http", "serve") => {
+                if args.len() != 2 && args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.serve' membutuhkan 2 atau 3 argumen (addr: str, handler_fn, [workers: i64]), ditemukan {}", args.len()),
+                        Some("handler http.serve harus bertanda tangan: fn handle(req: Request) -> Response".to_string()),
+                    );
+                    return None;
+                }
+                if let Some(at) = self.check_expr(&args[0], Some(&Type::Str), ctx) {
+                    if at != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("alamat 'http.serve' harus bertipe 'str', ditemukan {}", at),
+                            None,
+                        );
+                    }
+                }
+                let ExprKind::Ident(handler_name) = &args[1].kind else {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[1].span,
+                        "argumen kedua 'http.serve' harus berupa nama fungsi handler",
+                        Some("handler http.serve harus bertanda tangan: fn handle(req: Request) -> Response".to_string()),
+                    );
+                    return None;
+                };
+                let Some(sig) = self.functions.get(handler_name).cloned() else {
+                    self.error(
+                        codes::E0307_UNDEFINED_SYMBOL,
+                        args[1].span,
+                        format!("fungsi handler '{}' tidak ditemukan", handler_name),
+                        Some("handler http.serve harus bertanda tangan: fn handle(req: Request) -> Response".to_string()),
+                    );
+                    return None;
+                };
+                if sig.params.len() != 1
+                    || sig.params[0].1 != Type::Request
+                    || sig.return_type != Type::Response
+                {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[1].span,
+                        format!(
+                            "signature handler '{}' tidak cocok untuk 'http.serve'",
+                            handler_name
+                        ),
+                        Some("handler http.serve harus bertanda tangan: fn handle(req: Request) -> Response".to_string()),
+                    );
+                    return None;
+                }
+                if args.len() == 3 {
+                    self.expect_arg_type(&args[2], &Type::I64, "workers 'http.serve'", ctx);
+                }
+                Some(Type::Void)
+            }
+            ("env", "get") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'env.get' membutuhkan 1 argumen nama env (str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let kt = self.check_expr(&args[0], Some(&Type::Str), ctx)?;
+                if kt != Type::Str {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("nama env var harus bertipe 'str', ditemukan {}", kt),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Str)
+            }
+            ("env", "get_or") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'env.get_or' membutuhkan 2 argumen (nama, default), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let kt = self.check_expr(&args[0], Some(&Type::Str), ctx)?;
+                let dt = self.check_expr(&args[1], Some(&Type::Str), ctx)?;
+                if kt != Type::Str || dt != Type::Str {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        span,
+                        "argumen 'env.get_or' harus bertipe 'str'".to_string(),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Str)
+            }
+            ("gguf", "meta") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'gguf.meta' membutuhkan 2 argumen (path, key), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                if let Some(pt) = self.check_expr(&args[0], Some(&Type::Str), ctx) {
+                    if pt != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("path 'gguf.meta' harus bertipe 'str', ditemukan {}", pt),
+                            None,
+                        );
+                    }
+                }
+                if let Some(kt) = self.check_expr(&args[1], Some(&Type::Str), ctx) {
+                    if kt != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[1].span,
+                            format!("key 'gguf.meta' harus bertipe 'str', ditemukan {}", kt),
+                            None,
+                        );
+                    }
+                }
+                Some(Type::Str)
+            }
+            ("gguf", "tensors") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'gguf.tensors' membutuhkan 1 argumen path (str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                if let Some(pt) = self.check_expr(&args[0], Some(&Type::Str), ctx) {
+                    if pt != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("path 'gguf.tensors' harus bertipe 'str', ditemukan {}", pt),
+                            None,
+                        );
+                    }
+                }
+                Some(Type::List(Box::new(Type::Str)))
+            }
+            ("gguf", "load") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'gguf.load' membutuhkan 2 argumen (path, tensor_name), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                if let Some(pt) = self.check_expr(&args[0], Some(&Type::Str), ctx) {
+                    if pt != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("path 'gguf.load' harus bertipe 'str', ditemukan {}", pt),
+                            None,
+                        );
+                    }
+                }
+                if let Some(nt) = self.check_expr(&args[1], Some(&Type::Str), ctx) {
+                    if nt != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[1].span,
+                            format!("nama tensor 'gguf.load' harus bertipe 'str', ditemukan {}", nt),
+                            None,
+                        );
+                    }
+                }
+                Some(Type::UncheckedTensor {
+                    rank: None,
+                    source: "gguf.load".to_string(),
+                })
+            }
+            ("gguf", "set_meta") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'gguf.set_meta' membutuhkan 3 argumen (path, key, value), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                for (idx, label) in [(0, "path"), (1, "key"), (2, "value")] {
+                    if let Some(t) = self.check_expr(&args[idx], Some(&Type::Str), ctx) {
+                        if t != Type::Str {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[idx].span,
+                                format!("{} 'gguf.set_meta' harus bertipe 'str', ditemukan {}", label, t),
+                                None,
+                            );
+                        }
+                    }
+                }
+                Some(Type::Void)
+            }
+            ("gguf", "save") => {
+                if args.len() != 3 && args.len() != 4 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'gguf.save' membutuhkan 3 atau 4 argumen (path, name, tensor, [quant]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                for (idx, label) in [(0, "path"), (1, "name")] {
+                    if let Some(t) = self.check_expr(&args[idx], Some(&Type::Str), ctx) {
+                        if t != Type::Str {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[idx].span,
+                                format!("{} 'gguf.save' harus bertipe 'str', ditemukan {}", label, t),
+                                None,
+                            );
+                        }
+                    }
+                }
+                if let Some(tt) = self.check_expr(&args[2], None, ctx) {
+                    if !matches!(tt, Type::Tensor(_)) {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[2].span,
+                            format!("argumen tensor 'gguf.save' harus f32[...], ditemukan {}", tt),
+                            None,
+                        );
+                    }
+                }
+                if args.len() == 4 {
+                    if let Some(qt) = self.check_expr(&args[3], Some(&Type::Str), ctx) {
+                        if qt != Type::Str {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[3].span,
+                                format!("format quant 'gguf.save' harus bertipe 'str', ditemukan {}", qt),
+                                None,
+                            );
+                        }
+                    }
+                }
+                Some(Type::Void)
+            }
+            ("fs", "read") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'fs.read' membutuhkan 1 argumen path (str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                if let Some(pt) = self.check_expr(&args[0], Some(&Type::Str), ctx) {
+                    if pt != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("path 'fs.read' harus bertipe 'str', ditemukan {}", pt),
+                            None,
+                        );
+                    }
+                }
+                Some(Type::Str)
+            }
+            ("fs", "write") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'fs.write' membutuhkan 2 argumen (path, content), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                for (idx, label) in [(0, "path"), (1, "content")] {
+                    if let Some(t) = self.check_expr(&args[idx], Some(&Type::Str), ctx) {
+                        if t != Type::Str {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[idx].span,
+                                format!("{} 'fs.write' harus bertipe 'str', ditemukan {}", label, t),
+                                None,
+                            );
+                        }
+                    }
+                }
+                Some(Type::Void)
+            }
+            ("fs", "exists") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'fs.exists' membutuhkan 1 argumen path (str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'fs.exists'", ctx);
+                Some(Type::Bool)
+            }
+            ("fs", "list_dir") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'fs.list_dir' membutuhkan 1 argumen dir_path (str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'fs.list_dir'", ctx);
+                Some(Type::List(Box::new(Type::Str)))
+            }
+            ("fs", "mkdir") | ("fs", "remove") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'fs.{}' membutuhkan 1 argumen path (str), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, &format!("path 'fs.{}'", method), ctx);
+                Some(Type::Void)
+            }
+            ("fs", "is_dir") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'fs.is_dir' membutuhkan 1 argumen path (str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'fs.is_dir'", ctx);
+                Some(Type::Bool)
+            }
+            ("str", "split") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'str.split' membutuhkan 2 argumen (text, sep), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "argumen 1 'str.split'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "separator 'str.split'", ctx);
+                Some(Type::List(Box::new(Type::Str)))
+            }
+            ("str", "contains") | ("str", "starts_with") | ("str", "ends_with") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'str.{}' membutuhkan 2 argumen (text, pat), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, &format!("argumen 1 'str.{}'", method), ctx);
+                self.expect_arg_type(&args[1], &Type::Str, &format!("argumen 2 'str.{}'", method), ctx);
+                Some(Type::Bool)
+            }
+            ("str", "lower") | ("str", "upper") | ("str", "trim") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'str.{}' membutuhkan 1 argumen text (str), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, &format!("argumen 'str.{}'", method), ctx);
+                Some(Type::Str)
+            }
+            ("str", "replace") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'str.replace' membutuhkan 3 argumen (text, from, to), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                for idx in 0..3 {
+                    self.expect_arg_type(&args[idx], &Type::Str, &format!("argumen {} 'str.replace'", idx + 1), ctx);
+                }
+                Some(Type::Str)
+            }
+            ("str", "slice") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'str.slice' membutuhkan 3 argumen (text, start, end), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "argumen 1 'str.slice'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "start 'str.slice'", ctx);
+                self.expect_arg_type(&args[2], &Type::I64, "end 'str.slice'", ctx);
+                Some(Type::Str)
+            }
+            ("str", "join") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'str.join' membutuhkan 2 argumen (items: list[str], sep: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::List(Box::new(Type::Str)), "items 'str.join'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "sep 'str.join'", ctx);
+                Some(Type::Str)
+            }
+            ("str", "byte_at") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'str.byte_at' membutuhkan 2 argumen (text: str, idx: i64), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "text 'str.byte_at'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "idx 'str.byte_at'", ctx);
+                Some(Type::I64)
+            }
+            ("str", "from_byte") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'str.from_byte' membutuhkan 1 argumen (byte: i64), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "byte 'str.from_byte'", ctx);
+                Some(Type::Str)
+            }
+            ("os", "args") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'os.args' tidak menerima argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::List(Box::new(Type::Str)))
+            }
+            ("os", "exit") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'os.exit' membutuhkan 1 argumen code (i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "code 'os.exit'", ctx);
+                Some(Type::Void)
+            }
+            ("proc", "run") => {
+                if args.len() != 2 && args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'proc.run' membutuhkan 2 atau 3 argumen (cmd: str, args: list[str], [env: map[str, str]]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "cmd 'proc.run'", ctx);
+                self.expect_arg_type(
+                    &args[1],
+                    &Type::List(Box::new(Type::Str)),
+                    "args 'proc.run'",
+                    ctx,
+                );
+                if args.len() == 3 {
+                    let env_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                    self.expect_arg_type(&args[2], &env_ty, "env 'proc.run'", ctx);
+                }
+                Some(Type::ProcResult)
+            }
+            ("time", "now_ms") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'time.now_ms' tidak menerima argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::I64)
+            }
+            ("time", "sleep_ms") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'time.sleep_ms' membutuhkan 1 argumen ms (i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "durasi 'time.sleep_ms'", ctx);
+                Some(Type::Void)
+            }
+            ("io", "eprint") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'io.eprint' membutuhkan 1 argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.check_expr(&args[0], None, ctx)?;
+                Some(Type::Void)
+            }
+            ("io", "read_line") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'io.read_line' tidak menerima argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Str)
+            }
+            ("db", "exec") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.exec' membutuhkan 2 argumen (path, sql), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.exec'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "sql 'db.exec'", ctx);
+                Some(Type::I64)
+            }
+            ("db", "exec_params") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.exec_params' membutuhkan 3 argumen (path, sql, params: list[str]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.exec_params'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "sql 'db.exec_params'", ctx);
+                self.expect_arg_type(&args[2], &Type::List(Box::new(Type::Str)), "params 'db.exec_params'", ctx);
+                Some(Type::I64)
+            }
+            ("db", "query") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.query' membutuhkan 3 argumen (path, sql, RowSchema), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.query'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "sql 'db.query'", ctx);
+                self.check_db_query_schema_arg(&args[2], ctx)
+                    .map(|schema_ty| Type::List(Box::new(schema_ty)))
+            }
+            ("db", "query_params") => {
+                if args.len() != 4 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.query_params' membutuhkan 4 argumen (path, sql, params: list[str], RowSchema), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.query_params'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "sql 'db.query_params'", ctx);
+                self.expect_arg_type(&args[2], &Type::List(Box::new(Type::Str)), "params 'db.query_params'", ctx);
+                self.check_db_query_schema_arg(&args[3], ctx)
+                    .map(|schema_ty| Type::List(Box::new(schema_ty)))
+            }
+            ("db", "put_vec") => {
+                if args.len() != 4 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.put_vec' membutuhkan 4 argumen (path, table, key, vec), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.put_vec'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "table 'db.put_vec'", ctx);
+                self.expect_arg_type(&args[2], &Type::Str, "key 'db.put_vec'", ctx);
+                if let Some(vt) = self.check_expr(&args[3], None, ctx) {
+                    match vt {
+                        Type::Tensor(dims) if dims.len() == 1 => {}
+                        other => {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[3].span,
+                                format!("vektor 'db.put_vec' harus tensor 1D f32[D], ditemukan {}", other),
+                                None,
+                            );
+                        }
+                    }
+                }
+                Some(Type::Void)
+            }
+            ("db", "get_vec") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.get_vec' membutuhkan 3 argumen (path, table, key), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.get_vec'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "table 'db.get_vec'", ctx);
+                self.expect_arg_type(&args[2], &Type::Str, "key 'db.get_vec'", ctx);
+                Some(Type::UncheckedTensor {
+                    rank: Some(1),
+                    source: "db.get_vec".to_string(),
+                })
+            }
+            ("db", "load_vecs") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.load_vecs' membutuhkan 2 argumen (path, table), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.load_vecs'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "table 'db.load_vecs'", ctx);
+                Some(Type::UncheckedTensor {
+                    rank: Some(2),
+                    source: "db.load_vecs".to_string(),
+                })
+            }
+            ("db", "vec_keys") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.vec_keys' membutuhkan 2 argumen (path, table), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.vec_keys'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "table 'db.vec_keys'", ctx);
+                Some(Type::List(Box::new(Type::Str)))
+            }
+            ("db", "delete_vec") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.delete_vec' membutuhkan 3 argumen (path, table, key), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.delete_vec'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "table 'db.delete_vec'", ctx);
+                self.expect_arg_type(&args[2], &Type::Str, "key 'db.delete_vec'", ctx);
+                Some(Type::Bool)
+            }
+            ("mcp", "tool") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'mcp.tool' membutuhkan 3 argumen (name, description, handler_fn), ditemukan {}", args.len()),
+                        Some("contoh handler: fn search_notes(input: SearchInput) -> SearchResult".to_string()),
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "nama tool 'mcp.tool'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "deskripsi 'mcp.tool'", ctx);
+                let ExprKind::Ident(handler_name) = &args[2].kind else {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[2].span,
+                        "argumen ketiga 'mcp.tool' harus berupa nama fungsi handler",
+                        Some("handler mcp.tool menerima 0 argumen atau 1 parameter schema".to_string()),
+                    );
+                    return None;
+                };
+                let Some(sig) = self.functions.get(handler_name).cloned() else {
+                    self.error(
+                        codes::E0307_UNDEFINED_SYMBOL,
+                        args[2].span,
+                        format!("fungsi handler MCP '{}' tidak ditemukan", handler_name),
+                        None,
+                    );
+                    return None;
+                };
+                let valid_params = sig.params.is_empty()
+                    || (sig.params.len() == 1 && matches!(sig.params[0].1, Type::Schema(_)));
+                if !valid_params {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[2].span,
+                        format!(
+                            "signature handler MCP '{}' tidak valid: harus 0 parameter atau 1 parameter schema",
+                            handler_name
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                if !Self::is_mcp_serializable_type(&sig.return_type) {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[2].span,
+                        format!(
+                            "return type '{}' pada handler MCP '{}' tidak dapat diserialisasi ke JSON",
+                            sig.return_type, handler_name
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Void)
+            }
+            ("mcp", "serve_stdio") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'mcp.serve_stdio' membutuhkan 2 argumen (server_name, version), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "server_name 'mcp.serve_stdio'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "version 'mcp.serve_stdio'", ctx);
+                Some(Type::Void)
+            }
+            ("mcp", "serve_http") => {
+                if args.len() != 3 && args.len() != 4 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'mcp.serve_http' membutuhkan 3 atau 4 argumen (addr, server_name, version, [workers: i64]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "addr 'mcp.serve_http'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "server_name 'mcp.serve_http'", ctx);
+                self.expect_arg_type(&args[2], &Type::Str, "version 'mcp.serve_http'", ctx);
+                if args.len() == 4 {
+                    self.expect_arg_type(&args[3], &Type::I64, "workers 'mcp.serve_http'", ctx);
+                }
+                Some(Type::Void)
+            }
+            ("autograd", "reset") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'autograd.reset' tidak menerima argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Void)
+            }
+            ("autograd", "track") | ("autograd", "detach") | ("autograd", "grad") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'autograd.{}' membutuhkan 1 argumen tensor, ditemukan {}",
+                            method,
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                let t = self.check_expr(&args[0], None, ctx)?;
+                if matches!(t, Type::Tensor(_)) {
+                    Some(t)
+                } else {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("'autograd.{}' mengharapkan tensor f32[...], ditemukan {}", method, t),
+                        None,
+                    );
+                    None
+                }
+            }
+            ("autograd", "backward") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'autograd.backward' membutuhkan 1 argumen skalar f32, ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                let t = self.check_expr(&args[0], Some(&Type::F32), ctx)?;
+                if t != Type::F32 {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("'autograd.backward' mengharapkan skalar f32, ditemukan {}", t),
+                        Some("kurangi tensor menjadi skalar dengan `mse_loss`, `cross_entropy`, `mean`, atau `sum`".to_string()),
+                    );
+                    return None;
+                }
+                Some(Type::Void)
+            }
+            ("py", "eval") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'py.eval' membutuhkan 2 argumen (expr: str, TargetType), ditemukan {}",
+                            args.len()
+                        ),
+                        Some("contoh: `let r: Result = py.eval(\"1 + 2\", i64)`".to_string()),
+                    );
+                    return None;
+                }
+                if let Some(et) = self.check_expr(&args[0], Some(&Type::Str), ctx) {
+                    if et != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("ekspresi 'py.eval' harus bertipe 'str', ditemukan {}", et),
+                            None,
+                        );
+                    }
+                }
+                self.resolve_type_arg_expr(&args[1], ctx)
+            }
+            ("py", "call") => {
+                if args.len() != 3 && args.len() != 4 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'py.call' membutuhkan 3 atau 4 argumen (module, func, [arg], TargetType), ditemukan {}",
+                            args.len()
+                        ),
+                        Some("contoh: `py.call(\"math\", \"sqrt\", 16.0, f32)`".to_string()),
+                    );
+                    return None;
+                }
+                if let Some(mt) = self.check_expr(&args[0], Some(&Type::Str), ctx) {
+                    if mt != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("nama modul 'py.call' harus bertipe 'str', ditemukan {}", mt),
+                            None,
+                        );
+                    }
+                }
+                if let Some(ft) = self.check_expr(&args[1], Some(&Type::Str), ctx) {
+                    if ft != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[1].span,
+                            format!("nama fungsi 'py.call' harus bertipe 'str', ditemukan {}", ft),
+                            None,
+                        );
+                    }
+                }
+                if args.len() == 4 {
+                    if let Some(at) = self.check_expr(&args[2], None, ctx) {
+                        if matches!(
+                            at,
+                            Type::Void
+                                | Type::Error
+                                | Type::Request
+                                | Type::Response
+                                | Type::Task(_)
+                                | Type::UncheckedTensor { .. }
+                        ) {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[2].span,
+                                format!("argumen bertipe '{}' tidak dapat dikirim ke 'py.call'", at),
+                                None,
+                            );
+                        }
+                    }
+                }
+                self.resolve_type_arg_expr(&args[args.len() - 1], ctx)
+            }
+            _ => {
+                self.error(
+                    codes::E0307_UNDEFINED_SYMBOL,
+                    field_span,
+                    format!("fungsi '{}.{}' tidak dikenal", ns, method),
+                    None,
+                );
+                None
+            }
+        }
+    }
+
+}

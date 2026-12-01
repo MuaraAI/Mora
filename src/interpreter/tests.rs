@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+    use super::*;
+    use crate::checker::check;
+    use crate::lexer::lex;
+    use crate::parser::parse;
+    use crate::span::SourceFile;
+
+    fn eval_code(code: &str) -> Result<Vec<String>, RuntimeError> {
+        let src = SourceFile::new("test.mr", code);
+        let tokens = lex(&src).expect("lex ok");
+        let prog = parse(&src, &tokens).expect("parse ok");
+        let checked = check(&src, prog).expect("check ok");
+        run_program_capturing(
+            &checked,
+            RuntimeConfig {
+                trace: false,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn interpret_linear_relu_and_cow_semantics() {
+        let code = r#"
+schema Boxed {
+    items: list[str]
+}
+
+fn linear_relu(x: f32[Batch, 512], w: f32[512, 256], b: f32[256]) -> f32[Batch, 256] {
+    let hidden = x @ w + b
+    return relu(hidden)
+}
+
+fn mutate_copy(xs: list[str]) -> list[str] {
+    var copy = xs
+    copy[0] = "changed"
+    return copy
+}
+
+fn main() {
+    let x = zeros(4, 512)
+    let w = rand(512, 256)
+    let b = zeros(256)
+    let features = linear_relu(x, w, b)
+    print(features.shape)
+
+    let orig = ["keep", "second"]
+    let modified = mutate_copy(orig)
+    print(orig[0] + " -> " + modified[0])
+
+    var box_val = Boxed { items: ["one"] }
+    box_val.items.push("two")
+    print(len(box_val.items))
+}
+"#;
+        let out = eval_code(code).expect("execution ok");
+        assert_eq!(out, vec!["[4, 256]", "keep -> changed", "2"]);
+    }
+
+    #[test]
+    fn interpret_runtime_errors_and_try_catch() {
+        let code = r#"
+fn main() {
+    let items = ["a", "b"]
+    try {
+        print(items[5])
+    } catch e {
+        print(e.kind + "|" + e.message)
+    }
+
+    try {
+        let empty = zeros(0)
+        print(argmax(empty))
+    } catch e2 {
+        print(e2.kind)
+    }
+
+    try {
+        let t1: f32[?N, 2] = json.parse("[[1,2],[3,4]]", f32[?N, 2])
+        let t2: f32[?N, 2] = json.parse("[[1,2]]", f32[?N, 2])
+        print(t1.shape)
+        print(t2.shape)
+    } catch e3 {
+        print(e3.kind)
+    }
+}
+"#;
+        let out = eval_code(code).expect("try/catch catches cleanly");
+        assert!(out[0].starts_with("runtime|"));
+        assert!(out[0].contains("5") && out[0].contains("2"));
+        assert_eq!(out[1], "runtime");
+        assert_eq!(out[2], "shape");
+    }
+
+    #[test]
+    fn interpret_spawn_join_and_error_isolation() {
+        let code = r#"
+fn worker(id: i64) -> i64 {
+    if id == 1 {
+        let xs = [10]
+        return xs[99]
+    }
+    return id * 10
+}
+
+fn main() {
+    let t0 = spawn worker(0)
+    let t1 = spawn worker(1)
+    let t2 = spawn worker(2)
+    print(join(t0))
+    try {
+        print(join(t1))
+    } catch e {
+        print("caught:" + e.kind)
+    }
+    print(join(t2))
+}
+"#;
+        let out = eval_code(code).expect("spawn/join ok");
+        assert_eq!(out, vec!["0", "caught:runtime", "20"]);
+    }
+
+    #[test]
+    fn interpret_while_break_continue_and_return() {
+        let code = r#"
+fn find_first_even_over_four() -> i64 {
+    var i = 0
+    while i < 10 {
+        i = i + 1
+        if i <= 4 {
+            continue
+        }
+        if i % 2 == 0 {
+            return i
+        }
+    }
+    return -1
+}
+
+fn main() {
+    var sum = 0
+    var n = 0
+    while n < 10 {
+        n = n + 1
+        if n == 3 {
+            continue
+        }
+        if n > 5 {
+            break
+        }
+        sum = sum + n
+    }
+    print(sum)
+    print(find_first_even_over_four())
+}
+"#;
+        let out = eval_code(code).expect("while execution ok");
+        assert_eq!(out, vec!["12", "6"]);
+    }
+
+    #[test]
+    fn interpret_autograd_gradient_descent() {
+        let code = r#"
+fn main() {
+    let x: f32[4, 2] = json.parse("[[0,0],[0,1],[1,0],[1,1]]", f32[4, 2])
+    let y: f32[4, 1] = json.parse("[[0],[1],[1],[0]]", f32[4, 1])
+    var w1: f32[2, 4] = json.parse("[[1.5,-1.5,1.2,-0.8],[1.5,-1.5,-1.2,0.8]]", f32[2, 4])
+    var b1: f32[4] = json.parse("[-0.5,1.5,-0.5,-0.5]", f32[4])
+    var w2: f32[4, 1] = json.parse("[[1.2],[1.2],[-1.0],[-1.0]]", f32[4, 1])
+    var b2: f32[1] = json.parse("[-0.4]", f32[1])
+
+    var first_loss = 0.0
+    var last_loss = 0.0
+    for step in 0..400 {
+        autograd.reset()
+        w1 = autograd.track(w1)
+        b1 = autograd.track(b1)
+        w2 = autograd.track(w2)
+        b2 = autograd.track(b2)
+
+        let h = tanh(x @ w1 + b1)
+        let pred = sigmoid(h @ w2 + b2)
+        let loss = mse_loss(pred, y)
+        if step == 0 {
+            first_loss = loss
+        }
+        last_loss = loss
+
+        autograd.backward(loss)
+        let gw1 = autograd.grad(w1)
+        let gb1 = autograd.grad(b1)
+        let gw2 = autograd.grad(w2)
+        let gb2 = autograd.grad(b2)
+
+        w1 = autograd.detach(w1) - 1.0 * gw1
+        b1 = autograd.detach(b1) - 1.0 * gb1
+        w2 = autograd.detach(w2) - 1.0 * gw2
+        b2 = autograd.detach(b2) - 1.0 * gb2
+    }
+    print(first_loss)
+    print(last_loss)
+}
+"#;
+        let out = eval_code(code).expect("autograd training ok");
+        let first: f32 = out[0].parse().unwrap();
+        let last: f32 = out[1].parse().unwrap();
+        assert!(first > 0.15, "first loss too low: {}", first);
+        assert!(last < 0.03, "XOR did not converge: {}", last);
+    }
+
+    #[test]
+    fn interpret_python_bridge_eval_and_call() {
+        let code = r#"
+schema PyRes {
+    n: i64
+    norm: f32
+}
+
+fn main() {
+    let r = py.call("math", "sqrt", 81.0, f32)
+    let info: PyRes = py.eval("{'n': 4, 'norm': math.hypot(3.0, 4.0)}", PyRes)
+    let mat: f32[?R, 2] = py.eval("[[1.0, 2.0], [3.0, 4.0]]", f32[?R, 2])
+    let ones_v = ones(2)
+    let out = mat @ ones_v
+    print(r)
+    print(str(info.n) + ":" + str(info.norm))
+    print(out)
+}
+"#;
+        let out = eval_code(code).expect("py bridge execution ok");
+        assert_eq!(out[0], "9");
+        assert_eq!(out[1], "4:5");
+        assert!(out[2].starts_with("f32[2]([3.0000, 7.0000])"));
+    }
+
+    #[test]
+    fn interpret_test_blocks_and_assertions() {
+        let code = r#"
+fn add(a: i64, b: i64) -> i64 {
+    return a + b
+}
+
+test "math and tensor assertions pass" {
+    assert(add(2, 3) == 5)
+    assert(true, "custom pass message")
+    assert_eq(add(10, 20), 30)
+    assert_eq(zeros(2, 2), zeros(2, 2))
+    assert_near(0.30001, 0.3, 0.001)
+}
+
+test "assert fails with E0408" {
+    assert(false, "expected failure")
+}
+
+test "assert_eq fails with E0408" {
+    assert_eq(1, 2)
+}
+
+test "assert_near fails with E0408" {
+    assert_near(1.0, 2.0, 0.01)
+}
+"#;
+        let src = SourceFile::new("tests_unit.mr", code);
+        let tokens = lex(&src).expect("lex ok");
+        let prog = parse(&src, &tokens).expect("parse ok");
+        let checked = check(&src, prog).expect("check ok");
+
+        let results = run_tests_for_file(
+            &src,
+            &checked,
+            "tests_unit.mr",
+            None,
+            RuntimeConfig {
+                trace: false,
+                ..Default::default()
+            },
+        )
+        .expect("runner ok");
+        assert_eq!(results.len(), 4);
+        assert!(results[0].passed, "expected test 0 to pass: {:?}", results[0].error);
+        for result in results.iter().skip(1).take(3) {
+            assert!(!result.passed);
+            let err = result.error.as_ref().expect("error present");
+            let diag = err.to_diagnostic(Some(&src));
+            assert_eq!(diag.code, crate::diagnostic::codes::E0408_ASSERTION);
+        }
+
+        let filtered = run_tests_for_file(
+            &src,
+            &checked,
+            "tests_unit.mr",
+            Some("math"),
+            RuntimeConfig {
+                trace: false,
+                ..Default::default()
+            },
+        )
+        .expect("filtered runner ok");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].name, "math and tensor assertions pass");
+        assert!(filtered[0].passed);
+    }
+
+    #[test]
+    fn interpret_tahap0_1_map_cow_str_bytes_os_and_proc() {
+        let code = r#"
+fn main() {
+    var m: map[str, i64] = { "b": 2, "a": 1 }
+    let snapshot: map[str, i64] = m
+    m["c"] = 3
+    let had_a: bool = m.remove("a")
+    assert(had_a)
+    assert(!m.remove("missing"))
+    assert_eq(snapshot.len(), 2)
+    assert_eq(len(m), 2)
+    assert_eq(m.keys(), ["b", "c"])
+    assert_eq(m.values(), [2, 3])
+    assert_eq(m.get("missing", 99), 99)
+    assert(m.has("b"))
+
+    var nested: map[str, list[i64]] = { "nums": [10] }
+    let nested_snap: map[str, list[i64]] = nested
+    nested["nums"].push(20)
+    assert_eq(nested_snap["nums"], [10])
+    assert_eq(nested["nums"], [10, 20])
+
+    let raw_json: str = json.stringify(m)
+    let decoded: map[str, i64] = json.parse(raw_json, map[str, i64])
+    assert_eq(decoded["c"], 3)
+
+    let imap: map[i64, bool] = { 7: true }
+    assert(imap[7])
+
+    assert_eq(str.byte_at("AZ\n", 0), 65)
+    assert_eq(str.byte_at("AZ\n", 2), 10)
+    assert_eq(str.from_byte(34), "\"")
+    assert_eq(str.from_byte(65), "A")
+
+    var byte_err: bool = false
+    try {
+        let _x: str = str.from_byte(200)
+    } catch err {
+        byte_err = str.contains(err.message, "0..=127")
+    }
+    assert(byte_err)
+
+    let cli: list[str] = os.args()
+    assert_eq(cli, ["one", "--flag"])
+
+    let env_map: map[str, str] = { "MORA_TEST_VAR": "ok_val" }
+    let res: ProcResult = proc.run("sh", ["-c", "printf %s \"$MORA_TEST_VAR\"; printf err_msg >&2; exit 3"], env_map)
+    assert_eq(res.status, 3)
+    assert_eq(res.stdout, "ok_val")
+    assert_eq(res.stderr, "err_msg")
+    print("done")
+}
+"#;
+        let src = SourceFile::new("tahap0_1.mr", code);
+        let tokens = lex(&src).expect("lex ok");
+        let prog = parse(&src, &tokens).expect("parse ok");
+        let checked = check(&src, prog).expect("check ok");
+        let out = run_program_capturing(
+            &checked,
+            RuntimeConfig {
+                trace: false,
+                args: vec!["one".to_string(), "--flag".to_string()],
+            },
+        )
+        .expect("tahap0_1 run ok");
+        assert_eq!(out, vec!["done".to_string()]);
+
+        let exit_code_src = r#"
+fn main() {
+    try {
+        os.exit(42)
+    } catch err {
+        print("should not catch exit: " + err.message)
+    }
+    print("unreachable")
+}
+"#;
+        let src_exit = SourceFile::new("exit_test.mr", exit_code_src);
+        let tokens_exit = lex(&src_exit).expect("lex ok");
+        let prog_exit = parse(&src_exit, &tokens_exit).expect("parse ok");
+        let checked_exit = check(&src_exit, prog_exit).expect("check ok");
+        let err = run_program_capturing(
+            &checked_exit,
+            RuntimeConfig {
+                trace: false,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.exit_code, Some(42));
+    }

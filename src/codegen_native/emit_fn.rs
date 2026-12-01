@@ -1,0 +1,1597 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use crate::ast::{BinaryOp, UnaryOp};
+use crate::gpu::GpuTarget;
+use crate::ir::{ArenaRegion, FsOpKind, IrFn, IrInstr, IrSchema, IrType, StrOpKind};
+
+use super::sys_types::{
+    c_type_mode, c_zero_init_mode, collect_reg_types, escape_c_str, ir_type_mangle,
+    lvalue_target_c_expr, map_key_kind_c, type_contains_cow,
+};
+
+pub(super) fn emit_fn(
+    out: &mut String,
+    func: &IrFn,
+    uses_autograd: bool,
+    uses_sys: bool,
+    schema_map: &BTreeMap<String, &IrSchema>,
+    gpu: GpuTarget,
+) {
+    let mut sig = format!(
+        "static {} mora_fn_{}(MoraArenaPool *pool, size_t depth",
+        c_type_mode(&func.ret_ty, uses_autograd),
+        func.name
+    );
+    for (vid, pty) in &func.params {
+        let _ = write!(sig, ", {} p_{}", c_type_mode(pty, uses_autograd), vid.0);
+    }
+    sig.push_str(") {");
+    let _ = writeln!(out, "{}", sig);
+
+    // Silence unused parameter warnings if a function never allocates
+    let _ = writeln!(out, "    (void)pool; (void)depth;");
+
+    let mut local_tys = BTreeMap::new();
+    let param_ids: BTreeSet<usize> = func.params.iter().map(|(v, _)| v.0).collect();
+    for var in &func.locals {
+        local_tys.insert(var.id.0, var.ty.clone());
+        if param_ids.contains(&var.id.0) {
+            let _ = writeln!(
+                out,
+                "    {} v{} = p_{};",
+                c_type_mode(&var.ty, uses_autograd),
+                var.id.0,
+                var.id.0
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "    {} v{} = {};",
+                c_type_mode(&var.ty, uses_autograd),
+                var.id.0,
+                c_zero_init_mode(&var.ty, uses_autograd)
+            );
+        }
+    }
+
+    // Declare registers (only non-void ones)
+    let reg_types = collect_reg_types(func);
+    for (idx, rty) in reg_types.iter().enumerate() {
+        if *rty != IrType::Void {
+            let _ = writeln!(
+                out,
+                "    {} r{} = {};",
+                c_type_mode(rty, uses_autograd),
+                idx,
+                c_zero_init_mode(rty, uses_autograd)
+            );
+        }
+    }
+
+    let mut mark_ids = BTreeSet::new();
+    for instr in &func.instrs {
+        if let IrInstr::ArenaMark { id, .. } = instr {
+            mark_ids.insert(*id);
+        }
+    }
+    for mid in mark_ids {
+        let _ = writeln!(out, "    MoraMark mark_{} = {{0, 0}};", mid);
+    }
+
+    let arena_expr = |region: ArenaRegion| -> &'static str {
+        match region {
+            ArenaRegion::Frame => "mora_pool_get(pool, depth)",
+            ArenaRegion::Caller => "mora_pool_get(pool, depth == 0 ? 0 : depth - 1)",
+        }
+    };
+    let str_arena_expr = |region: ArenaRegion| -> &'static str {
+        if uses_sys {
+            "&g_mora_sys_arena"
+        } else {
+            arena_expr(region)
+        }
+    };
+    let t_arg = |r: crate::ir::Reg| -> String {
+        if uses_autograd { format!("r{}.t", r.0) } else { format!("r{}", r.0) }
+    };
+    let f_arg = |r: crate::ir::Reg| -> String {
+        if uses_autograd { format!("r{}.val", r.0) } else { format!("r{}", r.0) }
+    };
+    let wrap_t = |expr: &str| -> String {
+        if uses_autograd { format!("mora_ag_wrap({})", expr) } else { expr.to_string() }
+    };
+    let ag_prefix = if uses_autograd { "mora_ag_" } else { "mora_tensor_" };
+
+    for instr in &func.instrs {
+        match instr {
+            IrInstr::ArenaMark { id, region } => {
+                let _ = writeln!(
+                    out,
+                    "    mark_{} = mora_arena_mark({});",
+                    id,
+                    arena_expr(*region)
+                );
+            }
+            IrInstr::ArenaReset { id, region } => {
+                let _ = writeln!(
+                    out,
+                    "    mora_arena_reset({}, mark_{});",
+                    arena_expr(*region),
+                    id
+                );
+            }
+            IrInstr::PromoteTensor { dst, src } => {
+                let fn_name = if uses_autograd {
+                    "mora_ag_tensor_promote"
+                } else {
+                    "mora_tensor_promote"
+                };
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}({}, r{});",
+                    dst.0,
+                    fn_name,
+                    arena_expr(ArenaRegion::Caller),
+                    src.0
+                );
+            }
+            IrInstr::PromoteStr { dst, src } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_str_promote({}, r{});",
+                    dst.0,
+                    str_arena_expr(ArenaRegion::Caller),
+                    src.0
+                );
+            }
+            IrInstr::ConstInt { dst, val } => {
+                let _ = writeln!(out, "    r{} = (int64_t)({}LL);", dst.0, val);
+            }
+            IrInstr::ConstFloat { dst, val } => {
+                if uses_autograd {
+                    let _ = writeln!(out, "    r{} = mora_ag_float((float)({:.9e}));", dst.0, val);
+                } else {
+                    let _ = writeln!(out, "    r{} = (float)({:.9e});", dst.0, val);
+                }
+            }
+            IrInstr::ConstBool { dst, val } => {
+                let _ = writeln!(out, "    r{} = {};", dst.0, val);
+            }
+            IrInstr::ConstStr { dst, val } => {
+                let _ = writeln!(out, "    r{} = {};", dst.0, escape_c_str(val));
+            }
+            IrInstr::LoadVar { dst, var, .. } => {
+                let _ = writeln!(out, "    r{} = v{};", dst.0, var.0);
+            }
+            IrInstr::StoreVar { var, src, ty } => {
+                if uses_sys && type_contains_cow(ty, schema_map) {
+                    let _ = writeln!(
+                        out,
+                        "    mora_mark_shared_{}(&r{});",
+                        ir_type_mangle(ty),
+                        src.0
+                    );
+                }
+                let _ = writeln!(out, "    v{} = r{};", var.0, src.0);
+            }
+            IrInstr::Unary {
+                dst,
+                op,
+                src,
+                ty,
+                region,
+            } => match (op, ty) {
+                (UnaryOp::Neg, IrType::I64) => {
+                    let _ = writeln!(out, "    r{} = -r{};", dst.0, src.0);
+                }
+                (UnaryOp::Neg, IrType::F32) => {
+                    if uses_autograd {
+                        let _ = writeln!(out, "    r{} = mora_ag_scalar_neg(r{});", dst.0, src.0);
+                    } else {
+                        let _ = writeln!(out, "    r{} = -r{};", dst.0, src.0);
+                    }
+                }
+                (UnaryOp::Neg, IrType::Tensor { .. }) => {
+                    let fn_name = if uses_autograd { "mora_ag_neg" } else { "mora_tensor_neg" };
+                    let _ = writeln!(
+                        out,
+                        "    r{} = {}({}, r{});",
+                        dst.0,
+                        fn_name,
+                        arena_expr(*region),
+                        src.0
+                    );
+                }
+                (UnaryOp::Not, IrType::Bool) => {
+                    let _ = writeln!(out, "    r{} = !r{};", dst.0, src.0);
+                }
+                _ => {}
+            },
+            IrInstr::Binary {
+                dst,
+                op,
+                lhs,
+                rhs,
+                lhs_ty,
+                rhs_ty,
+                out_ty,
+                region,
+            } => emit_binary_c(
+                out,
+                *dst,
+                *op,
+                *lhs,
+                *rhs,
+                lhs_ty,
+                rhs_ty,
+                out_ty,
+                arena_expr(*region),
+                str_arena_expr(*region),
+                uses_autograd,
+                uses_sys,
+                gpu,
+            ),
+            IrInstr::TensorZeros { dst, dims, region } => {
+                let d_list: Vec<String> = dims.iter().map(|r| format!("r{}", r.0)).collect();
+                let call = format!("mora_zeros({}, {}, d)", arena_expr(*region), dims.len());
+                let _ = writeln!(
+                    out,
+                    "    {{ int64_t d[] = {{{}}}; r{} = {}; }}",
+                    d_list.join(", "),
+                    dst.0,
+                    wrap_t(&call)
+                );
+            }
+            IrInstr::TensorOnes { dst, dims, region } => {
+                let d_list: Vec<String> = dims.iter().map(|r| format!("r{}", r.0)).collect();
+                let call = format!("mora_ones({}, {}, d)", arena_expr(*region), dims.len());
+                let _ = writeln!(
+                    out,
+                    "    {{ int64_t d[] = {{{}}}; r{} = {}; }}",
+                    d_list.join(", "),
+                    dst.0,
+                    wrap_t(&call)
+                );
+            }
+            IrInstr::TensorRand { dst, dims, region } => {
+                let d_list: Vec<String> = dims.iter().map(|r| format!("r{}", r.0)).collect();
+                let call = format!("mora_rand({}, {}, d)", arena_expr(*region), dims.len());
+                let _ = writeln!(
+                    out,
+                    "    {{ int64_t d[] = {{{}}}; r{} = {}; }}",
+                    d_list.join(", "),
+                    dst.0,
+                    wrap_t(&call)
+                );
+            }
+            IrInstr::TensorConst {
+                dst,
+                shape,
+                data,
+                region,
+            } => {
+                let dims_str: Vec<String> = shape.iter().map(|d| format!("{}LL", d)).collect();
+                let a = arena_expr(*region);
+                if data.is_empty() {
+                    let call = format!("mora_tensor_from_const({}, {}u, _cd, 0u, NULL)", a, shape.len());
+                    let _ = writeln!(
+                        out,
+                        "    {{ const int64_t _cd[] = {{{}}}; r{} = {}; }}",
+                        if dims_str.is_empty() { "0LL".to_string() } else { dims_str.join(", ") },
+                        dst.0,
+                        wrap_t(&call)
+                    );
+                } else {
+                    let vals_str: Vec<String> =
+                        data.iter().map(|v| format!("(float)({:.9e})", v)).collect();
+                    let call = format!(
+                        "mora_tensor_from_const({}, {}u, _cd, {}u, _cv)",
+                        a,
+                        shape.len(),
+                        data.len()
+                    );
+                    let _ = writeln!(
+                        out,
+                        "    {{ const int64_t _cd[] = {{{}}}; static const float _cv[] = {{{}}}; r{} = {}; }}",
+                        dims_str.join(", "),
+                        vals_str.join(", "),
+                        dst.0,
+                        wrap_t(&call)
+                    );
+                }
+            }
+            IrInstr::TensorRelu { dst, src, region } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}relu({}, r{});",
+                    dst.0,
+                    ag_prefix,
+                    arena_expr(*region),
+                    src.0
+                );
+            }
+            IrInstr::TensorTranspose { dst, src, region } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}transpose({}, r{});",
+                    dst.0,
+                    ag_prefix,
+                    arena_expr(*region),
+                    src.0
+                );
+            }
+            IrInstr::TensorExp { dst, src, region } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}exp({}, r{});",
+                    dst.0,
+                    ag_prefix,
+                    arena_expr(*region),
+                    src.0
+                );
+            }
+            IrInstr::TensorLog { dst, src, region } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}log({}, r{});",
+                    dst.0,
+                    ag_prefix,
+                    arena_expr(*region),
+                    src.0
+                );
+            }
+            IrInstr::TensorSigmoid { dst, src, region } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}sigmoid({}, r{});",
+                    dst.0,
+                    ag_prefix,
+                    arena_expr(*region),
+                    src.0
+                );
+            }
+            IrInstr::TensorTanh { dst, src, region } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}tanh({}, r{});",
+                    dst.0,
+                    ag_prefix,
+                    arena_expr(*region),
+                    src.0
+                );
+            }
+            IrInstr::TensorSoftmax { dst, src, region } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}softmax({}, r{});",
+                    dst.0,
+                    ag_prefix,
+                    arena_expr(*region),
+                    src.0
+                );
+            }
+            IrInstr::TensorSilu { dst, src, region } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}silu({}, r{});",
+                    dst.0,
+                    ag_prefix,
+                    arena_expr(*region),
+                    src.0
+                );
+            }
+            IrInstr::GpuMatmulFused {
+                dst,
+                lhs,
+                rhs,
+                bias,
+                act,
+                region,
+            } => {
+                let bias_expr = match bias {
+                    Some(b) => format!("&{}", t_arg(*b)),
+                    None => "NULL".to_string(),
+                };
+                let call = format!(
+                    "mora_gpu_matmul_fused({}, {}, {}, {}, {}u)",
+                    arena_expr(*region),
+                    t_arg(*lhs),
+                    t_arg(*rhs),
+                    bias_expr,
+                    act.code()
+                );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
+            }
+            IrInstr::TensorRmsNorm {
+                dst,
+                x,
+                weight,
+                eps,
+                region,
+            } => {
+                let call = format!(
+                    "mora_tensor_rmsnorm({}, {}, {}, {})",
+                    arena_expr(*region),
+                    t_arg(*x),
+                    t_arg(*weight),
+                    f_arg(*eps)
+                );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
+            }
+            IrInstr::TensorEmbed {
+                dst,
+                table,
+                id,
+                region,
+            } => {
+                let call = format!(
+                    "mora_tensor_embed({}, {}, r{})",
+                    arena_expr(*region),
+                    t_arg(*table),
+                    id.0
+                );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
+            }
+            IrInstr::TensorRope {
+                dst,
+                x,
+                pos,
+                theta,
+                region,
+            } => {
+                let call = format!(
+                    "mora_tensor_rope({}, {}, r{}, {})",
+                    arena_expr(*region),
+                    t_arg(*x),
+                    pos.0,
+                    f_arg(*theta)
+                );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
+            }
+            IrInstr::TensorCacheWrite {
+                dst,
+                cache,
+                pos,
+                row,
+                region,
+            } => {
+                let call = format!(
+                    "mora_tensor_cache_write({}, {}, r{}, {})",
+                    arena_expr(*region),
+                    t_arg(*cache),
+                    pos.0,
+                    t_arg(*row)
+                );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
+            }
+            IrInstr::TensorKvAttention {
+                dst,
+                q,
+                k_cache,
+                v_cache,
+                kv_len,
+                region,
+            } => {
+                let call = format!(
+                    "mora_tensor_kv_attention({}, {}, {}, {}, r{})",
+                    arena_expr(*region),
+                    t_arg(*q),
+                    t_arg(*k_cache),
+                    t_arg(*v_cache),
+                    kv_len.0
+                );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
+            }
+            IrInstr::TensorCausalAttention {
+                dst,
+                q,
+                k,
+                v,
+                region,
+            } => {
+                let call = format!(
+                    "mora_tensor_causal_attention({}, {}, {}, {})",
+                    arena_expr(*region),
+                    t_arg(*q),
+                    t_arg(*k),
+                    t_arg(*v)
+                );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
+            }
+            IrInstr::TensorArgmax { dst, src } => {
+                let _ = writeln!(out, "    r{} = mora_tensor_argmax({});", dst.0, t_arg(*src));
+            }
+            IrInstr::TensorSum { dst, src } => {
+                let _ = writeln!(out, "    r{} = {}sum(r{});", dst.0, ag_prefix, src.0);
+            }
+            IrInstr::TensorMean { dst, src } => {
+                let _ = writeln!(out, "    r{} = {}mean(r{});", dst.0, ag_prefix, src.0);
+            }
+            IrInstr::TensorMseLoss { dst, pred, target } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}mse_loss(r{}, r{});",
+                    dst.0, ag_prefix, pred.0, target.0
+                );
+            }
+            IrInstr::TensorCrossEntropy {
+                dst,
+                logits,
+                targets,
+            } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}cross_entropy(r{}, r{});",
+                    dst.0, ag_prefix, logits.0, targets.0
+                );
+            }
+            IrInstr::AutogradReset => {
+                let _ = writeln!(out, "    mora_ag_reset();");
+            }
+            IrInstr::AutogradTrack { dst, src, .. } => {
+                let _ = writeln!(out, "    r{} = mora_ag_track(r{});", dst.0, src.0);
+            }
+            IrInstr::AutogradDetach { dst, src, .. } => {
+                let _ = writeln!(out, "    r{} = mora_ag_detach(r{});", dst.0, src.0);
+            }
+            IrInstr::AutogradBackward { loss } => {
+                let _ = writeln!(out, "    mora_ag_backward(r{});", loss.0);
+            }
+            IrInstr::AutogradGrad { dst, src, region } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_ag_grad({}, r{});",
+                    dst.0,
+                    arena_expr(*region),
+                    src.0
+                );
+            }
+            IrInstr::TensorShape { dst, src } => {
+                let _ = writeln!(out, "    r{} = mora_tensor_shape({});", dst.0, t_arg(*src));
+            }
+            IrInstr::ShapeLen { dst, src } => {
+                let _ = writeln!(out, "    r{} = (int64_t)(r{}.len);", dst.0, src.0);
+            }
+            IrInstr::ShapeIndex { dst, src, idx } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_shape_index(r{}, r{});",
+                    dst.0, src.0, idx.0
+                );
+            }
+            IrInstr::StrLen { dst, src } => {
+                if uses_sys {
+                    let _ = writeln!(out, "    r{} = mora_str_char_len(r{});", dst.0, src.0);
+                } else {
+                    let _ = writeln!(out, "    r{} = (int64_t)strlen(r{});", dst.0, src.0);
+                }
+            }
+            IrInstr::EnvGet { dst, key, region } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_env_get({}, r{});",
+                    dst.0,
+                    str_arena_expr(*region),
+                    key.0
+                );
+            }
+            IrInstr::EnvGetOr {
+                dst,
+                key,
+                default,
+                region,
+            } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_env_get_or({}, r{}, r{});",
+                    dst.0,
+                    str_arena_expr(*region),
+                    key.0,
+                    default.0
+                );
+            }
+            IrInstr::GgufMeta {
+                dst,
+                path,
+                key,
+                region,
+            } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_gguf_meta({}, r{}, r{});",
+                    dst.0,
+                    str_arena_expr(*region),
+                    path.0,
+                    key.0
+                );
+            }
+            IrInstr::GgufLoad {
+                dst,
+                path,
+                name,
+                region,
+            } => {
+                let call = format!(
+                    "mora_gguf_load({}, r{}, r{})",
+                    arena_expr(*region),
+                    path.0,
+                    name.0
+                );
+                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
+            }
+            IrInstr::AssertTensorShape { src, expected_dims } => {
+                let dim_lits: Vec<String> = expected_dims
+                    .iter()
+                    .map(|d| match d {
+                        Some(v) => format!("{}LL", v),
+                        None => "-1LL".to_string(),
+                    })
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "    {{ const int64_t _exp[] = {{ {} }}; mora_assert_tensor_shape({}, {}u, _exp); }}",
+                    dim_lits.join(", "),
+                    t_arg(*src),
+                    expected_dims.len()
+                );
+            }
+            IrInstr::CastInt { dst, src, src_ty } => match src_ty {
+                IrType::I64 => {
+                    let _ = writeln!(out, "    r{} = r{};", dst.0, src.0);
+                }
+                IrType::F32 => {
+                    let _ = writeln!(out, "    r{} = (int64_t){};", dst.0, f_arg(*src));
+                }
+                IrType::Bool => {
+                    let _ = writeln!(out, "    r{} = r{} ? 1 : 0;", dst.0, src.0);
+                }
+                IrType::Str => {
+                    if uses_sys {
+                        let _ = writeln!(out, "    r{} = mora_str_to_i64(r{});", dst.0, src.0);
+                    } else {
+                        let _ = writeln!(out, "    r{} = strtoll(r{}, NULL, 10);", dst.0, src.0);
+                    }
+                }
+                _ => {}
+            },
+            IrInstr::CastFloat { dst, src, src_ty } => {
+                let wrap_f = |expr: &str| -> String {
+                    if uses_autograd {
+                        format!("mora_ag_float({})", expr)
+                    } else {
+                        expr.to_string()
+                    }
+                };
+                match src_ty {
+                    IrType::F32 => {
+                        let _ = writeln!(out, "    r{} = r{};", dst.0, src.0);
+                    }
+                    IrType::I64 => {
+                        let e = format!("(float)r{}", src.0);
+                        let _ = writeln!(out, "    r{} = {};", dst.0, wrap_f(&e));
+                    }
+                    IrType::Str => {
+                        let e = if uses_sys {
+                            format!("mora_str_to_f32(r{})", src.0)
+                        } else {
+                            format!("strtof(r{}, NULL)", src.0)
+                        };
+                        let _ = writeln!(out, "    r{} = {};", dst.0, wrap_f(&e));
+                    }
+                    _ => {}
+                }
+            }
+            IrInstr::ToStr {
+                dst,
+                src,
+                src_ty,
+                region,
+            } => {
+                let a = str_arena_expr(*region);
+                match src_ty {
+                    IrType::I64 => {
+                        let _ = writeln!(out, "    r{} = mora_i64_to_str({}, r{});", dst.0, a, src.0);
+                    }
+                    IrType::F32 => {
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_f32_to_str({}, {});",
+                            dst.0,
+                            a,
+                            f_arg(*src)
+                        );
+                    }
+                    IrType::Bool => {
+                        let _ = writeln!(
+                            out,
+                            "    r{} = r{} ? \"true\" : \"false\";",
+                            dst.0, src.0
+                        );
+                    }
+                    IrType::Str => {
+                        let _ = writeln!(out, "    r{} = r{};", dst.0, src.0);
+                    }
+                    IrType::ShapeList => {
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_shape_to_str({}, r{});",
+                            dst.0, a, src.0
+                        );
+                    }
+                    IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_) | IrType::ProcResult => {
+                        let m = ir_type_mangle(src_ty);
+                        let _ = writeln!(
+                            out,
+                            "    {{ MoraStrBuf _sb; mora_sb_init(&_sb); mora_fmt_{}(&_sb, r{}, false); r{} = mora_sb_finish(&g_mora_sys_arena, &_sb); }}",
+                            m, src.0, dst.0
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            IrInstr::StructInit {
+                dst,
+                schema,
+                fields,
+            } => {
+                let _ = writeln!(out, "    {{ MoraSchema_{} tmp = {{0}};", schema);
+                for (fname, reg, fty) in fields {
+                    if uses_sys && type_contains_cow(fty, schema_map) {
+                        let _ = writeln!(
+                            out,
+                            "      mora_mark_shared_{}(&r{});",
+                            ir_type_mangle(fty),
+                            reg.0
+                        );
+                    }
+                    let _ = writeln!(out, "      tmp.f_{} = r{};", fname, reg.0);
+                }
+                let _ = writeln!(out, "      r{} = tmp; }}", dst.0);
+            }
+            IrInstr::FieldGet {
+                dst,
+                obj,
+                schema,
+                field,
+                ..
+            } => {
+                if schema == "ProcResult" && (field == "stdout" || field == "stderr") {
+                    let _ = writeln!(out, "    r{} = r{}.f_{};", dst.0, obj.0, field);
+                } else if schema == "ProcResult" && field == "status" {
+                    let _ = writeln!(out, "    r{} = r{}.status;", dst.0, obj.0);
+                } else {
+                    let _ = writeln!(out, "    r{} = r{}.f_{};", dst.0, obj.0, field);
+                }
+            }
+            IrInstr::FieldSet {
+                var, path, val, ty, ..
+            } => {
+                if uses_sys && type_contains_cow(ty, schema_map) {
+                    let _ = writeln!(
+                        out,
+                        "    mora_mark_shared_{}(&r{});",
+                        ir_type_mangle(ty),
+                        val.0
+                    );
+                }
+                let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
+                let (ptr_expr, _) =
+                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, uses_autograd);
+                let _ = writeln!(out, "    *{} = r{};", ptr_expr, val.0);
+            }
+            IrInstr::ListNew {
+                dst,
+                elem_ty,
+                items,
+            } => {
+                let ce = c_type_mode(elem_ty, uses_autograd);
+                for r in items {
+                    if type_contains_cow(elem_ty, schema_map) {
+                        let _ = writeln!(
+                            out,
+                            "    mora_mark_shared_{}(&r{});",
+                            ir_type_mangle(elem_ty),
+                            r.0
+                        );
+                    }
+                }
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_list_new(sizeof({}), {}u);",
+                    dst.0,
+                    ce,
+                    items.len()
+                );
+                if !items.is_empty() {
+                    let _ = writeln!(
+                        out,
+                        "    {{ {} *_lp = ({} *)r{}.buf->data;",
+                        ce, ce, dst.0
+                    );
+                    for (idx, r) in items.iter().enumerate() {
+                        let _ = writeln!(out, "      _lp[{}u] = r{};", idx, r.0);
+                    }
+                    let _ = writeln!(out, "    }}");
+                }
+            }
+            IrInstr::ListLen { dst, src } => {
+                let _ = writeln!(out, "    r{} = mora_list_len(r{});", dst.0, src.0);
+            }
+            IrInstr::ListGet {
+                dst,
+                list,
+                idx,
+                elem_ty,
+            } => {
+                let ce = c_type_mode(elem_ty, uses_autograd);
+                let _ = writeln!(
+                    out,
+                    "    r{} = *(const {} *)mora_list_get_ptr(r{}, r{}, sizeof({}));",
+                    dst.0, ce, list.0, idx.0, ce
+                );
+            }
+            IrInstr::ListSet {
+                var,
+                path,
+                idx,
+                val,
+                elem_ty,
+            } => {
+                let ce = c_type_mode(elem_ty, uses_autograd);
+                let elem_has_cow = type_contains_cow(elem_ty, schema_map);
+                if elem_has_cow {
+                    let _ = writeln!(
+                        out,
+                        "    mora_mark_shared_{}(&r{});",
+                        ir_type_mangle(elem_ty),
+                        val.0
+                    );
+                }
+                let mark_fn = if elem_has_cow {
+                    format!("mora_mark_raw_{}", ir_type_mangle(elem_ty))
+                } else {
+                    "NULL".to_string()
+                };
+                let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
+                let (list_ptr, _) =
+                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, uses_autograd);
+                let _ = writeln!(
+                    out,
+                    "    *(({} *)mora_list_get_mut_ptr((MoraList *){}, r{}, sizeof({}), {})) = r{};",
+                    ce, list_ptr, idx.0, ce, mark_fn, val.0
+                );
+            }
+            IrInstr::ListPush {
+                var,
+                path,
+                val,
+                elem_ty,
+            } => {
+                let ce = c_type_mode(elem_ty, uses_autograd);
+                let elem_has_cow = type_contains_cow(elem_ty, schema_map);
+                if elem_has_cow {
+                    let _ = writeln!(
+                        out,
+                        "    mora_mark_shared_{}(&r{});",
+                        ir_type_mangle(elem_ty),
+                        val.0
+                    );
+                }
+                let mark_fn = if elem_has_cow {
+                    format!("mora_mark_raw_{}", ir_type_mangle(elem_ty))
+                } else {
+                    "NULL".to_string()
+                };
+                let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
+                let (list_ptr, _) =
+                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, uses_autograd);
+                let _ = writeln!(
+                    out,
+                    "    mora_list_push_raw((MoraList *){}, &r{}, sizeof({}), {});",
+                    list_ptr, val.0, ce, mark_fn
+                );
+            }
+            IrInstr::ListAppend {
+                dst,
+                list,
+                val,
+                elem_ty,
+            } => {
+                let ce = c_type_mode(elem_ty, uses_autograd);
+                let elem_has_cow = type_contains_cow(elem_ty, schema_map);
+                if elem_has_cow {
+                    let _ = writeln!(
+                        out,
+                        "    mora_mark_shared_{}(&r{});",
+                        ir_type_mangle(elem_ty),
+                        val.0
+                    );
+                }
+                let mark_fn = if elem_has_cow {
+                    format!("mora_mark_raw_{}", ir_type_mangle(elem_ty))
+                } else {
+                    "NULL".to_string()
+                };
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_list_append_raw(r{}, &r{}, sizeof({}), {});",
+                    dst.0, list.0, val.0, ce, mark_fn
+                );
+            }
+            IrInstr::ShapeToList { dst, src } => {
+                let _ = writeln!(out, "    r{} = mora_shape_to_list(r{});", dst.0, src.0);
+            }
+            IrInstr::StrOp { dst, op, args, .. } => match op {
+                StrOpKind::Split => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_str_split(&g_mora_sys_arena, r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                StrOpKind::Contains => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_str_contains(r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                StrOpKind::StartsWith => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_str_starts_with(r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                StrOpKind::EndsWith => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_str_ends_with(r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                StrOpKind::Lower => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_str_lower(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
+                    );
+                }
+                StrOpKind::Upper => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_str_upper(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
+                    );
+                }
+                StrOpKind::Trim => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_str_trim(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
+                    );
+                }
+                StrOpKind::Replace => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_str_replace(&g_mora_sys_arena, r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0
+                    );
+                }
+                StrOpKind::Slice => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_str_slice(&g_mora_sys_arena, r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0
+                    );
+                }
+                StrOpKind::Join => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_str_join(&g_mora_sys_arena, r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                StrOpKind::ByteAt => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_str_byte_at(r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                StrOpKind::FromByte => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_str_from_byte(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
+                    );
+                }
+            },
+            IrInstr::MapNew {
+                dst,
+                key_ty,
+                val_ty,
+                entries,
+            } => {
+                let ck = c_type_mode(key_ty, uses_autograd);
+                let cv = c_type_mode(val_ty, uses_autograd);
+                let kind = map_key_kind_c(key_ty);
+                let val_has_cow = type_contains_cow(val_ty, schema_map);
+                let mark_fn = if val_has_cow {
+                    format!("mora_mark_raw_{}", ir_type_mangle(val_ty))
+                } else {
+                    "NULL".to_string()
+                };
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_map_new({}, sizeof({}), sizeof({}));",
+                    dst.0, kind, ck, cv
+                );
+                for (kr, vr) in entries {
+                    if val_has_cow {
+                        let _ = writeln!(
+                            out,
+                            "    mora_mark_shared_{}(&r{});",
+                            ir_type_mangle(val_ty),
+                            vr.0
+                        );
+                    }
+                    let _ = writeln!(
+                        out,
+                        "    mora_map_set_raw(&r{}, {}, sizeof({}), sizeof({}), &r{}, &r{}, {});",
+                        dst.0, kind, ck, cv, kr.0, vr.0, mark_fn
+                    );
+                }
+            }
+            IrInstr::MapLen { dst, src } => {
+                let _ = writeln!(out, "    r{} = mora_map_len(r{});", dst.0, src.0);
+            }
+            IrInstr::MapGet {
+                dst,
+                map,
+                key,
+                key_ty,
+                val_ty,
+            } => {
+                let cv = c_type_mode(val_ty, uses_autograd);
+                let kind = map_key_kind_c(key_ty);
+                let _ = writeln!(
+                    out,
+                    "    r{} = *(const {} *)mora_map_get_ptr(r{}, &r{}, {});",
+                    dst.0, cv, map.0, key.0, kind
+                );
+            }
+            IrInstr::MapGetOr {
+                dst,
+                map,
+                key,
+                default,
+                val_ty,
+                ..
+            } => {
+                let cv = c_type_mode(val_ty, uses_autograd);
+                let _ = writeln!(
+                    out,
+                    "    {{ const {} *_mp = (const {} *)mora_map_find_ptr(r{}, &r{}); r{} = _mp ? *_mp : r{}; }}",
+                    cv, cv, map.0, key.0, dst.0, default.0
+                );
+            }
+            IrInstr::MapHas { dst, map, key, .. } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_map_has_raw(r{}, &r{});",
+                    dst.0, map.0, key.0
+                );
+            }
+            IrInstr::MapSet {
+                var,
+                path,
+                key,
+                val,
+                key_ty,
+                val_ty,
+            } => {
+                let ck = c_type_mode(key_ty, uses_autograd);
+                let cv = c_type_mode(val_ty, uses_autograd);
+                let kind = map_key_kind_c(key_ty);
+                let val_has_cow = type_contains_cow(val_ty, schema_map);
+                if val_has_cow {
+                    let _ = writeln!(
+                        out,
+                        "    mora_mark_shared_{}(&r{});",
+                        ir_type_mangle(val_ty),
+                        val.0
+                    );
+                }
+                let mark_fn = if val_has_cow {
+                    format!("mora_mark_raw_{}", ir_type_mangle(val_ty))
+                } else {
+                    "NULL".to_string()
+                };
+                let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
+                let (map_ptr, _) =
+                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, uses_autograd);
+                let _ = writeln!(
+                    out,
+                    "    mora_map_set_raw((MoraMap *){}, {}, sizeof({}), sizeof({}), &r{}, &r{}, {});",
+                    map_ptr, kind, ck, cv, key.0, val.0, mark_fn
+                );
+            }
+            IrInstr::MapRemove {
+                dst,
+                var,
+                path,
+                key,
+                key_ty,
+                val_ty,
+            } => {
+                let ck = c_type_mode(key_ty, uses_autograd);
+                let cv = c_type_mode(val_ty, uses_autograd);
+                let kind = map_key_kind_c(key_ty);
+                let mark_fn = if type_contains_cow(val_ty, schema_map) {
+                    format!("mora_mark_raw_{}", ir_type_mangle(val_ty))
+                } else {
+                    "NULL".to_string()
+                };
+                let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
+                let (map_ptr, _) =
+                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, uses_autograd);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_map_remove_raw((MoraMap *){}, {}, sizeof({}), sizeof({}), &r{}, {});",
+                    dst.0, map_ptr, kind, ck, cv, key.0, mark_fn
+                );
+            }
+            IrInstr::MapKeys { dst, map, key_ty } => {
+                let ck = c_type_mode(key_ty, uses_autograd);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_map_keys(r{}, sizeof({}));",
+                    dst.0, map.0, ck
+                );
+            }
+            IrInstr::MapValues { dst, map, val_ty } => {
+                let cv = c_type_mode(val_ty, uses_autograd);
+                let mark_fn = if type_contains_cow(val_ty, schema_map) {
+                    format!("mora_mark_raw_{}", ir_type_mangle(val_ty))
+                } else {
+                    "NULL".to_string()
+                };
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_map_values(r{}, sizeof({}), {});",
+                    dst.0, map.0, cv, mark_fn
+                );
+            }
+            IrInstr::FsOp { dst, op, args, .. } => match op {
+                FsOpKind::Read => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_fs_read(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
+                    );
+                }
+                FsOpKind::Write => {
+                    let _ = writeln!(
+                        out,
+                        "    mora_fs_write(r{}, r{});",
+                        args[0].0, args[1].0
+                    );
+                }
+                FsOpKind::Exists => {
+                    let _ = writeln!(out, "    r{} = mora_fs_exists(r{});", dst.0, args[0].0);
+                }
+                FsOpKind::ListDir => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_fs_list_dir(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
+                    );
+                }
+                FsOpKind::Mkdir => {
+                    let _ = writeln!(out, "    mora_fs_mkdir(r{});", args[0].0);
+                }
+                FsOpKind::Remove => {
+                    let _ = writeln!(out, "    mora_fs_remove(r{});", args[0].0);
+                }
+                FsOpKind::IsDir => {
+                    let _ = writeln!(out, "    r{} = mora_fs_is_dir(r{});", dst.0, args[0].0);
+                }
+            },
+            IrInstr::OsArgs { dst } => {
+                let _ = writeln!(out, "    r{} = mora_os_args();", dst.0);
+            }
+            IrInstr::OsExit { code } => {
+                let _ = writeln!(out, "    mora_os_exit(r{});", code.0);
+            }
+            IrInstr::ProcRun { dst, cmd, args, env, .. } => {
+                if let Some(er) = env {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_proc_run(&g_mora_sys_arena, r{}, r{}, true, r{});",
+                        dst.0, cmd.0, args.0, er.0
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "    {{ MoraMap _empty_env = {{NULL}}; r{} = mora_proc_run(&g_mora_sys_arena, r{}, r{}, false, _empty_env); }}",
+                        dst.0, cmd.0, args.0
+                    );
+                }
+            }
+            IrInstr::Eprint { src, ty } => match ty {
+                IrType::I64 => {
+                    let _ = writeln!(
+                        out,
+                        "    fprintf(stderr, \"%lld\\n\", (long long)r{});",
+                        src.0
+                    );
+                }
+                IrType::F32 => {
+                    let _ = writeln!(
+                        out,
+                        "    fprintf(stderr, \"%.7g\\n\", (double){});",
+                        f_arg(*src)
+                    );
+                }
+                IrType::Bool => {
+                    let _ = writeln!(
+                        out,
+                        "    fprintf(stderr, \"%s\\n\", r{} ? \"true\" : \"false\");",
+                        src.0
+                    );
+                }
+                IrType::Str => {
+                    let _ = writeln!(out, "    fprintf(stderr, \"%s\\n\", r{});", src.0);
+                }
+                IrType::ShapeList => {
+                    let _ = writeln!(
+                        out,
+                        "    fprintf(stderr, \"%s\\n\", mora_shape_to_str(&g_mora_sys_arena, r{}));",
+                        src.0
+                    );
+                }
+                IrType::Void => {
+                    let _ = writeln!(out, "    fprintf(stderr, \"()\\n\");");
+                }
+                IrType::Tensor { .. } => {
+                    let _ = writeln!(
+                        out,
+                        "    {{ MoraStrBuf _sb; mora_sb_init(&_sb); mora_fmt_{}(&_sb, r{}, false); fprintf(stderr, \"%s\\n\", mora_sb_finish(&g_mora_sys_arena, &_sb)); }}",
+                        ir_type_mangle(ty), src.0
+                    );
+                }
+                IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_) | IrType::ProcResult => {
+                    let m = ir_type_mangle(ty);
+                    let _ = writeln!(
+                        out,
+                        "    {{ MoraStrBuf _sb; mora_sb_init(&_sb); mora_fmt_{}(&_sb, r{}, false); fprintf(stderr, \"%s\\n\", mora_sb_finish(&g_mora_sys_arena, &_sb)); }}",
+                        m, src.0
+                    );
+                }
+            },
+            IrInstr::IoReadLine { dst, .. } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_io_read_line(&g_mora_sys_arena);",
+                    dst.0
+                );
+            }
+            IrInstr::Call {
+                dst,
+                func: callee_name,
+                args,
+                ret_ty,
+                ..
+            } => {
+                let mut call_args = vec!["pool".to_string(), "depth + 1".to_string()];
+                for (r, aty) in args {
+                    if uses_sys && type_contains_cow(aty, schema_map) {
+                        let _ = writeln!(
+                            out,
+                            "    mora_mark_shared_{}(&r{});",
+                            ir_type_mangle(aty),
+                            r.0
+                        );
+                    }
+                    call_args.push(format!("r{}", r.0));
+                }
+                if *ret_ty == IrType::Void {
+                    let _ = writeln!(
+                        out,
+                        "    mora_fn_{}({});",
+                        callee_name,
+                        call_args.join(", ")
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_fn_{}({});",
+                        dst.0,
+                        callee_name,
+                        call_args.join(", ")
+                    );
+                }
+            }
+            IrInstr::ExternCall {
+                dst,
+                func: callee_name,
+                args,
+                ret_ty,
+            } => {
+                let call_args: Vec<String> = args
+                    .iter()
+                    .map(|(r, ty)| {
+                        if uses_autograd {
+                            match ty {
+                                IrType::F32 => format!("r{}.val", r.0),
+                                IrType::Tensor { .. } => format!("r{}.t", r.0),
+                                _ => format!("r{}", r.0),
+                            }
+                        } else {
+                            format!("r{}", r.0)
+                        }
+                    })
+                    .collect();
+                let call_expr = format!("{}({})", callee_name, call_args.join(", "));
+                match ret_ty {
+                    IrType::Void => {
+                        let _ = writeln!(out, "    {};", call_expr);
+                    }
+                    IrType::F32 if uses_autograd => {
+                        let _ = writeln!(out, "    r{} = mora_ag_float({});", dst.0, call_expr);
+                    }
+                    IrType::Tensor { .. } if uses_autograd => {
+                        let _ = writeln!(out, "    r{} = mora_ag_wrap({});", dst.0, call_expr);
+                    }
+                    _ => {
+                        let _ = writeln!(out, "    r{} = {};", dst.0, call_expr);
+                    }
+                }
+            }
+            IrInstr::Print { src, ty } => match ty {
+                IrType::I64 => {
+                    let _ = writeln!(out, "    printf(\"%lld\\n\", (long long)r{});", src.0);
+                }
+                IrType::F32 => {
+                    let _ = writeln!(
+                        out,
+                        "    printf(\"%.7g\\n\", (double){});",
+                        f_arg(*src)
+                    );
+                }
+                IrType::Bool => {
+                    let _ = writeln!(
+                        out,
+                        "    puts(r{} ? \"true\" : \"false\");",
+                        src.0
+                    );
+                }
+                IrType::Str => {
+                    let _ = writeln!(out, "    puts(r{});", src.0);
+                }
+                IrType::ShapeList => {
+                    let _ = writeln!(out, "    mora_print_shape(r{});", src.0);
+                }
+                IrType::Tensor { .. } => {
+                    let _ = writeln!(out, "    mora_print_tensor({});", t_arg(*src));
+                }
+                IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_) | IrType::ProcResult => {
+                    let m = ir_type_mangle(ty);
+                    let _ = writeln!(
+                        out,
+                        "    {{ MoraStrBuf _sb; mora_sb_init(&_sb); mora_fmt_{}(&_sb, r{}, false); puts(mora_sb_finish(&g_mora_sys_arena, &_sb)); }}",
+                        m, src.0
+                    );
+                }
+                _ => {}
+            },
+            IrInstr::LoopStart { .. } | IrInstr::LoopEnd { .. } => {}
+            IrInstr::Label(l) => {
+                let _ = writeln!(out, "L{}:;", l.0);
+            }
+            IrInstr::Jump(l) => {
+                let _ = writeln!(out, "    goto L{};", l.0);
+            }
+            IrInstr::JumpIfFalse { cond, target } => {
+                let _ = writeln!(out, "    if (!r{}) goto L{};", cond.0, target.0);
+            }
+            IrInstr::Return(Some((r, _))) => {
+                let _ = writeln!(out, "    return r{};", r.0);
+            }
+            IrInstr::Return(None) => {
+                let _ = writeln!(out, "    return;");
+            }
+        }
+    }
+
+    let _ = writeln!(out, "}}\n");
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_binary_c(
+    out: &mut String,
+    dst: crate::ir::Reg,
+    op: BinaryOp,
+    lhs: crate::ir::Reg,
+    rhs: crate::ir::Reg,
+    lhs_ty: &IrType,
+    rhs_ty: &IrType,
+    out_ty: &IrType,
+    arena: &str,
+    str_arena: &str,
+    uses_autograd: bool,
+    uses_sys: bool,
+    gpu: GpuTarget,
+) {
+    let ag = if uses_autograd { "mora_ag_" } else { "mora_" };
+    match (op, lhs_ty, rhs_ty, out_ty) {
+        (BinaryOp::MatMul, IrType::Tensor { .. }, IrType::Tensor { .. }, IrType::Tensor { .. }) => {
+            if gpu.is_enabled() && !uses_autograd {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_gpu_matmul_tensor({}, r{}, r{});",
+                    dst.0, arena, lhs.0, rhs.0
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}matmul_tensor({}, r{}, r{});",
+                    dst.0, ag, arena, lhs.0, rhs.0
+                );
+            }
+        }
+        (BinaryOp::MatMul, IrType::Tensor { .. }, IrType::Tensor { .. }, IrType::F32) => {
+            let _ = writeln!(
+                out,
+                "    r{} = {}matmul_scalar(r{}, r{});",
+                dst.0, ag, lhs.0, rhs.0
+            );
+        }
+        (op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div), IrType::Tensor { .. }, IrType::Tensor { .. }, _) => {
+            let op_id = match op {
+                BinaryOp::Add => 0,
+                BinaryOp::Sub => 1,
+                BinaryOp::Mul => 2,
+                _ => 3,
+            };
+            if gpu.is_enabled() && !uses_autograd {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_gpu_broadcast_op({}, r{}, r{}, {});",
+                    dst.0, arena, lhs.0, rhs.0, op_id
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}broadcast_op({}, r{}, r{}, {});",
+                    dst.0, ag, arena, lhs.0, rhs.0, op_id
+                );
+            }
+        }
+        (op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div), IrType::Tensor { .. }, IrType::F32, _) => {
+            let op_id = match op {
+                BinaryOp::Add => 0,
+                BinaryOp::Sub => 1,
+                BinaryOp::Mul => 2,
+                _ => 3,
+            };
+            let _ = writeln!(
+                out,
+                "    r{} = {}scalar_op({}, r{}, r{}, false, {});",
+                dst.0, ag, arena, lhs.0, rhs.0, op_id
+            );
+        }
+        (op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div), IrType::F32, IrType::Tensor { .. }, _) => {
+            let op_id = match op {
+                BinaryOp::Add => 0,
+                BinaryOp::Sub => 1,
+                BinaryOp::Mul => 2,
+                _ => 3,
+            };
+            let _ = writeln!(
+                out,
+                "    r{} = {}scalar_op({}, r{}, r{}, true, {});",
+                dst.0, ag, arena, rhs.0, lhs.0, op_id
+            );
+        }
+        (op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div), IrType::F32, IrType::F32, _)
+            if uses_autograd =>
+        {
+            let op_id = match op {
+                BinaryOp::Add => 0,
+                BinaryOp::Sub => 1,
+                BinaryOp::Mul => 2,
+                _ => 3,
+            };
+            let _ = writeln!(
+                out,
+                "    r{} = mora_ag_scalar_scalar_op(r{}, r{}, {});",
+                dst.0, lhs.0, rhs.0, op_id
+            );
+        }
+        (
+            op @ (BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq),
+            IrType::F32,
+            IrType::F32,
+            _,
+        ) if uses_autograd => {
+            let c_op = match op {
+                BinaryOp::Eq => "==",
+                BinaryOp::NotEq => "!=",
+                BinaryOp::Lt => "<",
+                BinaryOp::LtEq => "<=",
+                BinaryOp::Gt => ">",
+                _ => ">=",
+            };
+            let _ = writeln!(out, "    r{} = (r{}.val {} r{}.val);", dst.0, lhs.0, c_op, rhs.0);
+        }
+        (BinaryOp::Add, IrType::Str, IrType::Str, _) => {
+            let _ = writeln!(
+                out,
+                "    r{} = mora_str_concat({}, r{}, r{});",
+                dst.0, str_arena, lhs.0, rhs.0
+            );
+        }
+        (BinaryOp::Eq, IrType::Str, IrType::Str, _) => {
+            let _ = writeln!(out, "    r{} = strcmp(r{}, r{}) == 0;", dst.0, lhs.0, rhs.0);
+        }
+        (BinaryOp::NotEq, IrType::Str, IrType::Str, _) => {
+            let _ = writeln!(out, "    r{} = strcmp(r{}, r{}) != 0;", dst.0, lhs.0, rhs.0);
+        }
+        (BinaryOp::Eq, IrType::List(_), IrType::List(_), _)
+        | (BinaryOp::Eq, IrType::Map(_, _), IrType::Map(_, _), _)
+        | (BinaryOp::Eq, IrType::Schema(_), IrType::Schema(_), _)
+        | (BinaryOp::Eq, IrType::ProcResult, IrType::ProcResult, _)
+            if uses_sys =>
+        {
+            let m = ir_type_mangle(lhs_ty);
+            let _ = writeln!(out, "    r{} = mora_eq_{}(r{}, r{});", dst.0, m, lhs.0, rhs.0);
+        }
+        (BinaryOp::NotEq, IrType::List(_), IrType::List(_), _)
+        | (BinaryOp::NotEq, IrType::Map(_, _), IrType::Map(_, _), _)
+        | (BinaryOp::NotEq, IrType::Schema(_), IrType::Schema(_), _)
+        | (BinaryOp::NotEq, IrType::ProcResult, IrType::ProcResult, _)
+            if uses_sys =>
+        {
+            let m = ir_type_mangle(lhs_ty);
+            let _ = writeln!(out, "    r{} = !mora_eq_{}(r{}, r{});", dst.0, m, lhs.0, rhs.0);
+        }
+        (BinaryOp::Lt, IrType::Str, IrType::Str, _) => {
+            let _ = writeln!(out, "    r{} = strcmp(r{}, r{}) < 0;", dst.0, lhs.0, rhs.0);
+        }
+        (BinaryOp::LtEq, IrType::Str, IrType::Str, _) => {
+            let _ = writeln!(out, "    r{} = strcmp(r{}, r{}) <= 0;", dst.0, lhs.0, rhs.0);
+        }
+        (BinaryOp::Gt, IrType::Str, IrType::Str, _) => {
+            let _ = writeln!(out, "    r{} = strcmp(r{}, r{}) > 0;", dst.0, lhs.0, rhs.0);
+        }
+        (BinaryOp::GtEq, IrType::Str, IrType::Str, _) => {
+            let _ = writeln!(out, "    r{} = strcmp(r{}, r{}) >= 0;", dst.0, lhs.0, rhs.0);
+        }
+        _ => {
+            let c_op = match op {
+                BinaryOp::Add => "+",
+                BinaryOp::Sub => "-",
+                BinaryOp::Mul => "*",
+                BinaryOp::Div => "/",
+                BinaryOp::Mod => "%",
+                BinaryOp::Eq => "==",
+                BinaryOp::NotEq => "!=",
+                BinaryOp::Lt => "<",
+                BinaryOp::LtEq => "<=",
+                BinaryOp::Gt => ">",
+                BinaryOp::GtEq => ">=",
+                BinaryOp::And => "&&",
+                BinaryOp::Or => "||",
+                BinaryOp::MatMul => "*",
+            };
+            let _ = writeln!(out, "    r{} = (r{} {} r{});", dst.0, lhs.0, c_op, rhs.0);
+        }
+    }
+}
+

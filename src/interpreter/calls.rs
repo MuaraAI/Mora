@@ -1,0 +1,849 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::ast::*;
+use crate::autograd::TapeOp;
+use crate::diagnostic::RuntimeError;
+use crate::span::Span;
+use crate::tensor::{MatmulOut, Tensor};
+use crate::types::Type;
+use crate::value::Value;
+
+use super::eval::{collect_lvalue_path, eval_expr, map_key_to_value, navigate_mut, value_to_map_key};
+use super::namespaces::{call_namespace_eval, eval_llm_stream_args, run_llm_stream};
+use super::server::serve_http;
+use super::{call_user_fn, Env, SharedState};
+
+pub(super) async fn eval_spawn_call(
+    shared: Rc<SharedState>,
+    callee: &Expr,
+    args: &[Expr],
+    env: &mut Env,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    // Evaluate arguments eagerly in caller before spawning on LocalSet
+    if let ExprKind::Field { object, field, .. } = &callee.kind {
+        if let ExprKind::Ident(ns) = &object.kind {
+            if env.get(ns).is_none() {
+                if ns == "llm" && field == "stream" {
+                    let (prompt, handler_name) =
+                        eval_llm_stream_args(shared.clone(), args, env, span).await?;
+                    let sh = shared.clone();
+                    let handle = tokio::task::spawn_local(async move {
+                        run_llm_stream(sh, prompt, handler_name, span).await
+                    });
+                    return Ok(Value::Task(Rc::new(RefCell::new(Some(handle)))));
+                }
+                let ns_s = ns.clone();
+                let method_s = field.clone();
+                let mut evaluated = Vec::with_capacity(args.len());
+                let mut type_arg = None;
+                for (i, a) in args.iter().enumerate() {
+                    let is_type_arg = (i == 1
+                        && ((ns_s == "llm" && method_s == "ask")
+                            || (ns_s == "json" && method_s == "parse")
+                            || (ns_s == "http" && method_s == "get_json")))
+                        || (ns_s == "db" && method_s == "query" && i == 2)
+                        || (ns_s == "db" && method_s == "query_params" && i == 3)
+                        || (ns_s == "py" && method_s == "eval" && i == 1)
+                        || (ns_s == "py" && method_s == "call" && i + 1 == args.len());
+                    if is_type_arg {
+                        type_arg = shared
+                            .resolved_type_args
+                            .get(&(a.span.start, a.span.end))
+                            .cloned()
+                            .or_else(|| match &a.kind {
+                                ExprKind::Ident(sname) => Some(Type::Schema(sname.clone())),
+                                _ => None,
+                            });
+                        continue;
+                    }
+                    evaluated.push(eval_expr(shared.clone(), a, env).await?);
+                }
+                let sh = shared.clone();
+                let rdims_snapshot = env.runtime_dims.clone();
+                let sdims_snapshot = env.sig_dims.clone();
+                let handle = tokio::task::spawn_local(async move {
+                    let mut tmp_rdims = rdims_snapshot;
+                    call_namespace_eval(
+                        sh,
+                        &ns_s,
+                        &method_s,
+                        evaluated,
+                        type_arg,
+                        &mut tmp_rdims,
+                        &sdims_snapshot,
+                        span,
+                    )
+                    .await
+                });
+                return Ok(Value::Task(Rc::new(RefCell::new(Some(handle)))));
+            }
+        }
+    }
+
+    let ExprKind::Ident(fn_name) = &callee.kind else {
+        return Err(RuntimeError::new(
+            "runtime",
+            "spawn hanya mendukung pemanggilan fungsi atau namespace (llm/http)",
+        )
+        .with_span(span));
+    };
+
+    let mut evaluated_args = Vec::with_capacity(args.len());
+    for arg in args {
+        evaluated_args.push(eval_expr(shared.clone(), arg, env).await?);
+    }
+
+    let fn_name_owned = fn_name.clone();
+    let handle = tokio::task::spawn_local(async move {
+        call_user_fn(shared, &fn_name_owned, evaluated_args, span).await
+    });
+    Ok(Value::Task(Rc::new(RefCell::new(Some(handle)))))
+}
+
+pub(super) async fn eval_call(
+    shared: Rc<SharedState>,
+    callee: &Expr,
+    args: &[Expr],
+    env: &mut Env,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    if let ExprKind::Field { object, field, .. } = &callee.kind {
+        if let ExprKind::Ident(ns) = &object.kind {
+            if env.get(ns).is_none() {
+                if ns == "http" && field == "serve" {
+                    let Value::Str(addr) = eval_expr(shared.clone(), &args[0], env).await? else {
+                        return Err(
+                            RuntimeError::new("http", "alamat http.serve harus str")
+                                .with_span(span),
+                        );
+                    };
+                    let ExprKind::Ident(handler_name) = &args[1].kind else {
+                        return Err(RuntimeError::new(
+                            "http",
+                            "handler http.serve harus berupa nama fungsi",
+                        )
+                        .with_span(span));
+                    };
+                    let workers = if args.len() == 3 {
+                        let Value::Int(w) = eval_expr(shared.clone(), &args[2], env).await? else {
+                            return Err(RuntimeError::new(
+                                "http",
+                                "workers http.serve harus i64",
+                            )
+                            .with_span(span));
+                        };
+                        Some(w)
+                    } else {
+                        None
+                    };
+                    return serve_http(shared, addr.as_str(), handler_name, workers, span).await;
+                }
+                if ns == "llm" && field == "stream" {
+                    let (prompt, handler_name) =
+                        eval_llm_stream_args(shared.clone(), args, env, span).await?;
+                    return run_llm_stream(shared, prompt, handler_name, span).await;
+                }
+                if ns == "mcp" {
+                    match field.as_str() {
+                        "tool" => {
+                            let Value::Str(tool_name) =
+                                eval_expr(shared.clone(), &args[0], env).await?
+                            else {
+                                return Err(
+                                    RuntimeError::new("mcp", "nama mcp.tool harus str").with_span(span),
+                                );
+                            };
+                            let Value::Str(description) =
+                                eval_expr(shared.clone(), &args[1], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "deskripsi mcp.tool harus str",
+                                )
+                                .with_span(span));
+                            };
+                            let ExprKind::Ident(handler_name) = &args[2].kind else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "handler mcp.tool harus berupa nama fungsi",
+                                )
+                                .with_span(span));
+                            };
+                            let input_schema_name = shared
+                                .fn_sigs
+                                .get(handler_name)
+                                .and_then(|sig| sig.params.first())
+                                .and_then(|(_, pty)| match pty {
+                                    Type::Schema(sname) => Some(sname.clone()),
+                                    _ => None,
+                                });
+                            let def = crate::mcp::McpToolDef {
+                                name: tool_name.as_str().to_string(),
+                                description: description.as_str().to_string(),
+                                handler_name: handler_name.clone(),
+                                input_schema_name,
+                            };
+                            let mut tools = shared.mcp_tools.borrow_mut();
+                            if let Some(existing) = tools.iter_mut().find(|t| t.name == def.name) {
+                                *existing = def;
+                            } else {
+                                tools.push(def);
+                            }
+                            return Ok(Value::Void);
+                        }
+                        "serve_stdio" => {
+                            let Value::Str(name) = eval_expr(shared.clone(), &args[0], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "server_name mcp.serve_stdio harus str",
+                                )
+                                .with_span(span));
+                            };
+                            let Value::Str(version) =
+                                eval_expr(shared.clone(), &args[1], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "version mcp.serve_stdio harus str",
+                                )
+                                .with_span(span));
+                            };
+                            return crate::mcp::serve_mcp_stdio(
+                                shared,
+                                name.as_str(),
+                                version.as_str(),
+                                span,
+                            )
+                            .await;
+                        }
+                        "serve_http" => {
+                            let Value::Str(addr) = eval_expr(shared.clone(), &args[0], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "addr mcp.serve_http harus str",
+                                )
+                                .with_span(span));
+                            };
+                            let Value::Str(name) = eval_expr(shared.clone(), &args[1], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "server_name mcp.serve_http harus str",
+                                )
+                                .with_span(span));
+                            };
+                            let Value::Str(version) =
+                                eval_expr(shared.clone(), &args[2], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "version mcp.serve_http harus str",
+                                )
+                                .with_span(span));
+                            };
+                            let workers = if args.len() == 4 {
+                                let Value::Int(w) = eval_expr(shared.clone(), &args[3], env).await?
+                                else {
+                                    return Err(RuntimeError::new(
+                                        "mcp",
+                                        "workers mcp.serve_http harus i64",
+                                    )
+                                    .with_span(span));
+                                };
+                                Some(w)
+                            } else {
+                                None
+                            };
+                            return crate::mcp::serve_mcp_http(
+                                shared,
+                                addr.as_str(),
+                                name.as_str(),
+                                version.as_str(),
+                                workers,
+                                span,
+                            )
+                            .await;
+                        }
+                        _ => {}
+                    }
+                }
+
+                let mut evaluated = Vec::with_capacity(args.len());
+                let mut type_arg = None;
+                for (i, a) in args.iter().enumerate() {
+                    let is_type_arg = (i == 1
+                        && ((ns == "llm" && field == "ask")
+                            || (ns == "json" && field == "parse")
+                            || (ns == "http" && field == "get_json")))
+                        || (ns == "db" && field == "query" && i == 2)
+                        || (ns == "db" && field == "query_params" && i == 3)
+                        || (ns == "py" && field == "eval" && i == 1)
+                        || (ns == "py" && field == "call" && i + 1 == args.len());
+                    if is_type_arg {
+                        type_arg = shared
+                            .resolved_type_args
+                            .get(&(a.span.start, a.span.end))
+                            .cloned()
+                            .or_else(|| match &a.kind {
+                                ExprKind::Ident(sname) => Some(Type::Schema(sname.clone())),
+                                _ => None,
+                            });
+                        continue;
+                    }
+                    evaluated.push(eval_expr(shared.clone(), a, env).await?);
+                }
+                return call_namespace_eval(
+                    shared,
+                    ns,
+                    field,
+                    evaluated,
+                    type_arg,
+                    &mut env.runtime_dims,
+                    &env.sig_dims,
+                    span,
+                )
+                .await;
+            }
+        }
+
+        // Method call on a value
+        match field.as_str() {
+            "push" => {
+                let item_val = eval_expr(shared.clone(), &args[0], env).await?;
+                let mut steps = Vec::new();
+                let root_name = collect_lvalue_path(shared, object, env, &mut steps).await?;
+                let root_slot = env.get_mut(&root_name).ok_or_else(|| {
+                    RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", root_name))
+                        .with_span(span)
+                })?;
+                let container = navigate_mut(root_slot, &steps, span)?;
+                let Value::List(list_rc) = container else {
+                    return Err(RuntimeError::new("runtime", "target '.push' bukan list")
+                        .with_span(span));
+                };
+                Rc::make_mut(list_rc).push(item_val);
+                return Ok(Value::Void);
+            }
+            "len" => {
+                let obj = eval_expr(shared, object, env).await?;
+                return match obj {
+                    Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
+                    Value::Map(m) => Ok(Value::Int(m.len() as i64)),
+                    Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
+                    _ => Err(RuntimeError::new("runtime", "method '.len()' tidak valid")
+                        .with_span(span)),
+                };
+            }
+            "get" => {
+                let obj = eval_expr(shared.clone(), object, env).await?;
+                let key_val = eval_expr(shared.clone(), &args[0], env).await?;
+                let default_val = eval_expr(shared, &args[1], env).await?;
+                let Value::Map(m) = obj else {
+                    return Err(RuntimeError::new("runtime", "method '.get()' hanya untuk map")
+                        .with_span(span));
+                };
+                let key = value_to_map_key(key_val, span)?;
+                return Ok(m.get(&key).cloned().unwrap_or(default_val));
+            }
+            "has" => {
+                let obj = eval_expr(shared.clone(), object, env).await?;
+                let key_val = eval_expr(shared, &args[0], env).await?;
+                let Value::Map(m) = obj else {
+                    return Err(RuntimeError::new("runtime", "method '.has()' hanya untuk map")
+                        .with_span(span));
+                };
+                let key = value_to_map_key(key_val, span)?;
+                return Ok(Value::Bool(m.contains_key(&key)));
+            }
+            "remove" => {
+                let key_val = eval_expr(shared.clone(), &args[0], env).await?;
+                let key = value_to_map_key(key_val, span)?;
+                let mut steps = Vec::new();
+                let root_name = collect_lvalue_path(shared, object, env, &mut steps).await?;
+                let root_slot = env.get_mut(&root_name).ok_or_else(|| {
+                    RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", root_name))
+                        .with_span(span)
+                })?;
+                let container = navigate_mut(root_slot, &steps, span)?;
+                let Value::Map(map_rc) = container else {
+                    return Err(
+                        RuntimeError::new("runtime", "target '.remove()' bukan map")
+                            .with_span(span),
+                    );
+                };
+                let removed = Rc::make_mut(map_rc).remove(&key).is_some();
+                return Ok(Value::Bool(removed));
+            }
+            "keys" => {
+                let obj = eval_expr(shared, object, env).await?;
+                let Value::Map(m) = obj else {
+                    return Err(RuntimeError::new("runtime", "method '.keys()' hanya untuk map")
+                        .with_span(span));
+                };
+                return Ok(Value::List(Rc::new(
+                    m.keys().map(map_key_to_value).collect(),
+                )));
+            }
+            "values" => {
+                let obj = eval_expr(shared, object, env).await?;
+                let Value::Map(m) = obj else {
+                    return Err(RuntimeError::new("runtime", "method '.values()' hanya untuk map")
+                        .with_span(span));
+                };
+                return Ok(Value::List(Rc::new(m.values().cloned().collect())));
+            }
+            "header" => {
+                let obj = eval_expr(shared.clone(), object, env).await?;
+                let hname = eval_expr(shared, &args[0], env).await?;
+                return match (obj, hname) {
+                    (Value::Request(req), Value::Str(name)) => {
+                        let key = name.to_ascii_lowercase();
+                        let val = req.headers.get(&key).cloned().unwrap_or_default();
+                        Ok(Value::Str(Rc::new(val)))
+                    }
+                    _ => Err(
+                        RuntimeError::new("runtime", "method '.header()' hanya untuk Request")
+                            .with_span(span),
+                    ),
+                };
+            }
+            _ => {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!("method '.{}' tidak dikenal", field),
+                )
+                .with_span(span));
+            }
+        }
+    }
+
+    let ExprKind::Ident(fn_name) = &callee.kind else {
+        return Err(RuntimeError::new("runtime", "target pemanggilan tidak valid").with_span(span));
+    };
+
+    let mut arg_vals = Vec::with_capacity(args.len());
+    for arg in args {
+        arg_vals.push(eval_expr(shared.clone(), arg, env).await?);
+    }
+
+    match fn_name.as_str() {
+        "print" => {
+            shared.output.borrow_mut().write_line(&format!("{}", arg_vals[0]));
+            Ok(Value::Void)
+        }
+        "len" => match &arg_vals[0] {
+            Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
+            Value::Map(m) => Ok(Value::Int(m.len() as i64)),
+            Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
+            _ => Err(
+                RuntimeError::new("runtime", "len mengharapkan list, map, atau str")
+                    .with_span(span),
+            ),
+        },
+        "str" => Ok(Value::Str(Rc::new(format!("{}", arg_vals[0])))),
+        "int" => match &arg_vals[0] {
+            Value::Int(n) => Ok(Value::Int(*n)),
+            Value::Float(f, _) => Ok(Value::Int(*f as i64)),
+            Value::Bool(b) => Ok(Value::Int(if *b { 1 } else { 0 })),
+            Value::Str(s) => s.trim().parse::<i64>().map(Value::Int).map_err(|_| {
+                RuntimeError::new("runtime", format!("gagal mengonversi string '{}' ke i64", s))
+                    .with_span(span)
+            }),
+            _ => Err(RuntimeError::new("runtime", "konversi int gagal").with_span(span)),
+        },
+        "float" => match &arg_vals[0] {
+            Value::Float(f, _) => Ok(Value::Float(*f, None)),
+            Value::Int(n) => Ok(Value::Float(*n as f32, None)),
+            Value::Str(s) => s
+                .trim()
+                .parse::<f32>()
+                .map(|v| Value::Float(v, None))
+                .map_err(|_| {
+                    RuntimeError::new("runtime", format!("gagal mengonversi string '{}' ke f32", s))
+                        .with_span(span)
+                }),
+            _ => Err(RuntimeError::new("runtime", "konversi float gagal").with_span(span)),
+        },
+        "append" => {
+            let mut it = arg_vals.into_iter();
+            let (Some(Value::List(mut list_rc)), Some(item)) = (it.next(), it.next()) else {
+                return Err(RuntimeError::new("runtime", "argumen append tidak valid").with_span(span));
+            };
+            Rc::make_mut(&mut list_rc).push(item);
+            Ok(Value::List(list_rc))
+        }
+        "join" => {
+            let Value::Task(handle_rc) = &arg_vals[0] else {
+                return Err(RuntimeError::new("runtime", "join mengharapkan Task").with_span(span));
+            };
+            let handle = handle_rc.borrow_mut().take().ok_or_else(|| {
+                RuntimeError::new("runtime", "task sudah pernah di-join sebelumnya")
+                    .with_span(span)
+            })?;
+            let joined = handle.await.map_err(|e| {
+                RuntimeError::new("runtime", format!("task gagal diselesaikan: {}", e))
+                    .with_span(span)
+            })?;
+            joined.map_err(|e| e.with_span(span))
+        }
+        "zeros" | "ones" | "rand" => {
+            let mut shape = Vec::with_capacity(arg_vals.len());
+            for v in arg_vals {
+                let Value::Int(d) = v else {
+                    return Err(RuntimeError::new("runtime", "dimensi tensor bukan integer").with_span(span));
+                };
+                if d < 0 {
+                    return Err(RuntimeError::new(
+                        "shape",
+                        format!("dimensi tensor tidak boleh negatif: {}", d),
+                    )
+                    .with_span(span));
+                }
+                shape.push(d as usize);
+            }
+            let tensor = match fn_name.as_str() {
+                "zeros" => Tensor::zeros(shape),
+                "ones" => Tensor::ones(shape),
+                _ => Tensor::rand(shape),
+            }
+            .map_err(|e| e.with_span(span))?;
+            Ok(Value::Tensor(Rc::new(tensor)))
+        }
+        "relu" | "exp" | "log" | "sigmoid" | "silu" | "tanh" | "transpose" | "softmax" => {
+            let Value::Tensor(t) = &arg_vals[0] else {
+                return Err(RuntimeError::new("runtime", format!("{} mengharapkan tensor", fn_name))
+                    .with_span(span));
+            };
+            let mut out = match fn_name.as_str() {
+                "relu" => t.relu(),
+                "exp" => t.exp(),
+                "log" => t.log().map_err(|e| e.with_span(span))?,
+                "sigmoid" => t.sigmoid(),
+                "silu" => t.silu(),
+                "tanh" => t.tanh(),
+                "transpose" => t.transpose().map_err(|e| e.with_span(span))?,
+                "softmax" => t.softmax().map_err(|e| e.with_span(span))?,
+                _ => unreachable!(),
+            };
+            let mut tape = shared.tape.borrow_mut();
+            if let Some(na) = tape.active_node(t.grad) {
+                let op = match fn_name.as_str() {
+                    "relu" => TapeOp::Relu {
+                        a: Some(na),
+                        a_val: (**t).clone(),
+                    },
+                    "exp" => TapeOp::Exp {
+                        a: Some(na),
+                        out_val: out.clone(),
+                    },
+                    "log" => TapeOp::Log {
+                        a: Some(na),
+                        a_val: (**t).clone(),
+                    },
+                    "sigmoid" => TapeOp::Sigmoid {
+                        a: Some(na),
+                        out_val: out.clone(),
+                    },
+                    "silu" => TapeOp::Silu {
+                        a: Some(na),
+                        a_val: (**t).clone(),
+                    },
+                    "tanh" => TapeOp::Tanh {
+                        a: Some(na),
+                        out_val: out.clone(),
+                    },
+                    "transpose" => TapeOp::Transpose { a: Some(na) },
+                    "softmax" => TapeOp::Softmax {
+                        a: Some(na),
+                        out_val: out.clone(),
+                    },
+                    _ => unreachable!(),
+                };
+                let gref = tape.record_tensor(out.shape.clone(), op);
+                out.grad = Some(gref);
+            }
+            Ok(Value::Tensor(Rc::new(out)))
+        }
+        "argmax" => {
+            let Value::Tensor(t) = &arg_vals[0] else {
+                return Err(RuntimeError::new("runtime", "argmax mengharapkan tensor").with_span(span));
+            };
+            let idx = t.argmax().map_err(|e| e.with_span(span))?;
+            Ok(Value::Int(idx))
+        }
+        "sum" => {
+            let Value::Tensor(t) = &arg_vals[0] else {
+                return Err(RuntimeError::new("runtime", "sum mengharapkan tensor").with_span(span));
+            };
+            let val = t.sum();
+            let mut tape = shared.tape.borrow_mut();
+            let out_g = tape.active_node(t.grad).map(|na| {
+                tape.record_scalar(TapeOp::Sum {
+                    a: Some(na),
+                    a_shape: t.shape.clone(),
+                })
+            });
+            Ok(Value::Float(val, out_g))
+        }
+        "mean" => {
+            let Value::Tensor(t) = &arg_vals[0] else {
+                return Err(RuntimeError::new("runtime", "mean mengharapkan tensor").with_span(span));
+            };
+            let val = t.mean().map_err(|e| e.with_span(span))?;
+            let mut tape = shared.tape.borrow_mut();
+            let out_g = tape.active_node(t.grad).map(|na| {
+                tape.record_scalar(TapeOp::Mean {
+                    a: Some(na),
+                    a_shape: t.shape.clone(),
+                })
+            });
+            Ok(Value::Float(val, out_g))
+        }
+        "mse_loss" => {
+            let (Value::Tensor(pred), Value::Tensor(target)) = (&arg_vals[0], &arg_vals[1]) else {
+                return Err(
+                    RuntimeError::new("runtime", "mse_loss mengharapkan dua tensor").with_span(span),
+                );
+            };
+            let loss = pred.mse_loss(target).map_err(|e| e.with_span(span))?;
+            let mut tape = shared.tape.borrow_mut();
+            let np = tape.active_node(pred.grad);
+            let nt = tape.active_node(target.grad);
+            let out_g = if np.is_some() || nt.is_some() {
+                Some(tape.record_scalar(TapeOp::MseLoss {
+                    pred: np,
+                    target: nt,
+                    pred_val: (**pred).clone(),
+                    target_val: (**target).clone(),
+                }))
+            } else {
+                None
+            };
+            Ok(Value::Float(loss, out_g))
+        }
+        "cross_entropy" => {
+            let (Value::Tensor(logits), Value::Tensor(targets)) = (&arg_vals[0], &arg_vals[1]) else {
+                return Err(
+                    RuntimeError::new("runtime", "cross_entropy mengharapkan dua tensor")
+                        .with_span(span),
+                );
+            };
+            let (loss, probs, log_probs) = logits
+                .cross_entropy_with_cache(targets)
+                .map_err(|e| e.with_span(span))?;
+            let mut tape = shared.tape.borrow_mut();
+            let nl = tape.active_node(logits.grad);
+            let nt = tape.active_node(targets.grad);
+            let out_g = if nl.is_some() || nt.is_some() {
+                Some(tape.record_scalar(TapeOp::CrossEntropy {
+                    logits: nl,
+                    targets: nt,
+                    probs,
+                    log_probs,
+                    targets_val: (**targets).clone(),
+                }))
+            } else {
+                None
+            };
+            Ok(Value::Float(loss, out_g))
+        }
+        "l2_norm" => {
+            let Value::Tensor(t) = &arg_vals[0] else {
+                return Err(RuntimeError::new("runtime", "l2_norm mengharapkan tensor").with_span(span));
+            };
+            if t.shape.len() == 1 {
+                let n = t.l2_norm_scalar().map_err(|e| e.with_span(span))?;
+                Ok(Value::float(n))
+            } else {
+                let out = t.l2_norm_rows().map_err(|e| e.with_span(span))?;
+                Ok(Value::Tensor(Rc::new(out)))
+            }
+        }
+        "cosine_sim" => {
+            let (Value::Tensor(a), Value::Tensor(b)) = (&arg_vals[0], &arg_vals[1]) else {
+                return Err(
+                    RuntimeError::new("runtime", "cosine_sim mengharapkan dua tensor").with_span(span),
+                );
+            };
+            match a.cosine_sim(b).map_err(|e| e.with_span(span))? {
+                MatmulOut::Scalar(s) => Ok(Value::float(s)),
+                MatmulOut::Tensor(t) => Ok(Value::Tensor(Rc::new(t))),
+            }
+        }
+        "topk" => {
+            let (Value::Tensor(scores), Value::Int(k)) = (&arg_vals[0], &arg_vals[1]) else {
+                return Err(
+                    RuntimeError::new("runtime", "topk mengharapkan (f32[N], i64)").with_span(span),
+                );
+            };
+            let idxs = scores.topk(*k).map_err(|e| e.with_span(span))?;
+            Ok(Value::List(Rc::new(idxs.into_iter().map(Value::Int).collect())))
+        }
+        "rmsnorm" => {
+            let (Value::Tensor(x), Value::Tensor(w), Value::Float(eps, _)) =
+                (&arg_vals[0], &arg_vals[1], &arg_vals[2])
+            else {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    "rmsnorm mengharapkan (tensor, tensor, f32)",
+                )
+                .with_span(span));
+            };
+            let out = x.rmsnorm(w, *eps).map_err(|e| e.with_span(span))?;
+            Ok(Value::Tensor(Rc::new(out)))
+        }
+        "embed" => {
+            let (Value::Tensor(tbl), Value::Int(id)) = (&arg_vals[0], &arg_vals[1]) else {
+                return Err(
+                    RuntimeError::new("runtime", "embed mengharapkan (tensor, i64)")
+                        .with_span(span),
+                );
+            };
+            let out = tbl.embed(*id).map_err(|e| e.with_span(span))?;
+            Ok(Value::Tensor(Rc::new(out)))
+        }
+        "rope" => {
+            let (Value::Tensor(x), Value::Int(pos), Value::Float(theta, _)) =
+                (&arg_vals[0], &arg_vals[1], &arg_vals[2])
+            else {
+                return Err(
+                    RuntimeError::new("runtime", "rope mengharapkan (tensor, i64, f32)")
+                        .with_span(span),
+                );
+            };
+            let out = x.rope(*pos, *theta).map_err(|e| e.with_span(span))?;
+            Ok(Value::Tensor(Rc::new(out)))
+        }
+        "cache_write" => {
+            let (Value::Tensor(cache), Value::Int(pos), Value::Tensor(row)) =
+                (&arg_vals[0], &arg_vals[1], &arg_vals[2])
+            else {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    "cache_write mengharapkan (tensor, i64, tensor)",
+                )
+                .with_span(span));
+            };
+            let out = cache.cache_write(*pos, row).map_err(|e| e.with_span(span))?;
+            Ok(Value::Tensor(Rc::new(out)))
+        }
+        "kv_attention" => {
+            let (
+                Value::Tensor(q),
+                Value::Tensor(kc),
+                Value::Tensor(vc),
+                Value::Int(kv_len),
+            ) = (&arg_vals[0], &arg_vals[1], &arg_vals[2], &arg_vals[3])
+            else {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    "kv_attention mengharapkan (tensor, tensor, tensor, i64)",
+                )
+                .with_span(span));
+            };
+            let out = q
+                .kv_attention(kc, vc, *kv_len)
+                .map_err(|e| e.with_span(span))?;
+            Ok(Value::Tensor(Rc::new(out)))
+        }
+        "causal_attention" => {
+            let (Value::Tensor(q), Value::Tensor(k), Value::Tensor(v)) =
+                (&arg_vals[0], &arg_vals[1], &arg_vals[2])
+            else {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    "causal_attention mengharapkan (tensor, tensor, tensor)",
+                )
+                .with_span(span));
+            };
+            let out = q.causal_attention(k, v).map_err(|e| e.with_span(span))?;
+            Ok(Value::Tensor(Rc::new(out)))
+        }
+        "env" => {
+            let Value::Str(key) = &arg_vals[0] else {
+                return Err(RuntimeError::new("runtime", "nama env var bukan string").with_span(span));
+            };
+            std::env::var(key.as_str())
+                .map(|v| Value::Str(Rc::new(v)))
+                .map_err(|_| {
+                    RuntimeError::new(
+                        "runtime",
+                        format!("environment variable '{}' tidak ditemukan", key),
+                    )
+                    .with_span(span)
+                })
+        }
+        "assert" => {
+            let Some(Value::Bool(cond)) = arg_vals.first() else {
+                return Err(
+                    RuntimeError::new("assertion", "argumen ke-1 'assert' harus bool")
+                        .with_span(span),
+                );
+            };
+            if !*cond {
+                let msg = match arg_vals.get(1) {
+                    Some(Value::Str(s)) => s.as_str().to_string(),
+                    Some(other) => format!("assertion failed: {}", other),
+                    None => "kondisi assertion bernilai false".to_string(),
+                };
+                return Err(RuntimeError::new("assertion", msg).with_span(span));
+            }
+            Ok(Value::Void)
+        }
+        "assert_eq" => {
+            if arg_vals.len() != 2 {
+                return Err(
+                    RuntimeError::new("assertion", "'assert_eq' membutuhkan 2 argumen")
+                        .with_span(span),
+                );
+            }
+            if arg_vals[0] != arg_vals[1] {
+                return Err(RuntimeError::new(
+                    "assertion",
+                    format!(
+                        "assert_eq gagal: kiri = {}, kanan = {}",
+                        arg_vals[0], arg_vals[1]
+                    ),
+                )
+                .with_span(span));
+            }
+            Ok(Value::Void)
+        }
+        "assert_near" => {
+            if arg_vals.len() != 3 {
+                return Err(
+                    RuntimeError::new("assertion", "'assert_near' membutuhkan 3 argumen")
+                        .with_span(span),
+                );
+            }
+            let (Value::Float(a, _), Value::Float(b, _), Value::Float(tol, _)) =
+                (&arg_vals[0], &arg_vals[1], &arg_vals[2])
+            else {
+                return Err(
+                    RuntimeError::new("assertion", "argumen 'assert_near' harus f32")
+                        .with_span(span),
+                );
+            };
+            let diff = (a - b).abs();
+            if !a.is_finite() || !b.is_finite() || !tol.is_finite() || *tol < 0.0 || diff > *tol {
+                return Err(RuntimeError::new(
+                    "assertion",
+                    format!(
+                        "assert_near gagal: |{} - {}| = {} (toleransi {})",
+                        a, b, diff, tol
+                    ),
+                )
+                .with_span(span));
+            }
+            Ok(Value::Void)
+        }
+        _ => call_user_fn(shared, fn_name, arg_vals, span).await,
+    }
+}
