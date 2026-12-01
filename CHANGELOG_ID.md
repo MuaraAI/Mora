@@ -8,6 +8,10 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ## [Unreleased]
 
+### Direfaktor & Ditingkatkan (Audit P1.1 & P1.2: Modularisasi Inti & Bundle Binary AST)
+- **Bundler Binary AST `MORA_BUNDLE_V02!` (`src/bundler/mod.rs`, `src/bundler/codec.rs`, `src/bin/mora_rt.rs`, `src/cli.rs`):** Meng-upgrade `mora build` dari trailer source JSON mentah (`MORA_BUNDLE_V01!`) ke format binary AST + metadata tipe tercek tanpa dependensi baru (`MORA_BUNDLE_V02!`) lengkap dengan string interning, checksum FNV-1a, batas kedalaman/koleksi decoder, serta stream masking agar binary melewati fase lex/parse/check saat startup dan teks source `.mr` mentah tidak bocor lewat `strings` (kompatibilitas baca `MORA_BUNDLE_V01!` tetap terjaga).
+- **Modularisasi 4 Modul Inti & Ekstraksi File C99 (`src/codegen_native/`, `src/checker/`, `src/lsp/`, `src/interpreter/`):** Memecah 4 file besar menjadi submodul terstruktur serta mengekstrak 5 template runtime C99 ke file `.c` terpisah di `src/codegen_native/runtime/` via `include_str!()`.
+
 ### Diperbaiki & Diperkeras (Audit P0 Hardening, CI & Keterbukaan Dokumentasi)
 - **Nol `.unwrap()` Produksi & `RuntimeError` Ramping (`src/diagnostic.rs`, `src/gguf.rs`, `src/bundler.rs`, `src/checker.rs`, `src/db.rs`, `src/interpreter.rs`, `src/lexer.rs`, `src/lsp.rs`, `src/module_loader.rs`, `src/vm.rs`):** Mengubah `RuntimeError::{span, help}` menjadi `Option<Box<...>>`, mengubah `write_gguf_v3` agar mengembalikan `Result`, dan membersihkan seluruh `.unwrap()` di jalur produksi.
 - **Nol Warning `clippy` & Unit Test Lokal `ir.rs` (`src/ir.rs`, `src/*.rs`, `tests/integration.rs`):** Membersihkan seluruh error/warning `cargo clippy --all-targets` dan `--no-default-features --bin mora-rt` (`-D warnings` bersih) serta menambahkan 3 unit test lokal di `src/ir.rs`.

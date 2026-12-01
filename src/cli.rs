@@ -12,8 +12,9 @@ use crate::arena_planner::plan_arenas;
 use crate::ast::Item;
 use crate::bundler::{
     build_bundle_with_options, read_embedded_bundle, split_bundled_runtime_args, BuildError,
-    BundleOptions,
+    BundleOptions, EmbeddedBundle,
 };
+use crate::checker::CheckedProgram;
 use crate::codegen_native::{compile_native, NativeBuildOptions};
 use crate::diagnostic::{codes, Diagnostic, Severity};
 use crate::fmt::format_source;
@@ -294,6 +295,25 @@ fn emit_simple_error(code: &str, kind: &str, file: &str, msg: String, json: bool
     emit_diagnostics(&[diag], json);
 }
 
+fn run_prechecked_program(
+    checked: &CheckedProgram,
+    src_file: &SourceFile,
+    trace: bool,
+    json: bool,
+    args: Vec<String>,
+) -> ExitCode {
+    if let Err(err) = run_program(checked, RuntimeConfig { trace, args }) {
+        if let Some(code) = err.exit_code {
+            return ExitCode::from((code & 0xff) as u8);
+        }
+        let diag = err.to_diagnostic(Some(src_file));
+        emit_diagnostics(&[diag], json);
+        return ExitCode::from(1);
+    }
+
+    ExitCode::SUCCESS
+}
+
 fn run_checked_source(
     src_file: &SourceFile,
     trace: bool,
@@ -308,19 +328,7 @@ fn run_checked_source(
         }
     };
 
-    if let Err(err) = run_program(
-        &checked,
-        RuntimeConfig { trace, args },
-    ) {
-        if let Some(code) = err.exit_code {
-            return ExitCode::from((code & 0xff) as u8);
-        }
-        let diag = err.to_diagnostic(Some(src_file));
-        emit_diagnostics(&[diag], json);
-        return ExitCode::from(1);
-    }
-
-    ExitCode::SUCCESS
+    run_prechecked_program(&checked, src_file, trace, json, args)
 }
 
 fn run_source_text(
@@ -440,7 +448,18 @@ fn execute_run(
 pub fn execute_cli() -> ExitCode {
     // If this binary has an embedded Mora bundle appended, execute it directly.
     match read_embedded_bundle() {
-        Ok(Some((filename, source))) => {
+        Ok(Some(EmbeddedBundle::V2Checked {
+            filename,
+            segments,
+            checked,
+        })) => {
+            let (trace, json, program_args) =
+                split_bundled_runtime_args(std::env::args().skip(1));
+            load_dotenv_for_target(None);
+            let src_file = SourceFile::with_segments(filename, String::new(), segments);
+            return run_prechecked_program(&checked, &src_file, trace, json, program_args);
+        }
+        Ok(Some(EmbeddedBundle::V1Source { filename, source })) => {
             let (trace, json, program_args) =
                 split_bundled_runtime_args(std::env::args().skip(1));
             load_dotenv_for_target(None);
