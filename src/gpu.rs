@@ -313,8 +313,12 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                 bump(*key);
             }
             IrInstr::MapKeys { map, .. } | IrInstr::MapValues { map, .. } => bump(*map),
-            IrInstr::OsArgs { .. } | IrInstr::IoReadLine { .. } => {}
+            IrInstr::OsArgs { .. } | IrInstr::OsPid { .. } | IrInstr::IoReadLine { .. } => {}
             IrInstr::OsExit { code } => bump(*code),
+            IrInstr::OsChmod { path, mode } => {
+                bump(*path);
+                bump(*mode);
+            }
             IrInstr::ProcRun { cmd, args, env, .. } => {
                 bump(*cmd);
                 bump(*args);

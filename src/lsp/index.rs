@@ -223,8 +223,9 @@ fn walk_expr_for_index(
             for arm in arms {
                 match &arm.source {
                     SelectSource::ChanRecv(e)
-                    | SelectSource::ChildStdout(e)
+                    | SelectSource::ReadLine(e)
                     | SelectSource::ChildStderr(e)
+                    | SelectSource::UnixAccept(e)
                     | SelectSource::Timeout(e) => walk_expr_for_index(e, scopes, out),
                     SelectSource::Default(_) => {}
                 }

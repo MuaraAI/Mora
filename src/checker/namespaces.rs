@@ -915,6 +915,87 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[0], &Type::I64, "code 'os.exit'", ctx);
                 Some(Type::Void)
             }
+            ("os", "pid") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'os.pid' tidak menerima argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::I64)
+            }
+            ("os", "chmod") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'os.chmod' membutuhkan 2 argumen (path: str, mode: i64), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'os.chmod'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "mode 'os.chmod'", ctx);
+                Some(Type::Void)
+            }
+            ("os", "signal_chan") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'os.signal_chan' membutuhkan 1 argumen (signals: list[str]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                let sig_ty = Type::List(Box::new(Type::Str));
+                self.expect_arg_type(&args[0], &sig_ty, "signals 'os.signal_chan'", ctx);
+                Some(Type::Chan(Box::new(Type::Str)))
+            }
+            ("unix", "listen") => {
+                if args.is_empty() || args.len() > 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'unix.listen' membutuhkan 1 atau 2 argumen (path: str, [mode: i64]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'unix.listen'", ctx);
+                if args.len() == 2 {
+                    self.expect_arg_type(&args[1], &Type::I64, "mode 'unix.listen'", ctx);
+                }
+                Some(Type::UnixListener)
+            }
+            ("unix", "connect") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'unix.connect' membutuhkan 1 argumen (path: str), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'unix.connect'", ctx);
+                Some(Type::UnixStream)
+            }
             ("chan", "new") => {
                 if args.is_empty() || args.len() > 2 {
                     self.error(
@@ -1391,6 +1472,8 @@ impl<'a> Checker<'a> {
                                 | Type::Response
                                 | Type::Task(_)
                                 | Type::Chan(_)
+                                | Type::UnixListener
+                                | Type::UnixStream
                                 | Type::UncheckedTensor { .. }
                         ) {
                             self.error(

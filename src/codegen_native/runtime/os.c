@@ -34,6 +34,21 @@ static void mora_os_exit(int64_t code) {
     exit((int)code);
 }
 
+static int64_t mora_os_pid(void) {
+    return (int64_t)getpid();
+}
+
+static void mora_os_chmod(const char *path, int64_t mode) {
+    if (mode < 0 || mode > 07777) {
+        fprintf(stderr, "error[E0401]: mode os.chmod harus dalam rentang 0..=07777, ditemukan %lld\n", (long long)mode);
+        exit(1);
+    }
+    if (chmod(path, (mode_t)mode) != 0) {
+        fprintf(stderr, "error[E0401]: gagal mengubah permission '%s': %s\n", path, strerror(errno));
+        exit(1);
+    }
+}
+
 static const char *mora_io_read_line(MoraArena *a) {
     MoraStrBuf sb;
     mora_sb_init(&sb);

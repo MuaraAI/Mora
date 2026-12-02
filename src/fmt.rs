@@ -206,40 +206,60 @@ fn scan_fmt_items(content: &str) -> Vec<FmtKind> {
             }
             b'0'..=b'9' => {
                 let start = pos;
-                while pos < bytes.len() && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_') {
-                    pos += 1;
-                }
-                if bytes.get(pos) == Some(&b'.')
-                    && bytes.get(pos + 1).is_some_and(|d| d.is_ascii_digit())
+                if bytes[pos] == b'0'
+                    && matches!(bytes.get(pos + 1), Some(b'x' | b'X' | b'o' | b'O'))
                 {
-                    pos += 1;
+                    let is_hex = matches!(bytes[pos + 1], b'x' | b'X');
+                    pos += 2;
+                    while pos < bytes.len()
+                        && (bytes[pos] == b'_'
+                            || if is_hex {
+                                bytes[pos].is_ascii_hexdigit()
+                            } else {
+                                matches!(bytes[pos], b'0'..=b'7')
+                            })
+                    {
+                        pos += 1;
+                    }
+                    items.push(FmtKind::Number(content[start..pos].to_string()));
+                } else {
                     while pos < bytes.len()
                         && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_')
                     {
                         pos += 1;
                     }
-                }
-                if matches!(bytes.get(pos), Some(b'e' | b'E')) {
-                    let valid = match bytes.get(pos + 1) {
-                        Some(b'0'..=b'9') => true,
-                        Some(b'+' | b'-') => {
-                            bytes.get(pos + 2).is_some_and(|d| d.is_ascii_digit())
-                        }
-                        _ => false,
-                    };
-                    if valid {
+                    if bytes.get(pos) == Some(&b'.')
+                        && bytes.get(pos + 1).is_some_and(|d| d.is_ascii_digit())
+                    {
                         pos += 1;
-                        if matches!(bytes.get(pos), Some(b'+' | b'-')) {
-                            pos += 1;
-                        }
                         while pos < bytes.len()
                             && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_')
                         {
                             pos += 1;
                         }
                     }
+                    if matches!(bytes.get(pos), Some(b'e' | b'E')) {
+                        let valid = match bytes.get(pos + 1) {
+                            Some(b'0'..=b'9') => true,
+                            Some(b'+' | b'-') => {
+                                bytes.get(pos + 2).is_some_and(|d| d.is_ascii_digit())
+                            }
+                            _ => false,
+                        };
+                        if valid {
+                            pos += 1;
+                            if matches!(bytes.get(pos), Some(b'+' | b'-')) {
+                                pos += 1;
+                            }
+                            while pos < bytes.len()
+                                && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_')
+                            {
+                                pos += 1;
+                            }
+                        }
+                    }
+                    items.push(FmtKind::Number(content[start..pos].to_string()));
                 }
-                items.push(FmtKind::Number(content[start..pos].to_string()));
             }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 let start = pos;
@@ -979,5 +999,19 @@ return http.json(200,Ping{ok:true})
         assert!(formatted.contains("let d: chan[str] = chan.new(str, 4)"));
         assert!(formatted.contains("select {"));
         assert_eq!(format_source("chan_select.mr", &formatted).unwrap(), formatted);
+    }
+
+    #[test]
+    fn format_preserves_os_chmod_signals_and_unix_sockets() {
+        let code = "fn main(){\nlet m=0o600\nlet x=0xFF\nos.chmod(\"/tmp/a\",m)\nlet pid=os.pid()\nlet sigs=os.signal_chan([\"SIGTERM\"])\nlet srv:UnixListener=unix.listen(\"/tmp/s.sock\",0o600)\nlet cli:UnixStream=unix.connect(srv.path())\nselect{\nsrv.accept()=>c{\nprint(pid+x)\n}\ncli.read_line()=>l{\nprint(l)\n}\nsigs.recv()=>_ {}\ndefault=>{}\n}\n}\n";
+        let formatted = format_source("unix_daemon.mr", code).expect("format ok");
+        assert!(formatted.contains("let m = 0o600"));
+        assert!(formatted.contains("let x = 0xFF"));
+        assert!(formatted.contains("let srv: UnixListener = unix.listen(\"/tmp/s.sock\", 0o600)"));
+        assert!(formatted.contains("let cli: UnixStream = unix.connect(srv.path())"));
+        assert_eq!(
+            format_source("unix_daemon.mr", &formatted).unwrap(),
+            formatted
+        );
     }
 }

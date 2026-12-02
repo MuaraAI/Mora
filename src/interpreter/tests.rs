@@ -770,3 +770,147 @@ fn main() {
         let out = eval_code(code).expect("select_proc unit ok");
         assert_eq!(out, vec!["SELECT_PROC_OK"]);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn os_chmod_and_pid_unit() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("mora_unit_chmod_{}.txt", std::process::id()));
+        std::fs::write(&path, "secret").unwrap();
+        let path_str = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+        let code = format!(
+            r#"
+fn main() {{
+    let pid = os.pid()
+    assert(pid > 0)
+    os.chmod("{p}", 0o600)
+    print("OK600")
+    try {{
+        os.chmod("{p}", 0o10000)
+        assert(false, "expected chmod error")
+    }} catch e {{
+        assert_eq(e.kind, "os")
+        print("CHMOD_RANGE_ERR")
+    }}
+}}
+"#,
+            p = path_str
+        );
+        let out = eval_code(&code).expect("os_chmod unit ok");
+        assert_eq!(out, vec!["OK600", "CHMOD_RANGE_ERR"]);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_socket_echo_select_and_close_wakeup() {
+        let sock_path = std::env::temp_dir().join(format!(
+            "mora_unit_sock_{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&sock_path);
+        let sock_str = sock_path
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let code = format!(
+            r#"
+fn client_task(path: str) -> str {{
+    let c: UnixStream = unix.connect(path)
+    assert_eq(c.path(), path)
+    c.write_line("hello")
+    c.write("world\n")
+    let r1 = c.read_line(2000).unwrap_or("missing")
+    let r2 = c.read_line(2000).unwrap_or("missing")
+    c.close()
+    return r1 + "|" + r2
+}}
+
+fn close_soon(srv: UnixListener) {{
+    time.sleep_ms(20)
+    srv.close()
+}}
+
+fn main() {{
+    let srv: UnixListener = unix.listen("{s}", 0o600)
+    assert_eq(srv.path(), "{s}")
+    let cli_t = spawn client_task("{s}")
+
+    var accepted_stream: Option[UnixStream] = None
+    select {{
+        let acc = srv.accept() => {{ accepted_stream = acc }}
+        timeout(2000) => {{ assert(false, "accept timeout") }}
+    }}
+    match accepted_stream {{
+        Some(conn) => {{
+            while true {{
+                select {{
+                    conn.read_line() => line_opt {{
+                        match line_opt {{
+                            Some(l) => {{ conn.write_line("echo:" + l) }}
+                            None => {{ break }}
+                        }}
+                    }}
+                    timeout(2000) => {{ assert(false, "read timeout") }}
+                }}
+            }}
+            conn.close()
+        }}
+        None => {{ assert(false, "expected accepted connection") }}
+    }}
+    assert_eq(join(cli_t), "echo:hello|echo:world")
+
+    // Blocking accept wakes up with None when srv.close() is called concurrently
+    let closer = spawn close_soon(srv)
+    let woken = srv.accept(2000)
+    assert(woken.is_none())
+    join(closer)
+    print("UNIX_SOCK_OK")
+}}
+"#,
+            s = sock_str
+        );
+        let out = eval_code(&code).expect("unix socket unit ok");
+        assert_eq!(out, vec!["UNIX_SOCK_OK"]);
+        assert!(!sock_path.exists(), "socket should be unlinked on close");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn os_signal_chan_validation_and_sigusr1() {
+        let code = r#"
+fn send_usr1(pid: i64) {
+    time.sleep_ms(15)
+    let _r = proc.run("kill", ["-USR1", str(pid)])
+}
+
+fn main() {
+    try {
+        let _bad = os.signal_chan([])
+        assert(false, "expected empty signal error")
+    } catch e {
+        assert_eq(e.kind, "os")
+    }
+    try {
+        let _bad2 = os.signal_chan(["SIGNOPE"])
+        assert(false, "expected unknown signal error")
+    } catch e {
+        assert_eq(e.kind, "os")
+    }
+
+    let sigs: chan[str] = os.signal_chan(["SIGUSR1"])
+    let sender = spawn send_usr1(os.pid())
+    let got: str = select {
+        let s = sigs.recv() => s.unwrap_or("NONE")
+        timeout(2000) => "TIMEOUT"
+    }
+    join(sender)
+    sigs.close()
+    print(got)
+}
+"#;
+        let out = eval_code(code).expect("os_signal_chan unit ok");
+        assert_eq!(out, vec!["SIGUSR1"]);
+    }

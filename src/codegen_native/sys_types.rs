@@ -180,6 +180,9 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::OsArgs { dst } => {
                 types[dst.0] = IrType::List(Box::new(IrType::Str));
             }
+            IrInstr::OsPid { dst } => {
+                types[dst.0] = IrType::I64;
+            }
             IrInstr::ProcRun { dst, .. } => {
                 types[dst.0] = IrType::ProcResult;
             }
@@ -361,6 +364,8 @@ pub(super) fn program_uses_os(program: &IrProgram) -> bool {
                 IrInstr::FsOp { .. }
                 | IrInstr::OsArgs { .. }
                 | IrInstr::OsExit { .. }
+                | IrInstr::OsPid { .. }
+                | IrInstr::OsChmod { .. }
                 | IrInstr::ProcRun { .. }
                 | IrInstr::Eprint { .. }
                 | IrInstr::IoReadLine { .. } => return true,

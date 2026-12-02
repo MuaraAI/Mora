@@ -214,6 +214,8 @@ impl Encoder {
                 self.write_u8(19);
                 self.write_type(inner)?;
             }
+            Type::UnixListener => self.write_u8(20),
+            Type::UnixStream => self.write_u8(21),
         }
         Ok(())
     }
@@ -323,6 +325,14 @@ impl Encoder {
             TypeAnn::Chan(inner, sp) => {
                 self.write_u8(15);
                 self.write_type_ann(inner)?;
+                self.write_span(*sp);
+            }
+            TypeAnn::UnixListener(sp) => {
+                self.write_u8(16);
+                self.write_span(*sp);
+            }
+            TypeAnn::UnixStream(sp) => {
+                self.write_u8(17);
                 self.write_span(*sp);
             }
         }
@@ -698,7 +708,7 @@ impl Encoder {
                 self.write_u8(0);
                 self.write_expr(e)?;
             }
-            SelectSource::ChildStdout(e) => {
+            SelectSource::ReadLine(e) => {
                 self.write_u8(1);
                 self.write_expr(e)?;
             }
@@ -713,6 +723,10 @@ impl Encoder {
             SelectSource::Default(sp) => {
                 self.write_u8(4);
                 self.write_span(*sp);
+            }
+            SelectSource::UnixAccept(e) => {
+                self.write_u8(5);
+                self.write_expr(e)?;
             }
         }
         Ok(())
@@ -1066,6 +1080,8 @@ impl<'a> Decoder<'a> {
             17 => Ok(Type::Enum(self.read_str()?)),
             18 => Ok(Type::ChildProc),
             19 => Ok(Type::Chan(Box::new(self.read_type(depth + 1)?))),
+            20 => Ok(Type::UnixListener),
+            21 => Ok(Type::UnixStream),
             tag => Err(format!("tag Type bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1136,6 +1152,8 @@ impl<'a> Decoder<'a> {
                 Box::new(self.read_type_ann(depth + 1)?),
                 self.read_span()?,
             )),
+            16 => Ok(TypeAnn::UnixListener(self.read_span()?)),
+            17 => Ok(TypeAnn::UnixStream(self.read_span()?)),
             tag => Err(format!("tag TypeAnn bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1448,10 +1466,11 @@ impl<'a> Decoder<'a> {
     fn read_select_source(&mut self, depth: usize) -> Result<SelectSource, String> {
         match self.read_u8()? {
             0 => Ok(SelectSource::ChanRecv(Box::new(self.read_expr(depth + 1)?))),
-            1 => Ok(SelectSource::ChildStdout(Box::new(self.read_expr(depth + 1)?))),
+            1 => Ok(SelectSource::ReadLine(Box::new(self.read_expr(depth + 1)?))),
             2 => Ok(SelectSource::ChildStderr(Box::new(self.read_expr(depth + 1)?))),
             3 => Ok(SelectSource::Timeout(Box::new(self.read_expr(depth + 1)?))),
             4 => Ok(SelectSource::Default(self.read_span()?)),
+            5 => Ok(SelectSource::UnixAccept(Box::new(self.read_expr(depth + 1)?))),
             tag => Err(format!("tag SelectSource bundle V2 tidak valid: {}", tag)),
         }
     }

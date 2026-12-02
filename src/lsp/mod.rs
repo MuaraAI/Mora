@@ -624,6 +624,8 @@ impl LspServer {
             ("Response", 25, "HTTP response"),
             ("ProcResult", 25, "process execution result"),
             ("ChildProc", 25, "bidirectional child process pipe handle"),
+            ("UnixListener", 25, "Unix domain socket server listener"),
+            ("UnixStream", 25, "Unix domain socket stream connection"),
             ("chan", 25, "typed FIFO channel chan[T] / chan.new(T, [cap])"),
             ("select", 14, "multiplexed channel / child pipe / timeout wait"),
             ("error", 25, "caught runtime error"),
@@ -667,8 +669,9 @@ impl LspServer {
             ("str", 9, "String utilities namespace"),
             ("time", 9, "Clock & sleep namespace"),
             ("io", 9, "Stderr & stdin namespace"),
-            ("os", 9, "Process args & exit namespace"),
+            ("os", 9, "Process args, exit, pid, chmod & signals namespace"),
             ("proc", 9, "Subprocess execution namespace"),
+            ("unix", 9, "Unix domain sockets namespace"),
         ] {
             if seen.insert(kw.to_string()) {
                 items.push(json!({ "label": kw, "kind": kind, "detail": detail }));

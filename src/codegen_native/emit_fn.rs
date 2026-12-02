@@ -1342,6 +1342,12 @@ pub(super) fn emit_fn(
             IrInstr::OsExit { code } => {
                 let _ = writeln!(out, "    mora_os_exit(r{});", code.0);
             }
+            IrInstr::OsPid { dst } => {
+                let _ = writeln!(out, "    r{} = mora_os_pid();", dst.0);
+            }
+            IrInstr::OsChmod { path, mode } => {
+                let _ = writeln!(out, "    mora_os_chmod(r{}, r{});", path.0, mode.0);
+            }
             IrInstr::ProcRun { dst, cmd, args, env, .. } => {
                 if let Some(er) = env {
                     let _ = writeln!(

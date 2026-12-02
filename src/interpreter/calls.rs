@@ -10,7 +10,7 @@ use crate::diagnostic::RuntimeError;
 use crate::span::Span;
 use crate::tensor::{MatmulOut, Tensor};
 use crate::types::Type;
-use crate::value::{ChanHandle, ChanInner, Value};
+use crate::value::{ChanHandle, ChanInner, UnixListenerHandle, UnixStreamHandle, Value};
 
 use super::eval::{collect_lvalue_path, eval_expr, map_key_to_value, navigate_mut, value_to_map_key};
 use super::namespaces::{call_namespace_eval, eval_llm_stream_args, run_llm_stream};
@@ -511,14 +511,30 @@ pub(super) async fn eval_call(
             "write" | "write_line" => {
                 let obj = eval_expr(shared.clone(), object, env).await?;
                 let val = eval_expr(shared, &args[0], env).await?;
-                let Value::ChildProc(cp) = obj else {
-                    return Err(RuntimeError::new("proc", format!("method '.{}()' hanya untuk ChildProc", field)).with_span(span));
-                };
                 let Value::Str(data) = val else {
-                    return Err(RuntimeError::new("proc", format!("argumen '.{}()' harus str", field)).with_span(span));
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        format!("argumen '.{}()' harus str", field),
+                    )
+                    .with_span(span));
                 };
-                write_child_stdin(&cp, data.as_str(), field == "write_line", span)?;
-                return Ok(Value::Void);
+                match obj {
+                    Value::ChildProc(cp) => {
+                        write_child_stdin(&cp, data.as_str(), field == "write_line", span)?;
+                        return Ok(Value::Void);
+                    }
+                    Value::UnixStream(us) => {
+                        write_unix_stream(&us, data.as_str(), field == "write_line", span).await?;
+                        return Ok(Value::Void);
+                    }
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "runtime",
+                            format!("method '.{}()' hanya untuk ChildProc atau UnixStream", field),
+                        )
+                        .with_span(span));
+                    }
+                }
             }
             "close_stdin" => {
                 let obj = eval_expr(shared, object, env).await?;
@@ -528,19 +544,96 @@ pub(super) async fn eval_call(
                 let _ = cp.stdin.borrow_mut().take();
                 return Ok(Value::Void);
             }
-            "read_line" | "read_stderr_line" => {
+            "read_line" => {
+                let obj = eval_expr(shared.clone(), object, env).await?;
+                match obj {
+                    Value::ChildProc(cp) => {
+                        let timeout_ms =
+                            eval_optional_timeout_ms(shared, args, "read_line", "proc", span, env)
+                                .await?;
+                        return read_child_pipe_line(&cp.stdout_rx, timeout_ms, "read_line", span)
+                            .await;
+                    }
+                    Value::UnixStream(us) => {
+                        let timeout_ms =
+                            eval_optional_timeout_ms(shared, args, "read_line", "unix", span, env)
+                                .await?;
+                        return match timeout_ms {
+                            Some(ms) => match tokio::time::timeout(
+                                std::time::Duration::from_millis(ms as u64),
+                                unix_read_line_wait(&us, span),
+                            )
+                            .await
+                            {
+                                Ok(res) => Ok(Value::Option(res?.map(Box::new))),
+                                Err(_) => Err(RuntimeError::new(
+                                    "unix",
+                                    format!("timeout pada '.read_line()' setelah {} ms", ms),
+                                )
+                                .with_span(span)),
+                            },
+                            None => Ok(Value::Option(unix_read_line_wait(&us, span).await?.map(Box::new))),
+                        };
+                    }
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "runtime",
+                            "method '.read_line()' hanya untuk ChildProc atau UnixStream",
+                        )
+                        .with_span(span));
+                    }
+                }
+            }
+            "read_stderr_line" => {
                 let obj = eval_expr(shared.clone(), object, env).await?;
                 let timeout_ms =
                     eval_optional_timeout_ms(shared, args, field, "proc", span, env).await?;
                 let Value::ChildProc(cp) = obj else {
                     return Err(RuntimeError::new("proc", format!("method '.{}()' hanya untuk ChildProc", field)).with_span(span));
                 };
-                let rx_mtx = if field == "read_line" {
-                    &cp.stdout_rx
-                } else {
-                    &cp.stderr_rx
+                return read_child_pipe_line(&cp.stderr_rx, timeout_ms, field, span).await;
+            }
+            "accept" => {
+                let obj = eval_expr(shared.clone(), object, env).await?;
+                let Value::UnixListener(ul) = obj else {
+                    return Err(
+                        RuntimeError::new("unix", "method '.accept()' hanya untuk UnixListener")
+                            .with_span(span),
+                    );
                 };
-                return read_child_pipe_line(rx_mtx, timeout_ms, field, span).await;
+                let timeout_ms =
+                    eval_optional_timeout_ms(shared, args, "accept", "unix", span, env).await?;
+                let acc_opt = match timeout_ms {
+                    Some(ms) => match tokio::time::timeout(
+                        std::time::Duration::from_millis(ms as u64),
+                        unix_accept_wait(&ul, span),
+                    )
+                    .await
+                    {
+                        Ok(res) => res?,
+                        Err(_) => {
+                            return Err(RuntimeError::new(
+                                "unix",
+                                format!("timeout pada '.accept()' setelah {} ms", ms),
+                            )
+                            .with_span(span));
+                        }
+                    },
+                    None => unix_accept_wait(&ul, span).await?,
+                };
+                return Ok(Value::Option(acc_opt.map(Box::new)));
+            }
+            "path" => {
+                let obj = eval_expr(shared, object, env).await?;
+                return match obj {
+                    Value::UnixListener(ul) => Ok(Value::Str(Rc::new(ul.path.clone()))),
+                    Value::UnixStream(us) => Ok(Value::Str(Rc::new(us.path.clone()))),
+                    _ => Err(RuntimeError::new(
+                        "unix",
+                        "method '.path()' hanya untuk UnixListener atau UnixStream",
+                    )
+                    .with_span(span)),
+                };
             }
             "try_read_line" => {
                 let obj = eval_expr(shared, object, env).await?;
@@ -648,13 +741,35 @@ pub(super) async fn eval_call(
             }
             "close" => {
                 let obj = eval_expr(shared, object, env).await?;
-                let Value::Chan(ch) = obj else {
-                    return Err(RuntimeError::new("chan", "method '.close()' hanya untuk chan[T]").with_span(span));
-                };
-                ch.state.borrow_mut().closed = true;
-                ch.recv_notify.notify_waiters();
-                ch.send_notify.notify_waiters();
-                return Ok(Value::Void);
+                match obj {
+                    Value::Chan(ch) => {
+                        ch.state.borrow_mut().closed = true;
+                        ch.recv_notify.notify_waiters();
+                        ch.send_notify.notify_waiters();
+                        return Ok(Value::Void);
+                    }
+                    Value::UnixListener(ul) => {
+                        ul.close();
+                        return Ok(Value::Void);
+                    }
+                    Value::UnixStream(us) => {
+                        #[cfg(unix)]
+                        {
+                            *us.reader.lock().await = None;
+                            *us.writer.lock().await = None;
+                        }
+                        #[cfg(not(unix))]
+                        let _ = us;
+                        return Ok(Value::Void);
+                    }
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "runtime",
+                            "method '.close()' hanya untuk chan[T], UnixListener, atau UnixStream",
+                        )
+                        .with_span(span));
+                    }
+                }
             }
             "is_closed" => {
                 let obj = eval_expr(shared, object, env).await?;
@@ -1209,6 +1324,134 @@ pub(super) async fn chan_recv_wait(ch: &ChanHandle) -> Option<Value> {
         }
         notified.await;
     }
+}
+
+#[cfg(unix)]
+pub(super) async fn unix_accept_wait(
+    ul: &UnixListenerHandle,
+    span: Span,
+) -> Result<Option<Value>, RuntimeError> {
+    let notified = ul.closed_notify.notified();
+    let mut notified = std::pin::pin!(notified);
+    notified.as_mut().enable();
+    if ul.closed.get() {
+        return Ok(None);
+    }
+    let listener_opt = ul.listener.borrow().clone();
+    let Some(listener) = listener_opt else {
+        return Ok(None);
+    };
+    tokio::select! {
+        biased;
+        _ = &mut notified => Ok(None),
+        res = listener.accept() => match res {
+            Ok((stream, _)) => {
+                let (rd, wr) = stream.into_split();
+                Ok(Some(Value::UnixStream(Rc::new(crate::value::UnixStreamInner {
+                    path: ul.path.clone(),
+                    reader: tokio::sync::Mutex::new(Some(crate::value::UnixReaderState {
+                        reader: tokio::io::BufReader::new(rd),
+                        buf: String::new(),
+                    })),
+                    writer: tokio::sync::Mutex::new(Some(wr)),
+                }))))
+            }
+            Err(e) => Err(RuntimeError::new(
+                "unix",
+                format!("gagal menerima koneksi pada '{}': {}", ul.path, e),
+            )
+            .with_span(span)),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub(super) async fn unix_accept_wait(
+    ul: &UnixListenerHandle,
+    span: Span,
+) -> Result<Option<Value>, RuntimeError> {
+    let _ = ul;
+    Err(RuntimeError::new("unix", "Unix socket hanya didukung di Unix/POSIX").with_span(span))
+}
+
+#[cfg(unix)]
+pub(super) async fn unix_read_line_wait(
+    us: &UnixStreamHandle,
+    span: Span,
+) -> Result<Option<Value>, RuntimeError> {
+    use tokio::io::AsyncBufReadExt;
+    let mut guard = us.reader.lock().await;
+    let Some(st) = guard.as_mut() else {
+        return Ok(None);
+    };
+    let n = st.reader.read_line(&mut st.buf).await.map_err(|e| {
+        RuntimeError::new(
+            "unix",
+            format!("gagal membaca dari '{}': {}", us.path, e),
+        )
+        .with_span(span)
+    })?;
+    if n == 0 && st.buf.is_empty() {
+        return Ok(None);
+    }
+    let mut line = std::mem::take(&mut st.buf);
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    Ok(Some(Value::Str(Rc::new(line))))
+}
+
+#[cfg(not(unix))]
+pub(super) async fn unix_read_line_wait(
+    us: &UnixStreamHandle,
+    span: Span,
+) -> Result<Option<Value>, RuntimeError> {
+    let _ = us;
+    Err(RuntimeError::new("unix", "Unix socket hanya didukung di Unix/POSIX").with_span(span))
+}
+
+#[cfg(unix)]
+async fn write_unix_stream(
+    us: &UnixStreamHandle,
+    data: &str,
+    append_newline: bool,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    use tokio::io::AsyncWriteExt;
+    let mut guard = us.writer.lock().await;
+    let Some(wr) = guard.as_mut() else {
+        return Err(
+            RuntimeError::new("unix", format!("UnixStream '{}' sudah ditutup", us.path))
+                .with_span(span),
+        );
+    };
+    wr.write_all(data.as_bytes()).await.map_err(|e| {
+        RuntimeError::new("unix", format!("gagal menulis ke '{}': {}", us.path, e))
+            .with_span(span)
+    })?;
+    if append_newline {
+        wr.write_all(b"\n").await.map_err(|e| {
+            RuntimeError::new("unix", format!("gagal menulis newline ke '{}': {}", us.path, e))
+                .with_span(span)
+        })?;
+    }
+    wr.flush().await.map_err(|e| {
+        RuntimeError::new("unix", format!("gagal flush '{}': {}", us.path, e)).with_span(span)
+    })
+}
+
+#[cfg(not(unix))]
+async fn write_unix_stream(
+    us: &UnixStreamHandle,
+    data: &str,
+    append_newline: bool,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let _ = (us, data, append_newline);
+    Err(RuntimeError::new("unix", "Unix socket hanya didukung di Unix/POSIX").with_span(span))
 }
 
 fn check_child_alive(cp: &crate::value::ChildProcHandle, span: Span) -> Result<bool, RuntimeError> {

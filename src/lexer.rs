@@ -478,6 +478,75 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex_number(&mut self, start_pos: usize, start_line: usize, start_col: usize) {
+        if self.peek_byte() == Some(b'0')
+            && matches!(self.peek_byte_at(1), Some(b'x' | b'X' | b'o' | b'O'))
+        {
+            self.advance_char(); // '0'
+            let prefix = self.advance_char().unwrap_or('o');
+            let is_hex = prefix == 'x' || prefix == 'X';
+            let radix = if is_hex { 16 } else { 8 };
+            let mut raw = String::new();
+            let mut invalid_digit = false;
+            while let Some(b) = self.peek_byte() {
+                let valid = if is_hex {
+                    b.is_ascii_hexdigit()
+                } else {
+                    matches!(b, b'0'..=b'7')
+                };
+                if valid {
+                    raw.push(b as char);
+                    self.advance_char();
+                } else if b == b'_' {
+                    self.advance_char();
+                } else if b.is_ascii_alphanumeric() {
+                    invalid_digit = true;
+                    raw.push(b as char);
+                    self.advance_char();
+                } else {
+                    break;
+                }
+            }
+            if self.peek_byte() == Some(b'.')
+                && self.peek_byte_at(1).is_some_and(|n| n.is_ascii_digit())
+            {
+                invalid_digit = true;
+                self.advance_char();
+                while let Some(b) = self.peek_byte() {
+                    if b.is_ascii_alphanumeric() || b == b'_' {
+                        raw.push(b as char);
+                        self.advance_char();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let span = Span::new(start_pos, self.pos, start_line, start_col);
+            if raw.is_empty() || invalid_digit {
+                self.error(
+                    codes::E0103_INVALID_NUMBER,
+                    span,
+                    format!("literal integer basis {} tidak valid: '0{}{}'", radix, prefix, raw),
+                    None,
+                );
+                return;
+            }
+            match i64::from_str_radix(&raw, radix) {
+                Ok(v) => self.tokens.push(Token::new(TokenKind::Int(v), span)),
+                Err(_) => {
+                    self.error(
+                        codes::E0103_INVALID_NUMBER,
+                        span,
+                        format!(
+                            "literal integer basis {} melebihi i64: '0{}{}'",
+                            radix, prefix, raw
+                        ),
+                        None,
+                    );
+                }
+            }
+            return;
+        }
+
         let mut raw = String::new();
         let mut is_float = false;
 
