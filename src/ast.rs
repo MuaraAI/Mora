@@ -101,6 +101,8 @@ pub enum TypeAnn {
     Response(Span),
     ProcResult(Span),
     ChildProc(Span),
+    UnixListener(Span),
+    UnixStream(Span),
     List(Box<TypeAnn>, Span),
     Map(Box<TypeAnn>, Box<TypeAnn>, Span),
     Option(Box<TypeAnn>, Span),
@@ -122,6 +124,8 @@ impl TypeAnn {
             | TypeAnn::Response(s)
             | TypeAnn::ProcResult(s)
             | TypeAnn::ChildProc(s)
+            | TypeAnn::UnixListener(s)
+            | TypeAnn::UnixStream(s)
             | TypeAnn::List(_, s)
             | TypeAnn::Map(_, _, s)
             | TypeAnn::Option(_, s)
@@ -329,8 +333,9 @@ pub struct SelectArm {
 #[derive(Debug, Clone)]
 pub enum SelectSource {
     ChanRecv(Box<Expr>),
-    ChildStdout(Box<Expr>),
+    ReadLine(Box<Expr>),
     ChildStderr(Box<Expr>),
+    UnixAccept(Box<Expr>),
     Timeout(Box<Expr>),
     Default(Span),
 }

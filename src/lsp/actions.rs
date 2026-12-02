@@ -188,8 +188,9 @@ pub(super) fn walk_exprs_collect<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
             for arm in arms {
                 match &arm.source {
                     SelectSource::ChanRecv(e)
-                    | SelectSource::ChildStdout(e)
+                    | SelectSource::ReadLine(e)
                     | SelectSource::ChildStderr(e)
+                    | SelectSource::UnixAccept(e)
                     | SelectSource::Timeout(e) => walk_exprs_collect(e, out),
                     SelectSource::Default(_) => {}
                 }

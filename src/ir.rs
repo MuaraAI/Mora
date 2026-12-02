@@ -653,6 +653,13 @@ pub enum IrInstr {
     OsExit {
         code: Reg,
     },
+    OsPid {
+        dst: Reg,
+    },
+    OsChmod {
+        path: Reg,
+        mode: Reg,
+    },
     ProcRun {
         dst: Reg,
         cmd: Reg,
@@ -1237,6 +1244,8 @@ impl fmt::Display for IrInstr {
             }
             IrInstr::OsArgs { dst } => write!(f, "{} = OS_ARGS()", dst),
             IrInstr::OsExit { code } => write!(f, "OS_EXIT {}", code),
+            IrInstr::OsPid { dst } => write!(f, "{} = OS_PID()", dst),
+            IrInstr::OsChmod { path, mode } => write!(f, "OS_CHMOD {}, {}", path, mode),
             IrInstr::ProcRun {
                 dst,
                 cmd,
@@ -1369,6 +1378,8 @@ fn instr_is_hybrid_pure(instr: &IrInstr) -> bool {
             | IrInstr::FsOp { .. }
             | IrInstr::OsArgs { .. }
             | IrInstr::OsExit { .. }
+            | IrInstr::OsPid { .. }
+            | IrInstr::OsChmod { .. }
             | IrInstr::ProcRun { .. }
             | IrInstr::EnvGet { .. }
             | IrInstr::EnvGetOr { .. }
@@ -2040,6 +2051,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             TypeAnn::Response(_) => Type::Response,
             TypeAnn::ProcResult(_) => Type::ProcResult,
             TypeAnn::ChildProc(_) => Type::ChildProc,
+            TypeAnn::UnixListener(_) => Type::UnixListener,
+            TypeAnn::UnixStream(_) => Type::UnixStream,
             TypeAnn::List(inner, _) => Type::List(Box::new(self.resolve_type_ann(inner))),
             TypeAnn::Map(k, v, _) => Type::Map(
                 Box::new(self.resolve_type_ann(k)),
@@ -3229,6 +3242,17 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             self.instrs.push(IrInstr::OsExit { code });
                             return (self.alloc_reg(), Type::Void);
                         }
+                        ("os", "pid") => {
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::OsPid { dst });
+                            return (dst, Type::I64);
+                        }
+                        ("os", "chmod") => {
+                            let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (mode, _) = self.lower_expr_expected(&args[1], Some(&Type::I64));
+                            self.instrs.push(IrInstr::OsChmod { path, mode });
+                            return (self.alloc_reg(), Type::Void);
+                        }
                         ("proc", "run") => {
                             let (cmd, _) = self.lower_expr(&args[0]);
                             let str_list_ty = Type::List(Box::new(Type::Str));
@@ -3285,6 +3309,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 | "time"
                                 | "os"
                                 | "proc"
+                                | "chan"
+                                | "unix"
                         ) =>
                         {
                             self.parent
@@ -4892,6 +4918,66 @@ fn main() {
             err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
             "expected E0501 for chan / select, got {:?}",
             err
+        );
+    }
+
+    #[test]
+    fn os_chmod_pid_lower_and_unix_rejected_with_e0501() {
+        let ok_code = r#"
+fn main() {
+    let p: i64 = os.pid()
+    os.chmod("/tmp/mora_ir_dummy", 0o600)
+    print(p)
+}
+"#;
+        let ok_src = SourceFile::new("ir_os_ok.mr", ok_code);
+        let ok_checked = check_source("ir_os_ok.mr", ok_code).unwrap();
+        let ir = lower_program(&ok_src, &ok_checked).expect("os.pid / os.chmod lower cleanly");
+        assert!(
+            ir.functions
+                .iter()
+                .flat_map(|f| &f.instrs)
+                .any(|i| matches!(i, IrInstr::OsPid { .. })),
+            "expected OsPid IR instr"
+        );
+        assert!(
+            ir.functions
+                .iter()
+                .flat_map(|f| &f.instrs)
+                .any(|i| matches!(i, IrInstr::OsChmod { .. })),
+            "expected OsChmod IR instr"
+        );
+
+        let unix_code = r#"
+fn main() {
+    let s = unix.listen("/tmp/no.sock", 0o600)
+    s.close()
+}
+"#;
+        let unix_src = SourceFile::new("ir_unix.mr", unix_code);
+        let unix_checked = check_source("ir_unix.mr", unix_code).unwrap();
+        let err = lower_program(&unix_src, &unix_checked).unwrap_err();
+        assert!(
+            err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for unix.listen, got {:?}",
+            err
+        );
+
+        let sig_code = r#"
+fn main() {
+    let sigs = os.signal_chan(["SIGTERM"])
+    sigs.close()
+}
+"#;
+        let sig_src = SourceFile::new("ir_sig.mr", sig_code);
+        let sig_checked = check_source("ir_sig.mr", sig_code).unwrap();
+        let sig_err = lower_program(&sig_src, &sig_checked).unwrap_err();
+        assert!(
+            sig_err
+                .iter()
+                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for os.signal_chan, got {:?}",
+            sig_err
         );
     }
 }

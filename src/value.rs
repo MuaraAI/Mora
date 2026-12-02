@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::rc::Rc;
@@ -104,6 +104,57 @@ impl ChanInner {
 
 pub type ChanHandle = Rc<ChanInner>;
 
+pub struct UnixListenerInner {
+    pub path: String,
+    pub closed: Cell<bool>,
+    pub closed_notify: tokio::sync::Notify,
+    #[cfg(unix)]
+    pub listener: RefCell<Option<Rc<tokio::net::UnixListener>>>,
+}
+
+impl UnixListenerInner {
+    pub fn close(&self) {
+        self.closed.set(true);
+        #[cfg(unix)]
+        {
+            let taken = self
+                .listener
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut g| g.take());
+            if taken.is_some() {
+                drop(taken);
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+        self.closed_notify.notify_waiters();
+    }
+}
+
+impl Drop for UnixListenerInner {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+pub type UnixListenerHandle = Rc<UnixListenerInner>;
+
+#[cfg(unix)]
+pub struct UnixReaderState {
+    pub reader: tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>,
+    pub buf: String,
+}
+
+pub struct UnixStreamInner {
+    pub path: String,
+    #[cfg(unix)]
+    pub reader: tokio::sync::Mutex<Option<UnixReaderState>>,
+    #[cfg(unix)]
+    pub writer: tokio::sync::Mutex<Option<tokio::net::unix::OwnedWriteHalf>>,
+}
+
+pub type UnixStreamHandle = Rc<UnixStreamInner>;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MapKey {
     Str(String),
@@ -150,6 +201,8 @@ pub enum Value {
     ProcResult(Rc<ProcOutput>),
     ChildProc(ChildProcHandle),
     Chan(ChanHandle),
+    UnixListener(UnixListenerHandle),
+    UnixStream(UnixStreamHandle),
     Task(TaskHandle),
     Void,
 }
@@ -188,6 +241,8 @@ impl fmt::Debug for Value {
                 "<Chan len={}>",
                 c.state.try_borrow().map(|s| s.buf.len()).unwrap_or(0)
             ),
+            Value::UnixListener(u) => write!(f, "UnixListener({})", u.path),
+            Value::UnixStream(u) => write!(f, "UnixStream({})", u.path),
             Value::Task(_) => write!(f, "<Task>"),
             Value::Void => write!(f, "Void"),
         }
@@ -304,6 +359,8 @@ impl fmt::Display for Value {
             Value::ProcResult(p) => write!(f, "ProcResult(status={})", p.status),
             Value::ChildProc(p) => write!(f, "ChildProc(pid={})", p.pid),
             Value::Chan(_) => write!(f, "<Chan>"),
+            Value::UnixListener(u) => write!(f, "UnixListener({})", u.path),
+            Value::UnixStream(u) => write!(f, "UnixStream({})", u.path),
             Value::Task(_) => write!(f, "<Task>"),
             Value::Void => write!(f, "()"),
         }
@@ -359,6 +416,8 @@ impl PartialEq for Value {
             (Value::ProcResult(a), Value::ProcResult(b)) => a == b,
             (Value::ChildProc(a), Value::ChildProc(b)) => Rc::ptr_eq(a, b),
             (Value::Chan(a), Value::Chan(b)) => Rc::ptr_eq(a, b),
+            (Value::UnixListener(a), Value::UnixListener(b)) => Rc::ptr_eq(a, b),
+            (Value::UnixStream(a), Value::UnixStream(b)) => Rc::ptr_eq(a, b),
             (Value::Void, Value::Void) => true,
             _ => false,
         }

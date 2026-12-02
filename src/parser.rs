@@ -536,6 +536,8 @@ impl<'a> Parser<'a> {
             "Response" => Some(TypeAnn::Response(span)),
             "ProcResult" => Some(TypeAnn::ProcResult(span)),
             "ChildProc" => Some(TypeAnn::ChildProc(span)),
+            "UnixListener" => Some(TypeAnn::UnixListener(span)),
+            "UnixStream" => Some(TypeAnn::UnixStream(span)),
             "f32" => {
                 if self.current().kind == TokenKind::LBracket {
                     self.advance();
@@ -1612,7 +1614,10 @@ impl<'a> Parser<'a> {
                     if matches!(
                         &callee.kind,
                         ExprKind::Field { field, .. }
-                            if matches!(field.as_str(), "recv" | "read_line" | "read_stderr_line")
+                            if matches!(
+                                field.as_str(),
+                                "recv" | "read_line" | "read_stderr_line" | "accept"
+                            )
                     ) =>
                 {
                     let ExprKind::Field { object, field, .. } = callee.kind else {
@@ -1641,7 +1646,7 @@ impl<'a> Parser<'a> {
                                 );
                                 return None;
                             }
-                            SelectSource::ChildStdout(object)
+                            SelectSource::ReadLine(object)
                         }
                         "read_stderr_line" => {
                             if !args.is_empty() {
@@ -1655,6 +1660,18 @@ impl<'a> Parser<'a> {
                             }
                             SelectSource::ChildStderr(object)
                         }
+                        "accept" => {
+                            if !args.is_empty() {
+                                self.error(
+                                    codes::E0201_SYNTAX_ERROR,
+                                    src_span,
+                                    "'.accept()' di dalam select tidak menerima argumen",
+                                    None,
+                                );
+                                return None;
+                            }
+                            SelectSource::UnixAccept(object)
+                        }
                         _ => unreachable!(),
                     }
                 }
@@ -1662,7 +1679,7 @@ impl<'a> Parser<'a> {
                     self.error(
                         codes::E0201_SYNTAX_ERROR,
                         src_span,
-                        "sumber cabang 'select' tidak valid; gunakan <chan>.recv(), <proc>.read_line(), <proc>.read_stderr_line(), timeout(ms), atau default",
+                        "sumber cabang 'select' tidak valid; gunakan <chan>.recv(), <proc|stream>.read_line(), <proc>.read_stderr_line(), <listener>.accept(), timeout(ms), atau default",
                         None,
                     );
                     return None;
@@ -1673,14 +1690,15 @@ impl<'a> Parser<'a> {
                 && !matches!(
                     source,
                     SelectSource::ChanRecv(_)
-                        | SelectSource::ChildStdout(_)
+                        | SelectSource::ReadLine(_)
                         | SelectSource::ChildStderr(_)
+                        | SelectSource::UnixAccept(_)
                 )
             {
                 self.error(
                     codes::E0201_SYNTAX_ERROR,
                     arm_start.unwrap_or(src_span),
-                    "ikatan 'let <var> = ...' pada select hanya berlaku untuk <chan>.recv(), <proc>.read_line(), atau <proc>.read_stderr_line()",
+                    "ikatan 'let <var> = ...' pada select hanya berlaku untuk .recv(), .read_line(), .read_stderr_line(), atau .accept()",
                     None,
                 );
                 return None;
@@ -1692,8 +1710,9 @@ impl<'a> Parser<'a> {
             let allows_value_binding = matches!(
                 source,
                 SelectSource::ChanRecv(_)
-                    | SelectSource::ChildStdout(_)
+                    | SelectSource::ReadLine(_)
                     | SelectSource::ChildStderr(_)
+                    | SelectSource::UnixAccept(_)
             );
             let binding = if let Some(pb) = pre_binding {
                 pb

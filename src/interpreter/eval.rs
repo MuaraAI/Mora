@@ -13,9 +13,9 @@ use crate::runtime::enforce_tensor_dims;
 use crate::span::Span;
 use crate::tensor::{ElementwiseOp, MatmulOut};
 use crate::types::Dim;
-use crate::value::{ChanHandle, ChildProcHandle, MapKey, Value};
+use crate::value::{ChanHandle, ChildProcHandle, MapKey, UnixListenerHandle, UnixStreamHandle, Value};
 
-use super::calls::{chan_recv_wait, eval_call, eval_spawn_call};
+use super::calls::{chan_recv_wait, eval_call, eval_spawn_call, unix_accept_wait, unix_read_line_wait};
 use super::{BoxFut, Env, Flow, SharedState};
 
 pub(super) fn eval_block<'a>(
@@ -1186,22 +1186,11 @@ fn eval_match_outcome<'a>(
 enum PreparedSelectSource {
     ChanRecv(ChanHandle),
     ChildStdout(ChildProcHandle),
+    UnixReadLine(UnixStreamHandle),
     ChildStderr(ChildProcHandle),
+    UnixAccept(UnixListenerHandle),
     Timeout(u64),
     Default,
-}
-
-fn try_poll_child_pipe(
-    mtx: &tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<String>>,
-) -> Option<Value> {
-    let Ok(mut rx) = mtx.try_lock() else {
-        return None;
-    };
-    match rx.try_recv() {
-        Ok(line) => Some(Value::Option(Some(Box::new(Value::Str(Rc::new(line)))))),
-        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => Some(Value::Option(None)),
-        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => None,
-    }
 }
 
 fn eval_select_outcome<'a>(
@@ -1230,20 +1219,40 @@ fn eval_select_outcome<'a>(
                     };
                     PreparedSelectSource::ChanRecv(ch)
                 }
-                SelectSource::ChildStdout(proc_expr) | SelectSource::ChildStderr(proc_expr) => {
+                SelectSource::ReadLine(src_expr) => {
+                    match eval_expr(shared.clone(), src_expr, env).await? {
+                        Value::ChildProc(cp) => PreparedSelectSource::ChildStdout(cp),
+                        Value::UnixStream(us) => PreparedSelectSource::UnixReadLine(us),
+                        _ => {
+                            return Err(RuntimeError::new(
+                                "runtime",
+                                "sumber '.read_line()' di select harus ChildProc atau UnixStream",
+                            )
+                            .with_span(src_expr.span));
+                        }
+                    }
+                }
+                SelectSource::ChildStderr(proc_expr) => {
                     let Value::ChildProc(cp) = eval_expr(shared.clone(), proc_expr, env).await?
                     else {
                         return Err(RuntimeError::new(
                             "proc",
-                            "sumber pipe di select harus ChildProc",
+                            "sumber '.read_stderr_line()' di select harus ChildProc",
                         )
                         .with_span(proc_expr.span));
                     };
-                    if matches!(arm.source, SelectSource::ChildStdout(_)) {
-                        PreparedSelectSource::ChildStdout(cp)
-                    } else {
-                        PreparedSelectSource::ChildStderr(cp)
-                    }
+                    PreparedSelectSource::ChildStderr(cp)
+                }
+                SelectSource::UnixAccept(srv_expr) => {
+                    let Value::UnixListener(ul) = eval_expr(shared.clone(), srv_expr, env).await?
+                    else {
+                        return Err(RuntimeError::new(
+                            "unix",
+                            "sumber '.accept()' di select harus UnixListener",
+                        )
+                        .with_span(srv_expr.span));
+                    };
+                    PreparedSelectSource::UnixAccept(ul)
                 }
                 SelectSource::Timeout(ms_expr) => {
                     let Value::Int(ms) = eval_expr(shared.clone(), ms_expr, env).await? else {
@@ -1272,74 +1281,41 @@ fn eval_select_outcome<'a>(
         let n = prepared.len();
         let start = SELECT_RR.fetch_add(1, Ordering::Relaxed) % n;
 
-        let mut ready_winner: Option<(usize, Option<Value>)> = None;
-        for step in 0..n {
-            let i = (start + step) % n;
-            match &prepared[i] {
-                PreparedSelectSource::ChanRecv(ch) => {
-                    let (popped, closed) = {
-                        let mut st = ch.state.borrow_mut();
-                        let v = st.buf.pop_front();
-                        let cl = st.closed;
-                        (v, cl)
-                    };
-                    if let Some(v) = popped {
-                        ch.send_notify.notify_one();
-                        ready_winner = Some((i, Some(Value::Option(Some(Box::new(v))))));
-                        break;
-                    }
-                    if closed {
-                        ready_winner = Some((i, Some(Value::Option(None))));
-                        break;
-                    }
-                }
-                PreparedSelectSource::ChildStdout(cp) => {
-                    if let Some(v) = try_poll_child_pipe(&cp.stdout_rx) {
-                        ready_winner = Some((i, Some(v)));
-                        break;
-                    }
-                }
-                PreparedSelectSource::ChildStderr(cp) => {
-                    if let Some(v) = try_poll_child_pipe(&cp.stderr_rx) {
-                        ready_winner = Some((i, Some(v)));
-                        break;
-                    }
-                }
-                PreparedSelectSource::Timeout(0) => {
-                    ready_winner = Some((i, None));
-                    break;
-                }
-                PreparedSelectSource::Timeout(_) | PreparedSelectSource::Default => {}
-            }
-        }
-
-        let (winner_idx, winner_val) = if let Some(w) = ready_winner {
-            w
-        } else if let Some(di) = default_idx {
-            (di, None)
-        } else {
-            type SelectFut<'b> = Pin<Box<dyn std::future::Future<Output = Option<Value>> + 'b>>;
+        let (winner_idx, winner_val) = {
+            type SelectFut<'b> =
+                Pin<Box<dyn std::future::Future<Output = Result<Option<Value>, RuntimeError>> + 'b>>;
             let mut futs: Vec<SelectFut<'_>> = Vec::with_capacity(n);
-            for src in &prepared {
+            for (idx, src) in prepared.iter().enumerate() {
+                let arm_span = arms[idx].span;
                 let f: SelectFut<'_> = match src {
                     PreparedSelectSource::ChanRecv(ch) => Box::pin(async move {
-                        Some(Value::Option(chan_recv_wait(ch).await.map(Box::new)))
+                        Ok(Some(Value::Option(chan_recv_wait(ch).await.map(Box::new))))
                     }),
                     PreparedSelectSource::ChildStdout(cp) => Box::pin(async move {
                         let mut rx = cp.stdout_rx.lock().await;
-                        Some(Value::Option(
+                        Ok(Some(Value::Option(
                             rx.recv().await.map(|s| Box::new(Value::Str(Rc::new(s)))),
-                        ))
+                        )))
+                    }),
+                    PreparedSelectSource::UnixReadLine(us) => Box::pin(async move {
+                        Ok(Some(Value::Option(
+                            unix_read_line_wait(us, arm_span).await?.map(Box::new),
+                        )))
                     }),
                     PreparedSelectSource::ChildStderr(cp) => Box::pin(async move {
                         let mut rx = cp.stderr_rx.lock().await;
-                        Some(Value::Option(
+                        Ok(Some(Value::Option(
                             rx.recv().await.map(|s| Box::new(Value::Str(Rc::new(s)))),
-                        ))
+                        )))
+                    }),
+                    PreparedSelectSource::UnixAccept(ul) => Box::pin(async move {
+                        Ok(Some(Value::Option(
+                            unix_accept_wait(ul, arm_span).await?.map(Box::new),
+                        )))
                     }),
                     PreparedSelectSource::Timeout(ms) => Box::pin(async move {
                         tokio::time::sleep(std::time::Duration::from_millis(*ms)).await;
-                        None
+                        Ok(None)
                     }),
                     PreparedSelectSource::Default => Box::pin(std::future::pending()),
                 };
@@ -1348,13 +1324,19 @@ fn eval_select_outcome<'a>(
             std::future::poll_fn(|cx| {
                 for step in 0..n {
                     let i = (start + step) % n;
-                    if let std::task::Poll::Ready(res) = futs[i].as_mut().poll(cx) {
-                        return std::task::Poll::Ready((i, res));
+                    if let PreparedSelectSource::Default = prepared[i] {
+                        continue;
                     }
+                    if let std::task::Poll::Ready(res) = futs[i].as_mut().poll(cx) {
+                        return std::task::Poll::Ready(res.map(|v| (i, v)));
+                    }
+                }
+                if let Some(di) = default_idx {
+                    return std::task::Poll::Ready(Ok((di, None)));
                 }
                 std::task::Poll::Pending
             })
-            .await
+            .await?
         };
 
         drop(prepared);

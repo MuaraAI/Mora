@@ -382,6 +382,89 @@ impl<'a> Checker<'a> {
                     }
                     return Some(Type::I64);
                 }
+                (Type::UnixListener, "accept") => {
+                    if args.len() > 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.accept()' menerima 0 atau 1 argumen ([timeout_ms: i64]), ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    if args.len() == 1 {
+                        self.expect_arg_type(&args[0], &Type::I64, "timeout_ms '.accept'", ctx);
+                    }
+                    return Some(Type::Option(Box::new(Type::UnixStream)));
+                }
+                (Type::UnixListener, "close") | (Type::UnixStream, "close") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.close()' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Void);
+                }
+                (Type::UnixListener, "path") | (Type::UnixStream, "path") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.path()' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Str);
+                }
+                (Type::UnixStream, "read_line") => {
+                    if args.len() > 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.read_line()' menerima 0 atau 1 argumen ([timeout_ms: i64]), ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    if args.len() == 1 {
+                        self.expect_arg_type(&args[0], &Type::I64, "timeout_ms '.read_line'", ctx);
+                    }
+                    return Some(Type::Option(Box::new(Type::Str)));
+                }
+                (Type::UnixStream, "write") | (Type::UnixStream, "write_line") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.{}()' membutuhkan 1 argumen (str), ditemukan {}",
+                                field,
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::Str, &format!("data '.{}'", field), ctx);
+                    return Some(Type::Void);
+                }
                 (Type::Option(_), "is_some") | (Type::Option(_), "is_none") => {
                     if !args.is_empty() {
                         self.error(

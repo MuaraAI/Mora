@@ -200,6 +200,7 @@ impl<'a> Checker<'a> {
                 | "os"
                 | "proc"
                 | "chan"
+                | "unix"
                 | "i64"
                 | "f32"
                 | "bool"
@@ -217,6 +218,8 @@ impl<'a> Checker<'a> {
                 | "Response"
                 | "ProcResult"
                 | "ChildProc"
+                | "UnixListener"
+                | "UnixStream"
         )
     }
 
@@ -717,11 +720,13 @@ impl<'a> Checker<'a> {
             TypeAnn::Request(sp)
             | TypeAnn::Response(sp)
             | TypeAnn::ProcResult(sp)
-            | TypeAnn::ChildProc(sp) => {
+            | TypeAnn::ChildProc(sp)
+            | TypeAnn::UnixListener(sp)
+            | TypeAnn::UnixStream(sp) => {
                 self.error(
                     codes::E0306_TYPE_MISMATCH,
                     *sp,
-                    "field schema tidak boleh bertipe Request, Response, ProcResult, atau ChildProc",
+                    "field schema tidak boleh bertipe Request, Response, ProcResult, ChildProc, UnixListener, atau UnixStream",
                     None,
                 );
                 None
@@ -778,6 +783,8 @@ impl<'a> Checker<'a> {
             TypeAnn::Response(_) => Some(Type::Response),
             TypeAnn::ProcResult(_) => Some(Type::ProcResult),
             TypeAnn::ChildProc(_) => Some(Type::ChildProc),
+            TypeAnn::UnixListener(_) => Some(Type::UnixListener),
+            TypeAnn::UnixStream(_) => Some(Type::UnixStream),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_sig_param_type(inner, sig_syms)?,
             ))),
@@ -827,6 +834,8 @@ impl<'a> Checker<'a> {
             TypeAnn::Response(_) => Some(Type::Response),
             TypeAnn::ProcResult(_) => Some(Type::ProcResult),
             TypeAnn::ChildProc(_) => Some(Type::ChildProc),
+            TypeAnn::UnixListener(_) => Some(Type::UnixListener),
+            TypeAnn::UnixStream(_) => Some(Type::UnixStream),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_sig_return_type(inner, sig_syms)?,
             ))),
@@ -877,6 +886,8 @@ impl<'a> Checker<'a> {
             TypeAnn::Response(_) => Some(Type::Response),
             TypeAnn::ProcResult(_) => Some(Type::ProcResult),
             TypeAnn::ChildProc(_) => Some(Type::ChildProc),
+            TypeAnn::UnixListener(_) => Some(Type::UnixListener),
+            TypeAnn::UnixStream(_) => Some(Type::UnixStream),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
             ))),
@@ -1139,6 +1150,8 @@ impl<'a> Checker<'a> {
                 "Response" => Type::Response,
                 "ProcResult" => Type::ProcResult,
                 "ChildProc" => Type::ChildProc,
+                "UnixListener" => Type::UnixListener,
+                "UnixStream" => Type::UnixStream,
                 other if self.schemas.contains_key(other) => Type::Schema(other.to_string()),
                 other if self.enums.contains_key(other) => Type::Enum(other.to_string()),
                 other => {

@@ -1183,3 +1183,92 @@ fn main() {
             codes::E0310_CONTROL_FLOW
         );
     }
+
+    #[test]
+    fn os_signals_unix_and_radix_literals_typechecking() {
+        let ok = r#"
+fn handle_conn(c: UnixStream) -> str {
+    c.write_line("hi")
+    let r: Option[str] = c.read_line(100)
+    let p: str = c.path()
+    c.close()
+    return "accepted:" + p + ":" + r.unwrap_or("eof")
+}
+
+fn accept_once(srv: UnixListener, sigs: chan[str]) -> str {
+    let conn_ch: chan[UnixStream] = chan.new(UnixStream)
+    assert(conn_ch.is_closed() == false)
+    return select {
+        let acc = srv.accept() => match acc {
+            Some(c) => handle_conn(c)
+            None => "closed"
+        }
+        let s = sigs.recv() => "sig:" + s.unwrap_or("eof")
+        timeout(50) => "timeout"
+    }
+}
+
+fn main() {
+    let mode_oct: i64 = 0o600
+    let mask_hex: i64 = 0x1_FF
+    let _combined: i64 = mode_oct + mask_hex
+    let p: i64 = os.pid()
+    os.chmod("/tmp/mora_chk_dummy", 0o600)
+    let sigs: chan[str] = os.signal_chan(["SIGTERM", "SIGINT"])
+    let srv: UnixListener = unix.listen("/tmp/mora_chk.sock", 0o600)
+    let cli: UnixStream = unix.connect(srv.path())
+    select {
+        srv.accept() => _ {}
+        cli.read_line() => line {
+            print(line.unwrap_or(""))
+        }
+        default => {}
+    }
+    cli.write("x")
+    cli.close()
+    print(str(p) + ":" + accept_once(srv, sigs))
+    srv.close()
+}
+"#;
+        let res = check_code(ok);
+        assert!(res.is_ok(), "unexpected errors: {:?}", res);
+
+        // UnixListener disallowed inside schema -> E0306
+        let bad_schema = r#"
+schema BadUnix {
+    srv: UnixListener
+}
+fn main() {}
+"#;
+        assert_eq!(
+            check_code(bad_schema).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        // Wrong type for os.chmod mode -> E0306
+        let bad_chmod = r#"
+fn main() {
+    os.chmod("/tmp/x", "0600")
+}
+"#;
+        assert_eq!(
+            check_code(bad_chmod).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        // Wrong element type for os.signal_chan -> E0306
+        let bad_sig = r#"
+fn main() {
+    let _c = os.signal_chan([15])
+}
+"#;
+        assert_eq!(
+            check_code(bad_sig).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        // Invalid octal literal -> E0103
+        let src = SourceFile::new("bad_oct.mr", "fn main() { let x = 0o89 }");
+        let lex_err = crate::lexer::lex(&src).unwrap_err();
+        assert_eq!(lex_err[0].code, codes::E0103_INVALID_NUMBER);
+    }

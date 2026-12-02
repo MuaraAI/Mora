@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -11,7 +11,10 @@ use crate::py_bridge::PythonBridge;
 use crate::runtime::{json_value_to_mora_value, mora_value_to_json_value};
 use crate::span::Span;
 use crate::types::Type;
-use crate::value::{ChildProcInner, HttpResponse, MapKey, ProcOutput, Value};
+use crate::value::{
+    ChanInner, ChildProcInner, HttpResponse, MapKey, ProcOutput, UnixListenerInner,
+    UnixStreamInner, Value,
+};
 
 use super::eval::eval_expr;
 use super::{call_user_fn, Env, SharedState};
@@ -539,6 +542,303 @@ pub(super) async fn call_namespace_eval(
                 );
             };
             Err(RuntimeError::exit(*code as i32))
+        }
+        ("os", "pid") => Ok(Value::Int(std::process::id() as i64)),
+        ("os", "chmod") => {
+            let Value::Str(path) = &args[0] else {
+                return Err(RuntimeError::new("os", "argumen path 'os.chmod' harus str").with_span(span));
+            };
+            let Value::Int(mode) = &args[1] else {
+                return Err(RuntimeError::new("os", "argumen mode 'os.chmod' harus i64").with_span(span));
+            };
+            if !(0..=0o7777).contains(mode) {
+                return Err(RuntimeError::new(
+                    "os",
+                    format!(
+                        "mode 'os.chmod' harus dalam rentang 0..=0o7777, ditemukan {}",
+                        mode
+                    ),
+                )
+                .with_span(span));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(
+                    path.as_str(),
+                    std::fs::Permissions::from_mode(*mode as u32),
+                )
+                .map_err(|e| {
+                    RuntimeError::new(
+                        "os",
+                        format!("gagal mengubah permission '{}' ke 0o{:o}: {}", path, mode, e),
+                    )
+                    .with_span(span)
+                })?;
+                Ok(Value::Void)
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (path, mode);
+                Err(
+                    RuntimeError::new("os", "'os.chmod' hanya didukung di platform Unix/POSIX")
+                        .with_span(span),
+                )
+            }
+        }
+        ("os", "signal_chan") => {
+            let Value::List(raw_sigs) = &args[0] else {
+                return Err(
+                    RuntimeError::new("os", "argumen 'os.signal_chan' harus list[str]")
+                        .with_span(span),
+                );
+            };
+            if raw_sigs.is_empty() {
+                return Err(
+                    RuntimeError::new("os", "daftar sinyal 'os.signal_chan' tidak boleh kosong")
+                        .with_span(span),
+                );
+            }
+            let mut sig_names = Vec::with_capacity(raw_sigs.len());
+            for item in raw_sigs.iter() {
+                let Value::Str(s) = item else {
+                    return Err(
+                        RuntimeError::new("os", "elemen sinyal 'os.signal_chan' harus str")
+                            .with_span(span),
+                    );
+                };
+                let norm = s.trim().to_ascii_uppercase();
+                if !sig_names.contains(&norm) {
+                    sig_names.push(norm);
+                }
+            }
+            let ch = ChanInner::new(None);
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::{signal, SignalKind};
+                for sig_name in sig_names {
+                    let kind = match sig_name.as_str() {
+                        "SIGINT" => SignalKind::interrupt(),
+                        "SIGTERM" => SignalKind::terminate(),
+                        "SIGHUP" => SignalKind::hangup(),
+                        "SIGUSR1" => SignalKind::user_defined1(),
+                        "SIGUSR2" => SignalKind::user_defined2(),
+                        other => {
+                            return Err(RuntimeError::new(
+                                "os",
+                                format!(
+                                    "sinyal '{}' tidak dikenal (dukung SIGINT, SIGTERM, SIGHUP, SIGUSR1, SIGUSR2)",
+                                    other
+                                ),
+                            )
+                            .with_span(span));
+                        }
+                    };
+                    let mut rx = signal(kind).map_err(|e| {
+                        RuntimeError::new(
+                            "os",
+                            format!("gagal mendaftarkan sinyal {}: {}", sig_name, e),
+                        )
+                        .with_span(span)
+                    })?;
+                    let weak_ch = Rc::downgrade(&ch);
+                    tokio::task::spawn_local(async move {
+                        while rx.recv().await.is_some() {
+                            let Some(strong) = weak_ch.upgrade() else {
+                                break;
+                            };
+                            let pushed = {
+                                let mut st = strong.state.borrow_mut();
+                                if st.closed {
+                                    false
+                                } else {
+                                    st.buf.push_back(Value::Str(Rc::new(sig_name.clone())));
+                                    true
+                                }
+                            };
+                            if !pushed {
+                                break;
+                            }
+                            strong.recv_notify.notify_one();
+                        }
+                    });
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                for sig_name in &sig_names {
+                    if sig_name != "SIGINT" {
+                        return Err(RuntimeError::new(
+                            "os",
+                            format!(
+                                "sinyal '{}' hanya didukung di Unix/POSIX (non-Unix mendukung SIGINT)",
+                                sig_name
+                            ),
+                        )
+                        .with_span(span));
+                    }
+                }
+                let weak_ch = Rc::downgrade(&ch);
+                tokio::task::spawn_local(async move {
+                    while tokio::signal::ctrl_c().await.is_ok() {
+                        let Some(strong) = weak_ch.upgrade() else {
+                            break;
+                        };
+                        let pushed = {
+                            let mut st = strong.state.borrow_mut();
+                            if st.closed {
+                                false
+                            } else {
+                                st.buf.push_back(Value::Str(Rc::new("SIGINT".to_string())));
+                                true
+                            }
+                        };
+                        if !pushed {
+                            break;
+                        }
+                        strong.recv_notify.notify_one();
+                    }
+                });
+            }
+            Ok(Value::Chan(ch))
+        }
+        ("unix", "listen") => {
+            let Value::Str(path) = &args[0] else {
+                return Err(
+                    RuntimeError::new("unix", "argumen path 'unix.listen' harus str")
+                        .with_span(span),
+                );
+            };
+            let mode = if args.len() == 2 {
+                let Value::Int(m) = &args[1] else {
+                    return Err(
+                        RuntimeError::new("unix", "argumen mode 'unix.listen' harus i64")
+                            .with_span(span),
+                    );
+                };
+                if !(0..=0o7777).contains(m) {
+                    return Err(RuntimeError::new(
+                        "unix",
+                        format!(
+                            "mode 'unix.listen' harus dalam rentang 0..=0o7777, ditemukan {}",
+                            m
+                        ),
+                    )
+                    .with_span(span));
+                }
+                *m
+            } else {
+                0o600
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+                if let Ok(meta) = std::fs::symlink_metadata(path.as_str()) {
+                    if !meta.file_type().is_socket() {
+                        return Err(RuntimeError::new(
+                            "unix",
+                            format!("path '{}' sudah ada dan bukan Unix domain socket", path),
+                        )
+                        .with_span(span));
+                    }
+                    match std::os::unix::net::UnixStream::connect(path.as_str()) {
+                        Ok(_) => {
+                            return Err(RuntimeError::new(
+                                "unix",
+                                format!("Unix socket '{}' sedang aktif dipakai listener lain", path),
+                            )
+                            .with_span(span));
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                            ) =>
+                        {
+                            let _ = std::fs::remove_file(path.as_str());
+                        }
+                        Err(e) => {
+                            return Err(RuntimeError::new(
+                                "unix",
+                                format!("gagal memeriksa Unix socket '{}': {}", path, e),
+                            )
+                            .with_span(span));
+                        }
+                    }
+                }
+                let listener = tokio::net::UnixListener::bind(path.as_str()).map_err(|e| {
+                    RuntimeError::new(
+                        "unix",
+                        format!("gagal bind Unix socket '{}': {}", path, e),
+                    )
+                    .with_span(span)
+                })?;
+                std::fs::set_permissions(
+                    path.as_str(),
+                    std::fs::Permissions::from_mode(mode as u32),
+                )
+                .map_err(|e| {
+                    let _ = std::fs::remove_file(path.as_str());
+                    RuntimeError::new(
+                        "unix",
+                        format!("gagal mengatur mode 0o{:o} pada '{}': {}", mode, path, e),
+                    )
+                    .with_span(span)
+                })?;
+                Ok(Value::UnixListener(Rc::new(UnixListenerInner {
+                    path: path.as_ref().clone(),
+                    closed: Cell::new(false),
+                    closed_notify: tokio::sync::Notify::new(),
+                    listener: RefCell::new(Some(Rc::new(listener))),
+                })))
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (path, mode);
+                Err(RuntimeError::new(
+                    "unix",
+                    "'unix.listen' hanya didukung di platform Unix/POSIX",
+                )
+                .with_span(span))
+            }
+        }
+        ("unix", "connect") => {
+            let Value::Str(path) = &args[0] else {
+                return Err(
+                    RuntimeError::new("unix", "argumen path 'unix.connect' harus str")
+                        .with_span(span),
+                );
+            };
+            #[cfg(unix)]
+            {
+                let stream = tokio::net::UnixStream::connect(path.as_str())
+                    .await
+                    .map_err(|e| {
+                        RuntimeError::new(
+                            "unix",
+                            format!("gagal terhubung ke Unix socket '{}': {}", path, e),
+                        )
+                        .with_span(span)
+                    })?;
+                let (rd, wr) = stream.into_split();
+                Ok(Value::UnixStream(Rc::new(UnixStreamInner {
+                    path: path.as_ref().clone(),
+                    reader: tokio::sync::Mutex::new(Some(crate::value::UnixReaderState {
+                        reader: tokio::io::BufReader::new(rd),
+                        buf: String::new(),
+                    })),
+                    writer: tokio::sync::Mutex::new(Some(wr)),
+                })))
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = path;
+                Err(RuntimeError::new(
+                    "unix",
+                    "'unix.connect' hanya didukung di platform Unix/POSIX",
+                )
+                .with_span(span))
+            }
         }
         ("chan", "new") => {
             let cap = if args.is_empty() {

@@ -107,8 +107,9 @@ fn expr_uses_db(expr: &Expr) -> bool {
         ExprKind::Select { arms } => arms.iter().any(|arm| {
             let src_used = match &arm.source {
                 crate::ast::SelectSource::ChanRecv(e)
-                | crate::ast::SelectSource::ChildStdout(e)
+                | crate::ast::SelectSource::ReadLine(e)
                 | crate::ast::SelectSource::ChildStderr(e)
+                | crate::ast::SelectSource::UnixAccept(e)
                 | crate::ast::SelectSource::Timeout(e) => expr_uses_db(e),
                 crate::ast::SelectSource::Default(_) => false,
             };
@@ -202,8 +203,9 @@ fn expr_uses_https(expr: &Expr) -> bool {
         ExprKind::Select { arms } => arms.iter().any(|arm| {
             let src_used = match &arm.source {
                 crate::ast::SelectSource::ChanRecv(e)
-                | crate::ast::SelectSource::ChildStdout(e)
+                | crate::ast::SelectSource::ReadLine(e)
                 | crate::ast::SelectSource::ChildStderr(e)
+                | crate::ast::SelectSource::UnixAccept(e)
                 | crate::ast::SelectSource::Timeout(e) => expr_uses_https(e),
                 crate::ast::SelectSource::Default(_) => false,
             };
@@ -916,6 +918,45 @@ fn main() {
                 "c".to_string(),
                 crate::types::Type::Chan(Box::new(crate::types::Type::I64))
             )
+        );
+    }
+
+    #[test]
+    fn v2_bundle_unix_socket_and_signals_roundtrip() {
+        let code = r#"
+fn serve_once(srv: UnixListener, cli: UnixStream, sigs: chan[str]) -> str {
+    return select {
+        let acc = srv.accept() => str(acc.is_some())
+        let ln = cli.read_line() => ln.unwrap_or("eof")
+        let s = sigs.recv() => s.unwrap_or("closed")
+        timeout(10) => "to"
+    }
+}
+
+fn main() {
+    os.chmod("/tmp/none", 0o600)
+    print(os.pid())
+}
+"#;
+        let src = SourceFile::new("unix_v2.mr", code);
+        let checked = check_source("unix_v2.mr", code).unwrap();
+        let fake_exe = b"ELF_FAKE_BINARY_CONTENT";
+        let bundled = encode_checked_bundle(fake_exe, &src, &checked).unwrap();
+        let decoded = decode_bundle_from_bytes(&bundled).unwrap().unwrap();
+        let EmbeddedBundle::V2Checked {
+            checked: dec_checked,
+            ..
+        } = decoded
+        else {
+            panic!("expected V2Checked");
+        };
+        assert_eq!(
+            dec_checked.functions["serve_once"].params[0],
+            ("srv".to_string(), crate::types::Type::UnixListener)
+        );
+        assert_eq!(
+            dec_checked.functions["serve_once"].params[1],
+            ("cli".to_string(), crate::types::Type::UnixStream)
         );
     }
 }

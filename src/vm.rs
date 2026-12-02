@@ -837,6 +837,8 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::FsOp { .. }
                 | IrInstr::OsArgs { .. }
                 | IrInstr::OsExit { .. }
+                | IrInstr::OsPid { .. }
+                | IrInstr::OsChmod { .. }
                 | IrInstr::ProcRun { .. }
                 | IrInstr::Eprint { .. }
                 | IrInstr::IoReadLine { .. } => {

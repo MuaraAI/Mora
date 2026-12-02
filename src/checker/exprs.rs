@@ -1397,21 +1397,56 @@ impl<'a> Checker<'a> {
                         None => None,
                     }
                 }
-                SelectSource::ChildStdout(proc_expr) | SelectSource::ChildStderr(proc_expr) => {
+                SelectSource::ReadLine(src_expr) => {
+                    match self.check_expr(src_expr, None, ctx) {
+                        Some(Type::ChildProc) | Some(Type::UnixStream) => {
+                            Some(Type::Option(Box::new(Type::Str)))
+                        }
+                        Some(other) => {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                src_expr.span,
+                                format!(
+                                    "'.read_line()' pada select mengharapkan tipe 'ChildProc' atau 'UnixStream', ditemukan {}",
+                                    other
+                                ),
+                                None,
+                            );
+                            None
+                        }
+                        None => None,
+                    }
+                }
+                SelectSource::ChildStderr(proc_expr) => {
                     match self.check_expr(proc_expr, None, ctx) {
                         Some(Type::ChildProc) => Some(Type::Option(Box::new(Type::Str))),
                         Some(other) => {
-                            let m = if matches!(&arm.source, SelectSource::ChildStdout(_)) {
-                                "read_line"
-                            } else {
-                                "read_stderr_line"
-                            };
                             self.error(
                                 codes::E0306_TYPE_MISMATCH,
                                 proc_expr.span,
                                 format!(
-                                    "'.{}()' pada select mengharapkan tipe 'ChildProc', ditemukan {}",
-                                    m, other
+                                    "'.read_stderr_line()' pada select mengharapkan tipe 'ChildProc', ditemukan {}",
+                                    other
+                                ),
+                                None,
+                            );
+                            None
+                        }
+                        None => None,
+                    }
+                }
+                SelectSource::UnixAccept(srv_expr) => {
+                    match self.check_expr(srv_expr, None, ctx) {
+                        Some(Type::UnixListener) => {
+                            Some(Type::Option(Box::new(Type::UnixStream)))
+                        }
+                        Some(other) => {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                srv_expr.span,
+                                format!(
+                                    "'.accept()' pada select mengharapkan tipe 'UnixListener', ditemukan {}",
+                                    other
                                 ),
                                 None,
                             );

@@ -6665,3 +6665,234 @@ fn main() {
         String::from_utf8_lossy(&nat_out.stderr)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn p25_phase4_os_chmod_signals_and_unix_sockets() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream as StdUnixStream;
+
+    let dir = TempDirGuard::new("mora_p25_os_unix");
+
+    // 1. os.pid() + os.chmod() parity across Interpreter, Bundler, and --native C99
+    let chmod_target = dir.file("secret_key.txt");
+    fs::write(&chmod_target, "key-material").unwrap();
+    let chmod_mr = dir.file("os_native.mr");
+    let chmod_nat = dir.file("os_native_bin");
+    let chmod_str = chmod_target
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let chmod_code = format!(
+        r#"
+fn main() {{
+    let pid: i64 = os.pid()
+    if pid <= 0 {{
+        os.exit(1)
+    }}
+    os.chmod("{p}", 0o600)
+    print("CHMOD_OK")
+}}
+"#,
+        p = chmod_str
+    );
+    fs::write(&chmod_mr, chmod_code).unwrap();
+
+    let interp_chmod = Command::new(mora_bin())
+        .arg("run")
+        .arg(&chmod_mr)
+        .output()
+        .unwrap();
+    assert!(interp_chmod.status.success());
+    assert_eq!(
+        fs::metadata(&chmod_target).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    fs::set_permissions(&chmod_target, fs::Permissions::from_mode(0o644)).unwrap();
+    let bld_nat = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&chmod_mr)
+        .arg("-o")
+        .arg(&chmod_nat)
+        .output()
+        .unwrap();
+    assert!(
+        bld_nat.status.success(),
+        "native build failed: {}",
+        String::from_utf8_lossy(&bld_nat.stderr)
+    );
+    let nat_run = Command::new(&chmod_nat).output().unwrap();
+    assert!(nat_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&nat_run.stdout), "CHMOD_OK\n");
+    assert_eq!(
+        fs::metadata(&chmod_target).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // 2. Live Unix socket daemon + 0o600 perms + SIGTERM shutdown via select (mora run & mora build)
+    let daemon_mr = dir.file("unix_daemon.mr");
+    let daemon_bin = dir.file("unix_daemon_bin");
+    let sock_path = dir.file("daemon.sock");
+    let sock_str = sock_path
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let daemon_code = format!(
+        r#"
+fn serve_client(conn: UnixStream) {{
+    while true {{
+        select {{
+            conn.read_line() => line_opt {{
+                match line_opt {{
+                    Some(line) => {{
+                        conn.write_line("UPPER:" + str.upper(line))
+                    }}
+                    None => {{ break }}
+                }}
+            }}
+            timeout(2000) => {{ break }}
+        }}
+    }}
+    conn.close()
+}}
+
+fn main() {{
+    let sigs: chan[str] = os.signal_chan(["SIGTERM", "SIGINT"])
+    let srv: UnixListener = unix.listen("{s}", 0o600)
+    print("READY:" + str(os.pid()))
+    var stop_sig = ""
+    while stop_sig == "" {{
+        select {{
+            srv.accept() => acc {{
+                match acc {{
+                    Some(conn) => {{ serve_client(conn) }}
+                    None => {{ break }}
+                }}
+            }}
+            sigs.recv() => sig_opt {{
+                match sig_opt {{
+                    Some(sig) => {{ stop_sig = sig }}
+                    None => {{ break }}
+                }}
+            }}
+        }}
+    }}
+    srv.close()
+    sigs.close()
+    print("SHUTDOWN:" + stop_sig)
+}}
+"#,
+        s = sock_str
+    );
+    fs::write(&daemon_mr, daemon_code).unwrap();
+
+    let bld_daemon = Command::new(mora_bin())
+        .arg("build")
+        .arg(&daemon_mr)
+        .arg("-o")
+        .arg(&daemon_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld_daemon.status.success(),
+        "daemon build failed: {}",
+        String::from_utf8_lossy(&bld_daemon.stderr)
+    );
+
+    for (label, use_bundled) in [("mora_run", false), ("bundled_bin", true)] {
+        let _ = fs::remove_file(&sock_path);
+        let mut child = if use_bundled {
+            Command::new(&daemon_bin)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        } else {
+            Command::new(mora_bin())
+                .arg("run")
+                .arg(&daemon_mr)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+
+        let mut stdout_reader = BufReader::new(child.stdout.take().unwrap());
+        let mut ready_line = String::new();
+        stdout_reader.read_line(&mut ready_line).unwrap();
+        assert!(
+            ready_line.starts_with("READY:"),
+            "{}: expected READY line, got {:?}",
+            label,
+            ready_line
+        );
+        let pid_str = ready_line.trim().trim_start_matches("READY:").to_string();
+
+        // Socket permissions must be 0o600
+        let sock_mode = fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(sock_mode, 0o600, "{}: expected socket mode 0o600", label);
+
+        // Talk to the Mora daemon over a real OS Unix socket
+        {
+            let mut client = StdUnixStream::connect(&sock_path).unwrap();
+            client.write_all(b"hello\nmora\n").unwrap();
+            client.flush().unwrap();
+            let mut reader = BufReader::new(client.try_clone().unwrap());
+            let mut l1 = String::new();
+            let mut l2 = String::new();
+            reader.read_line(&mut l1).unwrap();
+            reader.read_line(&mut l2).unwrap();
+            assert_eq!(l1, "UPPER:HELLO\n");
+            assert_eq!(l2, "UPPER:MORA\n");
+        }
+
+        // Send SIGTERM and verify graceful shutdown + socket unlink
+        let kill_st = Command::new("kill")
+            .args(["-TERM", &pid_str])
+            .status()
+            .unwrap();
+        assert!(kill_st.success());
+
+        let mut shutdown_line = String::new();
+        stdout_reader.read_line(&mut shutdown_line).unwrap();
+        assert_eq!(shutdown_line, "SHUTDOWN:SIGTERM\n", "{}: bad shutdown", label);
+
+        let exit_st = child.wait().unwrap();
+        assert!(exit_st.success(), "{}: daemon exited non-zero", label);
+        assert!(
+            !sock_path.exists(),
+            "{}: socket file should be unlinked on close",
+            label
+        );
+    }
+
+    // 3. E0501 gating on --vm and --native for unix.listen / os.signal_chan
+    let vm_out = Command::new(mora_bin())
+        .args(["run", "--vm"])
+        .arg(&daemon_mr)
+        .output()
+        .unwrap();
+    assert!(!vm_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&vm_out.stderr).contains("E0501"),
+        "expected E0501 on --vm, got: {}",
+        String::from_utf8_lossy(&vm_out.stderr)
+    );
+
+    let nat_daemon = dir.file("unix_daemon_native");
+    let nat_out = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&daemon_mr)
+        .arg("-o")
+        .arg(&nat_daemon)
+        .output()
+        .unwrap();
+    assert!(!nat_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&nat_out.stderr).contains("E0501"),
+        "expected E0501 on --native, got: {}",
+        String::from_utf8_lossy(&nat_out.stderr)
+    );
+}

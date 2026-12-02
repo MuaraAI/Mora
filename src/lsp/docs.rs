@@ -35,6 +35,8 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "match" => Some("```mora\nmatch expr { Pattern => body }\n```\nExhaustive pattern matching over `enum`, `Option`, `Result`, `bool`, `i64`, and `str`."),
         "ProcResult" => Some("```mora\nschema ProcResult { status: i64, stdout: str, stderr: str }\n```\nCaptured exit status, stdout, and stderr returned by `proc.run(...)`."),
         "ChildProc" => Some("```mora\nChildProc\n```\nBidirectional subprocess handle returned by `proc.spawn(...)` with `.write_line()`, `.read_line()`, `.read_stderr_line()`, `.try_read_line()`, `.close_stdin()`, `.wait()`, `.kill()`, `.pid()`, `.is_alive()`."),
+        "UnixListener" => Some("```mora\nUnixListener\n```\nUnix domain socket listener returned by `unix.listen(path, [mode])` with `.accept([timeout_ms]) -> Option[UnixStream]`, `.close()`, `.path()`."),
+        "UnixStream" => Some("```mora\nUnixStream\n```\nConnected Unix domain socket stream with `.read_line([timeout_ms]) -> Option[str]`, `.write(s)`, `.write_line(s)`, `.close()`, `.path()`."),
         "chan" => Some("```mora\nchan[T]\n```\nTyped FIFO channel created with `chan([cap])` or `chan.new(T, [cap])`. Methods: `.send(v)`, `.try_send(v)`, `.recv([timeout_ms])`, `.try_recv()`, `.close()`, `.is_closed()`, `.len()`."),
         "select" => Some("```mora\nselect { ch.recv() => msg { ... }, proc.read_line() => line { ... }, timeout(ms) => { ... }, default => { ... } }\n```\nFair multiplexed wait over channels, child process stdout/stderr pipes, timeouts, and optional `default`."),
         "llm" => Some("`llm` namespace: `llm.ask`, `llm.stream`, `llm.embed`, `llm.embed_one`."),
@@ -50,8 +52,9 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "str" => Some("`str` namespace: `str.split`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.trim`, `str.replace`, `str.slice`, `str.join`, `str.byte_at`, `str.from_byte`."),
         "time" => Some("`time` namespace: `time.now_ms`, `time.sleep_ms`."),
         "io" => Some("`io` namespace: `io.eprint`, `io.read_line`."),
-        "os" => Some("`os` namespace: `os.args`, `os.exit`."),
+        "os" => Some("`os` namespace: `os.args`, `os.exit`, `os.pid`, `os.chmod`, `os.signal_chan`."),
         "proc" => Some("`proc` namespace: `proc.run`, `proc.spawn`."),
+        "unix" => Some("`unix` namespace: `unix.listen`, `unix.connect`."),
         _ => None,
     }
 }
@@ -88,6 +91,11 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("str", "from_byte") => Some("```mora\nstr.from_byte(byte: i64) -> str  (0..=127)\n```"),
         ("os", "args") => Some("```mora\nos.args() -> list[str]\n```"),
         ("os", "exit") => Some("```mora\nos.exit(code: i64) -> void\n```"),
+        ("os", "pid") => Some("```mora\nos.pid() -> i64\n```"),
+        ("os", "chmod") => Some("```mora\nos.chmod(path: str, mode: i64) -> void\n```"),
+        ("os", "signal_chan") => Some("```mora\nos.signal_chan(signals: list[str]) -> chan[str]\n```"),
+        ("unix", "listen") => Some("```mora\nunix.listen(path: str, [mode: i64 = 0o600]) -> UnixListener\n```"),
+        ("unix", "connect") => Some("```mora\nunix.connect(path: str) -> UnixStream\n```"),
         ("proc", "run") => Some("```mora\nproc.run(cmd: str, args: list[str], [env: map[str, str]]) -> ProcResult\n```"),
         ("proc", "spawn") => Some("```mora\nproc.spawn(cmd: str, args: list[str], [env: map[str, str]]) -> ChildProc\n```"),
         ("chan", "new") => Some("```mora\nchan.new(T, [cap: i64]) -> chan[T]\n```"),
@@ -176,6 +184,13 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
         "os" => vec![
             ("args", "os.args() -> list[str]"),
             ("exit", "os.exit(code) -> void"),
+            ("pid", "os.pid() -> i64"),
+            ("chmod", "os.chmod(path, mode) -> void"),
+            ("signal_chan", "os.signal_chan(signals) -> chan[str]"),
+        ],
+        "unix" => vec![
+            ("listen", "unix.listen(path, [mode]) -> UnixListener"),
+            ("connect", "unix.connect(path) -> UnixStream"),
         ],
         "proc" => vec![
             ("run", "proc.run(cmd, args, [env]) -> ProcResult"),
@@ -289,6 +304,8 @@ pub(super) fn is_keyword_or_primitive(name: &str) -> bool {
             | "Response"
             | "ProcResult"
             | "ChildProc"
+            | "UnixListener"
+            | "UnixStream"
             | "chan"
             | "error"
             | "void"
@@ -314,6 +331,7 @@ pub(super) fn is_builtin_namespace(name: &str) -> bool {
             | "os"
             | "proc"
             | "chan"
+            | "unix"
     )
 }
 
