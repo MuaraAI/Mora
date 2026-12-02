@@ -215,6 +215,7 @@ impl<'a> Checker<'a> {
                 | "Request"
                 | "Response"
                 | "ProcResult"
+                | "ChildProc"
         )
     }
 
@@ -712,11 +713,14 @@ impl<'a> Checker<'a> {
             TypeAnn::F32(_) => Some(Type::F32),
             TypeAnn::Bool(_) => Some(Type::Bool),
             TypeAnn::Str(_) => Some(Type::Str),
-            TypeAnn::Request(sp) | TypeAnn::Response(sp) | TypeAnn::ProcResult(sp) => {
+            TypeAnn::Request(sp)
+            | TypeAnn::Response(sp)
+            | TypeAnn::ProcResult(sp)
+            | TypeAnn::ChildProc(sp) => {
                 self.error(
                     codes::E0306_TYPE_MISMATCH,
                     *sp,
-                    "field schema tidak boleh bertipe Request, Response, atau ProcResult",
+                    "field schema tidak boleh bertipe Request, Response, ProcResult, atau ChildProc",
                     None,
                 );
                 None
@@ -772,6 +776,7 @@ impl<'a> Checker<'a> {
             TypeAnn::Request(_) => Some(Type::Request),
             TypeAnn::Response(_) => Some(Type::Response),
             TypeAnn::ProcResult(_) => Some(Type::ProcResult),
+            TypeAnn::ChildProc(_) => Some(Type::ChildProc),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_sig_param_type(inner, sig_syms)?,
             ))),
@@ -817,6 +822,7 @@ impl<'a> Checker<'a> {
             TypeAnn::Request(_) => Some(Type::Request),
             TypeAnn::Response(_) => Some(Type::Response),
             TypeAnn::ProcResult(_) => Some(Type::ProcResult),
+            TypeAnn::ChildProc(_) => Some(Type::ChildProc),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_sig_return_type(inner, sig_syms)?,
             ))),
@@ -863,6 +869,7 @@ impl<'a> Checker<'a> {
             TypeAnn::Request(_) => Some(Type::Request),
             TypeAnn::Response(_) => Some(Type::Response),
             TypeAnn::ProcResult(_) => Some(Type::ProcResult),
+            TypeAnn::ChildProc(_) => Some(Type::ChildProc),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
             ))),

@@ -623,6 +623,7 @@ impl LspServer {
             ("Request", 25, "HTTP request"),
             ("Response", 25, "HTTP response"),
             ("ProcResult", 25, "process execution result"),
+            ("ChildProc", 25, "bidirectional child process pipe handle"),
             ("error", 25, "caught runtime error"),
             ("rmsnorm", 3, "rmsnorm(x, weight, eps)"),
             ("silu", 3, "silu(x)"),

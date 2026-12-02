@@ -169,6 +169,123 @@ impl<'a> Checker<'a> {
                     }
                     return Some(Type::Str);
                 }
+                (Type::ChildProc, "pid") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.pid()' tidak menerima argumen, ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::I64);
+                }
+                (Type::ChildProc, "is_alive") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.is_alive()' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Bool);
+                }
+                (Type::ChildProc, "write") | (Type::ChildProc, "write_line") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.{}()' membutuhkan 1 argumen (str), ditemukan {}",
+                                field,
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::Str, &format!("data '.{}'", field), ctx);
+                    return Some(Type::Void);
+                }
+                (Type::ChildProc, "close_stdin") | (Type::ChildProc, "kill") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.{}()' tidak menerima argumen, ditemukan {}",
+                                field,
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Void);
+                }
+                (Type::ChildProc, "read_line") | (Type::ChildProc, "read_stderr_line") => {
+                    if args.len() > 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.{}()' menerima 0 atau 1 argumen ([timeout_ms: i64]), ditemukan {}",
+                                field,
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    if args.len() == 1 {
+                        self.expect_arg_type(
+                            &args[0],
+                            &Type::I64,
+                            &format!("timeout_ms '.{}'", field),
+                            ctx,
+                        );
+                    }
+                    return Some(Type::Option(Box::new(Type::Str)));
+                }
+                (Type::ChildProc, "try_read_line") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.try_read_line()' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Option(Box::new(Type::Str)));
+                }
+                (Type::ChildProc, "wait") => {
+                    if args.len() > 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.wait()' menerima 0 atau 1 argumen ([timeout_ms: i64]), ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    if args.len() == 1 {
+                        self.expect_arg_type(&args[0], &Type::I64, "timeout_ms '.wait'", ctx);
+                    }
+                    return Some(Type::I64);
+                }
                 (Type::Option(_), "is_some") | (Type::Option(_), "is_none") => {
                     if !args.is_empty() {
                         self.error(

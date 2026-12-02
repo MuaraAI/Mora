@@ -491,6 +491,82 @@ pub(super) async fn eval_call(
                     ),
                 };
             }
+            "pid" => {
+                let obj = eval_expr(shared, object, env).await?;
+                let Value::ChildProc(cp) = obj else {
+                    return Err(RuntimeError::new("proc", "method '.pid()' hanya untuk ChildProc").with_span(span));
+                };
+                return Ok(Value::Int(cp.pid));
+            }
+            "is_alive" => {
+                let obj = eval_expr(shared, object, env).await?;
+                let Value::ChildProc(cp) = obj else {
+                    return Err(RuntimeError::new("proc", "method '.is_alive()' hanya untuk ChildProc").with_span(span));
+                };
+                return Ok(Value::Bool(check_child_alive(&cp, span)?));
+            }
+            "write" | "write_line" => {
+                let obj = eval_expr(shared.clone(), object, env).await?;
+                let val = eval_expr(shared, &args[0], env).await?;
+                let Value::ChildProc(cp) = obj else {
+                    return Err(RuntimeError::new("proc", format!("method '.{}()' hanya untuk ChildProc", field)).with_span(span));
+                };
+                let Value::Str(data) = val else {
+                    return Err(RuntimeError::new("proc", format!("argumen '.{}()' harus str", field)).with_span(span));
+                };
+                write_child_stdin(&cp, data.as_str(), field == "write_line", span)?;
+                return Ok(Value::Void);
+            }
+            "close_stdin" => {
+                let obj = eval_expr(shared, object, env).await?;
+                let Value::ChildProc(cp) = obj else {
+                    return Err(RuntimeError::new("proc", "method '.close_stdin()' hanya untuk ChildProc").with_span(span));
+                };
+                let _ = cp.stdin.borrow_mut().take();
+                return Ok(Value::Void);
+            }
+            "read_line" | "read_stderr_line" => {
+                let obj = eval_expr(shared.clone(), object, env).await?;
+                let timeout_ms = eval_optional_timeout_ms(shared, args, field, span, env).await?;
+                let Value::ChildProc(cp) = obj else {
+                    return Err(RuntimeError::new("proc", format!("method '.{}()' hanya untuk ChildProc", field)).with_span(span));
+                };
+                let rx_mtx = if field == "read_line" {
+                    &cp.stdout_rx
+                } else {
+                    &cp.stderr_rx
+                };
+                return read_child_pipe_line(rx_mtx, timeout_ms, field, span).await;
+            }
+            "try_read_line" => {
+                let obj = eval_expr(shared, object, env).await?;
+                let Value::ChildProc(cp) = obj else {
+                    return Err(RuntimeError::new("proc", "method '.try_read_line()' hanya untuk ChildProc").with_span(span));
+                };
+                let Ok(mut rx) = cp.stdout_rx.try_lock() else {
+                    return Ok(Value::Option(None));
+                };
+                return match rx.try_recv() {
+                    Ok(line) => Ok(Value::Option(Some(Box::new(Value::Str(Rc::new(line)))))),
+                    Err(_) => Ok(Value::Option(None)),
+                };
+            }
+            "wait" => {
+                let obj = eval_expr(shared.clone(), object, env).await?;
+                let timeout_ms = eval_optional_timeout_ms(shared, args, "wait", span, env).await?;
+                let Value::ChildProc(cp) = obj else {
+                    return Err(RuntimeError::new("proc", "method '.wait()' hanya untuk ChildProc").with_span(span));
+                };
+                return Ok(Value::Int(wait_child_proc(&cp, timeout_ms, span).await?));
+            }
+            "kill" => {
+                let obj = eval_expr(shared, object, env).await?;
+                let Value::ChildProc(cp) = obj else {
+                    return Err(RuntimeError::new("proc", "method '.kill()' hanya untuk ChildProc").with_span(span));
+                };
+                kill_child_proc(&cp, span)?;
+                return Ok(Value::Void);
+            }
             _ => {
                 return Err(RuntimeError::new(
                     "runtime",
@@ -940,5 +1016,204 @@ pub(super) async fn eval_call(
             Ok(Value::Void)
         }
         _ => call_user_fn(shared, fn_name, arg_vals, span).await,
+    }
+}
+
+async fn eval_optional_timeout_ms(
+    shared: Rc<SharedState>,
+    args: &[Expr],
+    method: &str,
+    span: Span,
+    env: &mut Env,
+) -> Result<Option<i64>, RuntimeError> {
+    if args.is_empty() {
+        return Ok(None);
+    }
+    let Value::Int(ms) = eval_expr(shared, &args[0], env).await? else {
+        return Err(RuntimeError::new(
+            "proc",
+            format!("argumen timeout_ms '.{}()' harus i64", method),
+        )
+        .with_span(span));
+    };
+    if ms < 0 {
+        return Err(RuntimeError::new(
+            "proc",
+            format!("timeout_ms '.{}()' tidak boleh negatif: {}", method, ms),
+        )
+        .with_span(span));
+    }
+    Ok(Some(ms))
+}
+
+fn check_child_alive(cp: &crate::value::ChildProcHandle, span: Span) -> Result<bool, RuntimeError> {
+    if cp.exit_status.borrow().is_some() {
+        return Ok(false);
+    }
+    let mut guard = cp.child.borrow_mut();
+    let Some(ref mut ch) = *guard else {
+        return Ok(false);
+    };
+    match ch.try_wait() {
+        Ok(Some(st)) => {
+            *cp.exit_status.borrow_mut() = Some(st.code().unwrap_or(-1) as i64);
+            *guard = None;
+            Ok(false)
+        }
+        Ok(None) => Ok(true),
+        Err(e) => Err(RuntimeError::new(
+            "proc",
+            format!("gagal memeriksa status proses anak {}: {}", cp.pid, e),
+        )
+        .with_span(span)),
+    }
+}
+
+fn write_child_stdin(
+    cp: &crate::value::ChildProcHandle,
+    data: &str,
+    append_newline: bool,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let mut sin_guard = cp.stdin.borrow_mut();
+    let Some(ref mut stdin) = *sin_guard else {
+        return Err(
+            RuntimeError::new("proc", format!("stdin proses {} sudah ditutup", cp.pid))
+                .with_span(span),
+        );
+    };
+    use std::io::Write;
+    stdin.write_all(data.as_bytes()).map_err(|e| {
+        RuntimeError::new("proc", format!("gagal menulis ke stdin proses {}: {}", cp.pid, e))
+            .with_span(span)
+    })?;
+    if append_newline {
+        stdin.write_all(b"\n").map_err(|e| {
+            RuntimeError::new("proc", format!("gagal menulis newline ke stdin proses {}: {}", cp.pid, e))
+                .with_span(span)
+        })?;
+    }
+    stdin.flush().map_err(|e| {
+        RuntimeError::new("proc", format!("gagal flush stdin proses {}: {}", cp.pid, e))
+            .with_span(span)
+    })
+}
+
+async fn read_child_pipe_line(
+    rx_mtx: &tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<String>>,
+    timeout_ms: Option<i64>,
+    method: &str,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let mut rx = rx_mtx.lock().await;
+    let res = match timeout_ms {
+        Some(ms) => {
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(ms as u64),
+                rx.recv(),
+            )
+            .await
+            {
+                Ok(v) => v,
+                Err(_) => {
+                    return Err(RuntimeError::new(
+                        "proc",
+                        format!("timeout pada '.{}()' setelah {} ms", method, ms),
+                    )
+                    .with_span(span));
+                }
+            }
+        }
+        None => rx.recv().await,
+    };
+    match res {
+        Some(line) => Ok(Value::Option(Some(Box::new(Value::Str(Rc::new(line)))))),
+        None => Ok(Value::Option(None)),
+    }
+}
+
+async fn wait_child_proc(
+    cp: &crate::value::ChildProcHandle,
+    timeout_ms: Option<i64>,
+    span: Span,
+) -> Result<i64, RuntimeError> {
+    if let Some(code) = *cp.exit_status.borrow() {
+        return Ok(code);
+    }
+    let deadline = timeout_ms.map(|ms| {
+        std::time::Instant::now() + std::time::Duration::from_millis(ms as u64)
+    });
+    loop {
+        {
+            let mut guard = cp.child.borrow_mut();
+            if let Some(ref mut ch) = *guard {
+                match ch.try_wait() {
+                    Ok(Some(st)) => {
+                        let code = st.code().unwrap_or(-1) as i64;
+                        *cp.exit_status.borrow_mut() = Some(code);
+                        *guard = None;
+                        return Ok(code);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        return Err(RuntimeError::new(
+                            "proc",
+                            format!("gagal menunggu proses {}: {}", cp.pid, e),
+                        )
+                        .with_span(span));
+                    }
+                }
+            } else {
+                let code = cp.exit_status.borrow().unwrap_or(-1);
+                return Ok(code);
+            }
+        }
+        if let Some(dl) = deadline {
+            if std::time::Instant::now() >= dl {
+                let _ = cp.stdin.borrow_mut().take();
+                let mut guard = cp.child.borrow_mut();
+                if let Some(mut ch) = guard.take() {
+                    crate::value::kill_child_process_group(cp.pid, &mut ch);
+                }
+                *cp.exit_status.borrow_mut() = Some(-1);
+                return Err(RuntimeError::new(
+                    "proc",
+                    format!(
+                        "timeout pada '.wait()' proses {} setelah {} ms",
+                        cp.pid,
+                        timeout_ms.unwrap_or(0)
+                    ),
+                )
+                .with_span(span));
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+}
+
+fn kill_child_proc(cp: &crate::value::ChildProcHandle, span: Span) -> Result<(), RuntimeError> {
+    let _ = cp.stdin.borrow_mut().take();
+    if cp.exit_status.borrow().is_some() {
+        return Ok(());
+    }
+    let mut guard = cp.child.borrow_mut();
+    let Some(mut ch) = guard.take() else {
+        return Ok(());
+    };
+    match ch.try_wait() {
+        Ok(Some(st)) => {
+            *cp.exit_status.borrow_mut() = Some(st.code().unwrap_or(-1) as i64);
+            Ok(())
+        }
+        Ok(None) => {
+            crate::value::kill_child_process_group(cp.pid, &mut ch);
+            *cp.exit_status.borrow_mut() = Some(-1);
+            Ok(())
+        }
+        Err(e) => Err(RuntimeError::new(
+            "proc",
+            format!("gagal menghentikan proses {}: {}", cp.pid, e),
+        )
+        .with_span(span)),
     }
 }

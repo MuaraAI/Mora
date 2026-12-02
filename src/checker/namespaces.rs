@@ -915,31 +915,38 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[0], &Type::I64, "code 'os.exit'", ctx);
                 Some(Type::Void)
             }
-            ("proc", "run") => {
+            ("proc", "run") | ("proc", "spawn") => {
+                let is_spawn = method == "spawn";
+                let ctx_name = if is_spawn { "proc.spawn" } else { "proc.run" };
                 if args.len() != 2 && args.len() != 3 {
                     self.error(
                         codes::E0311_INVALID_CALL,
                         span,
                         format!(
-                            "'proc.run' membutuhkan 2 atau 3 argumen (cmd: str, args: list[str], [env: map[str, str]]), ditemukan {}",
+                            "'{}' membutuhkan 2 atau 3 argumen (cmd: str, args: list[str], [env: map[str, str]]), ditemukan {}",
+                            ctx_name,
                             args.len()
                         ),
                         None,
                     );
                     return None;
                 }
-                self.expect_arg_type(&args[0], &Type::Str, "cmd 'proc.run'", ctx);
+                self.expect_arg_type(&args[0], &Type::Str, &format!("cmd '{}'", ctx_name), ctx);
                 self.expect_arg_type(
                     &args[1],
                     &Type::List(Box::new(Type::Str)),
-                    "args 'proc.run'",
+                    &format!("args '{}'", ctx_name),
                     ctx,
                 );
                 if args.len() == 3 {
                     let env_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
-                    self.expect_arg_type(&args[2], &env_ty, "env 'proc.run'", ctx);
+                    self.expect_arg_type(&args[2], &env_ty, &format!("env '{}'", ctx_name), ctx);
                 }
-                Some(Type::ProcResult)
+                Some(if is_spawn {
+                    Type::ChildProc
+                } else {
+                    Type::ProcResult
+                })
             }
             ("time", "now_ms") => {
                 if !args.is_empty() {

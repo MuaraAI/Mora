@@ -546,3 +546,34 @@ fn main() {
             ]
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn proc_spawn_bidirectional_pipes_unit() {
+        let code = r#"
+fn main() {
+    let p: ChildProc = proc.spawn("sh", ["-c", "read l; echo out:$l; echo err:$l >&2; exit 4"])
+    assert(p.pid() > 0)
+    p.write("ping")
+    p.write("\n")
+    p.close_stdin()
+    match p.read_line(2000) {
+        Some(s) => print(s)
+        None => print("NONE_OUT")
+    }
+    match p.read_stderr_line(2000) {
+        Some(s) => print(s)
+        None => print("NONE_ERR")
+    }
+    match p.read_line(500) {
+        Some(s) => print("EXTRA:" + s)
+        None => print("EOF")
+    }
+    let code = p.wait(2000)
+    print("code=" + str(code))
+    assert(!p.is_alive())
+}
+"#;
+        let out = eval_code(code).expect("proc_spawn unit ok");
+        assert_eq!(out, vec!["out:ping", "err:ping", "EOF", "code=4"]);
+    }

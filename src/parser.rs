@@ -535,6 +535,7 @@ impl<'a> Parser<'a> {
             "Request" => Some(TypeAnn::Request(span)),
             "Response" => Some(TypeAnn::Response(span)),
             "ProcResult" => Some(TypeAnn::ProcResult(span)),
+            "ChildProc" => Some(TypeAnn::ChildProc(span)),
             "f32" => {
                 if self.current().kind == TokenKind::LBracket {
                     self.advance();
@@ -1408,7 +1409,12 @@ impl<'a> Parser<'a> {
 
     fn parse_field_postfix(&mut self, object: Expr) -> Option<Expr> {
         self.advance(); // '.'
-        let (field, field_span) = self.expect_ident("nama field atau method")?;
+        let (field, field_span) = if self.current().kind == TokenKind::Spawn {
+            let tok = self.advance();
+            ("spawn".to_string(), tok.span)
+        } else {
+            self.expect_ident("nama field atau method")?
+        };
         let span = object.span.merge(field_span);
         Some(Expr::new(
             ExprKind::Field {

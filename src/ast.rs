@@ -100,6 +100,7 @@ pub enum TypeAnn {
     Request(Span),
     Response(Span),
     ProcResult(Span),
+    ChildProc(Span),
     List(Box<TypeAnn>, Span),
     Map(Box<TypeAnn>, Box<TypeAnn>, Span),
     Option(Box<TypeAnn>, Span),
@@ -119,6 +120,7 @@ impl TypeAnn {
             | TypeAnn::Request(s)
             | TypeAnn::Response(s)
             | TypeAnn::ProcResult(s)
+            | TypeAnn::ChildProc(s)
             | TypeAnn::List(_, s)
             | TypeAnn::Map(_, _, s)
             | TypeAnn::Option(_, s)

@@ -987,3 +987,67 @@ fn f(x: i64) -> Option[i64] {
             codes::E0306_TYPE_MISMATCH
         );
     }
+
+    #[test]
+    fn proc_spawn_and_child_proc_methods_type_checked() {
+        let ok = r#"
+fn talk(env_map: map[str, str]) -> i64 {
+    let p: ChildProc = proc.spawn("sh", ["-c", "cat"], env_map)
+    let pid: i64 = p.pid()
+    let alive: bool = p.is_alive()
+    p.write("hi")
+    p.write_line(" there")
+    let out1: Option[str] = p.read_line()
+    let out2: Option[str] = p.read_line(100)
+    let err1: Option[str] = p.read_stderr_line()
+    let err2: Option[str] = p.read_stderr_line(50)
+    let nonblk: Option[str] = p.try_read_line()
+    p.close_stdin()
+    p.kill()
+    let _code: i64 = p.wait(500)
+    if pid > 0 && alive && out1.is_some() && out2.is_some() && err1.is_some() && err2.is_some() && nonblk.is_some() {
+        return p.wait()
+    }
+    return 0
+}
+fn main() {
+    print(talk({}))
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        // ChildProc disallowed inside schema field -> E0306
+        let bad_schema = r#"
+schema Bad {
+    child: ChildProc
+}
+fn main() {}
+"#;
+        assert_eq!(
+            check_code(bad_schema).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        // Wrong arg type to proc.spawn and ChildProc.read_line -> E0306 / E0311
+        let bad_call = r#"
+fn main() {
+    let p = proc.spawn("sh", ["-c", "cat"])
+    let _o = p.read_line("not_i64")
+}
+"#;
+        assert_eq!(
+            check_code(bad_call).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let bad_arity = r#"
+fn main() {
+    let p = proc.spawn("sh", ["-c", "cat"])
+    p.kill(1)
+}
+"#;
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+    }

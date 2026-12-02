@@ -2039,6 +2039,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             TypeAnn::Request(_) => Type::Request,
             TypeAnn::Response(_) => Type::Response,
             TypeAnn::ProcResult(_) => Type::ProcResult,
+            TypeAnn::ChildProc(_) => Type::ChildProc,
             TypeAnn::List(inner, _) => Type::List(Box::new(self.resolve_type_ann(inner))),
             TypeAnn::Map(k, v, _) => Type::Map(
                 Box::new(self.resolve_type_ann(k)),
@@ -4846,6 +4847,24 @@ fn main() {
         assert!(
             err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
             "expected E0501 for direct by-value cycle, got {:?}",
+            err
+        );
+    }
+
+    #[test]
+    fn proc_spawn_and_child_proc_rejected_with_e0501() {
+        let code = r#"
+fn main() {
+    let p: ChildProc = proc.spawn("echo", ["hi"])
+    print(p.pid())
+}
+"#;
+        let src = SourceFile::new("ir_child.mr", code);
+        let checked = check_source("ir_child.mr", code).unwrap();
+        let err = lower_program(&src, &checked).unwrap_err();
+        assert!(
+            err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for proc.spawn / ChildProc, got {:?}",
             err
         );
     }

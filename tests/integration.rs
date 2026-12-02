@@ -6371,3 +6371,128 @@ fn p22_stage2b_morac_fmt_test_run_and_manifest() {
     assert!(app_run.status.success());
     assert_eq!(String::from_utf8_lossy(&app_run.stdout), "A-SUB:42\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn p23_phase4_proc_spawn_bidirectional_pipes_timeout_and_kill() {
+    let dir = TempDirGuard::new("phase4_proc_spawn");
+    let mr_path = dir.file("proc_spawn_e2e.mr");
+    let bin_path = dir.file("proc_spawn_app");
+
+    let code = r#"
+fn ping_worker(tag: str) -> str {
+    let p: ChildProc = proc.spawn("sh", ["-c", "IFS= read -r m; echo worker:" + tag + ":$m"])
+    p.write_line("hello")
+    p.close_stdin()
+    let rep = p.read_line(2000).unwrap_or("missing")
+    let st = p.wait(2000)
+    return rep + ":" + str(st)
+}
+
+fn main() {
+    // 1. Bidirectional line-by-line JSON-RPC style dialogue + stderr + try_read_line
+    let env_map: map[str, str] = { "MORA_WORKER_TAG": "rpc" }
+    let p: ChildProc = proc.spawn(
+        "sh",
+        ["-c", "while IFS= read -r l; do echo err:$l >&2; echo \"$MORA_WORKER_TAG:$l\"; if [ \"$l\" = \"quit\" ]; then break; fi; done; exit 9"],
+        env_map
+    )
+    assert(p.pid() > 0)
+    assert(p.is_alive())
+    assert(p.try_read_line().is_none())
+
+    p.write_line("{\"id\":1}")
+    assert_eq(p.read_line(2000).unwrap_or(""), "rpc:{\"id\":1}")
+    assert_eq(p.read_stderr_line(2000).unwrap_or(""), "err:{\"id\":1}")
+
+    p.write_line("quit")
+    assert_eq(p.read_line(2000).unwrap_or(""), "rpc:quit")
+    assert_eq(p.read_stderr_line(2000).unwrap_or(""), "err:quit")
+    assert(p.read_line(2000).is_none())
+    let code = p.wait(2000)
+    assert_eq(code, 9)
+    assert(!p.is_alive())
+    print("RPC_OK:" + str(code))
+
+    // 2. Non-blocking read_line timeout & wait timeout caught cleanly via try/catch
+    let sleeper: ChildProc = proc.spawn("sh", ["-c", "sleep 10"])
+    try {
+        let _x = sleeper.read_line(80)
+        assert(false, "expected read timeout")
+    } catch e {
+        assert_eq(e.kind, "proc")
+        print("READ_TIMEOUT_OK")
+    }
+    try {
+        let _w = sleeper.wait(80)
+        assert(false, "expected wait timeout")
+    } catch e {
+        assert_eq(e.kind, "proc")
+        assert(!sleeper.is_alive())
+        print("WAIT_TIMEOUT_OK")
+    }
+
+    // 3. Process-group kill() terminates a spawned child cleanly
+    let killer: ChildProc = proc.spawn("sh", ["-c", "sleep 10"])
+    assert(killer.is_alive())
+    killer.kill()
+    killer.kill() // idempotent
+    assert(!killer.is_alive())
+    print("KILL_OK")
+
+    // 4. Concurrent spawn/join talking to two workers in parallel
+    let t1: Task[str] = spawn ping_worker("w1")
+    let t2: Task[str] = spawn ping_worker("w2")
+    let r1 = join(t1)
+    let r2 = join(t2)
+    print(r1 + "|" + r2)
+}
+"#;
+    fs::write(&mr_path, code).unwrap();
+
+    // Interpreter check & run
+    let chk = Command::new(mora_bin()).arg("check").arg(&mr_path).output().unwrap();
+    assert!(chk.status.success(), "check failed: {}", String::from_utf8_lossy(&chk.stderr));
+
+    let run_out = Command::new(mora_bin()).arg("run").arg(&mr_path).output().unwrap();
+    assert!(run_out.status.success(), "run failed: {}", String::from_utf8_lossy(&run_out.stderr));
+    let expected_stdout = "RPC_OK:9\nREAD_TIMEOUT_OK\nWAIT_TIMEOUT_OK\nKILL_OK\nworker:w1:hello:0|worker:w2:hello:0\n";
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), expected_stdout);
+
+    // Bundled binary parity
+    let bld = Command::new(mora_bin())
+        .arg("build")
+        .arg(&mr_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(bld.status.success(), "build failed: {}", String::from_utf8_lossy(&bld.stderr));
+    let bin_run = Command::new(&bin_path).output().unwrap();
+    assert!(bin_run.status.success(), "bundled run failed: {}", String::from_utf8_lossy(&bin_run.stderr));
+    assert_eq!(String::from_utf8_lossy(&bin_run.stdout), expected_stdout);
+
+    // Clean E0501 gating on --vm and --native
+    let vm_out = Command::new(mora_bin()).args(["run", "--vm"]).arg(&mr_path).output().unwrap();
+    assert!(!vm_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&vm_out.stderr).contains("E0501"),
+        "expected E0501 on --vm, got: {}",
+        String::from_utf8_lossy(&vm_out.stderr)
+    );
+
+    let nat_bin = dir.file("proc_spawn_native");
+    let nat_out = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr_path)
+        .arg("-o")
+        .arg(&nat_bin)
+        .output()
+        .unwrap();
+    assert!(!nat_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&nat_out.stderr).contains("E0501"),
+        "expected E0501 on --native, got: {}",
+        String::from_utf8_lossy(&nat_out.stderr)
+    );
+}
