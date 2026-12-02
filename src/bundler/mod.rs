@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::ast::{Block, ElseBranch, Expr, ExprKind, Item, Program, Stmt};
 use crate::checker::CheckedProgram;
 use crate::diagnostic::{codes, Diagnostic, Severity};
+use crate::hybrid::HybridNativeArtifact;
 use crate::span::{SourceFile, SourceSegment};
 
 pub const BUNDLE_MAGIC_V1: &[u8; 16] = b"MORA_BUNDLE_V01!";
@@ -29,6 +30,7 @@ pub enum EmbeddedBundle {
         filename: String,
         segments: Vec<SourceSegment>,
         checked: Box<CheckedProgram>,
+        hybrid: Option<HybridNativeArtifact>,
     },
 }
 
@@ -42,6 +44,10 @@ struct LegacyBundlePayload {
 pub struct BundleOptions {
     pub runtime_bin: Option<PathBuf>,
     pub slim: bool,
+    pub hybrid: bool,
+    pub portable: bool,
+    #[cfg(feature = "cli")]
+    pub gpu: crate::gpu::GpuTarget,
 }
 
 /// Splits leading Mora bundle runtime flags (`--trace`, `--json`) from user program args.
@@ -263,7 +269,17 @@ pub fn encode_checked_bundle(
     source_file: &SourceFile,
     checked: &CheckedProgram,
 ) -> Result<Vec<u8>, String> {
-    let payload_bytes = codec::encode_v2_payload(source_file, checked)?;
+    encode_checked_bundle_with_hybrid(base_exe, source_file, checked, None)
+}
+
+/// Encodes a pre-checked V2/V3 binary AST bundle (`MORA_BUNDLE_V02!`) optionally embedding a hybrid native worker.
+pub fn encode_checked_bundle_with_hybrid(
+    base_exe: &[u8],
+    source_file: &SourceFile,
+    checked: &CheckedProgram,
+    hybrid: Option<&HybridNativeArtifact>,
+) -> Result<Vec<u8>, String> {
+    let payload_bytes = codec::encode_v2_payload_with_hybrid(source_file, checked, hybrid)?;
     append_trailer(base_exe, &payload_bytes, BUNDLE_MAGIC_V2)
 }
 
@@ -290,6 +306,7 @@ pub fn decode_bundle_from_bytes(bytes: &[u8]) -> Result<Option<EmbeddedBundle>, 
                 filename: v2.filename,
                 segments: v2.segments,
                 checked: Box::new(v2.checked),
+                hybrid: v2.hybrid,
             }))
         }
         BundleFormat::V1 => {
@@ -355,6 +372,7 @@ pub fn read_embedded_bundle() -> Result<Option<EmbeddedBundle>, String> {
                 filename: v2.filename,
                 segments: v2.segments,
                 checked: Box::new(v2.checked),
+                hybrid: v2.hybrid,
             }))
         }
         BundleFormat::V1 => {
@@ -445,6 +463,14 @@ pub fn build_bundle_with_options(
     output_path: &Path,
     opts: &BundleOptions,
 ) -> Result<(), BuildError> {
+    build_bundle_with_options_report(source_path, output_path, opts).map(|_| ())
+}
+
+pub fn build_bundle_with_options_report(
+    source_path: &Path,
+    output_path: &Path,
+    opts: &BundleOptions,
+) -> Result<usize, BuildError> {
     let filename = source_path.to_string_lossy().into_owned();
     let (mut src_file, checked) =
         crate::check_file(source_path).map_err(BuildError::Diagnostics)?;
@@ -483,8 +509,34 @@ pub fn build_bundle_with_options(
         ))
     })?;
 
-    let bundled_bytes =
-        encode_checked_bundle(&exe_bytes, &src_file, &checked).map_err(BuildError::Io)?;
+    let hybrid_artifact: Option<HybridNativeArtifact> = if opts.hybrid {
+        #[cfg(feature = "cli")]
+        {
+            crate::codegen_native::compile_hybrid_worker(
+                &src_file,
+                &checked,
+                opts.portable,
+                opts.gpu,
+            )?
+        }
+        #[cfg(not(feature = "cli"))]
+        {
+            None
+        }
+    } else {
+        None
+    };
+    let kernel_count = hybrid_artifact
+        .as_ref()
+        .map_or(0, |a| a.exports.len());
+
+    let bundled_bytes = encode_checked_bundle_with_hybrid(
+        &exe_bytes,
+        &src_file,
+        &checked,
+        hybrid_artifact.as_ref(),
+    )
+    .map_err(BuildError::Io)?;
 
     if let Some(parent) = output_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -524,7 +576,7 @@ pub fn build_bundle_with_options(
         })?;
     }
 
-    Ok(())
+    Ok(kernel_count)
 }
 
 #[cfg(test)]
@@ -616,6 +668,7 @@ fn main() {{
             filename,
             segments,
             checked: decoded_checked,
+            hybrid: decoded_hybrid,
         } = decoded
         else {
             panic!("expected V2Checked bundle");
@@ -623,10 +676,39 @@ fn main() {{
         assert_eq!(filename, "app.mr");
         assert_eq!(segments.len(), 1);
         assert_eq!(segments[0].file, "app.mr");
+        assert!(decoded_hybrid.is_none());
 
         let decoded_out =
             run_program_capturing(&decoded_checked, RuntimeConfig::default()).unwrap();
         assert_eq!(decoded_out, direct_out);
+    }
+
+    #[test]
+    fn v3_hybrid_bundle_roundtrip_and_no_plaintext_leak() {
+        let code = "fn kernel(x: f32[2, 2]) -> f32[2, 2] { return relu(x) }\nfn main() { print(sum(kernel(ones(2, 2)))) }\n";
+        let src = SourceFile::new("hyb.mr", code);
+        let checked = check_source("hyb.mr", code).unwrap();
+        let artifact = HybridNativeArtifact {
+            worker_bytes: vec![0x7f, b'E', b'L', b'F', 1, 2, 3, 4],
+            exports: vec![crate::hybrid::HybridExportDesc {
+                id: 0,
+                name: "kernel".to_string(),
+                params: vec![crate::hybrid::HybridValKind::Tensor],
+                ret: crate::hybrid::HybridValKind::Tensor,
+            }],
+        };
+        let fake_exe = b"ELF_FAKE_BINARY_CONTENT";
+        let bundled =
+            encode_checked_bundle_with_hybrid(fake_exe, &src, &checked, Some(&artifact)).unwrap();
+        assert!(bundled.ends_with(BUNDLE_MAGIC_V2));
+        let payload_slice = &bundled[fake_exe.len()..bundled.len() - TRAILER_LEN];
+        assert!(!payload_slice.windows(9).any(|w| w == b"fn kernel"));
+
+        let decoded = decode_bundle_from_bytes(&bundled).unwrap().unwrap();
+        let EmbeddedBundle::V2Checked { hybrid, .. } = decoded else {
+            panic!("expected V2Checked");
+        };
+        assert_eq!(hybrid, Some(artifact));
     }
 
     #[test]

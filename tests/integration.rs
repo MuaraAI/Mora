@@ -4802,3 +4802,161 @@ fn main() {
         "12\n202"
     );
 }
+
+#[test]
+fn p17_hybrid_native_offload_agent_plus_tensor_kernels() {
+    let dir = TempDirGuard::new("p17_hybrid_offload");
+    let app_mr = dir.file("agent_hybrid.mr");
+    let native_bin = dir.file("agent_native_fail");
+    let hybrid_bin = dir.file("agent_hybrid_bin");
+
+    fs::write(
+        &app_mr,
+        r#"
+schema DbRow {
+    id: i64
+    tag: str
+}
+
+fn act_scale(x: f32[B, D]) -> f32[B, D] {
+    return relu(x) * 0.5
+}
+
+fn mlp_block(x: f32[B, D], w1: f32[D, D * 4], w2: f32[D * 4, D]) -> f32[B, D] {
+    let h = act_scale(x @ w1)
+    return h @ w2
+}
+
+fn score_sum(x: f32[B, D]) -> f32 {
+    return sum(x)
+}
+
+fn agent_task(n: i64) -> str {
+    return "task=" + str(n)
+}
+
+fn main() {
+    let dbp = ":memory:"
+    let _ddl = db.exec(dbp, "CREATE TABLE items (id INTEGER PRIMARY KEY, tag TEXT NOT NULL); INSERT INTO items (id, tag) VALUES (7, 'hybrid');")
+    let rows = db.query(dbp, "SELECT id, tag FROM items ORDER BY id", DbRow)
+    let x = ones(2, 4)
+    let w1 = ones(4, 16)
+    let w2 = ones(16, 4)
+    let y1 = mlp_block(x, w1, w2)
+    let y2 = mlp_block(y1, w1, w2)
+    let total = score_sum(y2)
+    try {
+        let j = json.parse("invalid_json", DbRow)
+        print(j.tag)
+    } catch e {
+        print("caught=" + e.kind)
+    }
+    let handle = spawn agent_task(rows[0].id)
+    print(rows[0].tag)
+    print(y2.shape)
+    print(total)
+    print(join(handle))
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. `--native` still rejects agent features (db.*, try/catch, spawn/join) with E0501
+    let nat_out = Command::new(mora_bin())
+        .args(["build", "--native", "-o"])
+        .arg(&native_bin)
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(!nat_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&nat_out.stderr).contains("E0501"),
+        "expected E0501 on --native, got: {}",
+        String::from_utf8_lossy(&nat_out.stderr)
+    );
+
+    // 2. Baseline interpreter `mora run`
+    let interp_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(
+        interp_out.status.success(),
+        "baseline mora run failed: {}",
+        String::from_utf8_lossy(&interp_out.stderr)
+    );
+
+    // 3. `mora run --hybrid` with MORA_HYBRID_TRACE=1
+    let run_hybrid = Command::new(mora_bin())
+        .args(["run", "--hybrid"])
+        .arg(&app_mr)
+        .env("MORA_HYBRID_TRACE", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run_hybrid.status.success(),
+        "mora run --hybrid failed: {}",
+        String::from_utf8_lossy(&run_hybrid.stderr)
+    );
+    assert_eq!(run_hybrid.stdout, interp_out.stdout);
+    let run_hyb_err = String::from_utf8_lossy(&run_hybrid.stderr);
+    assert!(
+        run_hyb_err.contains("[mora-hybrid] offload mlp_block -> native"),
+        "expected mlp_block offload trace in stderr, got:\n{}",
+        run_hyb_err
+    );
+    assert!(
+        run_hyb_err.contains("[mora-hybrid] offload score_sum -> native"),
+        "expected score_sum offload trace in stderr, got:\n{}",
+        run_hyb_err
+    );
+
+    // 4. `mora build --hybrid` -> V3 bundle with embedded native worker
+    let bld_hybrid = Command::new(mora_bin())
+        .args(["build", "--hybrid", "-o"])
+        .arg(&hybrid_bin)
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(
+        bld_hybrid.status.success(),
+        "mora build --hybrid failed: {}",
+        String::from_utf8_lossy(&bld_hybrid.stderr)
+    );
+    let bld_stdout = String::from_utf8_lossy(&bld_hybrid.stdout);
+    assert!(
+        bld_stdout.contains("Built hybrid bundle"),
+        "expected Built hybrid bundle message, got: {}",
+        bld_stdout
+    );
+    let bytes = fs::read(&hybrid_bin).unwrap();
+    assert!(bytes.ends_with(b"MORA_BUNDLE_V02!"));
+
+    let bin_on = Command::new(&hybrid_bin)
+        .env("MORA_HYBRID_TRACE", "1")
+        .output()
+        .unwrap();
+    assert!(
+        bin_on.status.success(),
+        "hybrid bundle failed: {}",
+        String::from_utf8_lossy(&bin_on.stderr)
+    );
+    assert_eq!(bin_on.stdout, interp_out.stdout);
+    let bin_on_err = String::from_utf8_lossy(&bin_on.stderr);
+    assert!(bin_on_err.contains("[mora-hybrid] offload mlp_block -> native"));
+    assert!(bin_on_err.contains("[mora-hybrid] offload score_sum -> native"));
+
+    // 5. Runtime opt-out via MORA_HYBRID=0 falls back cleanly to interpreter
+    let bin_off = Command::new(&hybrid_bin)
+        .env("MORA_HYBRID", "0")
+        .env("MORA_HYBRID_TRACE", "1")
+        .output()
+        .unwrap();
+    assert!(bin_off.status.success());
+    assert_eq!(bin_off.stdout, interp_out.stdout);
+    assert!(
+        !String::from_utf8_lossy(&bin_off.stderr).contains("[mora-hybrid] offload"),
+        "MORA_HYBRID=0 must bypass offload"
+    );
+}

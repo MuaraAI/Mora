@@ -7,6 +7,7 @@ use std::fmt;
 use crate::ast::*;
 use crate::checker::CheckedProgram;
 use crate::diagnostic::{codes, Diagnostic};
+use crate::hybrid::{HybridExportDesc, HybridValKind};
 use crate::span::{SourceFile, Span};
 use crate::types::{broadcast_shape, matmul_shape, Dim, MatmulResult, Type};
 
@@ -1244,6 +1245,215 @@ pub fn lower_program(
     }
 }
 
+fn ir_type_to_hybrid_kind(ty: &IrType) -> Option<HybridValKind> {
+    match ty {
+        IrType::I64 => Some(HybridValKind::I64),
+        IrType::F32 => Some(HybridValKind::F32),
+        IrType::Bool => Some(HybridValKind::Bool),
+        IrType::Tensor { .. } => Some(HybridValKind::Tensor),
+        _ => None,
+    }
+}
+
+fn instr_is_hybrid_pure(instr: &IrInstr) -> bool {
+    !matches!(
+        instr,
+        IrInstr::Print { .. }
+            | IrInstr::Eprint { .. }
+            | IrInstr::IoReadLine { .. }
+            | IrInstr::FsOp { .. }
+            | IrInstr::OsArgs { .. }
+            | IrInstr::OsExit { .. }
+            | IrInstr::ProcRun { .. }
+            | IrInstr::EnvGet { .. }
+            | IrInstr::EnvGetOr { .. }
+            | IrInstr::AutogradReset
+            | IrInstr::AutogradTrack { .. }
+            | IrInstr::AutogradDetach { .. }
+            | IrInstr::AutogradBackward { .. }
+            | IrInstr::AutogradGrad { .. }
+            | IrInstr::ExternCall { .. }
+    )
+}
+
+fn instr_uses_tensor_compute(instr: &IrInstr) -> bool {
+    match instr {
+        IrInstr::Unary { ty, .. } => matches!(ty, IrType::Tensor { .. }),
+        IrInstr::Binary {
+            op,
+            lhs_ty,
+            rhs_ty,
+            out_ty,
+            ..
+        } => {
+            *op == BinaryOp::MatMul
+                || matches!(lhs_ty, IrType::Tensor { .. })
+                || matches!(rhs_ty, IrType::Tensor { .. })
+                || matches!(out_ty, IrType::Tensor { .. })
+        }
+        IrInstr::TensorZeros { .. }
+        | IrInstr::TensorOnes { .. }
+        | IrInstr::TensorRand { .. }
+        | IrInstr::TensorRelu { .. }
+        | IrInstr::TensorTranspose { .. }
+        | IrInstr::TensorExp { .. }
+        | IrInstr::TensorLog { .. }
+        | IrInstr::TensorSigmoid { .. }
+        | IrInstr::TensorTanh { .. }
+        | IrInstr::TensorSoftmax { .. }
+        | IrInstr::TensorSilu { .. }
+        | IrInstr::GpuMatmulFused { .. }
+        | IrInstr::TensorRmsNorm { .. }
+        | IrInstr::TensorEmbed { .. }
+        | IrInstr::TensorRope { .. }
+        | IrInstr::TensorCacheWrite { .. }
+        | IrInstr::TensorKvAttention { .. }
+        | IrInstr::TensorCausalAttention { .. }
+        | IrInstr::TensorArgmax { .. }
+        | IrInstr::TensorSum { .. }
+        | IrInstr::TensorMean { .. }
+        | IrInstr::TensorMseLoss { .. }
+        | IrInstr::TensorCrossEntropy { .. }
+        | IrInstr::TensorConst { .. }
+        | IrInstr::GgufLoad { .. } => true,
+        _ => false,
+    }
+}
+
+/// Lowers pure, native-compatible tensor functions from a mixed agent program into an isolated `IrProgram`.
+pub fn lower_hybrid_subset(
+    source: &SourceFile,
+    checked: &CheckedProgram,
+) -> Option<(IrProgram, Vec<HybridExportDesc>)> {
+    let mut lowerer = Lowerer {
+        source,
+        checked,
+        errors: Vec::new(),
+    };
+    let schemas = lowerer.collect_native_schemas();
+    lowerer.errors.clear();
+
+    let mut candidates: HashMap<String, IrFn> = HashMap::new();
+    for item in &checked.program.items {
+        if let Item::Fn(f) = item {
+            if f.name == "main" {
+                continue;
+            }
+            let Some(sig) = checked.functions.get(&f.name) else {
+                continue;
+            };
+            let err_start = lowerer.errors.len();
+            let ir_fn = lowerer.lower_fn(f, sig);
+            if lowerer.errors.len() > err_start {
+                lowerer.errors.truncate(err_start);
+                continue;
+            }
+            if !ir_fn.instrs.iter().all(instr_is_hybrid_pure) {
+                continue;
+            }
+            candidates.insert(f.name.clone(), ir_fn);
+        }
+    }
+
+    loop {
+        let surviving: HashSet<String> = candidates.keys().cloned().collect();
+        let before = candidates.len();
+        candidates.retain(|_, ir_fn| {
+            ir_fn.instrs.iter().all(|instr| match instr {
+                IrInstr::Call { func, .. } => surviving.contains(func),
+                _ => true,
+            })
+        });
+        if candidates.len() == before {
+            break;
+        }
+    }
+
+    let mut export_names: Vec<String> = candidates
+        .iter()
+        .filter_map(|(name, ir_fn)| {
+            let params_ok = ir_fn
+                .params
+                .iter()
+                .all(|(_, ty)| ir_type_to_hybrid_kind(ty).is_some());
+            let ret_ok = ir_type_to_hybrid_kind(&ir_fn.ret_ty).is_some();
+            if !params_ok || !ret_ok {
+                return None;
+            }
+            let has_tensor_sig = ir_fn
+                .params
+                .iter()
+                .any(|(_, ty)| matches!(ty, IrType::Tensor { .. }))
+                || matches!(ir_fn.ret_ty, IrType::Tensor { .. });
+            let has_tensor_op = ir_fn.instrs.iter().any(instr_uses_tensor_compute);
+            if has_tensor_sig || has_tensor_op {
+                Some(name.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    export_names.sort();
+
+    if export_names.is_empty() {
+        return None;
+    }
+
+    let mut exports = Vec::with_capacity(export_names.len());
+    let mut reachable: HashSet<String> = HashSet::new();
+    let mut worklist: Vec<String> = Vec::with_capacity(export_names.len());
+
+    for (idx, name) in export_names.iter().enumerate() {
+        let ir_fn = candidates.get(name)?;
+        let params: Vec<HybridValKind> = ir_fn
+            .params
+            .iter()
+            .filter_map(|(_, ty)| ir_type_to_hybrid_kind(ty))
+            .collect();
+        let ret = ir_type_to_hybrid_kind(&ir_fn.ret_ty)?;
+        let id = u32::try_from(idx).ok()?;
+        exports.push(HybridExportDesc {
+            id,
+            name: name.clone(),
+            params,
+            ret,
+        });
+        if reachable.insert(name.clone()) {
+            worklist.push(name.clone());
+        }
+    }
+
+    while let Some(cur) = worklist.pop() {
+        if let Some(ir_fn) = candidates.get(&cur) {
+            for instr in &ir_fn.instrs {
+                if let IrInstr::Call { func, .. } = instr {
+                    if candidates.contains_key(func) && reachable.insert(func.clone()) {
+                        worklist.push(func.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut ordered_fn_names: Vec<String> = reachable.into_iter().collect();
+    ordered_fn_names.sort();
+    let mut functions = Vec::with_capacity(ordered_fn_names.len());
+    for name in ordered_fn_names {
+        if let Some(ir_fn) = candidates.remove(&name) {
+            functions.push(ir_fn);
+        }
+    }
+
+    Some((
+        IrProgram {
+            schemas,
+            extern_fns: Vec::new(),
+            functions,
+        },
+        exports,
+    ))
+}
+
 struct Lowerer<'a> {
     source: &'a SourceFile,
     checked: &'a CheckedProgram,
@@ -1312,7 +1522,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn lower(&mut self) -> IrProgram {
+    fn collect_native_schemas(&mut self) -> Vec<IrSchema> {
         let mut schemas = Vec::new();
         for item in &self.checked.program.items {
             if let Item::Schema(sd) = item {
@@ -1336,6 +1546,11 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
+        schemas
+    }
+
+    fn lower(&mut self) -> IrProgram {
+        let schemas = self.collect_native_schemas();
 
         let mut extern_fns = Vec::new();
         for item in &self.checked.program.items {
@@ -3472,5 +3687,47 @@ fn main() {
                 err
             );
         }
+    }
+
+    #[test]
+    fn lower_hybrid_subset_isolates_pure_tensor_kernels_from_agent_code() {
+        let code = r#"
+fn act_fn(x: f32[B, D]) -> f32[B, D] {
+    return relu(x)
+}
+
+fn mlp_block(x: f32[B, D], w1: f32[D, D * 2], w2: f32[D * 2, D]) -> f32[B, D] {
+    let h = act_fn(x @ w1)
+    return h @ w2
+}
+
+fn log_tensor(x: f32[B, D]) -> f32 {
+    print(x.shape)
+    return sum(x)
+}
+
+fn pure_scalar(a: i64, b: i64) -> i64 {
+    return a + b
+}
+
+fn main() {
+    let h = db.exec(":memory:", "SELECT 1")
+    try {
+        let y = mlp_block(ones(2, 4), ones(4, 8), ones(8, 4))
+        print(log_tensor(y))
+        print(pure_scalar(1, 2))
+    } catch e {
+        print(e.message)
+    }
+    print(h)
+}
+"#;
+        let src = SourceFile::new("hybrid_subset.mr", code);
+        let checked = check_source("hybrid_subset.mr", code).unwrap();
+        let (ir_prog, exports) = lower_hybrid_subset(&src, &checked).expect("expected subset");
+        let export_names: Vec<&str> = exports.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(export_names, vec!["act_fn", "mlp_block"]);
+        let fn_names: Vec<&str> = ir_prog.functions.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(fn_names, vec!["act_fn", "mlp_block"]);
     }
 }

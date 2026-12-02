@@ -18,6 +18,7 @@ pub mod fmt;
 pub mod gguf;
 #[cfg(feature = "cli")]
 pub mod gpu;
+pub mod hybrid;
 pub mod interpreter;
 #[cfg(feature = "cli")]
 pub mod ir;

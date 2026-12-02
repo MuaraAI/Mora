@@ -3,6 +3,7 @@
 
 mod driver;
 mod emit_fn;
+mod hybrid;
 mod sys_types;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ use crate::gpu::{
 use crate::ir::{IrInstr, IrProgram, IrSchema, IrType};
 
 pub use driver::compile_native;
+pub use hybrid::{compile_hybrid_worker, emit_c99_hybrid_worker};
 
 use emit_fn::emit_fn;
 use sys_types::{
@@ -52,8 +54,11 @@ pub fn emit_c99_with_mode(program: &IrProgram, shared: bool) -> String {
     emit_c99_with_options(program, shared, GpuTarget::None)
 }
 
-pub fn emit_c99_with_options(program: &IrProgram, shared: bool, gpu: GpuTarget) -> String {
-    let mut out = String::with_capacity(8192);
+pub(super) fn emit_c99_definitions(
+    out: &mut String,
+    program: &IrProgram,
+    gpu: GpuTarget,
+) -> (bool, bool, bool) {
     out.push_str(C99_RUNTIME_PREAMBLE);
     out.push('\n');
     let uses_gguf = program.functions.iter().any(|f| {
@@ -133,7 +138,7 @@ pub fn emit_c99_with_options(program: &IrProgram, shared: bool, gpu: GpuTarget) 
     }
 
     if uses_sys {
-        emit_sys_type_helpers(&mut out, program, &schema_map, uses_autograd);
+        emit_sys_type_helpers(out, program, &schema_map, uses_autograd);
     }
 
     // Extern C FFI declarations always use plain C ABI types
@@ -171,8 +176,15 @@ pub fn emit_c99_with_options(program: &IrProgram, shared: bool, gpu: GpuTarget) 
 
     // Function definitions
     for func in &program.functions {
-        emit_fn(&mut out, func, uses_autograd, uses_sys, &schema_map, gpu);
+        emit_fn(out, func, uses_autograd, uses_sys, &schema_map, gpu);
     }
+
+    (uses_autograd, uses_sys, uses_os)
+}
+
+pub fn emit_c99_with_options(program: &IrProgram, shared: bool, gpu: GpuTarget) -> String {
+    let mut out = String::with_capacity(8192);
+    let (uses_autograd, uses_sys, uses_os) = emit_c99_definitions(&mut out, program, gpu);
 
     if shared {
         out.push_str(

@@ -245,3 +245,34 @@ fn main() {
         assert!(c.contains("mora_fs_exists("));
         assert!(c.contains("mora_sys_free();"));
     }
+
+    #[test]
+    fn emit_c99_hybrid_worker_dispatches_pure_kernels_without_main() {
+        let code = r#"
+fn act_scale(x: f32[B, D]) -> f32[B, D] {
+    return relu(x) * 2.0
+}
+
+fn mlp_block(x: f32[B, D], w1: f32[D, D * 2], w2: f32[D * 2, D]) -> f32[B, D] {
+    let h = act_scale(x @ w1)
+    return h @ w2
+}
+
+fn main() {
+    let h = db.exec(":memory:", "SELECT 1")
+    let y = mlp_block(ones(2, 4), ones(4, 8), ones(8, 4))
+    print(h)
+    print(sum(y))
+}
+"#;
+        let src = SourceFile::new("hybrid_c_test.mr", code);
+        let chk = check_source("hybrid_c_test.mr", code).unwrap();
+        let (mut ir, exports) =
+            crate::ir::lower_hybrid_subset(&src, &chk).expect("expected hybrid exports");
+        let _ = plan_arenas(&mut ir);
+        let c = emit_c99_hybrid_worker(&ir, &exports, GpuTarget::None);
+        assert!(c.contains("0x4D524831u"));
+        assert!(c.contains("switch (fn_id)"));
+        assert!(c.contains("mora_fn_mlp_block("));
+        assert!(!c.contains("mora_fn_main("));
+    }
