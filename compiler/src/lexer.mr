@@ -184,6 +184,33 @@ fn lex_source(filename: str, src: str) -> Result[list[Token], str] {
                     }
                 }
             }
+            if pos < n {
+                let eb = str.byte_at(src, pos)
+                if eb == 101 || eb == 69 {
+                    var has_exp = false
+                    if pos + 1 < n && is_digit_byte(str.byte_at(src, pos + 1)) {
+                        has_exp = true
+                    } else if pos + 2 < n && (str.byte_at(src, pos + 1) == 43 || str.byte_at(src, pos + 1) == 45) && is_digit_byte(str.byte_at(src, pos + 2)) {
+                        has_exp = true
+                    }
+                    if has_exp {
+                        is_float = true
+                        nchars.push(str.from_byte(eb))
+                        pos = pos + 1
+                        col = col + 1
+                        if pos < n && (str.byte_at(src, pos) == 43 || str.byte_at(src, pos) == 45) {
+                            nchars.push(str.from_byte(str.byte_at(src, pos)))
+                            pos = pos + 1
+                            col = col + 1
+                        }
+                        while pos < n && is_digit_byte(str.byte_at(src, pos)) {
+                            nchars.push(str.from_byte(str.byte_at(src, pos)))
+                            pos = pos + 1
+                            col = col + 1
+                        }
+                    }
+                }
+            }
             let num_text = str.join(nchars, "")
             if is_float {
                 toks.push(Token { kind: TokKind::FloatLit, text: num_text, line: line, col: n_col })

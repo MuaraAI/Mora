@@ -1,0 +1,868 @@
+import "./ast.mr"
+enum Dim {
+    Lit(i64)
+    Sym(str)
+    Runtime(str)
+    BinOp(str, list[Dim])
+}
+
+schema DimResolveRes {
+    dim: Dim
+    sig_syms: map[str, bool]
+    runtime_syms: map[str, bool]
+}
+
+schema DimBinding {
+    sym: str
+    val: i64
+}
+
+enum MatmulOut {
+    MTensor(list[Dim])
+    MScalar
+}
+
+schema ParsedJsonTensor {
+    dims: list[i64]
+    values: list[str]
+}
+
+schema FlatTermsRes {
+    terms: list[Dim]
+    lit_acc: i64
+}
+
+schema SplitCoeffRes {
+    base: Dim
+    coeff: i64
+}
+
+schema JsonWalkRes {
+    dims: list[i64]
+    values: list[str]
+    pos: i64
+}
+
+schema JsonNumRes {
+    c_lit: str
+    pos: i64
+}
+
+fn sh_dim_prec(d: Dim) -> i64 {
+    return match d {
+        Dim::Lit(_) => 3
+        Dim::Sym(_) => 3
+        Dim::Runtime(_) => 3
+        Dim::BinOp(op, _) => {
+            if op == "+" || op == "-" {
+                return 1
+            }
+            return 2
+        }
+    }
+}
+
+fn sh_dim_to_str(d: Dim) -> str {
+    return match d {
+        Dim::Lit(n) => str(n)
+        Dim::Sym(s) => s
+        Dim::Runtime(s) => "?" + s
+        Dim::BinOp(op, pair) => {
+            let lhs = pair[0]
+            let rhs = pair[1]
+            let my_p = sh_dim_prec(d)
+            let lp = sh_dim_prec(lhs) < my_p
+            let rp = sh_dim_prec(rhs) < my_p || ((op == "-" || op == "/") && sh_dim_prec(rhs) == my_p)
+            var ls = sh_dim_to_str(lhs)
+            if lp {
+                ls = "(" + ls + ")"
+            }
+            var rs = sh_dim_to_str(rhs)
+            if rp {
+                rs = "(" + rs + ")"
+            }
+            return ls + " " + op + " " + rs
+        }
+    }
+}
+
+fn sh_format_shape(dims: list[Dim]) -> str {
+    var parts: list[str] = []
+    for d in dims {
+        parts.push(sh_dim_to_str(d))
+    }
+    return "f32[" + str.join(parts, ", ") + "]"
+}
+
+fn sh_dim_has_sym(d: Dim) -> bool {
+    return match d {
+        Dim::Sym(_) => true
+        Dim::Lit(_) => false
+        Dim::Runtime(_) => false
+        Dim::BinOp(_, pair) => sh_dim_has_sym(pair[0]) || sh_dim_has_sym(pair[1])
+    }
+}
+
+fn sh_dim_has_runtime(d: Dim) -> bool {
+    return match d {
+        Dim::Runtime(_) => true
+        Dim::Lit(_) => false
+        Dim::Sym(_) => false
+        Dim::BinOp(_, pair) => sh_dim_has_runtime(pair[0]) || sh_dim_has_runtime(pair[1])
+    }
+}
+
+fn sh_dim_is_symbolic(d: Dim) -> bool {
+    return sh_dim_has_sym(d) || sh_dim_has_runtime(d)
+}
+
+fn sh_dim_collect_syms(d: Dim, out: map[str, bool]) -> map[str, bool] {
+    return match d {
+        Dim::Sym(s) => {
+            var next = out
+            next[s] = true
+            return next
+        }
+        Dim::BinOp(_, pair) => {
+            let m1 = sh_dim_collect_syms(pair[0], out)
+            return sh_dim_collect_syms(pair[1], m1)
+        }
+        _ => out
+    }
+}
+
+fn sh_sort_dims(items: list[Dim]) -> list[Dim] {
+    var out = items
+    let n = out.len()
+    for i in 1..n {
+        let cur = out[i]
+        let cur_k = sh_dim_to_str(cur)
+        var j = i - 1
+        while j >= 0 && sh_dim_to_str(out[j]) > cur_k {
+            out[j + 1] = out[j]
+            j = j - 1
+        }
+        out[j + 1] = cur
+    }
+    return out
+}
+
+fn sh_flatten_add(d: Dim, terms: list[Dim], lit_sum: i64) -> FlatTermsRes {
+    return match d {
+        Dim::Lit(n) => FlatTermsRes { terms: terms, lit_acc: lit_sum + n }
+        Dim::BinOp(op, pair) => {
+            if op == "+" {
+                let r1 = sh_flatten_add(pair[0], terms, lit_sum)
+                return sh_flatten_add(pair[1], r1.terms, r1.lit_acc)
+            }
+            var ts = terms
+            ts.push(d)
+            return FlatTermsRes { terms: ts, lit_acc: lit_sum }
+        }
+        _ => {
+            var ts = terms
+            ts.push(d)
+            return FlatTermsRes { terms: ts, lit_acc: lit_sum }
+        }
+    }
+}
+
+fn sh_flatten_mul(d: Dim, factors: list[Dim], lit_prod: i64) -> FlatTermsRes {
+    return match d {
+        Dim::Lit(n) => FlatTermsRes { terms: factors, lit_acc: lit_prod * n }
+        Dim::BinOp(op, pair) => {
+            if op == "*" {
+                let r1 = sh_flatten_mul(pair[0], factors, lit_prod)
+                return sh_flatten_mul(pair[1], r1.terms, r1.lit_acc)
+            }
+            var fs = factors
+            fs.push(d)
+            return FlatTermsRes { terms: fs, lit_acc: lit_prod }
+        }
+        _ => {
+            var fs = factors
+            fs.push(d)
+            return FlatTermsRes { terms: fs, lit_acc: lit_prod }
+        }
+    }
+}
+
+fn sh_rebuild_mul(factors: list[Dim], lit_prod: i64) -> Dim {
+    if lit_prod == 0 {
+        return Dim::Lit(0)
+    }
+    var sorted = sh_sort_dims(factors)
+    if lit_prod != 1 {
+        sorted.push(Dim::Lit(lit_prod))
+    }
+    if sorted.len() == 0 {
+        return Dim::Lit(1)
+    }
+    var acc = sorted[0]
+    for i in 1..sorted.len() {
+        let pair: list[Dim] = [acc, sorted[i]]
+        acc = Dim::BinOp("*", pair)
+    }
+    return acc
+}
+
+fn sh_split_mul_coeff(d: Dim) -> SplitCoeffRes {
+    let empty_f: list[Dim] = []
+    let r = sh_flatten_mul(d, empty_f, 1)
+    if r.terms.len() == 0 {
+        return SplitCoeffRes { base: Dim::Lit(1), coeff: r.lit_acc }
+    }
+    return SplitCoeffRes { base: sh_rebuild_mul(r.terms, 1), coeff: r.lit_acc }
+}
+
+fn sh_simplify_mul(lhs: Dim, rhs: Dim) -> Dim {
+    let empty_f: list[Dim] = []
+    let r1 = sh_flatten_mul(lhs, empty_f, 1)
+    let r2 = sh_flatten_mul(rhs, r1.terms, r1.lit_acc)
+    return sh_rebuild_mul(r2.terms, r2.lit_acc)
+}
+
+fn sh_simplify_add(lhs: Dim, rhs: Dim) -> Dim {
+    match lhs {
+        Dim::BinOp(op, pair) => {
+            if op == "-" && pair[1] == rhs {
+                return pair[0]
+            }
+        }
+        _ => {}
+    }
+    match rhs {
+        Dim::BinOp(op, pair) => {
+            if op == "-" && pair[1] == lhs {
+                return pair[0]
+            }
+        }
+        _ => {}
+    }
+
+    let empty_t: list[Dim] = []
+    let r1 = sh_flatten_add(lhs, empty_t, 0)
+    let r2 = sh_flatten_add(rhs, r1.terms, r1.lit_acc)
+
+    var bases: list[Dim] = []
+    var coeffs: list[i64] = []
+    for term in r2.terms {
+        let sc = sh_split_mul_coeff(term)
+        if sc.coeff == 0 {
+            continue
+        }
+        var found_idx = -1
+        for i in 0..bases.len() {
+            if bases[i] == sc.base {
+                found_idx = i
+                break
+            }
+        }
+        if found_idx >= 0 {
+            coeffs[found_idx] = coeffs[found_idx] + sc.coeff
+        } else {
+            bases.push(sc.base)
+            coeffs.push(sc.coeff)
+        }
+    }
+
+    // Sort grouped entries by canonical base key
+    let gn = bases.len()
+    for i in 1..gn {
+        let cb = bases[i]
+        let cc = coeffs[i]
+        let ck = sh_dim_to_str(cb)
+        var j = i - 1
+        while j >= 0 && sh_dim_to_str(bases[j]) > ck {
+            bases[j + 1] = bases[j]
+            coeffs[j + 1] = coeffs[j]
+            j = j - 1
+        }
+        bases[j + 1] = cb
+        coeffs[j + 1] = cc
+    }
+
+    var final_terms: list[Dim] = []
+    for i in 0..bases.len() {
+        if coeffs[i] == 1 {
+            final_terms.push(bases[i])
+        } else {
+            final_terms.push(sh_simplify_mul(bases[i], Dim::Lit(coeffs[i])))
+        }
+    }
+    if r2.lit_acc > 0 {
+        final_terms.push(Dim::Lit(r2.lit_acc))
+    }
+    if final_terms.len() == 0 {
+        return Dim::Lit(0)
+    }
+    var acc = final_terms[0]
+    for i in 1..final_terms.len() {
+        let pair: list[Dim] = [acc, final_terms[i]]
+        acc = Dim::BinOp("+", pair)
+    }
+    return acc
+}
+
+fn sh_simplify_sub(lhs: Dim, rhs: Dim) -> Dim {
+    if rhs == Dim::Lit(0) {
+        return lhs
+    }
+    if lhs == rhs {
+        return Dim::Lit(0)
+    }
+    match lhs {
+        Dim::Lit(a) => {
+            match rhs {
+                Dim::Lit(b) => {
+                    if a >= b {
+                        return Dim::Lit(a - b)
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+
+    let empty_t: list[Dim] = []
+    let r = sh_flatten_add(lhs, empty_t, 0)
+    var terms = r.terms
+    var lit_sum = r.lit_acc
+
+    match rhs {
+        Dim::Lit(b) => {
+            if lit_sum >= b {
+                lit_sum = lit_sum - b
+                if lit_sum > 0 {
+                    terms.push(Dim::Lit(lit_sum))
+                }
+                if terms.len() == 0 {
+                    return Dim::Lit(0)
+                }
+                var acc = terms[0]
+                for i in 1..terms.len() {
+                    let pair: list[Dim] = [acc, terms[i]]
+                    acc = Dim::BinOp("+", pair)
+                }
+                return acc
+            }
+        }
+        _ => {
+            var pos = -1
+            for i in 0..terms.len() {
+                if terms[i] == rhs {
+                    pos = i
+                    break
+                }
+            }
+            if pos >= 0 {
+                var kept: list[Dim] = []
+                for i in 0..terms.len() {
+                    if i != pos {
+                        kept.push(terms[i])
+                    }
+                }
+                if lit_sum > 0 {
+                    kept.push(Dim::Lit(lit_sum))
+                }
+                if kept.len() == 0 {
+                    return Dim::Lit(0)
+                }
+                var acc = kept[0]
+                for i in 1..kept.len() {
+                    let pair: list[Dim] = [acc, kept[i]]
+                    acc = Dim::BinOp("+", pair)
+                }
+                return acc
+            }
+        }
+    }
+
+    let pair: list[Dim] = [lhs, rhs]
+    return Dim::BinOp("-", pair)
+}
+
+fn sh_simplify_div(lhs: Dim, rhs: Dim) -> Dim {
+    if rhs == Dim::Lit(1) {
+        return lhs
+    }
+    if rhs != Dim::Lit(0) && lhs == rhs {
+        return Dim::Lit(1)
+    }
+    match lhs {
+        Dim::Lit(a) => {
+            match rhs {
+                Dim::Lit(b) => {
+                    if b > 0 && a % b == 0 {
+                        return Dim::Lit(a / b)
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+
+    let empty_f: list[Dim] = []
+    let r = sh_flatten_mul(lhs, empty_f, 1)
+    if r.terms.len() > 0 || r.lit_acc != 1 {
+        match rhs {
+            Dim::Lit(k) => {
+                if k > 0 && r.lit_acc % k == 0 {
+                    return sh_rebuild_mul(r.terms, r.lit_acc / k)
+                }
+            }
+            _ => {
+                var pos = -1
+                for i in 0..r.terms.len() {
+                    if r.terms[i] == rhs {
+                        pos = i
+                        break
+                    }
+                }
+                if pos >= 0 {
+                    var kept: list[Dim] = []
+                    for i in 0..r.terms.len() {
+                        if i != pos {
+                            kept.push(r.terms[i])
+                        }
+                    }
+                    return sh_rebuild_mul(kept, r.lit_acc)
+                }
+            }
+        }
+    }
+
+    let pair: list[Dim] = [lhs, rhs]
+    return Dim::BinOp("/", pair)
+}
+
+fn sh_dim_simplify(d: Dim) -> Dim {
+    return match d {
+        Dim::Lit(_) => d
+        Dim::Sym(_) => d
+        Dim::Runtime(_) => d
+        Dim::BinOp(op, pair) => {
+            let l = sh_dim_simplify(pair[0])
+            let r = sh_dim_simplify(pair[1])
+            if op == "+" {
+                return sh_simplify_add(l, r)
+            }
+            if op == "-" {
+                return sh_simplify_sub(l, r)
+            }
+            if op == "*" {
+                return sh_simplify_mul(l, r)
+            }
+            return sh_simplify_div(l, r)
+        }
+    }
+}
+
+fn sh_dim_bin_op(op: str, lhs: Dim, rhs: Dim) -> Dim {
+    let pair: list[Dim] = [lhs, rhs]
+    return sh_dim_simplify(Dim::BinOp(op, pair))
+}
+
+fn sh_dim_substitute(d: Dim, bindings: map[str, Dim]) -> Dim {
+    return match d {
+        Dim::Lit(_) => d
+        Dim::Sym(s) => {
+            if bindings.has(s) {
+                return bindings.get(s, d)
+            }
+            return d
+        }
+        Dim::Runtime(_) => d
+        Dim::BinOp(op, pair) => {
+            let l = sh_dim_substitute(pair[0], bindings)
+            let r = sh_dim_substitute(pair[1], bindings)
+            return sh_dim_bin_op(op, l, r)
+        }
+    }
+}
+
+fn sh_dim_solve_linear_eq(d: Dim, target: i64) -> Option[DimBinding] {
+    let none_b: Option[DimBinding] = None
+    return match d {
+        Dim::Sym(s) => Some(DimBinding { sym: s, val: target })
+        Dim::BinOp(op, pair) => {
+            let lhs = pair[0]
+            let rhs = pair[1]
+            if op == "*" {
+                match rhs {
+                    Dim::Lit(k) => {
+                        if k > 0 && target % k == 0 {
+                            return sh_dim_solve_linear_eq(lhs, target / k)
+                        }
+                        return none_b
+                    }
+                    _ => {}
+                }
+                match lhs {
+                    Dim::Lit(k) => {
+                        if k > 0 && target % k == 0 {
+                            return sh_dim_solve_linear_eq(rhs, target / k)
+                        }
+                        return none_b
+                    }
+                    _ => {}
+                }
+                return none_b
+            }
+            if op == "+" {
+                match rhs {
+                    Dim::Lit(k) => {
+                        if target >= k {
+                            return sh_dim_solve_linear_eq(lhs, target - k)
+                        }
+                        return none_b
+                    }
+                    _ => {}
+                }
+                match lhs {
+                    Dim::Lit(k) => {
+                        if target >= k {
+                            return sh_dim_solve_linear_eq(rhs, target - k)
+                        }
+                        return none_b
+                    }
+                    _ => {}
+                }
+                return none_b
+            }
+            if op == "-" {
+                match rhs {
+                    Dim::Lit(k) => {
+                        return sh_dim_solve_linear_eq(lhs, target + k)
+                    }
+                    _ => {}
+                }
+                match lhs {
+                    Dim::Lit(k) => {
+                        if k >= target {
+                            return sh_dim_solve_linear_eq(rhs, k - target)
+                        }
+                        return none_b
+                    }
+                    _ => {}
+                }
+                return none_b
+            }
+            if op == "/" {
+                match rhs {
+                    Dim::Lit(k) => {
+                        if k > 0 {
+                            return sh_dim_solve_linear_eq(lhs, target * k)
+                        }
+                        return none_b
+                    }
+                    _ => {}
+                }
+                return none_b
+            }
+            return none_b
+        }
+        _ => none_b
+    }
+}
+
+fn sh_resolve_dim_ann(ann: DimAnn, ctx_kind: str, sig_syms: map[str, bool], runtime_syms: map[str, bool]) -> Result[DimResolveRes, str] {
+    return match ann {
+        DimAnn::DLit(n) => Ok(DimResolveRes { dim: Dim::Lit(n), sig_syms: sig_syms, runtime_syms: runtime_syms })
+        DimAnn::DSym(s) => {
+            if ctx_kind == "permissive" {
+                return Ok(DimResolveRes { dim: Dim::Sym(s), sig_syms: sig_syms, runtime_syms: runtime_syms })
+            }
+            if ctx_kind == "schema" {
+                return Err("error[E0305]: schema tensor dimension '" + s + "' must be a literal integer")
+            }
+            if ctx_kind == "sig_param" {
+                var ns = sig_syms
+                ns[s] = true
+                return Ok(DimResolveRes { dim: Dim::Sym(s), sig_syms: ns, runtime_syms: runtime_syms })
+            }
+            if ctx_kind == "sig_return" {
+                if !sig_syms.has(s) {
+                    return Err("error[E0305]: symbolic dimension '" + s + "' on return type is unbound in parameters")
+                }
+                return Ok(DimResolveRes { dim: Dim::Sym(s), sig_syms: sig_syms, runtime_syms: runtime_syms })
+            }
+            if !sig_syms.has(s) {
+                return Err("error[E0305]: symbolic dimension '" + s + "' is not in function signature (use ?" + s + " for runtime dims)")
+            }
+            return Ok(DimResolveRes { dim: Dim::Sym(s), sig_syms: sig_syms, runtime_syms: runtime_syms })
+        }
+        DimAnn::DRuntime(s) => {
+            if ctx_kind == "permissive" {
+                return Ok(DimResolveRes { dim: Dim::Runtime(s), sig_syms: sig_syms, runtime_syms: runtime_syms })
+            }
+            if ctx_kind == "schema" {
+                return Err("error[E0305]: schema tensor dimension '?" + s + "' must be a literal integer")
+            }
+            if ctx_kind == "sig_param" || ctx_kind == "sig_return" {
+                return Err("error[E0305]: runtime dimension '?" + s + "' cannot be used in function signature")
+            }
+            if sig_syms.has(s) {
+                return Err("error[E0305]: runtime dimension '?" + s + "' collides with signature symbol '" + s + "'")
+            }
+            var nr = runtime_syms
+            nr[s] = true
+            return Ok(DimResolveRes { dim: Dim::Runtime(s), sig_syms: sig_syms, runtime_syms: nr })
+        }
+        DimAnn::DBinOp(op, pair) => {
+            let r1 = sh_resolve_dim_ann(pair[0], ctx_kind, sig_syms, runtime_syms)?
+            let r2 = sh_resolve_dim_ann(pair[1], ctx_kind, r1.sig_syms, r1.runtime_syms)?
+            let l = r1.dim
+            let r = r2.dim
+            if op == "/" && r == Dim::Lit(0) {
+                return Err("error[E0301]: division by zero in tensor dimension")
+            }
+            match l {
+                Dim::Lit(a) => {
+                    match r {
+                        Dim::Lit(b) => {
+                            if op == "-" && a < b {
+                                return Err("error[E0301]: negative tensor dimension: " + str(a) + " - " + str(b))
+                            }
+                            if op == "/" && a % b != 0 {
+                                return Err("error[E0301]: non-integer dimension division: " + str(a) + " / " + str(b))
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            let combined = sh_dim_bin_op(op, l, r)
+            return Ok(DimResolveRes { dim: combined, sig_syms: r2.sig_syms, runtime_syms: r2.runtime_syms })
+        }
+    }
+}
+
+fn sh_check_inner_dim(k1: Dim, k2: Dim, lhs: list[Dim], rhs: list[Dim]) -> Result[bool, str] {
+    if k1 == k2 {
+        return Ok(true)
+    }
+    let l_str = sh_format_shape(lhs)
+    let r_str = sh_format_shape(rhs)
+    let k1s = sh_dim_to_str(k1)
+    let k2s = sh_dim_to_str(k2)
+    if sh_dim_is_symbolic(k1) || sh_dim_is_symbolic(k2) {
+        return Err("error[E0303]: symbolic/runtime matmul dimension mismatch: " + l_str + " @ " + r_str + " ('" + k1s + "' vs '" + k2s + "')")
+    }
+    return Err("error[E0301]: matmul inner dimension mismatch: " + l_str + " @ " + r_str + " (" + k1s + " != " + k2s + ")")
+}
+
+fn sh_matmul_shape(lhs: list[Dim], rhs: list[Dim]) -> Result[MatmulOut, str] {
+    if lhs.len() == 2 && rhs.len() == 2 {
+        let _ = sh_check_inner_dim(lhs[1], rhs[0], lhs, rhs)?
+        let out: list[Dim] = [lhs[0], rhs[1]]
+        return Ok(MatmulOut::MTensor(out))
+    }
+    if lhs.len() == 2 && rhs.len() == 1 {
+        let _ = sh_check_inner_dim(lhs[1], rhs[0], lhs, rhs)?
+        let out: list[Dim] = [lhs[0]]
+        return Ok(MatmulOut::MTensor(out))
+    }
+    if lhs.len() == 1 && rhs.len() == 1 {
+        let _ = sh_check_inner_dim(lhs[0], rhs[0], lhs, rhs)?
+        return Ok(MatmulOut::MScalar)
+    }
+    if lhs.len() == 1 && rhs.len() == 2 {
+        let _ = sh_check_inner_dim(lhs[0], rhs[0], lhs, rhs)?
+        let out: list[Dim] = [rhs[1]]
+        return Ok(MatmulOut::MTensor(out))
+    }
+    return Err("error[E0301]: matmul '@' only supports rank 1 and 2 tensors, found " + sh_format_shape(lhs) + " @ " + sh_format_shape(rhs))
+}
+
+fn sh_broadcast_shape(lhs: list[Dim], rhs: list[Dim]) -> Result[list[Dim], str] {
+    var max_rank = lhs.len()
+    if rhs.len() > max_rank {
+        max_rank = rhs.len()
+    }
+    var out: list[Dim] = []
+    let l_str = sh_format_shape(lhs)
+    let r_str = sh_format_shape(rhs)
+    let l_off = max_rank - lhs.len()
+    let r_off = max_rank - rhs.len()
+    for i in 0..max_rank {
+        var a = Dim::Lit(1)
+        if i >= l_off {
+            a = lhs[i - l_off]
+        }
+        var b = Dim::Lit(1)
+        if i >= r_off {
+            b = rhs[i - r_off]
+        }
+        if a == b {
+            out.push(a)
+        } else if a == Dim::Lit(1) {
+            out.push(b)
+        } else if b == Dim::Lit(1) {
+            out.push(a)
+        } else if sh_dim_has_sym(a) && sh_dim_has_sym(b) {
+            return Err("error[E0303]: broadcast symbolic dimension conflict: " + l_str + " and " + r_str + " ('" + sh_dim_to_str(a) + "' vs '" + sh_dim_to_str(b) + "')")
+        } else {
+            return Err("error[E0302]: incompatible shapes for broadcast: " + l_str + " and " + r_str + " at axis " + str(i) + " ('" + sh_dim_to_str(a) + "' vs '" + sh_dim_to_str(b) + "')")
+        }
+    }
+    return Ok(out)
+}
+
+fn sh_skip_ws(s: str, n: i64, start: i64) -> i64 {
+    var pos = start
+    while pos < n {
+        let b = str.byte_at(s, pos)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            pos = pos + 1
+        } else {
+            break
+        }
+    }
+    return pos
+}
+
+fn sh_is_digit(b: i64) -> bool {
+    return b >= 48 && b <= 57
+}
+
+fn sh_parse_json_number(s: str, n: i64, start: i64) -> Result[JsonNumRes, str] {
+    var pos = start
+    var chars: list[str] = []
+    var has_dot = false
+    var has_exp = false
+    if pos < n && str.byte_at(s, pos) == 45 {
+        chars.push("-")
+        pos = pos + 1
+    }
+    if pos >= n || !sh_is_digit(str.byte_at(s, pos)) {
+        return Err("invalid number in json.parse tensor literal at byte " + str(pos))
+    }
+    while pos < n && sh_is_digit(str.byte_at(s, pos)) {
+        chars.push(str.from_byte(str.byte_at(s, pos)))
+        pos = pos + 1
+    }
+    if pos < n && str.byte_at(s, pos) == 46 {
+        has_dot = true
+        chars.push(".")
+        pos = pos + 1
+        if pos >= n || !sh_is_digit(str.byte_at(s, pos)) {
+            return Err("invalid decimal fraction in json.parse tensor literal at byte " + str(pos))
+        }
+        while pos < n && sh_is_digit(str.byte_at(s, pos)) {
+            chars.push(str.from_byte(str.byte_at(s, pos)))
+            pos = pos + 1
+        }
+    }
+    if pos < n && (str.byte_at(s, pos) == 101 || str.byte_at(s, pos) == 69) {
+        has_exp = true
+        chars.push(str.from_byte(str.byte_at(s, pos)))
+        pos = pos + 1
+        if pos < n && (str.byte_at(s, pos) == 43 || str.byte_at(s, pos) == 45) {
+            chars.push(str.from_byte(str.byte_at(s, pos)))
+            pos = pos + 1
+        }
+        if pos >= n || !sh_is_digit(str.byte_at(s, pos)) {
+            return Err("invalid exponent in json.parse tensor literal at byte " + str(pos))
+        }
+        while pos < n && sh_is_digit(str.byte_at(s, pos)) {
+            chars.push(str.from_byte(str.byte_at(s, pos)))
+            pos = pos + 1
+        }
+    }
+    var lit = str.join(chars, "")
+    if !has_dot && !has_exp {
+        lit = lit + ".0f"
+    } else {
+        lit = lit + "f"
+    }
+    return Ok(JsonNumRes { c_lit: lit, pos: pos })
+}
+
+fn sh_parse_json_arr(s: str, n: i64, start: i64) -> Result[JsonWalkRes, str] {
+    var pos = sh_skip_ws(s, n, start)
+    if pos >= n || str.byte_at(s, pos) != 91 {
+        return Err("json.parse tensor literal must start with '['")
+    }
+    pos = sh_skip_ws(s, n, pos + 1)
+    if pos >= n {
+        return Err("unterminated '[' in json.parse tensor literal")
+    }
+    if str.byte_at(s, pos) == 93 {
+        return Err("empty array '[]' not allowed in json.parse tensor literal")
+    }
+
+    var count = 0
+    var sub_dims: list[i64] = []
+    var have_sub_dims = false
+    var expect_nested = str.byte_at(s, pos) == 91
+    var values: list[str] = []
+
+    while true {
+        pos = sh_skip_ws(s, n, pos)
+        if pos >= n {
+            return Err("unterminated '[' in json.parse tensor literal")
+        }
+        let is_sub = str.byte_at(s, pos) == 91
+        if is_sub != expect_nested {
+            return Err("non-rectangular array nesting in json.parse tensor literal")
+        }
+        if expect_nested {
+            let sub = sh_parse_json_arr(s, n, pos)?
+            if !have_sub_dims {
+                sub_dims = sub.dims
+                have_sub_dims = true
+            } else {
+                if sub.dims.len() != sub_dims.len() {
+                    return Err("non-rectangular rank mismatch in json.parse tensor literal")
+                }
+                for si in 0..sub_dims.len() {
+                    if sub.dims[si] != sub_dims[si] {
+                        return Err("non-rectangular dimension mismatch in json.parse tensor literal")
+                    }
+                }
+            }
+            for v in sub.values {
+                values.push(v)
+            }
+            pos = sub.pos
+        } else {
+            let nr = sh_parse_json_number(s, n, pos)?
+            values.push(nr.c_lit)
+            pos = nr.pos
+        }
+        count = count + 1
+        pos = sh_skip_ws(s, n, pos)
+        if pos >= n {
+            return Err("unterminated '[' in json.parse tensor literal")
+        }
+        let sep = str.byte_at(s, pos)
+        if sep == 44 {
+            pos = pos + 1
+        } else if sep == 93 {
+            pos = pos + 1
+            break
+        } else {
+            return Err("expected ',' or ']' in json.parse tensor literal at byte " + str(pos))
+        }
+    }
+
+    var dims: list[i64] = [count]
+    for sd in sub_dims {
+        dims.push(sd)
+    }
+    return Ok(JsonWalkRes { dims: dims, values: values, pos: pos })
+}
+
+fn sh_parse_json_tensor_lit(raw: str) -> Result[ParsedJsonTensor, str] {
+    let n = len(raw)
+    let res = sh_parse_json_arr(raw, n, 0)?
+    let tail = sh_skip_ws(raw, n, res.pos)
+    if tail != n {
+        return Err("trailing characters in json.parse tensor literal")
+    }
+    return Ok(ParsedJsonTensor { dims: res.dims, values: res.values })
+}

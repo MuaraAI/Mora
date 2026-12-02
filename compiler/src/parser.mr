@@ -1,5 +1,10 @@
 import "./token.mr"
 import "./ast.mr"
+schema ParseDimRes {
+    dim: DimAnn
+    pos: i64
+}
+
 schema ParseTypeRes {
     ty: TypeAnn
     pos: i64
@@ -81,6 +86,73 @@ fn p_expect_stmt_end(filename: str, tokens: list[Token], pos: i64) -> Result[i64
     return Err(p_err(filename, tok, "expected newline or '}' after statement"))
 }
 
+fn p_parse_dim_primary(filename: str, tokens: list[Token], start: i64) -> Result[ParseDimRes, str] {
+    var pos = p_skip_nl(tokens, start)
+    let tok = p_tok(tokens, pos)
+    if tok.kind == TokKind::IntLit {
+        let v = int(tok.text)
+        if v < 0 {
+            return Err(p_err(filename, tok, "tensor dimension cannot be negative"))
+        }
+        return Ok(ParseDimRes { dim: DimAnn::DLit(v), pos: pos + 1 })
+    }
+    if tok.kind == TokKind::Ident {
+        return Ok(ParseDimRes { dim: DimAnn::DSym(tok.text), pos: pos + 1 })
+    }
+    if tok.kind == TokKind::Question {
+        let id_idx = p_expect_ident(filename, tokens, pos + 1, "runtime dim name after '?'", false)?
+        return Ok(ParseDimRes { dim: DimAnn::DRuntime(tokens[id_idx].text), pos: id_idx + 1 })
+    }
+    if tok.kind == TokKind::LParen {
+        let inner = p_parse_dim_ann(filename, tokens, pos + 1)?
+        let nxt = p_expect_kind(filename, tokens, inner.pos, TokKind::RParen, true)?
+        return Ok(ParseDimRes { dim: inner.dim, pos: nxt })
+    }
+    return Err(p_err(filename, tok, "expected tensor dimension (int, sym, ?Sym, or dim arithmetic)"))
+}
+
+fn p_parse_dim_mul(filename: str, tokens: list[Token], start: i64) -> Result[ParseDimRes, str] {
+    var res = p_parse_dim_primary(filename, tokens, start)?
+    var lhs = res.dim
+    var pos = res.pos
+    while true {
+        let np = p_skip_nl(tokens, pos)
+        let k = p_tok(tokens, np).kind
+        if k != TokKind::Star && k != TokKind::Slash {
+            break
+        }
+        let op = p_tok(tokens, np).text
+        let rhs_res = p_parse_dim_primary(filename, tokens, np + 1)?
+        let pair: list[DimAnn] = [lhs, rhs_res.dim]
+        lhs = DimAnn::DBinOp(op, pair)
+        pos = rhs_res.pos
+    }
+    return Ok(ParseDimRes { dim: lhs, pos: pos })
+}
+
+fn p_parse_dim_add(filename: str, tokens: list[Token], start: i64) -> Result[ParseDimRes, str] {
+    var res = p_parse_dim_mul(filename, tokens, start)?
+    var lhs = res.dim
+    var pos = res.pos
+    while true {
+        let np = p_skip_nl(tokens, pos)
+        let k = p_tok(tokens, np).kind
+        if k != TokKind::Plus && k != TokKind::Minus {
+            break
+        }
+        let op = p_tok(tokens, np).text
+        let rhs_res = p_parse_dim_mul(filename, tokens, np + 1)?
+        let pair: list[DimAnn] = [lhs, rhs_res.dim]
+        lhs = DimAnn::DBinOp(op, pair)
+        pos = rhs_res.pos
+    }
+    return Ok(ParseDimRes { dim: lhs, pos: pos })
+}
+
+fn p_parse_dim_ann(filename: str, tokens: list[Token], start: i64) -> Result[ParseDimRes, str] {
+    return p_parse_dim_add(filename, tokens, start)
+}
+
 fn p_parse_type_ann(filename: str, tokens: list[Token], start: i64) -> Result[ParseTypeRes, str] {
     var pos = p_skip_nl(tokens, start)
     let tok = p_tok(tokens, pos)
@@ -94,6 +166,33 @@ fn p_parse_type_ann(filename: str, tokens: list[Token], start: i64) -> Result[Pa
         return Ok(ParseTypeRes { ty: TypeAnn::TI64, pos: pos })
     }
     if name == "f32" {
+        if p_tok(tokens, pos).kind == TokKind::LBracket {
+            pos = pos + 1
+            var dims: list[DimAnn] = []
+            while true {
+                pos = p_skip_nl(tokens, pos)
+                if p_tok(tokens, pos).kind == TokKind::RBracket {
+                    if dims.len() == 0 {
+                        return Err(p_err(filename, p_tok(tokens, pos), "tensor type f32[...] requires at least 1 dimension"))
+                    }
+                    pos = pos + 1
+                    break
+                }
+                let d_res = p_parse_dim_ann(filename, tokens, pos)?
+                dims.push(d_res.dim)
+                pos = p_skip_nl(tokens, d_res.pos)
+                let sep = p_tok(tokens, pos)
+                if sep.kind == TokKind::Comma {
+                    pos = pos + 1
+                } else if sep.kind == TokKind::RBracket {
+                    pos = pos + 1
+                    break
+                } else {
+                    return Err(p_err(filename, sep, "expected ',' or ']' in f32[...] dimensions"))
+                }
+            }
+            return Ok(ParseTypeRes { ty: TypeAnn::TTensor(dims), pos: pos })
+        }
         return Ok(ParseTypeRes { ty: TypeAnn::TF32, pos: pos })
     }
     if name == "bool" {
@@ -155,6 +254,7 @@ fn p_infix_bp(k: TokKind) -> i64 {
         TokKind::Star => 11
         TokKind::Slash => 11
         TokKind::Percent => 11
+        TokKind::At => 11
         _ => 0
     }
 }
@@ -395,6 +495,10 @@ fn p_parse_prefix(filename: str, tokens: list[Token], start: i64, allow_struct_l
     }
     if tok.kind == TokKind::Ident {
         let name = tok.text
+        if (name == "f32" || name == "list" || name == "map" || name == "Option" || name == "Result") && p_tok(tokens, pos + 1).kind == TokKind::LBracket {
+            let ty_res = p_parse_type_ann(filename, tokens, pos)?
+            return Ok(ParseExprRes { expr: Expr::TypeArg(ty_res.ty), pos: ty_res.pos })
+        }
         pos = pos + 1
         if p_tok(tokens, pos).kind == TokKind::ColonColon {
             pos = pos + 1
