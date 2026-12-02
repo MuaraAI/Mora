@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 
 use crate::ast::{
-    AssignTarget, BinaryOp, Block, DimAnn, DimOp, ElseBranch, Expr, ExprKind, ExternFnDecl, FnDecl,
-    ImportDecl, Item, Param, Program, SchemaDecl, SchemaField, Stmt, TestDecl, TypeAnn, UnaryOp,
+    AssignTarget, BinaryOp, Block, DimAnn, DimOp, ElseBranch, EnumDecl, EnumVariant, Expr,
+    ExprKind, ExternFnDecl, FnDecl, ImportDecl, Item, MatchArm, MatchArmBody, MatchPattern, Param,
+    Program, SchemaDecl, SchemaField, Stmt, TestDecl, TypeAnn, UnaryOp,
 };
-use crate::checker::{CheckedProgram, FnSig, SchemaDef};
+use crate::checker::{CheckedProgram, EnumDef, FnSig, SchemaDef};
 use crate::hybrid::{HybridExportDesc, HybridNativeArtifact, HybridValKind};
 use crate::span::{SourceFile, SourceSegment, Span};
 use crate::types::{Dim, Type};
@@ -195,6 +196,19 @@ impl Encoder {
                 }
                 self.write_str(source)?;
             }
+            Type::Option(inner) => {
+                self.write_u8(15);
+                self.write_type(inner)?;
+            }
+            Type::Result(ok, err) => {
+                self.write_u8(16);
+                self.write_type(ok)?;
+                self.write_type(err)?;
+            }
+            Type::Enum(name) => {
+                self.write_u8(17);
+                self.write_str(name)?;
+            }
         }
         Ok(())
     }
@@ -284,6 +298,17 @@ impl Encoder {
             TypeAnn::Named(name, sp) => {
                 self.write_u8(11);
                 self.write_str(name)?;
+                self.write_span(*sp);
+            }
+            TypeAnn::Option(inner, sp) => {
+                self.write_u8(12);
+                self.write_type_ann(inner)?;
+                self.write_span(*sp);
+            }
+            TypeAnn::Result(ok, err, sp) => {
+                self.write_u8(13);
+                self.write_type_ann(ok)?;
+                self.write_type_ann(err)?;
                 self.write_span(*sp);
             }
         }
@@ -587,6 +612,92 @@ impl Encoder {
                 self.write_u8(14);
                 self.write_expr(inner)?;
             }
+            ExprKind::EnumCtor {
+                enum_name,
+                enum_span,
+                variant,
+                variant_span,
+                args,
+            } => {
+                self.write_u8(15);
+                self.write_str(enum_name)?;
+                self.write_span(*enum_span);
+                self.write_str(variant)?;
+                self.write_span(*variant_span);
+                self.write_usize(args.len());
+                for arg in args {
+                    self.write_expr(arg)?;
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.write_u8(16);
+                self.write_expr(scrutinee)?;
+                self.write_usize(arms.len());
+                for arm in arms {
+                    self.write_match_pattern(&arm.pattern)?;
+                    match &arm.body {
+                        MatchArmBody::Expr(e) => {
+                            self.write_u8(0);
+                            self.write_expr(e)?;
+                        }
+                        MatchArmBody::Block(b) => {
+                            self.write_u8(1);
+                            self.write_block(b)?;
+                        }
+                    }
+                    self.write_span(arm.span);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn write_match_pattern(&mut self, pat: &MatchPattern) -> Result<(), String> {
+        match pat {
+            MatchPattern::Wildcard(sp) => {
+                self.write_u8(0);
+                self.write_span(*sp);
+            }
+            MatchPattern::IntLit(v, sp) => {
+                self.write_u8(1);
+                self.write_i64(*v);
+                self.write_span(*sp);
+            }
+            MatchPattern::BoolLit(b, sp) => {
+                self.write_u8(2);
+                self.write_bool(*b);
+                self.write_span(*sp);
+            }
+            MatchPattern::StrLit(s, sp) => {
+                self.write_u8(3);
+                self.write_str(s)?;
+                self.write_span(*sp);
+            }
+            MatchPattern::Variant {
+                enum_name,
+                variant,
+                variant_span,
+                bindings,
+                span,
+            } => {
+                self.write_u8(4);
+                match enum_name {
+                    Some((en, sp)) => {
+                        self.write_bool(true);
+                        self.write_str(en)?;
+                        self.write_span(*sp);
+                    }
+                    None => self.write_bool(false),
+                }
+                self.write_str(variant)?;
+                self.write_span(*variant_span);
+                self.write_usize(bindings.len());
+                for (bname, bsp) in bindings {
+                    self.write_str(bname)?;
+                    self.write_span(*bsp);
+                }
+                self.write_span(*span);
+            }
         }
         Ok(())
     }
@@ -652,6 +763,22 @@ impl Encoder {
                 self.write_span(t.name_span);
                 self.write_block(&t.body)?;
                 self.write_span(t.span);
+            }
+            Item::Enum(en) => {
+                self.write_u8(5);
+                self.write_str(&en.name)?;
+                self.write_span(en.name_span);
+                self.write_usize(en.variants.len());
+                for v in &en.variants {
+                    self.write_str(&v.name)?;
+                    self.write_span(v.name_span);
+                    self.write_usize(v.fields.len());
+                    for ft in &v.fields {
+                        self.write_type_ann(ft)?;
+                    }
+                    self.write_span(v.span);
+                }
+                self.write_span(en.span);
             }
         }
         Ok(())
@@ -865,6 +992,12 @@ impl<'a> Decoder<'a> {
                 let source = self.read_str()?;
                 Ok(Type::UncheckedTensor { rank, source })
             }
+            15 => Ok(Type::Option(Box::new(self.read_type(depth + 1)?))),
+            16 => Ok(Type::Result(
+                Box::new(self.read_type(depth + 1)?),
+                Box::new(self.read_type(depth + 1)?),
+            )),
+            17 => Ok(Type::Enum(self.read_str()?)),
             tag => Err(format!("tag Type bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -921,6 +1054,15 @@ impl<'a> Decoder<'a> {
                 Ok(TypeAnn::Tensor(dims, self.read_span()?))
             }
             11 => Ok(TypeAnn::Named(self.read_str()?, self.read_span()?)),
+            12 => Ok(TypeAnn::Option(
+                Box::new(self.read_type_ann(depth + 1)?),
+                self.read_span()?,
+            )),
+            13 => Ok(TypeAnn::Result(
+                Box::new(self.read_type_ann(depth + 1)?),
+                Box::new(self.read_type_ann(depth + 1)?),
+                self.read_span()?,
+            )),
             tag => Err(format!("tag TypeAnn bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1161,9 +1303,81 @@ impl<'a> Decoder<'a> {
                 index: Box::new(self.read_expr(depth + 1)?),
             },
             14 => ExprKind::Spawn(Box::new(self.read_expr(depth + 1)?)),
+            15 => {
+                let enum_name = self.read_str()?;
+                let enum_span = self.read_span()?;
+                let variant = self.read_str()?;
+                let variant_span = self.read_span()?;
+                let count = self.read_count()?;
+                let mut args = Vec::with_capacity(count.min(1024));
+                for _ in 0..count {
+                    args.push(self.read_expr(depth + 1)?);
+                }
+                ExprKind::EnumCtor {
+                    enum_name,
+                    enum_span,
+                    variant,
+                    variant_span,
+                    args,
+                }
+            }
+            16 => {
+                let scrutinee = Box::new(self.read_expr(depth + 1)?);
+                let count = self.read_count()?;
+                let mut arms = Vec::with_capacity(count.min(1024));
+                for _ in 0..count {
+                    let pattern = self.read_match_pattern()?;
+                    let body = match self.read_u8()? {
+                        0 => MatchArmBody::Expr(Box::new(self.read_expr(depth + 1)?)),
+                        1 => MatchArmBody::Block(self.read_block(depth + 1)?),
+                        tag => {
+                            return Err(format!("tag MatchArmBody bundle V2 tidak valid: {}", tag));
+                        }
+                    };
+                    let arm_span = self.read_span()?;
+                    arms.push(MatchArm {
+                        pattern,
+                        body,
+                        span: arm_span,
+                    });
+                }
+                ExprKind::Match { scrutinee, arms }
+            }
             tag => return Err(format!("tag ExprKind bundle V2 tidak valid: {}", tag)),
         };
         Ok(Expr { kind, span })
+    }
+
+    fn read_match_pattern(&mut self) -> Result<MatchPattern, String> {
+        match self.read_u8()? {
+            0 => Ok(MatchPattern::Wildcard(self.read_span()?)),
+            1 => Ok(MatchPattern::IntLit(self.read_i64()?, self.read_span()?)),
+            2 => Ok(MatchPattern::BoolLit(self.read_bool()?, self.read_span()?)),
+            3 => Ok(MatchPattern::StrLit(self.read_str()?, self.read_span()?)),
+            4 => {
+                let enum_name = if self.read_bool()? {
+                    Some((self.read_str()?, self.read_span()?))
+                } else {
+                    None
+                };
+                let variant = self.read_str()?;
+                let variant_span = self.read_span()?;
+                let count = self.read_count()?;
+                let mut bindings = Vec::with_capacity(count.min(1024));
+                for _ in 0..count {
+                    bindings.push((self.read_str()?, self.read_span()?));
+                }
+                let span = self.read_span()?;
+                Ok(MatchPattern::Variant {
+                    enum_name,
+                    variant,
+                    variant_span,
+                    bindings,
+                    span,
+                })
+            }
+            tag => Err(format!("tag MatchPattern bundle V2 tidak valid: {}", tag)),
+        }
     }
 
     fn read_item(&mut self) -> Result<Item, String> {
@@ -1245,6 +1459,35 @@ impl<'a> Decoder<'a> {
                 body: self.read_block(1)?,
                 span: self.read_span()?,
             })),
+            5 => {
+                let name = self.read_str()?;
+                let name_span = self.read_span()?;
+                let vcount = self.read_count()?;
+                let mut variants = Vec::with_capacity(vcount.min(1024));
+                for _ in 0..vcount {
+                    let vname = self.read_str()?;
+                    let vspan = self.read_span()?;
+                    let fcount = self.read_count()?;
+                    let mut fields = Vec::with_capacity(fcount.min(1024));
+                    for _ in 0..fcount {
+                        fields.push(self.read_type_ann(1)?);
+                    }
+                    let span = self.read_span()?;
+                    variants.push(EnumVariant {
+                        name: vname,
+                        name_span: vspan,
+                        fields,
+                        span,
+                    });
+                }
+                let span = self.read_span()?;
+                Ok(Item::Enum(EnumDecl {
+                    name,
+                    name_span,
+                    variants,
+                    span,
+                }))
+            }
             tag => Err(format!("tag Item bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1274,6 +1517,22 @@ pub(super) fn encode_v2_payload_with_hybrid(
         for (fname, fty) in &def.fields {
             enc.write_str(fname)?;
             enc.write_type(fty)?;
+        }
+    }
+
+    let mut enum_names: Vec<&String> = checked.enums.keys().collect();
+    enum_names.sort();
+    enc.write_usize(enum_names.len());
+    for ename in enum_names {
+        let def = &checked.enums[ename];
+        enc.write_str(&def.name)?;
+        enc.write_usize(def.variants.len());
+        for (vname, ftys) in &def.variants {
+            enc.write_str(vname)?;
+            enc.write_usize(ftys.len());
+            for ft in ftys {
+                enc.write_type(ft)?;
+            }
         }
     }
 
@@ -1408,6 +1667,33 @@ pub(super) fn decode_v2_payload(bytes: &[u8]) -> Result<V2CheckedBundle, String>
         );
     }
 
+    let enum_count = dec.read_count()?;
+    let mut enums = HashMap::with_capacity(enum_count.min(1024));
+    for _ in 0..enum_count {
+        let name = dec.read_str()?;
+        let var_count = dec.read_count()?;
+        let mut variants = Vec::with_capacity(var_count.min(1024));
+        let mut variant_map = HashMap::with_capacity(var_count.min(1024));
+        for _ in 0..var_count {
+            let vname = dec.read_str()?;
+            let fcount = dec.read_count()?;
+            let mut ftys = Vec::with_capacity(fcount.min(64));
+            for _ in 0..fcount {
+                ftys.push(dec.read_type(0)?);
+            }
+            variant_map.insert(vname.clone(), ftys.clone());
+            variants.push((vname, ftys));
+        }
+        enums.insert(
+            name.clone(),
+            EnumDef {
+                name,
+                variants,
+                variant_map,
+            },
+        );
+    }
+
     let fn_count = dec.read_count()?;
     let mut functions = HashMap::with_capacity(fn_count.min(1024));
     for _ in 0..fn_count {
@@ -1498,6 +1784,7 @@ pub(super) fn decode_v2_payload(bytes: &[u8]) -> Result<V2CheckedBundle, String>
         checked: CheckedProgram {
             program: Program { items },
             schemas,
+            enums,
             functions,
             resolved_type_args,
             ident_types: HashMap::new(),

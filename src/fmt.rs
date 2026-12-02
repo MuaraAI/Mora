@@ -28,6 +28,8 @@ enum FmtKind {
     OrOr,
     Bang,
     Arrow,
+    FatArrow,
+    ColonColon,
     DotDot,
     Dot,
     Comma,
@@ -66,6 +68,8 @@ impl FmtKind {
             FmtKind::OrOr => "||",
             FmtKind::Bang => "!",
             FmtKind::Arrow => "->",
+            FmtKind::FatArrow => "=>",
+            FmtKind::ColonColon => "::",
             FmtKind::DotDot => "..",
             FmtKind::Dot => ".",
             FmtKind::Comma => ",",
@@ -106,6 +110,7 @@ impl FmtKind {
                 | FmtKind::AndAnd
                 | FmtKind::OrOr
                 | FmtKind::Arrow
+                | FmtKind::FatArrow
         )
     }
 
@@ -135,9 +140,10 @@ impl FmtKind {
                 | FmtKind::OrOr
                 | FmtKind::Bang
                 | FmtKind::Arrow
+                | FmtKind::FatArrow
         ) || matches!(
             self,
-            FmtKind::Word(w) if matches!(w.as_str(), "return" | "if" | "while" | "in")
+            FmtKind::Word(w) if matches!(w.as_str(), "return" | "if" | "while" | "in" | "match")
         )
     }
 }
@@ -276,6 +282,9 @@ fn scan_fmt_items(content: &str) -> Vec<FmtKind> {
                 if bytes.get(pos + 1) == Some(&b'=') {
                     pos += 2;
                     items.push(FmtKind::EqEq);
+                } else if bytes.get(pos + 1) == Some(&b'>') {
+                    pos += 2;
+                    items.push(FmtKind::FatArrow);
                 } else {
                     pos += 1;
                     items.push(FmtKind::Eq);
@@ -330,8 +339,13 @@ fn scan_fmt_items(content: &str) -> Vec<FmtKind> {
                 items.push(FmtKind::Comma);
             }
             b':' => {
-                pos += 1;
-                items.push(FmtKind::Colon);
+                if bytes.get(pos + 1) == Some(&b':') {
+                    pos += 2;
+                    items.push(FmtKind::ColonColon);
+                } else {
+                    pos += 1;
+                    items.push(FmtKind::Colon);
+                }
             }
             b'?' => {
                 pos += 1;
@@ -604,7 +618,12 @@ impl<'a> Formatter<'a> {
         // Tight punctuation after prev
         if matches!(
             prev,
-            FmtKind::LParen | FmtKind::LBracket | FmtKind::Dot | FmtKind::DotDot | FmtKind::Question
+            FmtKind::LParen
+                | FmtKind::LBracket
+                | FmtKind::Dot
+                | FmtKind::DotDot
+                | FmtKind::Question
+                | FmtKind::ColonColon
         ) {
             return false;
         }
@@ -618,6 +637,7 @@ impl<'a> Formatter<'a> {
                 | FmtKind::RBracket
                 | FmtKind::Dot
                 | FmtKind::DotDot
+                | FmtKind::ColonColon
         ) {
             return false;
         }
@@ -637,7 +657,10 @@ impl<'a> Formatter<'a> {
         if matches!(curr, FmtKind::LParen) {
             return match prev {
                 FmtKind::Word(w) => {
-                    matches!(w.as_str(), "if" | "while" | "for" | "return" | "catch" | "spawn" | "in")
+                    matches!(
+                        w.as_str(),
+                        "if" | "while" | "for" | "return" | "catch" | "spawn" | "in" | "match"
+                    )
                 }
                 FmtKind::RParen | FmtKind::RBracket => false,
                 _ => true,
@@ -895,5 +918,16 @@ return http.json(200,Ping{ok:true})
         assert!(formatted.contains("f32[Batch, D * 4]"));
         assert!(formatted.contains("f32[Batch, (H * Dh) / H]"));
         assert_eq!(format_source("dim.mr", &formatted).unwrap(), formatted);
+    }
+
+    #[test]
+    fn format_preserves_enum_option_result_and_match() {
+        let code = "enum Reply{\nText(str)\nPair(str,i64)\nEmpty\n}\nfn f(r:Result[Option[Reply],str],n:i64)->str{\nmatch n{\n-1=>{return \"neg\"}\n_=>{}\n}\nreturn match r{\nOk(o)=>match o{\nSome(rep)=>match rep{\nReply::Text(s)=>s\nReply::Pair(k,v)=>k+str(v)\nReply::Empty=>\"empty\"\n}\nNone=>\"none\"\n}\nErr(e)=>\"err:\"+e\n}\n}\n";
+        let formatted = format_source("enum.mr", code).expect("format ok");
+        assert!(formatted.contains("enum Reply {"));
+        assert!(formatted.contains("Result[Option[Reply], str]"));
+        assert!(formatted.contains("Reply::Pair(k, v) => k + str(v)"));
+        assert!(formatted.contains("-1 => {"));
+        assert_eq!(format_source("enum.mr", &formatted).unwrap(), formatted);
     }
 }

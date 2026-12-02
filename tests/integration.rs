@@ -4960,3 +4960,173 @@ fn main() {
         "MORA_HYBRID=0 must bypass offload"
     );
 }
+
+#[test]
+fn p18_enums_option_result_and_exhaustive_match_e2e() {
+    let dir = TempDirGuard::new("p18_enums");
+    let app_mr = dir.file("agent_enum.mr");
+    let bad_mr = dir.file("bad_match.mr");
+    let bundle_bin = dir.file("agent_enum_bundle");
+    let hybrid_bin = dir.file("agent_enum_hybrid");
+    let native_bin = dir.file("agent_enum_native");
+
+    let valid_src = r#"enum AgentAction {
+    Answer(str)
+    Tool(str, i64)
+    Empty
+}
+
+fn score(a: f32[2, 2], b: f32[2, 2]) -> f32[2, 2] {
+    return relu(a @ b)
+}
+
+fn decide(code: i64) -> Result[Option[AgentAction], str] {
+    if code < 0 {
+        return Err("neg")
+    }
+    if code == 0 {
+        return Ok(None)
+    }
+    if code == 1 {
+        return Ok(Some(AgentAction::Empty))
+    }
+    return Ok(Some(AgentAction::Tool("rank", code)))
+}
+
+fn format_step(r: Result[Option[AgentAction], str]) -> str {
+    let opt = match r {
+        Ok(o) => o
+        Err(msg) => {
+            return "ERR:" + msg
+        }
+    }
+    let act = match opt {
+        Some(a) => a
+        None => {
+            return "NONE"
+        }
+    }
+    return match act {
+        AgentAction::Answer(s) => s
+        AgentAction::Tool(name, k) => name + ":" + str(k)
+        AgentAction::Empty => "EMPTY"
+    }
+}
+
+fn main() {
+    let s = score(ones(2, 2), ones(2, 2))
+    print("SCORE=" + str(sum(s)))
+    print(format_step(decide(-1)))
+    print(format_step(decide(0)))
+    print(format_step(decide(1)))
+    print(format_step(decide(4)))
+    let fallback: Option[i64] = None
+    assert(fallback.is_none())
+    assert_eq(fallback.unwrap_or(77), 77)
+    let r_ok: Result[i64, str] = Ok(9)
+    assert(r_ok.is_ok())
+    assert_eq(r_ok.ok().unwrap_or(0), 9)
+}
+"#;
+    fs::write(&app_mr, valid_src).unwrap();
+
+    // 1. Format check passes cleanly
+    let fmt_out = Command::new(mora_bin())
+        .args(["fmt", "--check"])
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(
+        fmt_out.status.success(),
+        "fmt --check failed: {}",
+        String::from_utf8_lossy(&fmt_out.stderr)
+    );
+
+    // 2. Non-exhaustive match fails check with E0310 naming missing variant
+    fs::write(
+        &bad_mr,
+        "enum Mode {\n    Fast\n    Accurate\n}\nfn f(m: Mode) -> i64 {\n    return match m {\n        Mode::Fast => 1\n    }\n}\n",
+    )
+    .unwrap();
+    let bad_chk = Command::new(mora_bin())
+        .arg("check")
+        .arg(&bad_mr)
+        .output()
+        .unwrap();
+    assert!(!bad_chk.status.success());
+    let bad_err = String::from_utf8_lossy(&bad_chk.stderr);
+    assert!(bad_err.contains("E0310"), "expected E0310, got: {}", bad_err);
+    assert!(
+        bad_err.contains("Mode::Accurate"),
+        "expected missing Mode::Accurate in error, got: {}",
+        bad_err
+    );
+
+    // 3. Interpreter `mora run`
+    let run_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "mora run failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let expected = "SCORE=8\nERR:neg\nNONE\nEMPTY\nrank:4\n";
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), expected);
+
+    // 4. V2 bundle `mora build`
+    let bld_v2 = Command::new(mora_bin())
+        .args(["build", "-o"])
+        .arg(&bundle_bin)
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(
+        bld_v2.status.success(),
+        "mora build failed: {}",
+        String::from_utf8_lossy(&bld_v2.stderr)
+    );
+    let run_v2 = Command::new(&bundle_bin).output().unwrap();
+    assert!(run_v2.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_v2.stdout), expected);
+
+    // 5. `mora build --hybrid` offloads `score` while main uses enum/Option/Result/match
+    let bld_hyb = Command::new(mora_bin())
+        .args(["build", "--hybrid", "-o"])
+        .arg(&hybrid_bin)
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(
+        bld_hyb.status.success(),
+        "mora build --hybrid failed: {}",
+        String::from_utf8_lossy(&bld_hyb.stderr)
+    );
+    let run_hyb = Command::new(&hybrid_bin)
+        .env("MORA_HYBRID_TRACE", "1")
+        .output()
+        .unwrap();
+    assert!(run_hyb.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_hyb.stdout), expected);
+    assert!(
+        String::from_utf8_lossy(&run_hyb.stderr).contains("[mora-hybrid] offload score -> native"),
+        "expected score offload trace, got: {}",
+        String::from_utf8_lossy(&run_hyb.stderr)
+    );
+
+    // 6. `--native` cleanly rejects enum/match with E0501
+    let bld_nat = Command::new(mora_bin())
+        .args(["build", "--native", "-o"])
+        .arg(&native_bin)
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(!bld_nat.status.success());
+    assert!(
+        String::from_utf8_lossy(&bld_nat.stderr).contains("E0501"),
+        "expected E0501, got: {}",
+        String::from_utf8_lossy(&bld_nat.stderr)
+    );
+}

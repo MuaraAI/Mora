@@ -15,12 +15,13 @@ Mora is an AI-first language with compile-time tensor shape checking and native 
 Env vars (never hardcode keys; `mora run`/`test` auto-loads `<file_dir>/.env` then `./.env` without overwriting shell env): `MORA_LLM_API_KEY`, `MORA_LLM_BASE_URL` (default `https://api.openai.com/v1`), `MORA_LLM_MODEL` (`gpt-4o-mini`), `MORA_EMBED_MODEL` (`text-embedding-3-small`), `MORA_LLM_MAX_RETRIES` (`2`, max `5`), `MORA_HTTP_WORKERS` (`1`, max `32`), `MORA_PYTHON_BIN` (default `python3`), `MORA_NUM_THREADS` (1..=32, native `pthread` GEMM thread cap), `MORA_GPU` (`0` disables GPU), `MORA_GPU_TRACE` (`1` logs GPU dispatches), `MORA_GPU_MIN_OPS`, `MORA_RT_BIN`.
 
 ## 2. Syntax & Core Types
-Top-level items may ONLY be `import "..."`, `schema`, `fn`, `extern fn`, or `test "name" { ... }` (no top-level statements). Comments: `// line` and `/* block */`.
+Top-level items may ONLY be `import "..."`, `schema`, `enum`, `fn`, `extern fn`, or `test "name" { ... }` (no top-level statements). Comments: `// line` and `/* block */`.
 - `import "./rel/path.mr"` or `import "pkg"` / `import "pkg/sub"` resolves relative modules or `[dependencies]` from nearest `mora.toml` (missing files, undeclared packages, or cycles fail with `E0204`).
 - `extern fn name(p: Type) -> RetType` declares an external C ABI function (supports `i64`, `f32`, `bool`, `str`, `void`, `f32[...]`; runnable via `mora build --native`/`--shared`).
 Functions returning a value MUST declare `-> ReturnType` (omitting `->` means `void`).
 Primitive types: `i64`, `f32`, `bool`, `str`, `error` (fields: `.kind: str`, `.message: str`), `Request`, `Response`, `ProcResult` (fields: `.status: i64`, `.stdout: str`, `.stderr: str`).
-Compound types: `list[T]`, `map[K, V]` (`K` in `str`, `i64`, `bool`), `Task[T]`, named `schema`, tensor `f32[d1, d2, ...]`.
+Compound types: `list[T]`, `map[K, V]` (`K` in `str`, `i64`, `bool`), `Option[T]` (`Some`/`None`), `Result[T, E]` (`Ok`/`Err`), `Task[T]`, named `schema` / `enum`, tensor `f32[d1, d2, ...]`.
+- Algebraic sum types & exhaustive matching (`Interpreter`/`mora build`/`--hybrid`): `enum Action { Reply(str), Empty }`, `match val { Action::Reply(s) => s, Action::Empty => "none" }`; Option/Result methods `.is_some()`, `.is_none()`, `.is_ok()`, `.is_err()`, `.unwrap_or(default)`, `.ok()`, `.err()`. Missing variants fail statically (`E0310`).
 
 Variables and mutability (value semantics / copy-on-write):
 - `let x = 10`: immutable.

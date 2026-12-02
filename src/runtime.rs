@@ -2203,6 +2203,37 @@ pub fn mora_value_to_json_value(val: &Value) -> Result<JsonValue, RuntimeError> 
             }
             Ok(JsonValue::Object(obj))
         }
+        Value::Option(opt) => match opt {
+            Some(inner) => mora_value_to_json_value(inner),
+            None => Ok(JsonValue::Null),
+        },
+        Value::Result(res) => {
+            let mut obj = Map::new();
+            match res {
+                Ok(v) => {
+                    obj.insert("ok".to_string(), mora_value_to_json_value(v)?);
+                }
+                Err(e) => {
+                    obj.insert("err".to_string(), mora_value_to_json_value(e)?);
+                }
+            }
+            Ok(JsonValue::Object(obj))
+        }
+        Value::Enum {
+            enum_name,
+            variant,
+            fields,
+        } => {
+            let mut obj = Map::new();
+            obj.insert("enum".to_string(), JsonValue::String(enum_name.clone()));
+            obj.insert("variant".to_string(), JsonValue::String(variant.clone()));
+            let mut arr = Vec::with_capacity(fields.len());
+            for item in fields.iter() {
+                arr.push(mora_value_to_json_value(item)?);
+            }
+            obj.insert("fields".to_string(), JsonValue::Array(arr));
+            Ok(JsonValue::Object(obj))
+        }
         Value::Tensor(t) => tensor_to_json_rec(&t.data, &t.shape, 0),
         other => Err(RuntimeError::new(
             "json",

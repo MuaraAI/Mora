@@ -101,7 +101,11 @@ impl<'a> Parser<'a> {
         while !self.at_eof() {
             if matches!(
                 self.current().kind,
-                TokenKind::Fn | TokenKind::Schema | TokenKind::Extern | TokenKind::Import
+                TokenKind::Fn
+                    | TokenKind::Schema
+                    | TokenKind::Enum
+                    | TokenKind::Extern
+                    | TokenKind::Import
             ) || matches!(&self.current().kind, TokenKind::Ident(s) if s == "test")
             {
                 return;
@@ -186,6 +190,13 @@ impl<'a> Parser<'a> {
                         self.synchronize_top_level();
                     }
                 }
+                TokenKind::Enum => {
+                    if let Some(e) = self.parse_enum() {
+                        items.push(Item::Enum(e));
+                    } else {
+                        self.synchronize_top_level();
+                    }
+                }
                 TokenKind::Fn => {
                     if let Some(f) = self.parse_fn() {
                         items.push(Item::Fn(f));
@@ -213,7 +224,7 @@ impl<'a> Parser<'a> {
                         codes::E0201_SYNTAX_ERROR,
                         tok.span,
                         format!(
-                            "di level top-level hanya boleh 'import', 'fn', 'extern fn', 'schema', atau 'test', ditemukan {}",
+                            "di level top-level hanya boleh 'import', 'fn', 'extern fn', 'schema', 'enum', atau 'test', ditemukan {}",
                             tok.kind.describe()
                         ),
                         Some("bungkus kode eksekusi di dalam `fn main() { ... }` atau `test \"nama\" { ... }`"),
@@ -303,6 +314,97 @@ impl<'a> Parser<'a> {
                     tok.span,
                     format!(
                         "mengharapkan baris baru, ',', atau '}}' setelah field schema, ditemukan {}",
+                        tok.kind.describe()
+                    ),
+                    None,
+                );
+                return None;
+            }
+        }
+    }
+
+    fn parse_enum(&mut self) -> Option<EnumDecl> {
+        let kw = self.advance(); // 'enum'
+        let (name, name_span) = self.expect_ident("nama enum")?;
+        self.expect_kind(TokenKind::LBrace, "'{'", true)?;
+        let mut variants = Vec::new();
+        loop {
+            while matches!(
+                self.current().kind,
+                TokenKind::Newline | TokenKind::Semicolon | TokenKind::Comma
+            ) {
+                self.advance();
+            }
+            if self.current().kind == TokenKind::RBrace {
+                let close = self.advance();
+                return Some(EnumDecl {
+                    name,
+                    name_span,
+                    variants,
+                    span: kw.span.merge(close.span),
+                });
+            }
+            if self.at_eof() {
+                let sp = self.current().span;
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    sp,
+                    format!("enum '{}' tidak ditutup dengan '}}'", name),
+                    None,
+                );
+                return None;
+            }
+            let (vname, vspan) = self.expect_ident("nama varian enum")?;
+            let mut fields = Vec::new();
+            let mut end_span = vspan;
+            if self.current().kind == TokenKind::LParen {
+                self.advance(); // '('
+                loop {
+                    self.skip_newlines();
+                    if self.current().kind == TokenKind::RParen {
+                        end_span = self.advance().span;
+                        break;
+                    }
+                    fields.push(self.parse_type_ann()?);
+                    self.skip_newlines();
+                    if self.current().kind == TokenKind::Comma {
+                        self.advance();
+                        continue;
+                    } else if self.current().kind == TokenKind::RParen {
+                        end_span = self.advance().span;
+                        break;
+                    } else {
+                        let tok = self.current().clone();
+                        self.error(
+                            codes::E0201_SYNTAX_ERROR,
+                            tok.span,
+                            format!(
+                                "mengharapkan ',' atau ')' pada payload varian enum '{}', ditemukan {}",
+                                vname,
+                                tok.kind.describe()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                }
+            }
+            variants.push(EnumVariant {
+                name: vname,
+                name_span: vspan,
+                fields,
+                span: vspan.merge(end_span),
+            });
+            if !matches!(
+                self.current().kind,
+                TokenKind::Newline | TokenKind::Comma | TokenKind::Semicolon | TokenKind::RBrace
+            ) {
+                let tok = self.current().clone();
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!(
+                        "mengharapkan baris baru, ',', atau '}}' setelah varian enum, ditemukan {}",
                         tok.kind.describe()
                     ),
                     None,
@@ -505,6 +607,29 @@ impl<'a> Parser<'a> {
                 self.skip_newlines();
                 let close = self.expect_kind(TokenKind::RBracket, "']' menutup Task[...]", true)?;
                 Some(TypeAnn::Task(Box::new(inner), span.merge(close.span)))
+            }
+            "Option" => {
+                self.expect_kind(TokenKind::LBracket, "'[' setelah 'Option'", false)?;
+                let inner = self.parse_type_ann()?;
+                self.skip_newlines();
+                let close =
+                    self.expect_kind(TokenKind::RBracket, "']' menutup Option[...]", true)?;
+                Some(TypeAnn::Option(Box::new(inner), span.merge(close.span)))
+            }
+            "Result" => {
+                self.expect_kind(TokenKind::LBracket, "'[' setelah 'Result'", false)?;
+                let ok_ty = self.parse_type_ann()?;
+                self.skip_newlines();
+                self.expect_kind(TokenKind::Comma, "',' antara tipe Ok dan Err Result", true)?;
+                let err_ty = self.parse_type_ann()?;
+                self.skip_newlines();
+                let close =
+                    self.expect_kind(TokenKind::RBracket, "']' menutup Result[...]", true)?;
+                Some(TypeAnn::Result(
+                    Box::new(ok_ty),
+                    Box::new(err_ty),
+                    span.merge(close.span),
+                ))
             }
             _ => Some(TypeAnn::Named(name, span)),
         }
@@ -988,6 +1113,7 @@ impl<'a> Parser<'a> {
                 let span = tok.span.merge(inner.span);
                 Some(Expr::new(ExprKind::Spawn(Box::new(inner)), span))
             }
+            TokenKind::Match => self.parse_match_expr(),
             TokenKind::LParen => {
                 self.advance();
                 self.skip_newlines();
@@ -999,9 +1125,11 @@ impl<'a> Parser<'a> {
             TokenKind::LBracket => self.parse_list_lit(),
             TokenKind::LBrace if allow_struct_lit => self.parse_map_lit(),
             TokenKind::Ident(name) => {
-                // Check for TypeArg like `f32[?N, 1536]`, `list[str]`, `map[str, i64]`, `Task[str]`
-                if matches!(name.as_str(), "f32" | "list" | "map" | "Task")
-                    && self.peek_raw(1).kind == TokenKind::LBracket
+                // Check for TypeArg like `f32[?N, 1536]`, `list[str]`, `map[str, i64]`, `Task[str]`, `Option[str]`, `Result[str, str]`
+                if matches!(
+                    name.as_str(),
+                    "f32" | "list" | "map" | "Task" | "Option" | "Result"
+                ) && self.peek_raw(1).kind == TokenKind::LBracket
                 {
                     let ty = self.parse_type_ann()?;
                     let span = ty.span();
@@ -1009,7 +1137,55 @@ impl<'a> Parser<'a> {
                 }
 
                 self.advance();
-                if allow_struct_lit && self.current().kind == TokenKind::LBrace {
+                if self.current().kind == TokenKind::ColonColon {
+                    self.advance(); // '::'
+                    let (variant, variant_span) = self.expect_ident("nama varian enum")?;
+                    let mut args = Vec::new();
+                    let mut end_span = variant_span;
+                    if self.current().kind == TokenKind::LParen {
+                        self.advance(); // '('
+                        loop {
+                            self.skip_newlines();
+                            if self.current().kind == TokenKind::RParen {
+                                end_span = self.advance().span;
+                                break;
+                            }
+                            args.push(self.parse_expr(true)?);
+                            self.skip_newlines();
+                            if self.current().kind == TokenKind::Comma {
+                                self.advance();
+                                continue;
+                            } else if self.current().kind == TokenKind::RParen {
+                                end_span = self.advance().span;
+                                break;
+                            } else {
+                                let t = self.current().clone();
+                                self.error(
+                                    codes::E0201_SYNTAX_ERROR,
+                                    t.span,
+                                    format!(
+                                        "mengharapkan ',' atau ')' pada konstruktor varian '{}::{}', ditemukan {}",
+                                        name,
+                                        variant,
+                                        t.kind.describe()
+                                    ),
+                                    None,
+                                );
+                                return None;
+                            }
+                        }
+                    }
+                    Some(Expr::new(
+                        ExprKind::EnumCtor {
+                            enum_name: name,
+                            enum_span: tok.span,
+                            variant,
+                            variant_span,
+                            args,
+                        },
+                        tok.span.merge(end_span),
+                    ))
+                } else if allow_struct_lit && self.current().kind == TokenKind::LBrace {
                     self.parse_struct_lit(name, tok.span)
                 } else {
                     Some(Expr::new(ExprKind::Ident(name), tok.span))
@@ -1237,6 +1413,233 @@ impl<'a> Parser<'a> {
             span,
         ))
     }
+
+    fn looks_like_map_lit(&self) -> bool {
+        if self.current().kind != TokenKind::LBrace {
+            return false;
+        }
+        let mut idx = self.pos + 1;
+        while let Some(tok) = self.tokens.get(idx) {
+            if tok.kind == TokenKind::Newline {
+                idx += 1;
+            } else {
+                break;
+            }
+        }
+        let Some(first) = self.tokens.get(idx) else {
+            return false;
+        };
+        if !matches!(
+            first.kind,
+            TokenKind::Str(_)
+                | TokenKind::Int(_)
+                | TokenKind::Float(_)
+                | TokenKind::True
+                | TokenKind::False
+                | TokenKind::Ident(_)
+        ) {
+            return false;
+        }
+        idx += 1;
+        while let Some(tok) = self.tokens.get(idx) {
+            if tok.kind == TokenKind::Newline {
+                idx += 1;
+            } else {
+                return tok.kind == TokenKind::Colon;
+            }
+        }
+        false
+    }
+
+    fn parse_match_expr(&mut self) -> Option<Expr> {
+        let kw = self.advance(); // 'match'
+        self.skip_newlines();
+        let scrutinee = self.parse_expr(false)?;
+        self.expect_kind(TokenKind::LBrace, "'{'", true)?;
+        let mut arms = Vec::new();
+        loop {
+            while matches!(
+                self.current().kind,
+                TokenKind::Newline | TokenKind::Comma | TokenKind::Semicolon
+            ) {
+                self.advance();
+            }
+            if self.current().kind == TokenKind::RBrace {
+                let close = self.advance();
+                return Some(Expr::new(
+                    ExprKind::Match {
+                        scrutinee: Box::new(scrutinee),
+                        arms,
+                    },
+                    kw.span.merge(close.span),
+                ));
+            }
+            if self.at_eof() {
+                let sp = self.current().span;
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    sp,
+                    "blok 'match' tidak ditutup dengan '}'",
+                    None,
+                );
+                return None;
+            }
+            let (pattern, pat_span) = self.parse_match_pattern()?;
+            self.expect_kind(TokenKind::FatArrow, "'=>'", true)?;
+            self.skip_newlines();
+            let (body, end_span) = if self.current().kind == TokenKind::LBrace
+                && !self.looks_like_map_lit()
+            {
+                let blk = self.parse_block()?;
+                let sp = blk.span;
+                (MatchArmBody::Block(blk), sp)
+            } else {
+                let e = self.parse_expr(true)?;
+                let sp = e.span;
+                (MatchArmBody::Expr(Box::new(e)), sp)
+            };
+            arms.push(MatchArm {
+                pattern,
+                body,
+                span: pat_span.merge(end_span),
+            });
+            if !matches!(
+                self.current().kind,
+                TokenKind::Newline | TokenKind::Comma | TokenKind::Semicolon | TokenKind::RBrace
+            ) {
+                let tok = self.current().clone();
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!(
+                        "mengharapkan baris baru, ',', atau '}}' setelah cabang match, ditemukan {}",
+                        tok.kind.describe()
+                    ),
+                    None,
+                );
+                return None;
+            }
+        }
+    }
+
+    fn parse_match_pattern(&mut self) -> Option<(MatchPattern, Span)> {
+        self.skip_newlines();
+        let tok = self.current().clone();
+        match tok.kind {
+            TokenKind::Int(v) => {
+                self.advance();
+                Some((MatchPattern::IntLit(v, tok.span), tok.span))
+            }
+            TokenKind::Minus => {
+                self.advance();
+                let next = self.current().clone();
+                match next.kind {
+                    TokenKind::Int(v) => {
+                        self.advance();
+                        let sp = tok.span.merge(next.span);
+                        Some((MatchPattern::IntLit(-v, sp), sp))
+                    }
+                    _ => {
+                        self.error(
+                            codes::E0202_EXPECTED_ELEMENT,
+                            next.span,
+                            format!(
+                                "mengharapkan integer setelah '-' pada pola match, ditemukan {}",
+                                next.kind.describe()
+                            ),
+                            None,
+                        );
+                        None
+                    }
+                }
+            }
+            TokenKind::True => {
+                self.advance();
+                Some((MatchPattern::BoolLit(true, tok.span), tok.span))
+            }
+            TokenKind::False => {
+                self.advance();
+                Some((MatchPattern::BoolLit(false, tok.span), tok.span))
+            }
+            TokenKind::Str(s) => {
+                self.advance();
+                Some((MatchPattern::StrLit(s, tok.span), tok.span))
+            }
+            TokenKind::Ident(first) => {
+                self.advance();
+                if first == "_"
+                    && self.current().kind != TokenKind::ColonColon
+                    && self.current().kind != TokenKind::LParen
+                {
+                    return Some((MatchPattern::Wildcard(tok.span), tok.span));
+                }
+                let (enum_name, variant, variant_span, mut end_span) =
+                    if self.current().kind == TokenKind::ColonColon {
+                        self.advance(); // '::'
+                        let (var, vspan) = self.expect_ident("nama varian enum")?;
+                        (Some((first, tok.span)), var, vspan, vspan)
+                    } else {
+                        (None, first, tok.span, tok.span)
+                    };
+                let mut bindings = Vec::new();
+                if self.current().kind == TokenKind::LParen {
+                    self.advance(); // '('
+                    loop {
+                        self.skip_newlines();
+                        if self.current().kind == TokenKind::RParen {
+                            end_span = self.advance().span;
+                            break;
+                        }
+                        let (bname, bspan) = self.expect_ident("nama binding pola match")?;
+                        bindings.push((bname, bspan));
+                        self.skip_newlines();
+                        if self.current().kind == TokenKind::Comma {
+                            self.advance();
+                            continue;
+                        } else if self.current().kind == TokenKind::RParen {
+                            end_span = self.advance().span;
+                            break;
+                        } else {
+                            let t = self.current().clone();
+                            self.error(
+                                codes::E0201_SYNTAX_ERROR,
+                                t.span,
+                                format!(
+                                    "mengharapkan ',' atau ')' pada binding pola match, ditemukan {}",
+                                    t.kind.describe()
+                                ),
+                                None,
+                            );
+                            return None;
+                        }
+                    }
+                }
+                let sp = tok.span.merge(end_span);
+                Some((
+                    MatchPattern::Variant {
+                        enum_name,
+                        variant,
+                        variant_span,
+                        bindings,
+                        span: sp,
+                    },
+                    sp,
+                ))
+            }
+            _ => {
+                self.error(
+                    codes::E0202_EXPECTED_ELEMENT,
+                    tok.span,
+                    format!(
+                        "mengharapkan pola match (varian, literal, atau '_'), ditemukan {}",
+                        tok.kind.describe()
+                    ),
+                    None,
+                );
+                None
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1354,5 +1757,49 @@ fn attn(x: f32[Batch, D * 4], y: f32[Batch, A + B], z: f32[Batch, (H * Dh) / H])
             panic!("expected tensor");
         };
         assert!(matches!(dims_z[1], DimAnn::BinOp { op: DimOp::Div, .. }));
+    }
+
+    #[test]
+    fn parse_enum_option_result_and_match() {
+        let code = r#"
+enum Reply {
+    Text(str)
+    Tool(str, i64)
+    Empty
+}
+
+fn handle(r: Result[Option[Reply], str], code: i64) -> str {
+    match code {
+        -1 => {
+            return "neg"
+        }
+        _ => {}
+    }
+    let out = match r {
+        Ok(opt) => match opt {
+            Some(rep) => match rep {
+                Reply::Text(s) => s
+                Reply::Tool(name, n) => name + str(n)
+                Reply::Empty => "empty"
+            }
+            None => "none"
+        }
+        Err(e) => {
+            return "err: " + e
+        }
+    }
+    return out
+}
+"#;
+        let src = SourceFile::new("enum_match.mr", code);
+        let tokens = lex(&src).expect("lex ok");
+        let prog = parse(&src, &tokens).expect("parse ok");
+        assert_eq!(prog.items.len(), 2);
+        let Item::Enum(en) = &prog.items[0] else {
+            panic!("expected enum");
+        };
+        assert_eq!(en.name, "Reply");
+        assert_eq!(en.variants.len(), 3);
+        assert_eq!(en.variants[1].fields.len(), 2);
     }
 }

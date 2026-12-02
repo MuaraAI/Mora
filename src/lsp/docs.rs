@@ -27,6 +27,12 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "len" => Some("```mora\nfn len(value: str | list[T] | map[K, V] | f32[..]) -> i64\n```\nReturns string byte length, list/map entry count, or leading tensor dimension."),
         "spawn" | "join" => Some("```mora\nspawn call(..) -> Task[T]  |  join(task: Task[T]) -> T\n```\nStructured single-threaded async concurrency over Tokio `LocalSet`."),
         "map" => Some("```mora\nmap[K, V]\n```\nOrdered hash/tree map with `str`, `i64`, or `bool` keys and CoW value semantics."),
+        "Option" => Some("```mora\nOption[T]\n```\nNullable sum type with variants `Some(T)` and `None`. Methods: `.is_some()`, `.is_none()`, `.unwrap_or(default)`."),
+        "Result" => Some("```mora\nResult[T, E]\n```\nError-handling sum type with variants `Ok(T)` and `Err(E)`. Methods: `.is_ok()`, `.is_err()`, `.unwrap_or(default)`, `.ok()`, `.err()`."),
+        "Some" | "None" => Some("```mora\nSome(val) -> Option[T]  |  None: Option[T]\n```\nConstructors for the built-in `Option[T]` sum type."),
+        "Ok" | "Err" => Some("```mora\nOk(val) -> Result[T, E]  |  Err(err) -> Result[T, E]\n```\nConstructors for the built-in `Result[T, E]` sum type."),
+        "enum" => Some("```mora\nenum Name { Variant, Payload(T1, T2) }\n```\nDeclares a tagged union (sum type) matched exhaustively via `match`."),
+        "match" => Some("```mora\nmatch expr { Pattern => body }\n```\nExhaustive pattern matching over `enum`, `Option`, `Result`, `bool`, `i64`, and `str`."),
         "ProcResult" => Some("```mora\nschema ProcResult { status: i64, stdout: str, stderr: str }\n```\nCaptured exit status, stdout, and stderr returned by `proc.run(...)`."),
         "llm" => Some("`llm` namespace: `llm.ask`, `llm.stream`, `llm.embed`, `llm.embed_one`."),
         "http" => Some("`http` namespace: `http.get`, `http.post`, `http.get_json`, `http.serve`, `http.text`, `http.json`, `http.response`."),
@@ -248,6 +254,8 @@ pub(super) fn is_keyword_or_primitive(name: &str) -> bool {
             | "break"
             | "continue"
             | "schema"
+            | "enum"
+            | "match"
             | "try"
             | "catch"
             | "spawn"
@@ -260,6 +268,12 @@ pub(super) fn is_keyword_or_primitive(name: &str) -> bool {
             | "str"
             | "list"
             | "map"
+            | "Option"
+            | "Result"
+            | "Some"
+            | "None"
+            | "Ok"
+            | "Err"
             | "Task"
             | "Request"
             | "Response"

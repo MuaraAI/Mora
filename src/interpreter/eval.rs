@@ -42,7 +42,16 @@ fn eval_stmt<'a>(
             Stmt::Let {
                 name, ty, value, span, ..
             } => {
-                let val = eval_expr(shared.clone(), value, env).await?;
+                let val = if let ExprKind::Match { scrutinee, arms } = &value.kind {
+                    match eval_match_outcome(shared.clone(), scrutinee, arms, env, value.span)
+                        .await?
+                    {
+                        MatchOutcome::Value(v) => v,
+                        MatchOutcome::Flow(sig) => return Ok(sig),
+                    }
+                } else {
+                    eval_expr(shared.clone(), value, env).await?
+                };
                 if let (Some(ann), Value::Tensor(t)) = (ty, &val) {
                     let expected_dims = resolve_ann_dims(ann, env);
                     enforce_tensor_dims(t, &expected_dims, &mut env.runtime_dims, &env.sig_dims)
@@ -52,7 +61,16 @@ fn eval_stmt<'a>(
                 Ok(Flow::Normal)
             }
             Stmt::Assign { target, value, span } => {
-                let new_val = eval_expr(shared.clone(), value, env).await?;
+                let new_val = if let ExprKind::Match { scrutinee, arms } = &value.kind {
+                    match eval_match_outcome(shared.clone(), scrutinee, arms, env, value.span)
+                        .await?
+                    {
+                        MatchOutcome::Value(v) => v,
+                        MatchOutcome::Flow(sig) => return Ok(sig),
+                    }
+                } else {
+                    eval_expr(shared.clone(), value, env).await?
+                };
                 assign_to_target(shared, target, new_val, env, *span).await?;
                 Ok(Flow::Normal)
             }
@@ -165,7 +183,16 @@ fn eval_stmt<'a>(
             }
             Stmt::Return(expr_opt, _) => {
                 let val = match expr_opt {
-                    Some(e) => eval_expr(shared, e, env).await?,
+                    Some(e) => {
+                        if let ExprKind::Match { scrutinee, arms } = &e.kind {
+                            match eval_match_outcome(shared, scrutinee, arms, env, e.span).await? {
+                                MatchOutcome::Value(v) => v,
+                                MatchOutcome::Flow(sig) => return Ok(sig),
+                            }
+                        } else {
+                            eval_expr(shared, e, env).await?
+                        }
+                    }
                     None => Value::Void,
                 };
                 Ok(Flow::Return(val))
@@ -202,8 +229,15 @@ fn eval_stmt<'a>(
                 }
             }
             Stmt::ExprStmt(expr, _) => {
-                eval_expr(shared, expr, env).await?;
-                Ok(Flow::Normal)
+                if let ExprKind::Match { scrutinee, arms } = &expr.kind {
+                    match eval_match_outcome(shared, scrutinee, arms, env, expr.span).await? {
+                        MatchOutcome::Value(_) => Ok(Flow::Normal),
+                        MatchOutcome::Flow(sig) => Ok(sig),
+                    }
+                } else {
+                    eval_expr(shared, expr, env).await?;
+                    Ok(Flow::Normal)
+                }
             }
         }
     })
@@ -447,10 +481,18 @@ pub(super) fn eval_expr<'a>(
             ExprKind::FloatLit(v) => Ok(Value::Float(*v, None)),
             ExprKind::BoolLit(v) => Ok(Value::Bool(*v)),
             ExprKind::StrLit(s) => Ok(Value::Str(Rc::new(s.clone()))),
-            ExprKind::Ident(name) => env.get(name).cloned().ok_or_else(|| {
-                RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", name))
-                    .with_span(expr.span)
-            }),
+            ExprKind::Ident(name) => {
+                if let Some(v) = env.get(name) {
+                    Ok(v.clone())
+                } else if name == "None" {
+                    Ok(Value::Option(None))
+                } else {
+                    Err(
+                        RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", name))
+                            .with_span(expr.span),
+                    )
+                }
+            }
             ExprKind::ListLit(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items {
@@ -665,6 +707,72 @@ pub(super) fn eval_expr<'a>(
                         .with_span(expr.span));
                 };
                 eval_spawn_call(shared, callee, args, env, inner.span).await
+            }
+            ExprKind::EnumCtor {
+                enum_name,
+                variant,
+                args,
+                ..
+            } => {
+                let mut vals = Vec::with_capacity(args.len());
+                for arg in args {
+                    vals.push(eval_expr(shared.clone(), arg, env).await?);
+                }
+                if enum_name == "Option" {
+                    match variant.as_str() {
+                        "Some" => {
+                            let val = vals.into_iter().next().ok_or_else(|| {
+                                RuntimeError::new("runtime", "Option::Some membutuhkan 1 argumen")
+                                    .with_span(expr.span)
+                            })?;
+                            Ok(Value::Option(Some(Box::new(val))))
+                        }
+                        "None" => Ok(Value::Option(None)),
+                        _ => Err(RuntimeError::new(
+                            "runtime",
+                            format!("Option tidak memiliki varian '{}'", variant),
+                        )
+                        .with_span(expr.span)),
+                    }
+                } else if enum_name == "Result" {
+                    match variant.as_str() {
+                        "Ok" => {
+                            let val = vals.into_iter().next().ok_or_else(|| {
+                                RuntimeError::new("runtime", "Result::Ok membutuhkan 1 argumen")
+                                    .with_span(expr.span)
+                            })?;
+                            Ok(Value::Result(Ok(Box::new(val))))
+                        }
+                        "Err" => {
+                            let val = vals.into_iter().next().ok_or_else(|| {
+                                RuntimeError::new("runtime", "Result::Err membutuhkan 1 argumen")
+                                    .with_span(expr.span)
+                            })?;
+                            Ok(Value::Result(Err(Box::new(val))))
+                        }
+                        _ => Err(RuntimeError::new(
+                            "runtime",
+                            format!("Result tidak memiliki varian '{}'", variant),
+                        )
+                        .with_span(expr.span)),
+                    }
+                } else {
+                    Ok(Value::Enum {
+                        enum_name: enum_name.clone(),
+                        variant: variant.clone(),
+                        fields: Rc::new(vals),
+                    })
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                match eval_match_outcome(shared, scrutinee, arms, env, expr.span).await? {
+                    MatchOutcome::Value(v) => Ok(v),
+                    MatchOutcome::Flow(_) => Err(RuntimeError::new(
+                        "runtime",
+                        "return/break/continue keluar dari ekspresi 'match' bersarang",
+                    )
+                    .with_span(expr.span)),
+                }
             }
             ExprKind::Call { callee, args } => {
                 eval_call(shared, callee, args, env, expr.span).await
@@ -884,5 +992,137 @@ fn eval_binary(
         (BinaryOp::GtEq, Value::Str(a), Value::Str(b)) => Ok(Value::Bool(a >= b)),
         _ => Err(RuntimeError::new("runtime", "operasi biner tidak valid")),
     }
+}
+
+enum MatchOutcome {
+    Value(Value),
+    Flow(Flow),
+}
+
+fn match_pattern(pattern: &MatchPattern, val: &Value) -> Option<Vec<(String, Value)>> {
+    match pattern {
+        MatchPattern::Wildcard(_) => Some(Vec::new()),
+        MatchPattern::IntLit(v, _) => matches!(val, Value::Int(x) if x == v).then(Vec::new),
+        MatchPattern::BoolLit(b, _) => matches!(val, Value::Bool(x) if x == b).then(Vec::new),
+        MatchPattern::StrLit(s, _) => {
+            matches!(val, Value::Str(x) if x.as_str() == s.as_str()).then(Vec::new)
+        }
+        MatchPattern::Variant {
+            enum_name,
+            variant,
+            bindings,
+            ..
+        } => match val {
+            Value::Option(opt) => {
+                if let Some((en, _)) = enum_name {
+                    if en != "Option" {
+                        return None;
+                    }
+                }
+                match (variant.as_str(), opt) {
+                    ("Some", Some(inner)) if bindings.len() == 1 => {
+                        let mut out = Vec::new();
+                        if bindings[0].0 != "_" {
+                            out.push((bindings[0].0.clone(), (**inner).clone()));
+                        }
+                        Some(out)
+                    }
+                    ("None", None) if bindings.is_empty() => Some(Vec::new()),
+                    _ => None,
+                }
+            }
+            Value::Result(res) => {
+                if let Some((en, _)) = enum_name {
+                    if en != "Result" {
+                        return None;
+                    }
+                }
+                match (variant.as_str(), res) {
+                    ("Ok", Ok(inner)) if bindings.len() == 1 => {
+                        let mut out = Vec::new();
+                        if bindings[0].0 != "_" {
+                            out.push((bindings[0].0.clone(), (**inner).clone()));
+                        }
+                        Some(out)
+                    }
+                    ("Err", Err(inner)) if bindings.len() == 1 => {
+                        let mut out = Vec::new();
+                        if bindings[0].0 != "_" {
+                            out.push((bindings[0].0.clone(), (**inner).clone()));
+                        }
+                        Some(out)
+                    }
+                    _ => None,
+                }
+            }
+            Value::Enum {
+                enum_name: val_enum,
+                variant: val_var,
+                fields,
+            } => {
+                if let Some((en, _)) = enum_name {
+                    if en != val_enum {
+                        return None;
+                    }
+                }
+                if val_var != variant || bindings.len() != fields.len() {
+                    return None;
+                }
+                let mut out = Vec::with_capacity(bindings.len());
+                for ((bname, _), fval) in bindings.iter().zip(fields.iter()) {
+                    if bname != "_" {
+                        out.push((bname.clone(), fval.clone()));
+                    }
+                }
+                Some(out)
+            }
+            _ => None,
+        },
+    }
+}
+
+fn eval_match_outcome<'a>(
+    shared: Rc<SharedState>,
+    scrutinee: &'a Expr,
+    arms: &'a [MatchArm],
+    env: &'a mut Env,
+    span: Span,
+) -> BoxFut<'a, Result<MatchOutcome, RuntimeError>> {
+    Box::pin(async move {
+        let scrut_val = eval_expr(shared.clone(), scrutinee, env).await?;
+        for arm in arms {
+            if let Some(bound) = match_pattern(&arm.pattern, &scrut_val) {
+                env.push_scope();
+                for (bname, bval) in bound {
+                    env.define(&bname, bval);
+                }
+                let res = match &arm.body {
+                    MatchArmBody::Block(blk) => match eval_block(shared, blk, env).await {
+                        Ok(Flow::Normal) => Ok(MatchOutcome::Value(Value::Void)),
+                        Ok(sig) => Ok(MatchOutcome::Flow(sig)),
+                        Err(e) => Err(e),
+                    },
+                    MatchArmBody::Expr(e) => {
+                        if let ExprKind::Match {
+                            scrutinee: inner_s,
+                            arms: inner_arms,
+                        } = &e.kind
+                        {
+                            eval_match_outcome(shared, inner_s, inner_arms, env, e.span).await
+                        } else {
+                            eval_expr(shared, e, env).await.map(MatchOutcome::Value)
+                        }
+                    }
+                };
+                env.pop_scope();
+                return res;
+            }
+        }
+        Err(RuntimeError::new(
+            "runtime",
+            format!("tidak ada cabang match yang cocok untuk nilai {}", scrut_val),
+        )
+        .with_span(span))
+    })
 }
 

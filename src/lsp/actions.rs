@@ -5,7 +5,10 @@ use std::collections::HashSet;
 
 use serde_json::{json, Value};
 
-use crate::ast::{AssignTarget, BinaryOp, Block, DimAnn, ElseBranch, Expr, ExprKind, Item, Stmt, TypeAnn};
+use crate::ast::{
+    AssignTarget, BinaryOp, Block, DimAnn, ElseBranch, Expr, ExprKind, Item, MatchArmBody, Stmt,
+    TypeAnn,
+};
 use crate::span::Span;
 
 use super::protocol::{
@@ -161,6 +164,24 @@ pub(super) fn walk_exprs_collect<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
             walk_exprs_collect(object, out);
             walk_exprs_collect(index, out);
         }
+        ExprKind::EnumCtor { args, .. } => {
+            for a in args {
+                walk_exprs_collect(a, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            walk_exprs_collect(scrutinee, out);
+            for arm in arms {
+                match &arm.body {
+                    MatchArmBody::Expr(e) => walk_exprs_collect(e, out),
+                    MatchArmBody::Block(b) => {
+                        for st in &b.stmts {
+                            collect_all_exprs_in_stmt(st, out);
+                        }
+                    }
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -257,10 +278,10 @@ pub(super) fn collect_matching_dim_anns(
     out: &mut Vec<Span>,
 ) {
     match ty {
-        TypeAnn::List(inner, _) | TypeAnn::Task(inner, _) => {
+        TypeAnn::List(inner, _) | TypeAnn::Task(inner, _) | TypeAnn::Option(inner, _) => {
             collect_matching_dim_anns(inner, is_runtime, old_name, out);
         }
-        TypeAnn::Map(k, v, _) => {
+        TypeAnn::Map(k, v, _) | TypeAnn::Result(k, v, _) => {
             collect_matching_dim_anns(k, is_runtime, old_name, out);
             collect_matching_dim_anns(v, is_runtime, old_name, out);
         }

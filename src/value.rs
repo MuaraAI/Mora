@@ -67,6 +67,13 @@ pub enum Value {
         name: String,
         fields: Rc<BTreeMap<String, Value>>,
     },
+    Option(Option<Box<Value>>),
+    Result(Result<Box<Value>, Box<Value>>),
+    Enum {
+        enum_name: String,
+        variant: String,
+        fields: Rc<Vec<Value>>,
+    },
     Error {
         kind: String,
         message: String,
@@ -95,6 +102,13 @@ impl fmt::Debug for Value {
             Value::Map(m) => write!(f, "Map({:?})", m),
             Value::Tensor(t) => write!(f, "Tensor({:?})", t.shape),
             Value::Schema { name, fields } => write!(f, "{}({:?})", name, fields),
+            Value::Option(opt) => write!(f, "Option({:?})", opt),
+            Value::Result(res) => write!(f, "Result({:?})", res),
+            Value::Enum {
+                enum_name,
+                variant,
+                fields,
+            } => write!(f, "{}::{}({:?})", enum_name, variant, fields),
             Value::Error { kind, message } => write!(f, "Error({}: {})", kind, message),
             Value::Request(r) => write!(f, "Request({} {})", r.method, r.path),
             Value::Response(r) => write!(f, "Response({} {})", r.status, r.content_type),
@@ -171,6 +185,44 @@ impl fmt::Display for Value {
                 }
                 write!(f, " }}")
             }
+            Value::Option(opt) => match opt {
+                Some(v) => match v.as_ref() {
+                    Value::Str(s) => write!(f, "Some({:?})", s.as_str()),
+                    other => write!(f, "Some({})", other),
+                },
+                None => write!(f, "None"),
+            },
+            Value::Result(res) => match res {
+                Ok(v) => match v.as_ref() {
+                    Value::Str(s) => write!(f, "Ok({:?})", s.as_str()),
+                    other => write!(f, "Ok({})", other),
+                },
+                Err(e) => match e.as_ref() {
+                    Value::Str(s) => write!(f, "Err({:?})", s.as_str()),
+                    other => write!(f, "Err({})", other),
+                },
+            },
+            Value::Enum {
+                enum_name,
+                variant,
+                fields,
+            } => {
+                if fields.is_empty() {
+                    write!(f, "{}::{}", enum_name, variant)
+                } else {
+                    write!(f, "{}::{}(", enum_name, variant)?;
+                    for (i, v) in fields.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, ", ")?;
+                        }
+                        match v {
+                            Value::Str(s) => write!(f, "{:?}", s.as_str())?,
+                            other => write!(f, "{}", other)?,
+                        }
+                    }
+                    write!(f, ")")
+                }
+            }
             Value::Error { kind, message } => write!(f, "error[{}]: {}", kind, message),
             Value::Request(r) => write!(f, "Request({} {})", r.method, r.path),
             Value::Response(r) => write!(f, "Response({}: {})", r.status, r.body),
@@ -201,6 +253,20 @@ impl PartialEq for Value {
                     fields: fb,
                 },
             ) => na == nb && fa == fb,
+            (Value::Option(a), Value::Option(b)) => a == b,
+            (Value::Result(a), Value::Result(b)) => a == b,
+            (
+                Value::Enum {
+                    enum_name: ea,
+                    variant: va,
+                    fields: fa,
+                },
+                Value::Enum {
+                    enum_name: eb,
+                    variant: vb,
+                    fields: fb,
+                },
+            ) => ea == eb && va == vb && fa == fb,
             (
                 Value::Error {
                     kind: ka,

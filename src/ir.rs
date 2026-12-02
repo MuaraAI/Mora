@@ -1812,7 +1812,18 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 Box::new(self.resolve_type_ann(v)),
             ),
             TypeAnn::Task(inner, _) => Type::Task(Box::new(self.resolve_type_ann(inner))),
-            TypeAnn::Named(n, _) => Type::Schema(n.clone()),
+            TypeAnn::Option(inner, _) => Type::Option(Box::new(self.resolve_type_ann(inner))),
+            TypeAnn::Result(ok, err, _) => Type::Result(
+                Box::new(self.resolve_type_ann(ok)),
+                Box::new(self.resolve_type_ann(err)),
+            ),
+            TypeAnn::Named(n, _) => {
+                if self.parent.checked.enums.contains_key(n) {
+                    Type::Enum(n.clone())
+                } else {
+                    Type::Schema(n.clone())
+                }
+            }
             TypeAnn::Tensor(dims, _) => {
                 let d = dims.iter().map(dim_ann_to_dim).collect();
                 Type::Tensor(d)
@@ -2456,6 +2467,11 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             }
             ExprKind::Spawn(_) => {
                 self.parent.unsupported(expr.span, "spawn / Task");
+                (self.alloc_reg(), Type::Void)
+            }
+            ExprKind::EnumCtor { .. } | ExprKind::Match { .. } => {
+                self.parent
+                    .unsupported(expr.span, "enum / Option / Result / match");
                 (self.alloc_reg(), Type::Void)
             }
             ExprKind::StructLit { name, fields, .. } => {

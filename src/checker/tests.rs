@@ -734,3 +734,174 @@ fn main() {
             codes::E0303_SYMBOLIC_DIM_CONFLICT
         );
     }
+
+    #[test]
+    fn enum_option_result_and_exhaustive_match_checker() {
+        let ok_code = r#"
+enum Reply {
+    Text(str)
+    Tool(str, i64)
+    Empty
+}
+
+fn wrap_tensor(x: f32[Batch, D]) -> Option[f32[Batch, D]] {
+    return Some(x)
+}
+
+fn fetch(ok_flag: bool) -> Result[Reply, str] {
+    if ok_flag {
+        return Ok(Reply::Tool("search", 2))
+    }
+    return Err("timeout")
+}
+
+fn describe(res: Result[Reply, str], opt: Option[i64], code: i64) -> i64 {
+    let head = match code {
+        0 => 10
+        -1 => {
+            return -1
+        }
+        _ => 1
+    }
+    let val = opt.unwrap_or(head)
+    let _b = opt.is_some() && !opt.is_none() && res.is_ok() && !res.is_err()
+    let _o1: Option[Reply] = res.ok()
+    let _o2: Option[str] = res.err()
+    let rep = match res {
+        Ok(r) => r
+        Err(_) => {
+            return val
+        }
+    }
+    let extra = match rep {
+        Reply::Text(s) => len(s)
+        Reply::Tool(name, n) => len(name) + n
+        Reply::Empty => 0
+    }
+    return val + extra
+}
+
+fn main() {
+    let ot: Option[f32[2, 4]] = wrap_tensor(ones(2, 4))
+    assert(ot != None)
+    let n: Option[i64] = None
+    print(describe(fetch(true), n, 0))
+}
+"#;
+        check_code(ok_code).expect("enum/option/result program should typecheck");
+
+        // Non-exhaustive enum match -> E0310
+        let non_exh_enum = r#"
+enum Color {
+    Red
+    Green
+    Blue
+}
+fn code(c: Color) -> i64 {
+    return match c {
+        Color::Red => 1
+        Color::Green => 2
+    }
+}
+"#;
+        let errs = check_code(non_exh_enum).unwrap_err();
+        assert_eq!(errs[0].code, codes::E0310_CONTROL_FLOW);
+        assert!(errs[0].message.contains("Color::Blue"));
+
+        // Non-exhaustive Option -> E0310
+        let non_exh_opt = r#"
+fn get(o: Option[i64]) -> i64 {
+    return match o {
+        Some(v) => v
+    }
+}
+"#;
+        assert_eq!(
+            check_code(non_exh_opt).unwrap_err()[0].code,
+            codes::E0310_CONTROL_FLOW
+        );
+
+        // Non-exhaustive Result -> E0310
+        let non_exh_res = r#"
+fn get(r: Result[i64, str]) -> i64 {
+    return match r {
+        Ok(v) => v
+    }
+}
+"#;
+        assert_eq!(
+            check_code(non_exh_res).unwrap_err()[0].code,
+            codes::E0310_CONTROL_FLOW
+        );
+
+        // Non-exhaustive bool / i64 without '_' -> E0310
+        let non_exh_bool = r#"
+fn f(b: bool) -> i64 {
+    return match b {
+        true => 1
+    }
+}
+"#;
+        assert_eq!(
+            check_code(non_exh_bool).unwrap_err()[0].code,
+            codes::E0310_CONTROL_FLOW
+        );
+
+        let non_exh_i64 = r#"
+fn f(x: i64) -> i64 {
+    return match x {
+        1 => 10
+    }
+}
+"#;
+        assert_eq!(
+            check_code(non_exh_i64).unwrap_err()[0].code,
+            codes::E0310_CONTROL_FLOW
+        );
+
+        // Wrong variant payload arity -> E0306
+        let bad_arity = r#"
+enum Msg {
+    Pair(i64, str)
+}
+fn f(m: Msg) -> i64 {
+    return match m {
+        Msg::Pair(a) => a
+    }
+}
+"#;
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        // Duplicate variant arm -> E0309
+        let dup_arm = r#"
+fn f(o: Option[i64]) -> i64 {
+    return match o {
+        Some(a) => a
+        Some(b) => b
+        None => 0
+    }
+}
+"#;
+        assert_eq!(
+            check_code(dup_arm).unwrap_err()[0].code,
+            codes::E0309_DUPLICATE_DECL
+        );
+
+        // Arm return type mismatch -> E0306
+        let bad_arm_ty = r#"
+fn f(o: Option[i64]) -> i64 {
+    let x = match o {
+        Some(a) => a
+        None => "bad"
+    }
+    return x
+}
+"#;
+        assert_eq!(
+            check_code(bad_arm_ty).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }
