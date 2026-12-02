@@ -5521,12 +5521,14 @@ fn p20_stage1_self_hosting_morac_fixed_point_bootstrap() {
         "compiler/src/lexer.mr",
         "compiler/src/ast.mr",
         "compiler/src/parser.mr",
+        "compiler/src/manifest.mr",
         "compiler/src/loader.mr",
         "compiler/src/shapes.mr",
         "compiler/src/checker.mr",
         "compiler/src/runtime_c.mr",
         "compiler/src/runtime_tensor_c.mr",
         "compiler/src/codegen_c.mr",
+        "compiler/src/fmt.mr",
         "compiler/src/main.mr",
     ];
 
@@ -6166,4 +6168,206 @@ fn main() {
             assert_eq!(a, b);
         }
     }
+}
+
+#[test]
+fn p22_stage2b_morac_fmt_test_run_and_manifest() {
+    let dir = TempDirGuard::new("stage2b_tools_manifest");
+    let entry_mr = repo_path("compiler/src/main.mr");
+    let stage1_bin = dir.file("morac_s1");
+    let stage2_bin = dir.file("morac_s2");
+
+    let b1 = Command::new(mora_bin())
+        .args(["build", "--native", "-o"])
+        .arg(&stage1_bin)
+        .arg(&entry_mr)
+        .output()
+        .unwrap();
+    assert!(b1.status.success(), "stage1 failed: {}", String::from_utf8_lossy(&b1.stderr));
+    let b2 = Command::new(&stage1_bin)
+        .arg("build")
+        .arg(&entry_mr)
+        .arg("-o")
+        .arg(&stage2_bin)
+        .output()
+        .unwrap();
+    assert!(b2.status.success(), "stage2 failed: {}", String::from_utf8_lossy(&b2.stderr));
+
+    // 1. morac fmt: byte-for-byte parity with `mora fmt` across compiler + examples + messy input
+    let mut chk_cmd = Command::new(&stage2_bin);
+    chk_cmd.args(["fmt", "--check"]);
+    for rel in [
+        "compiler/src/token.mr",
+        "compiler/src/lexer.mr",
+        "compiler/src/ast.mr",
+        "compiler/src/parser.mr",
+        "compiler/src/manifest.mr",
+        "compiler/src/loader.mr",
+        "compiler/src/shapes.mr",
+        "compiler/src/checker.mr",
+        "compiler/src/runtime_c.mr",
+        "compiler/src/runtime_tensor_c.mr",
+        "compiler/src/codegen_c.mr",
+        "compiler/src/fmt.mr",
+        "compiler/src/main.mr",
+        "examples/linear_relu.mr",
+        "examples/tests_demo.mr",
+        "examples/tiny_llm/layers.mr",
+        "examples/tiny_llm/main.mr",
+    ] {
+        chk_cmd.arg(repo_path(rel));
+    }
+    let chk_out = chk_cmd.output().unwrap();
+    assert!(
+        chk_out.status.success(),
+        "morac_s2 fmt --check failed: {}",
+        String::from_utf8_lossy(&chk_out.stderr)
+    );
+
+    let messy_src = "// header comment\nschema  Pair{a:i64,b:str}\nenum Msg{OkMsg(i64),Empty}\nfn   calc(x:f32[Batch,D],w:f32[D,D*4])->f32[Batch,D*4]{let m={k:1,x:2};let z=Pair{a:1,b:\"hi\"};\nif(1==1){return x@w}else{return x@w}}\nfn main(){print(1);}\n";
+    let messy_mr = dir.file("messy.mr");
+    fs::write(&messy_mr, messy_src).unwrap();
+
+    let mc_chk1 = Command::new(&stage2_bin).arg("fmt").arg("--check").arg(&messy_mr).output().unwrap();
+    assert!(!mc_chk1.status.success());
+    let mc_chk1_err = String::from_utf8_lossy(&mc_chk1.stderr);
+    assert!(mc_chk1_err.contains("Needs formatting:"), "unexpected fmt --check stderr: {}", mc_chk1_err);
+
+    let mc_stdout = Command::new(&stage2_bin).arg("fmt").arg("--stdout").arg(&messy_mr).output().unwrap();
+    let rs_stdout = Command::new(mora_bin()).arg("fmt").arg("--stdout").arg(&messy_mr).output().unwrap();
+    assert!(mc_stdout.status.success());
+    assert!(rs_stdout.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&mc_stdout.stdout),
+        String::from_utf8_lossy(&rs_stdout.stdout),
+        "morac fmt vs mora fmt output mismatch"
+    );
+
+    let mc_fix = Command::new(&stage2_bin).arg("fmt").arg(&messy_mr).output().unwrap();
+    assert!(mc_fix.status.success());
+    let mc_chk2 = Command::new(&stage2_bin).arg("fmt").arg("--check").arg(&messy_mr).output().unwrap();
+    assert!(mc_chk2.status.success());
+
+    // 2. morac test: examples/tests_demo.mr, --filter, and isolated multi-test directory discovery
+    let tdemo = repo_path("examples/tests_demo.mr");
+    let tr = Command::new(&stage2_bin).arg("test").arg(&tdemo).output().unwrap();
+    assert!(tr.status.success(), "morac_s2 test tests_demo failed: {}", String::from_utf8_lossy(&tr.stderr));
+    let tr_s = String::from_utf8_lossy(&tr.stdout);
+    assert!(tr_s.contains("3 passed; 0 failed"), "unexpected test output: {}", tr_s);
+
+    let tr_f = Command::new(&stage2_bin).args(["test"]).arg(&tdemo).args(["--filter", "rms_block"]).output().unwrap();
+    assert!(tr_f.status.success());
+    assert!(String::from_utf8_lossy(&tr_f.stdout).contains("1 passed; 0 failed"));
+
+    let tdir = dir.file("tproj");
+    fs::create_dir_all(&tdir).unwrap();
+    fs::write(tdir.join("helper.mr"), "fn double_x(x: i64) -> i64 {\n    return x * 2\n}\n").unwrap();
+    fs::write(
+        tdir.join("suite_test.mr"),
+        "import \"./helper.mr\"\ntest \"fails first\" {\n    assert(false, \"boom\")\n}\ntest \"still runs second\" {\n    assert_eq(double_x(21), 42)\n}\n",
+    )
+    .unwrap();
+    let tr_iso = Command::new(&stage2_bin).arg("test").arg(&tdir).output().unwrap();
+    assert!(!tr_iso.status.success());
+    let tr_iso_s = String::from_utf8_lossy(&tr_iso.stdout);
+    assert!(tr_iso_s.contains("FAIL") && tr_iso_s.contains("PASS"), "{}", tr_iso_s);
+    assert!(tr_iso_s.contains("1 passed; 1 failed"), "{}", tr_iso_s);
+
+    // 3. morac run: direct run + CLI arg forwarding + exit code preservation
+    let run_lr = Command::new(&stage2_bin).arg("run").arg(repo_path("examples/linear_relu.mr")).output().unwrap();
+    let ref_lr = Command::new(mora_bin()).arg("run").arg(repo_path("examples/linear_relu.mr")).output().unwrap();
+    assert!(run_lr.status.success(), "morac run stderr: {}", String::from_utf8_lossy(&run_lr.stderr));
+    assert_eq!(String::from_utf8_lossy(&run_lr.stdout), String::from_utf8_lossy(&ref_lr.stdout));
+
+    let args_mr = dir.file("cli_args.mr");
+    fs::write(
+        &args_mr,
+        "fn main() {\n    let xs = os.args()\n    print(str.join(xs, \",\"))\n    if xs.len() == 2 && xs[1] == \"exit7\" {\n        os.exit(7)\n    }\n}\n",
+    )
+    .unwrap();
+    let ra = Command::new(&stage2_bin).arg("run").arg(&args_mr).args(["--", "alpha", "exit7"]).output().unwrap();
+    assert_eq!(ra.status.code(), Some(7));
+    assert_eq!(String::from_utf8_lossy(&ra.stdout), "alpha,exit7\n");
+
+    // 4. mora.toml + path & git dependency resolution in morac (including omitted <file.mr> entry)
+    let ws = dir.file("pkg_ws");
+    let lib_a = ws.join("lib_a");
+    let lib_b = ws.join("lib_b");
+    let app = ws.join("app");
+    fs::create_dir_all(lib_a.join("src")).unwrap();
+    fs::create_dir_all(&lib_b).unwrap();
+    fs::create_dir_all(app.join("src")).unwrap();
+
+    fs::write(lib_a.join("mora.toml"), "[package]\nname = \"lib_a\"\nversion = \"0.1.0\"\nentry = \"src/lib.mr\"\n").unwrap();
+    fs::write(lib_a.join("src/lib.mr"), "fn greet_a() -> str {\n    return \"A\"\n}\n").unwrap();
+    fs::write(lib_a.join("src/sub.mr"), "fn sub_msg() -> str {\n    return \"SUB\"\n}\n").unwrap();
+    fs::write(lib_b.join("custom.mr"), "fn bias_v() -> i64 {\n    return 41\n}\n").unwrap();
+
+    // Local bare/commit git repo tested via mora pkg add --git + lock + offline cache in morac_stage2
+    let git_src = ws.join("git_dep_repo");
+    fs::create_dir_all(git_src.join("src")).unwrap();
+    fs::write(git_src.join("mora.toml"), "[package]\nname = \"gdep\"\nversion = \"0.1.0\"\nentry = \"src/lib.mr\"\n").unwrap();
+    fs::write(git_src.join("src/lib.mr"), "fn git_magic() -> i64 {\n    return 1\n}\n").unwrap();
+    for gargs in [
+        vec!["init"],
+        vec!["config", "user.email", "test@muara.ai"],
+        vec!["config", "user.name", "Tester"],
+        vec!["add", "."],
+        vec!["commit", "-m", "init"],
+    ] {
+        let g = Command::new("git").args(&gargs).current_dir(&git_src).output().unwrap();
+        assert!(g.status.success(), "git {:?} failed: {}", gargs, String::from_utf8_lossy(&g.stderr));
+    }
+
+    let pkg_cache = dir.file("git_cache");
+    let app_toml = format!(
+        "[package]\nname = \"my_app\"\nversion = \"0.1.0\"\nentry = \"src/app.mr\"\n\n[dependencies]\nlib_a = \"../lib_a\"\nlib_b = {{ path = \"../lib_b\", entry = \"custom.mr\" }}\ngdep = {{ git = \"{}\" }}\n",
+        git_src.to_string_lossy()
+    );
+    fs::write(app.join("mora.toml"), app_toml).unwrap();
+    fs::write(
+        app.join("src/app.mr"),
+        "import \"lib_a\"\nimport \"lib_a/sub\"\nimport \"lib_b\"\nimport \"gdep\"\nfn main() {\n    print(greet_a() + \"-\" + sub_msg() + \":\" + str(bias_v() + git_magic()))\n}\n",
+    )
+    .unwrap();
+
+    let lock_out = Command::new(mora_bin())
+        .args(["pkg", "lock", "--manifest"])
+        .arg(app.join("mora.toml"))
+        .env("MORA_PKG_CACHE", &pkg_cache)
+        .output()
+        .unwrap();
+    assert!(lock_out.status.success(), "mora pkg lock failed: {}", String::from_utf8_lossy(&lock_out.stderr));
+
+    // Invoke morac check / run / build from inside app dir omitting <file.mr>
+    let mc_pchk = Command::new(&stage2_bin)
+        .arg("check")
+        .current_dir(&app)
+        .env("MORA_PKG_CACHE", &pkg_cache)
+        .output()
+        .unwrap();
+    assert!(mc_pchk.status.success(), "morac check pkg failed: {}", String::from_utf8_lossy(&mc_pchk.stderr));
+
+    let mc_prun = Command::new(&stage2_bin)
+        .arg("run")
+        .current_dir(&app)
+        .env("MORA_PKG_CACHE", &pkg_cache)
+        .output()
+        .unwrap();
+    assert!(mc_prun.status.success(), "morac run pkg failed: {}", String::from_utf8_lossy(&mc_prun.stderr));
+    assert_eq!(String::from_utf8_lossy(&mc_prun.stdout), "A-SUB:42\n");
+
+    let app_bin = dir.file("app_pkg_bin");
+    let mc_pbld = Command::new(&stage2_bin)
+        .arg("build")
+        .arg("-o")
+        .arg(&app_bin)
+        .current_dir(&app)
+        .env("MORA_PKG_CACHE", &pkg_cache)
+        .output()
+        .unwrap();
+    assert!(mc_pbld.status.success(), "morac build pkg failed: {}", String::from_utf8_lossy(&mc_pbld.stderr));
+    let app_run = Command::new(&app_bin).output().unwrap();
+    assert!(app_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&app_run.stdout), "A-SUB:42\n");
 }

@@ -1,67 +1,13 @@
 import "./lexer.mr"
 import "./parser.mr"
-fn path_dirname(path: str) -> str {
-    let parts = str.split(path, "/")
-    if parts.len() <= 1 {
-        return "."
-    }
-    var out: list[str] = []
-    let n = parts.len()
-    for i in 0..(n - 1) {
-        out.push(parts[i])
-    }
-    let joined = str.join(out, "/")
-    if joined == "" {
-        if str.starts_with(path, "/") {
-            return "/"
-        }
-        return "."
-    }
-    return joined
-}
-
-fn path_join_norm(base_dir: str, rel: str) -> str {
-    var combined = rel
-    if !str.starts_with(rel, "/") && base_dir != "." {
-        combined = base_dir + "/" + rel
-    }
-    let is_abs = str.starts_with(combined, "/")
-    let raw = str.split(combined, "/")
-    var segs: list[str] = []
-    for seg in raw {
-        if seg == "" || seg == "." {
-            continue
-        }
-        if seg == ".." {
-            if segs.len() > 0 && segs[segs.len() - 1] != ".." {
-                var trimmed: list[str] = []
-                for j in 0..(segs.len() - 1) {
-                    trimmed.push(segs[j])
-                }
-                segs = trimmed
-            } else if !is_abs {
-                segs.push("..")
-            }
-        } else {
-            segs.push(seg)
-        }
-    }
-    let joined = str.join(segs, "/")
-    if is_abs {
-        return "/" + joined
-    }
-    if joined == "" {
-        return "."
-    }
-    return joined
-}
-
+import "./manifest.mr"
 schema LoadState {
     visited: map[str, bool]
     visiting: map[str, bool]
     schemas: list[SchemaDecl]
     enums: list[EnumDecl]
     fns: list[FnDecl]
+    tests: list[TestDecl]
 }
 
 fn load_module_rec(path: str, state: LoadState) -> Result[LoadState, str] {
@@ -81,12 +27,14 @@ fn load_module_rec(path: str, state: LoadState) -> Result[LoadState, str] {
     let toks = lex_source(path, src)?
     let prog = parse_tokens(path, toks)?
 
-    let dir = path_dirname(path)
+    let dir = mf_path_dirname(path)
     for imp in prog.imports {
-        if !str.starts_with(imp, "./") && !str.starts_with(imp, "../") {
-            return Err("package imports outside relative paths not supported in Stage 1: " + imp)
+        var child_path = ""
+        if mf_is_path_import(imp) {
+            child_path = mf_path_join_norm(dir, imp)
+        } else {
+            child_path = mf_resolve_package_import(dir, imp)?
         }
-        let child_path = path_join_norm(dir, imp)
         cur = load_module_rec(child_path, cur)?
     }
 
@@ -99,6 +47,9 @@ fn load_module_rec(path: str, state: LoadState) -> Result[LoadState, str] {
     for f in prog.fns {
         cur.fns.push(f)
     }
+    for t in prog.tests {
+        cur.tests.push(t)
+    }
 
     cur.visiting.remove(path)
     cur.visited[path] = true
@@ -106,14 +57,15 @@ fn load_module_rec(path: str, state: LoadState) -> Result[LoadState, str] {
 }
 
 fn load_program(entry_path: str) -> Result[Program, str] {
-    let norm = path_join_norm(".", entry_path)
+    let norm = mf_abs_norm(entry_path)
     let empty_visited: map[str, bool] = {}
     let empty_visiting: map[str, bool] = {}
     let empty_schemas: list[SchemaDecl] = []
     let empty_enums: list[EnumDecl] = []
     let empty_fns: list[FnDecl] = []
-    let init = LoadState { visited: empty_visited, visiting: empty_visiting, schemas: empty_schemas, enums: empty_enums, fns: empty_fns }
+    let empty_tests: list[TestDecl] = []
+    let init = LoadState { visited: empty_visited, visiting: empty_visiting, schemas: empty_schemas, enums: empty_enums, fns: empty_fns, tests: empty_tests }
     let final_state = load_module_rec(norm, init)?
     let no_imps: list[str] = []
-    return Ok(Program { imports: no_imps, schemas: final_state.schemas, enums: final_state.enums, fns: final_state.fns })
+    return Ok(Program { imports: no_imps, schemas: final_state.schemas, enums: final_state.enums, fns: final_state.fns, tests: final_state.tests })
 }

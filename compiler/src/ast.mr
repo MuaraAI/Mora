@@ -99,9 +99,16 @@ schema FnDecl {
     body: list[Stmt]
 }
 
+schema TestDecl {
+    file: str
+    name: str
+    body: list[Stmt]
+}
+
 schema Program {
     imports: list[str]
     schemas: list[SchemaDecl]
     enums: list[EnumDecl]
     fns: list[FnDecl]
+    tests: list[TestDecl]
 }

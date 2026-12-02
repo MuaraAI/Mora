@@ -2796,15 +2796,14 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
         fns[f.name] = FnSigInfo { name: f.name, param_names: pnames, param_types: ptypes, ret_ty: rr.ty, sig_syms: cur_sig }
     }
 
-    if !fns.has("main") {
-        return Err("program has no entry point 'fn main()'")
-    }
     let empty_p: list[str] = []
     let empty_t: list[MType] = []
     let empty_s: map[str, bool] = {}
-    let main_sig = fns.get("main", FnSigInfo { name: "main", param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
-    if main_sig.param_types.len() != 0 || main_sig.ret_ty != MType::TVoid {
-        return Err("'fn main()' must take 0 params and return void")
+    if fns.has("main") {
+        let main_sig = fns.get("main", FnSigInfo { name: "main", param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+        if main_sig.param_types.len() != 0 || main_sig.ret_ty != MType::TVoid {
+            return Err("'fn main()' must take 0 params and return void")
+        }
     }
 
     for f in prog.fns {
@@ -2823,6 +2822,15 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
         if sig.ret_ty != MType::TVoid && !bres.diverges {
             return Err("function '" + f.name + "' may exit without returning " + c_mtype_str(sig.ret_ty))
         }
+    }
+
+    for td in prog.tests {
+        let empty_ts: map[str, MType] = {}
+        let empty_tm: map[str, bool] = {}
+        let empty_sy: map[str, bool] = {}
+        let empty_rt3: map[str, bool] = {}
+        let t_ctx = CheckCtx { schemas: schemas, enums: enums, fns: fns, ret_ty: MType::TVoid, sig_syms: empty_sy, runtime_syms: empty_rt3, in_loop: false, scopes: [empty_ts], mut_scopes: [empty_tm] }
+        let _tres = c_check_block(t_ctx, td.body, false)?
     }
 
     return Ok(CheckedProgram { prog: prog, schemas: schemas, enums: enums, fns: fns })

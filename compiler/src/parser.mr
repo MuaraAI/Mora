@@ -738,6 +738,7 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
     var schemas: list[SchemaDecl] = []
     var enums: list[EnumDecl] = []
     var fns: list[FnDecl] = []
+    var tests: list[TestDecl] = []
 
     var pos = 0
     while true {
@@ -759,7 +760,9 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
             pos = p_expect_kind(filename, tokens, name_idx + 1, TokKind::LBrace, true)?
             var fields: list[FieldDecl] = []
             while true {
-                pos = p_skip_nl(tokens, pos)
+                while pos < tokens.len() && (tokens[pos].kind == TokKind::Newline || tokens[pos].kind == TokKind::Comma) {
+                    pos = pos + 1
+                }
                 if p_tok(tokens, pos).kind == TokKind::RBrace {
                     pos = pos + 1
                     break
@@ -851,10 +854,18 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
             let body_res = p_parse_block(filename, tokens, pos)?
             fns.push(FnDecl { name: fname, params: params, ret_ty: ret_ty, body: body_res.stmts })
             pos = body_res.pos
+        } else if tok.kind == TokKind::Ident && tok.text == "test" {
+            let name_tok = p_tok(tokens, pos + 1)
+            if name_tok.kind != TokKind::StrLit {
+                return Err(p_err(filename, name_tok, "expected test name string after 'test'"))
+            }
+            let body_res = p_parse_block(filename, tokens, pos + 2)?
+            tests.push(TestDecl { file: filename, name: name_tok.text, body: body_res.stmts })
+            pos = body_res.pos
         } else {
-            return Err(p_err(filename, tok, "expected top-level item ('import', 'schema', 'enum', 'fn')"))
+            return Err(p_err(filename, tok, "expected top-level item ('import', 'schema', 'enum', 'fn', 'test')"))
         }
     }
 
-    return Ok(Program { imports: imports, schemas: schemas, enums: enums, fns: fns })
+    return Ok(Program { imports: imports, schemas: schemas, enums: enums, fns: fns, tests: tests })
 }
