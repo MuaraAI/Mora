@@ -1,7 +1,9 @@
-import "./ast.mr"
+import "./shapes.mr"
 enum MType {
     TI64
     TF32
+    TTensor(list[Dim])
+    TUncheckedTensor(i64, str)
     TBool
     TStr
     TVoid
@@ -12,6 +14,12 @@ enum MType {
     TResult(list[MType])
     TSchema(str)
     TEnum(str)
+}
+
+schema TypeResolveRes {
+    ty: MType
+    sig_syms: map[str, bool]
+    runtime_syms: map[str, bool]
 }
 
 schema SchemaInfo {
@@ -35,6 +43,7 @@ schema FnSigInfo {
     param_names: list[str]
     param_types: list[MType]
     ret_ty: MType
+    sig_syms: map[str, bool]
 }
 
 schema CheckedProgram {
@@ -49,6 +58,8 @@ schema CheckCtx {
     enums: map[str, EnumInfo]
     fns: map[str, FnSigInfo]
     ret_ty: MType
+    sig_syms: map[str, bool]
+    runtime_syms: map[str, bool]
     in_loop: bool
     scopes: list[map[str, MType]]
     mut_scopes: list[map[str, bool]]
@@ -62,6 +73,13 @@ fn c_mtype_str(t: MType) -> str {
     return match t {
         MType::TI64 => "i64"
         MType::TF32 => "f32"
+        MType::TTensor(dims) => sh_format_shape(dims)
+        MType::TUncheckedTensor(r, src) => {
+            if r >= 0 {
+                return "<unchecked tensor rank " + str(r) + " from " + src + ">"
+            }
+            return "<unchecked tensor from " + src + ">"
+        }
         MType::TBool => "bool"
         MType::TStr => "str"
         MType::TVoid => "void"
@@ -79,49 +97,68 @@ fn c_is_map_key(t: MType) -> bool {
     return t == MType::TI64 || t == MType::TStr || t == MType::TBool
 }
 
-fn c_resolve_type(ann: TypeAnn, schemas: map[str, SchemaInfo], enums: map[str, EnumInfo]) -> Result[MType, str] {
+fn c_resolve_type_ctx(ann: TypeAnn, ctx_kind: str, schemas: map[str, SchemaInfo], enums: map[str, EnumInfo], sig_syms: map[str, bool], runtime_syms: map[str, bool]) -> Result[TypeResolveRes, str] {
     return match ann {
-        TypeAnn::TI64 => Ok(MType::TI64)
-        TypeAnn::TF32 => Ok(MType::TF32)
-        TypeAnn::TBool => Ok(MType::TBool)
-        TypeAnn::TStr => Ok(MType::TStr)
-        TypeAnn::TVoid => Ok(MType::TVoid)
-        TypeAnn::TProcResult => Ok(MType::TProcResult)
+        TypeAnn::TI64 => Ok(TypeResolveRes { ty: MType::TI64, sig_syms: sig_syms, runtime_syms: runtime_syms })
+        TypeAnn::TF32 => Ok(TypeResolveRes { ty: MType::TF32, sig_syms: sig_syms, runtime_syms: runtime_syms })
+        TypeAnn::TTensor(dim_anns) => {
+            var cur_sig = sig_syms
+            var cur_rt = runtime_syms
+            var dims: list[Dim] = []
+            for da in dim_anns {
+                let dr = sh_resolve_dim_ann(da, ctx_kind, cur_sig, cur_rt)?
+                dims.push(dr.dim)
+                cur_sig = dr.sig_syms
+                cur_rt = dr.runtime_syms
+            }
+            return Ok(TypeResolveRes { ty: MType::TTensor(dims), sig_syms: cur_sig, runtime_syms: cur_rt })
+        }
+        TypeAnn::TBool => Ok(TypeResolveRes { ty: MType::TBool, sig_syms: sig_syms, runtime_syms: runtime_syms })
+        TypeAnn::TStr => Ok(TypeResolveRes { ty: MType::TStr, sig_syms: sig_syms, runtime_syms: runtime_syms })
+        TypeAnn::TVoid => Ok(TypeResolveRes { ty: MType::TVoid, sig_syms: sig_syms, runtime_syms: runtime_syms })
+        TypeAnn::TProcResult => Ok(TypeResolveRes { ty: MType::TProcResult, sig_syms: sig_syms, runtime_syms: runtime_syms })
         TypeAnn::TList(xs) => {
-            let inner = c_resolve_type(xs[0], schemas, enums)?
-            let pair: list[MType] = [inner]
-            return Ok(MType::TList(pair))
+            let inner = c_resolve_type_ctx(xs[0], ctx_kind, schemas, enums, sig_syms, runtime_syms)?
+            let pair: list[MType] = [inner.ty]
+            return Ok(TypeResolveRes { ty: MType::TList(pair), sig_syms: inner.sig_syms, runtime_syms: inner.runtime_syms })
         }
         TypeAnn::TOption(xs) => {
-            let inner = c_resolve_type(xs[0], schemas, enums)?
-            let pair: list[MType] = [inner]
-            return Ok(MType::TOption(pair))
+            let inner = c_resolve_type_ctx(xs[0], ctx_kind, schemas, enums, sig_syms, runtime_syms)?
+            let pair: list[MType] = [inner.ty]
+            return Ok(TypeResolveRes { ty: MType::TOption(pair), sig_syms: inner.sig_syms, runtime_syms: inner.runtime_syms })
         }
         TypeAnn::TMap(xs) => {
-            let kt = c_resolve_type(xs[0], schemas, enums)?
-            if !c_is_map_key(kt) {
-                return Err("map key must be str, i64, or bool, found " + c_mtype_str(kt))
+            let k = c_resolve_type_ctx(xs[0], ctx_kind, schemas, enums, sig_syms, runtime_syms)?
+            if !c_is_map_key(k.ty) {
+                return Err("map key must be str, i64, or bool, found " + c_mtype_str(k.ty))
             }
-            let vt = c_resolve_type(xs[1], schemas, enums)?
-            let pair: list[MType] = [kt, vt]
-            return Ok(MType::TMap(pair))
+            let v = c_resolve_type_ctx(xs[1], ctx_kind, schemas, enums, k.sig_syms, k.runtime_syms)?
+            let pair: list[MType] = [k.ty, v.ty]
+            return Ok(TypeResolveRes { ty: MType::TMap(pair), sig_syms: v.sig_syms, runtime_syms: v.runtime_syms })
         }
         TypeAnn::TResult(xs) => {
-            let ok_t = c_resolve_type(xs[0], schemas, enums)?
-            let err_t = c_resolve_type(xs[1], schemas, enums)?
-            let pair: list[MType] = [ok_t, err_t]
-            return Ok(MType::TResult(pair))
+            let ok_r = c_resolve_type_ctx(xs[0], ctx_kind, schemas, enums, sig_syms, runtime_syms)?
+            let err_r = c_resolve_type_ctx(xs[1], ctx_kind, schemas, enums, ok_r.sig_syms, ok_r.runtime_syms)?
+            let pair: list[MType] = [ok_r.ty, err_r.ty]
+            return Ok(TypeResolveRes { ty: MType::TResult(pair), sig_syms: err_r.sig_syms, runtime_syms: err_r.runtime_syms })
         }
         TypeAnn::TNamed(name) => {
             if schemas.has(name) {
-                return Ok(MType::TSchema(name))
+                return Ok(TypeResolveRes { ty: MType::TSchema(name), sig_syms: sig_syms, runtime_syms: runtime_syms })
             }
             if enums.has(name) {
-                return Ok(MType::TEnum(name))
+                return Ok(TypeResolveRes { ty: MType::TEnum(name), sig_syms: sig_syms, runtime_syms: runtime_syms })
             }
             return Err("unknown type '" + name + "'")
         }
     }
+}
+
+fn c_resolve_type(ann: TypeAnn, schemas: map[str, SchemaInfo], enums: map[str, EnumInfo]) -> Result[MType, str] {
+    let e1: map[str, bool] = {}
+    let e2: map[str, bool] = {}
+    let res = c_resolve_type_ctx(ann, "permissive", schemas, enums, e1, e2)?
+    return Ok(res.ty)
 }
 
 fn c_has_direct_cycle(t: MType, schemas: map[str, SchemaInfo], enums: map[str, EnumInfo], visiting: map[str, bool]) -> bool {
@@ -288,6 +325,343 @@ fn c_block_diverges(stmts: list[Stmt]) -> bool {
         }
     }
     return false
+}
+
+fn c_dim_list_has_runtime(dims: list[Dim]) -> bool {
+    for d in dims {
+        if sh_dim_has_runtime(d) {
+            return true
+        }
+    }
+    return false
+}
+
+fn c_types_compatible_for_let(ann: MType, val: MType) -> bool {
+    if ann == val {
+        return true
+    }
+    return match ann {
+        MType::TTensor(adims) => {
+            return match val {
+                MType::TTensor(vdims) => {
+                    if adims.len() != vdims.len() {
+                        return false
+                    }
+                    for i in 0..adims.len() {
+                        if adims[i] != vdims[i] && !sh_dim_has_runtime(adims[i]) {
+                            return false
+                        }
+                    }
+                    return true
+                }
+                _ => false
+            }
+        }
+        MType::TMap(akv) => {
+            return match val {
+                MType::TMap(vkv) => akv[0] == vkv[0] && c_types_compatible_for_let(akv[1], vkv[1])
+                _ => false
+            }
+        }
+        MType::TOption(ax) => {
+            return match val {
+                MType::TOption(vx) => c_types_compatible_for_let(ax[0], vx[0])
+                _ => false
+            }
+        }
+        MType::TResult(aoe) => {
+            return match val {
+                MType::TResult(voe) => c_types_compatible_for_let(aoe[0], voe[0]) && c_types_compatible_for_let(aoe[1], voe[1])
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+fn c_substitute_type(ty: MType, bindings: map[str, Dim]) -> MType {
+    return match ty {
+        MType::TTensor(dims) => {
+            var out: list[Dim] = []
+            for d in dims {
+                out.push(sh_dim_substitute(d, bindings))
+            }
+            return MType::TTensor(out)
+        }
+        MType::TList(xs) => MType::TList([c_substitute_type(xs[0], bindings)])
+        MType::TOption(xs) => MType::TOption([c_substitute_type(xs[0], bindings)])
+        MType::TMap(kv) => MType::TMap([c_substitute_type(kv[0], bindings), c_substitute_type(kv[1], bindings)])
+        MType::TResult(kv) => MType::TResult([c_substitute_type(kv[0], bindings), c_substitute_type(kv[1], bindings)])
+        _ => ty
+    }
+}
+
+fn c_collect_direct_dim_bindings(param_ty: MType, arg_ty: MType, bindings: map[str, Dim]) -> map[str, Dim] {
+    var out = bindings
+    match param_ty {
+        MType::TTensor(pdims) => {
+            match arg_ty {
+                MType::TTensor(adims) => {
+                    if pdims.len() == adims.len() {
+                        for i in 0..pdims.len() {
+                            match pdims[i] {
+                                Dim::Sym(s) => {
+                                    if !out.has(s) {
+                                        out[s] = adims[i]
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        MType::TList(px) => {
+            match arg_ty {
+                MType::TList(ax) => {
+                    return c_collect_direct_dim_bindings(px[0], ax[0], out)
+                }
+                _ => {}
+            }
+        }
+        MType::TOption(px) => {
+            match arg_ty {
+                MType::TOption(ax) => {
+                    return c_collect_direct_dim_bindings(px[0], ax[0], out)
+                }
+                _ => {}
+            }
+        }
+        MType::TMap(pkv) => {
+            match arg_ty {
+                MType::TMap(akv) => {
+                    out = c_collect_direct_dim_bindings(pkv[0], akv[0], out)
+                    return c_collect_direct_dim_bindings(pkv[1], akv[1], out)
+                }
+                _ => {}
+            }
+        }
+        MType::TResult(pkv) => {
+            match arg_ty {
+                MType::TResult(akv) => {
+                    out = c_collect_direct_dim_bindings(pkv[0], akv[0], out)
+                    return c_collect_direct_dim_bindings(pkv[1], akv[1], out)
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    return out
+}
+
+fn c_solve_linear_dim_bindings(param_ty: MType, arg_ty: MType, bindings: map[str, Dim]) -> map[str, Dim] {
+    var out = bindings
+    match param_ty {
+        MType::TTensor(pdims) => {
+            match arg_ty {
+                MType::TTensor(adims) => {
+                    if pdims.len() == adims.len() {
+                        for i in 0..pdims.len() {
+                            match adims[i] {
+                                Dim::Lit(target) => {
+                                    let sub = sh_dim_substitute(pdims[i], out)
+                                    match sub {
+                                        Dim::BinOp(_, _) => {
+                                            let solved = sh_dim_solve_linear_eq(sub, target)
+                                            match solved {
+                                                Some(b) => {
+                                                    if !out.has(b.sym) {
+                                                        out[b.sym] = Dim::Lit(b.val)
+                                                    }
+                                                }
+                                                None => {}
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        MType::TList(px) => {
+            match arg_ty {
+                MType::TList(ax) => {
+                    return c_solve_linear_dim_bindings(px[0], ax[0], out)
+                }
+                _ => {}
+            }
+        }
+        MType::TOption(px) => {
+            match arg_ty {
+                MType::TOption(ax) => {
+                    return c_solve_linear_dim_bindings(px[0], ax[0], out)
+                }
+                _ => {}
+            }
+        }
+        MType::TMap(pkv) => {
+            match arg_ty {
+                MType::TMap(akv) => {
+                    out = c_solve_linear_dim_bindings(pkv[0], akv[0], out)
+                    return c_solve_linear_dim_bindings(pkv[1], akv[1], out)
+                }
+                _ => {}
+            }
+        }
+        MType::TResult(pkv) => {
+            match arg_ty {
+                MType::TResult(akv) => {
+                    out = c_solve_linear_dim_bindings(pkv[0], akv[0], out)
+                    return c_solve_linear_dim_bindings(pkv[1], akv[1], out)
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    return out
+}
+
+schema UnifyState {
+    bindings: map[str, Dim]
+    expr_bindings: map[str, Dim]
+}
+
+fn c_unify_call_arg(fn_name: str, param_name: str, param_ty: MType, arg_ty: MType, st: UnifyState) -> Result[UnifyState, str] {
+    var cur = st
+    match param_ty {
+        MType::TTensor(pdims) => {
+            match arg_ty {
+                MType::TTensor(adims) => {
+                    if pdims.len() != adims.len() {
+                        return Err("tensor rank mismatch for param '" + param_name + "' in '" + fn_name + "': expected " + c_mtype_str(param_ty) + ", found " + c_mtype_str(arg_ty))
+                    }
+                    for i in 0..pdims.len() {
+                        let pd = pdims[i]
+                        let ad = adims[i]
+                        if sh_dim_has_runtime(pd) {
+                            continue
+                        }
+                        var expected = sh_dim_substitute(pd, cur.bindings)
+                        match pd {
+                            Dim::Sym(sym) => {
+                                if !cur.bindings.has(sym) {
+                                    cur.bindings[sym] = ad
+                                    continue
+                                }
+                            }
+                            _ => {}
+                        }
+                        if expected != ad {
+                            var skip = false
+                            match pd {
+                                Dim::BinOp(_, _) => {
+                                    if sh_dim_has_sym(expected) {
+                                        let empty_s: map[str, bool] = {}
+                                        let rem = sh_dim_collect_syms(expected, empty_s)
+                                        if rem.len() >= 2 {
+                                            let ek = sh_dim_to_str(expected)
+                                            if !cur.expr_bindings.has(ek) {
+                                                cur.expr_bindings[ek] = ad
+                                                skip = true
+                                            } else {
+                                                let bound_ex = cur.expr_bindings.get(ek, expected)
+                                                if bound_ex == ad {
+                                                    skip = true
+                                                } else {
+                                                    expected = bound_ex
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                            if skip {
+                                continue
+                            }
+                            var is_lit_p = false
+                            match pd {
+                                Dim::Lit(_) => {
+                                    is_lit_p = true
+                                }
+                                _ => {}
+                            }
+                            if is_lit_p || (!sh_dim_is_symbolic(expected) && !sh_dim_is_symbolic(ad) && !sh_dim_has_sym(pd)) {
+                                return Err("error[E0301]: tensor dim mismatch on param '" + param_name + "' of '" + fn_name + "': expected " + sh_format_shape(pdims) + ", found " + sh_format_shape(adims))
+                            }
+                            match pd {
+                                Dim::Sym(sym) => {
+                                    return Err("error[E0303]: symbolic dim conflict for '" + sym + "' calling '" + fn_name + "': expected " + sh_dim_to_str(expected) + ", arg '" + param_name + "' gave " + sh_dim_to_str(ad))
+                                }
+                                _ => {
+                                    return Err("error[E0303]: symbolic dim mismatch on param '" + param_name + "' of '" + fn_name + "': expected '" + sh_dim_to_str(expected) + "', found '" + sh_dim_to_str(ad) + "'")
+                                }
+                            }
+                        }
+                    }
+                    return Ok(cur)
+                }
+                _ => {
+                    return Err("argument type mismatch for param '" + param_name + "' of '" + fn_name + "': expected " + c_mtype_str(param_ty) + ", found " + c_mtype_str(arg_ty))
+                }
+            }
+        }
+        MType::TList(px) => {
+            return match arg_ty {
+                MType::TList(ax) => c_unify_call_arg(fn_name, param_name, px[0], ax[0], cur)
+                _ => Err("argument type mismatch for param '" + param_name + "' of '" + fn_name + "': expected " + c_mtype_str(param_ty) + ", found " + c_mtype_str(arg_ty))
+            }
+        }
+        MType::TOption(px) => {
+            return match arg_ty {
+                MType::TOption(ax) => c_unify_call_arg(fn_name, param_name, px[0], ax[0], cur)
+                _ => Err("argument type mismatch for param '" + param_name + "' of '" + fn_name + "': expected " + c_mtype_str(param_ty) + ", found " + c_mtype_str(arg_ty))
+            }
+        }
+        MType::TMap(pkv) => {
+            return match arg_ty {
+                MType::TMap(akv) => {
+                    let s1 = c_unify_call_arg(fn_name, param_name, pkv[0], akv[0], cur)?
+                    return c_unify_call_arg(fn_name, param_name, pkv[1], akv[1], s1)
+                }
+                _ => Err("argument type mismatch for param '" + param_name + "' of '" + fn_name + "': expected " + c_mtype_str(param_ty) + ", found " + c_mtype_str(arg_ty))
+            }
+        }
+        MType::TResult(pkv) => {
+            return match arg_ty {
+                MType::TResult(akv) => {
+                    let s1 = c_unify_call_arg(fn_name, param_name, pkv[0], akv[0], cur)?
+                    return c_unify_call_arg(fn_name, param_name, pkv[1], akv[1], s1)
+                }
+                _ => Err("argument type mismatch for param '" + param_name + "' of '" + fn_name + "': expected " + c_mtype_str(param_ty) + ", found " + c_mtype_str(arg_ty))
+            }
+        }
+        _ => {
+            if param_ty != arg_ty {
+                return Err("argument '" + param_name + "' of '" + fn_name + "': expected " + c_mtype_str(param_ty) + ", found " + c_mtype_str(arg_ty))
+            }
+            return Ok(cur)
+        }
+    }
+}
+
+fn c_check_dim_eq(ctx_name: str, d1: Dim, d2: Dim) -> Result[bool, str] {
+    if d1 == d2 {
+        return Ok(true)
+    }
+    if sh_dim_is_symbolic(d1) || sh_dim_is_symbolic(d2) {
+        return Err("error[E0303]: symbolic dimension mismatch in '" + ctx_name + "': '" + sh_dim_to_str(d1) + "' vs '" + sh_dim_to_str(d2) + "'")
+    }
+    return Err("error[E0302]: dimension mismatch in '" + ctx_name + "': " + sh_dim_to_str(d1) + " != " + sh_dim_to_str(d2))
 }
 
 fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Result[MType, str] {
@@ -526,6 +900,122 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             return Ok(MType::TStr)
         }
         return Err("unknown env." + method + "()")
+    }
+
+    if ns == "autograd" {
+        if method == "reset" {
+            if args.len() != 0 {
+                return Err("autograd.reset expects 0 arguments")
+            }
+            return Ok(MType::TVoid)
+        }
+        if method == "track" || method == "detach" || method == "grad" {
+            if args.len() != 1 {
+                return Err("autograd." + method + " expects 1 tensor argument")
+            }
+            let no_exp: Option[MType] = None
+            let t = c_check_expr(ctx, args[0], no_exp)?
+            return match t {
+                MType::TTensor(_) => Ok(t)
+                _ => Err("autograd." + method + " expects f32[...], found " + c_mtype_str(t))
+            }
+        }
+        if method == "backward" {
+            if args.len() != 1 {
+                return Err("autograd.backward expects 1 f32 scalar argument")
+            }
+            let t = c_check_expr(ctx, args[0], Some(MType::TF32))?
+            if t != MType::TF32 {
+                return Err("autograd.backward expects f32, found " + c_mtype_str(t))
+            }
+            return Ok(MType::TVoid)
+        }
+        return Err("unknown autograd." + method + "()")
+    }
+
+    if ns == "gguf" {
+        if method == "meta" {
+            if args.len() != 2 {
+                return Err("gguf.meta expects 2 arguments (path, key)")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            if a0 != MType::TStr || a1 != MType::TStr {
+                return Err("gguf.meta expects (str, str)")
+            }
+            return Ok(MType::TStr)
+        }
+        if method == "tensors" {
+            if args.len() != 1 {
+                return Err("gguf.tensors expects 1 argument (path)")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("gguf.tensors expects str path")
+            }
+            let inner: list[MType] = [MType::TStr]
+            return Ok(MType::TList(inner))
+        }
+        if method == "load" {
+            if args.len() != 2 {
+                return Err("gguf.load expects 2 arguments (path, tensor_name)")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            if a0 != MType::TStr || a1 != MType::TStr {
+                return Err("gguf.load expects (str, str)")
+            }
+            return Ok(MType::TUncheckedTensor(-1, "gguf.load"))
+        }
+        return Err("unknown gguf." + method + "()")
+    }
+
+    if ns == "json" {
+        if method == "parse" {
+            if args.len() != 2 {
+                return Err("json.parse expects 2 arguments (json_str, TargetType)")
+            }
+            let raw = match args[0] {
+                Expr::StrLit(s) => s
+                _ => {
+                    return Err("error[E0501]: Stage 2a morac only supports string literal json.parse(..., f32[...])")
+                }
+            }
+            match args[1] {
+                Expr::TypeArg(ta) => {
+                    return match ta {
+                        TypeAnn::TTensor(das) => {
+                            let res_t = c_resolve_type_ctx(TypeAnn::TTensor(das), "body", ctx.schemas, ctx.enums, ctx.sig_syms, ctx.runtime_syms)?
+                            let parsed = sh_parse_json_tensor_lit(raw)?
+                            return match res_t.ty {
+                                MType::TTensor(dims) => {
+                                    if parsed.dims.len() != dims.len() {
+                                        return Err("error[E0402]: json.parse tensor rank mismatch: expected " + str(dims.len()) + ", found " + str(parsed.dims.len()))
+                                    }
+                                    for i in 0..dims.len() {
+                                        match dims[i] {
+                                            Dim::Lit(expected_d) => {
+                                                if parsed.dims[i] != expected_d {
+                                                    return Err("error[E0402]: json.parse tensor dim mismatch on axis " + str(i) + ": expected " + str(expected_d) + ", found " + str(parsed.dims[i]))
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    return Ok(res_t.ty)
+                                }
+                                _ => Err("internal error resolving tensor type")
+                            }
+                        }
+                        _ => Err("error[E0501]: Stage 2a morac only supports json.parse(..., f32[...])")
+                    }
+                }
+                _ => {
+                    return Err("json.parse second argument must be a type annotation (e.g. f32[4, 2])")
+                }
+            }
+        }
+        return Err("unknown json." + method + "()")
     }
 
     return Err("unknown namespace '" + ns + "'")
@@ -786,23 +1276,489 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
                 }
                 return Ok(MType::TStr)
             }
+            if fn_name == "assert" {
+                if args.len() != 1 && args.len() != 2 {
+                    return Err("assert() expects 1 or 2 arguments")
+                }
+                let ct = c_check_expr(ctx, args[0], Some(MType::TBool))?
+                if ct != MType::TBool {
+                    return Err("assert() condition must be bool, found " + c_mtype_str(ct))
+                }
+                if args.len() == 2 {
+                    let mt = c_check_expr(ctx, args[1], Some(MType::TStr))?
+                    if mt != MType::TStr {
+                        return Err("assert() message must be str, found " + c_mtype_str(mt))
+                    }
+                }
+                return Ok(MType::TVoid)
+            }
+            if fn_name == "assert_eq" {
+                if args.len() != 2 {
+                    return Err("assert_eq() expects 2 arguments")
+                }
+                let no_exp: Option[MType] = None
+                let lt = c_check_expr(ctx, args[0], no_exp)?
+                let rt = c_check_expr(ctx, args[1], Some(lt))?
+                if lt == MType::TVoid {
+                    return Err("assert_eq() does not support void")
+                }
+                if lt != rt {
+                    return Err("assert_eq() type mismatch: " + c_mtype_str(lt) + " vs " + c_mtype_str(rt))
+                }
+                return Ok(MType::TVoid)
+            }
+            if fn_name == "assert_near" {
+                if args.len() != 3 {
+                    return Err("assert_near() expects 3 arguments (a, b, tol)")
+                }
+                let at = c_check_expr(ctx, args[0], Some(MType::TF32))?
+                let bt = c_check_expr(ctx, args[1], Some(MType::TF32))?
+                let tt = c_check_expr(ctx, args[2], Some(MType::TF32))?
+                if at != MType::TF32 || bt != MType::TF32 || tt != MType::TF32 {
+                    return Err("assert_near() expects (f32, f32, f32)")
+                }
+                return Ok(MType::TVoid)
+            }
+            if fn_name == "zeros" || fn_name == "ones" || fn_name == "rand" {
+                if args.len() == 0 {
+                    return Err(fn_name + "() expects at least 1 dimension")
+                }
+                var lit_dims: list[Dim] = []
+                var all_lit = true
+                for a in args {
+                    match a {
+                        Expr::Unary(op, inners) => {
+                            if op == "-" {
+                                match inners[0] {
+                                    Expr::IntLit(_) => {
+                                        return Err("tensor dimension cannot be negative")
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    let dt = c_check_expr(ctx, a, Some(MType::TI64))?
+                    if dt != MType::TI64 {
+                        return Err(fn_name + "() dimension must be i64, found " + c_mtype_str(dt))
+                    }
+                    match a {
+                        Expr::IntLit(v) => {
+                            if v < 0 {
+                                return Err("tensor dimension cannot be negative")
+                            }
+                            lit_dims.push(Dim::Lit(v))
+                        }
+                        _ => {
+                            all_lit = false
+                        }
+                    }
+                }
+                if all_lit {
+                    return Ok(MType::TTensor(lit_dims))
+                }
+                return Ok(MType::TUncheckedTensor(args.len(), fn_name))
+            }
+            if fn_name == "relu" || fn_name == "exp" || fn_name == "log" || fn_name == "sigmoid" || fn_name == "silu" || fn_name == "tanh" {
+                if args.len() != 1 {
+                    return Err(fn_name + "() expects 1 tensor argument")
+                }
+                let no_exp: Option[MType] = None
+                let t = c_check_expr(ctx, args[0], no_exp)?
+                return match t {
+                    MType::TTensor(_) => Ok(t)
+                    _ => Err(fn_name + "() expects tensor f32[...], found " + c_mtype_str(t))
+                }
+            }
+            if fn_name == "transpose" {
+                if args.len() != 1 {
+                    return Err("transpose() expects 1 2D tensor argument")
+                }
+                let no_exp: Option[MType] = None
+                let t = c_check_expr(ctx, args[0], no_exp)?
+                return match t {
+                    MType::TTensor(dims) => {
+                        if dims.len() != 2 {
+                            return Err("error[E0301]: transpose() only supports 2D tensor, found rank " + str(dims.len()))
+                        }
+                        let swapped: list[Dim] = [dims[1], dims[0]]
+                        return Ok(MType::TTensor(swapped))
+                    }
+                    _ => Err("transpose() expects 2D tensor f32[M, N], found " + c_mtype_str(t))
+                }
+            }
+            if fn_name == "softmax" {
+                if args.len() != 1 {
+                    return Err("softmax() expects 1 tensor argument")
+                }
+                let no_exp: Option[MType] = None
+                let t = c_check_expr(ctx, args[0], no_exp)?
+                return match t {
+                    MType::TTensor(dims) => {
+                        if dims.len() != 1 && dims.len() != 2 {
+                            return Err("error[E0302]: softmax() only supports 1D or 2D tensor, found rank " + str(dims.len()))
+                        }
+                        return Ok(t)
+                    }
+                    _ => Err("softmax() expects tensor f32[...], found " + c_mtype_str(t))
+                }
+            }
+            if fn_name == "rmsnorm" {
+                if args.len() != 3 {
+                    return Err("rmsnorm() expects 3 arguments (x, weight, eps)")
+                }
+                let no_exp: Option[MType] = None
+                let xt = c_check_expr(ctx, args[0], no_exp)?
+                let wt = c_check_expr(ctx, args[1], no_exp)?
+                let et = c_check_expr(ctx, args[2], Some(MType::TF32))?
+                let x_dims = match xt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("rmsnorm() expects 1D/2D tensor x, found " + c_mtype_str(xt))
+                    }
+                }
+                if x_dims.len() != 1 && x_dims.len() != 2 {
+                    return Err("error[E0302]: rmsnorm() only supports 1D or 2D tensor, found rank " + str(x_dims.len()))
+                }
+                let w_dims = match wt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("rmsnorm() expects 1D weight tensor, found " + c_mtype_str(wt))
+                    }
+                }
+                if w_dims.len() != 1 {
+                    return Err("error[E0302]: rmsnorm() weight must be 1D, found rank " + str(w_dims.len()))
+                }
+                let _ = c_check_dim_eq("rmsnorm", x_dims[x_dims.len() - 1], w_dims[0])?
+                if et != MType::TF32 {
+                    return Err("rmsnorm() eps must be f32, found " + c_mtype_str(et))
+                }
+                return Ok(xt)
+            }
+            if fn_name == "embed" {
+                if args.len() != 2 {
+                    return Err("embed() expects 2 arguments (table, token_id)")
+                }
+                let no_exp: Option[MType] = None
+                let tt = c_check_expr(ctx, args[0], no_exp)?
+                let it = c_check_expr(ctx, args[1], Some(MType::TI64))?
+                let t_dims = match tt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("embed() expects 2D table tensor, found " + c_mtype_str(tt))
+                    }
+                }
+                if t_dims.len() != 2 {
+                    return Err("error[E0302]: embed() expects 2D table f32[Vocab, D], found rank " + str(t_dims.len()))
+                }
+                if it != MType::TI64 {
+                    return Err("embed() token_id must be i64, found " + c_mtype_str(it))
+                }
+                let out_dims: list[Dim] = [t_dims[1]]
+                return Ok(MType::TTensor(out_dims))
+            }
+            if fn_name == "rope" {
+                if args.len() != 3 {
+                    return Err("rope() expects 3 arguments (x, pos, theta_base)")
+                }
+                let no_exp: Option[MType] = None
+                let xt = c_check_expr(ctx, args[0], no_exp)?
+                let pt = c_check_expr(ctx, args[1], Some(MType::TI64))?
+                let th = c_check_expr(ctx, args[2], Some(MType::TF32))?
+                let x_dims = match xt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("rope() expects 1D/2D tensor x, found " + c_mtype_str(xt))
+                    }
+                }
+                if x_dims.len() != 1 && x_dims.len() != 2 {
+                    return Err("error[E0302]: rope() only supports 1D or 2D tensor, found rank " + str(x_dims.len()))
+                }
+                match x_dims[x_dims.len() - 1] {
+                    Dim::Lit(d) => {
+                        if d == 0 || d % 2 != 0 {
+                            return Err("error[E0302]: rope() last feature dim D must be even > 0, found " + str(d))
+                        }
+                    }
+                    _ => {}
+                }
+                if pt != MType::TI64 {
+                    return Err("rope() pos must be i64")
+                }
+                if th != MType::TF32 {
+                    return Err("rope() theta_base must be f32")
+                }
+                return Ok(xt)
+            }
+            if fn_name == "cache_write" {
+                if args.len() != 3 {
+                    return Err("cache_write() expects 3 arguments (cache, pos, row)")
+                }
+                let no_exp: Option[MType] = None
+                let ct = c_check_expr(ctx, args[0], no_exp)?
+                let pt = c_check_expr(ctx, args[1], Some(MType::TI64))?
+                let rt = c_check_expr(ctx, args[2], no_exp)?
+                let c_dims = match ct {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("cache_write() expects 2D cache tensor")
+                    }
+                }
+                if c_dims.len() != 2 {
+                    return Err("error[E0302]: cache_write() expects 2D cache, found rank " + str(c_dims.len()))
+                }
+                if pt != MType::TI64 {
+                    return Err("cache_write() pos must be i64")
+                }
+                let r_dims = match rt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("cache_write() expects 1D row tensor")
+                    }
+                }
+                if r_dims.len() != 1 {
+                    return Err("error[E0302]: cache_write() row must be 1D, found rank " + str(r_dims.len()))
+                }
+                let _ = c_check_dim_eq("cache_write", c_dims[1], r_dims[0])?
+                return Ok(ct)
+            }
+            if fn_name == "kv_attention" {
+                if args.len() != 4 {
+                    return Err("kv_attention() expects 4 arguments (q, k_cache, v_cache, kv_len)")
+                }
+                let no_exp: Option[MType] = None
+                let qt = c_check_expr(ctx, args[0], no_exp)?
+                let kt = c_check_expr(ctx, args[1], no_exp)?
+                let vt = c_check_expr(ctx, args[2], no_exp)?
+                let lt = c_check_expr(ctx, args[3], Some(MType::TI64))?
+                let q_dims = match qt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("kv_attention() expects tensor q")
+                    }
+                }
+                if q_dims.len() != 1 && q_dims.len() != 2 {
+                    return Err("error[E0302]: kv_attention() q must be 1D or 2D")
+                }
+                let k_dims = match kt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("kv_attention() expects 2D k_cache")
+                    }
+                }
+                let v_dims = match vt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("kv_attention() expects 2D v_cache")
+                    }
+                }
+                if k_dims.len() != 2 || v_dims.len() != 2 {
+                    return Err("error[E0302]: kv_attention() k_cache and v_cache must be 2D")
+                }
+                let _ = c_check_dim_eq("kv_attention", k_dims[0], v_dims[0])?
+                let _ = c_check_dim_eq("kv_attention", k_dims[1], v_dims[1])?
+                let _ = c_check_dim_eq("kv_attention", q_dims[q_dims.len() - 1], k_dims[1])?
+                if lt != MType::TI64 {
+                    return Err("kv_attention() kv_len must be i64")
+                }
+                return Ok(qt)
+            }
+            if fn_name == "causal_attention" {
+                if args.len() != 3 {
+                    return Err("causal_attention() expects 3 arguments (q, k, v)")
+                }
+                let no_exp: Option[MType] = None
+                let qt = c_check_expr(ctx, args[0], no_exp)?
+                let kt = c_check_expr(ctx, args[1], no_exp)?
+                let vt = c_check_expr(ctx, args[2], no_exp)?
+                let q_dims = match qt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("error[E0302]: causal_attention() expects 2D tensors")
+                    }
+                }
+                let k_dims = match kt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("error[E0302]: causal_attention() expects 2D tensors")
+                    }
+                }
+                let v_dims = match vt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("error[E0302]: causal_attention() expects 2D tensors")
+                    }
+                }
+                if q_dims.len() != 2 || k_dims.len() != 2 || v_dims.len() != 2 {
+                    return Err("error[E0302]: causal_attention() expects 2D tensors q, k, v")
+                }
+                let _ = c_check_dim_eq("causal_attention", q_dims[0], k_dims[0])?
+                let _ = c_check_dim_eq("causal_attention", q_dims[1], k_dims[1])?
+                let _ = c_check_dim_eq("causal_attention", q_dims[0], v_dims[0])?
+                let _ = c_check_dim_eq("causal_attention", q_dims[1], v_dims[1])?
+                return Ok(qt)
+            }
+            if fn_name == "argmax" {
+                if args.len() != 1 {
+                    return Err("argmax() expects 1 tensor argument")
+                }
+                let no_exp: Option[MType] = None
+                let t = c_check_expr(ctx, args[0], no_exp)?
+                return match t {
+                    MType::TTensor(_) => Ok(MType::TI64)
+                    _ => Err("argmax() expects tensor f32[...], found " + c_mtype_str(t))
+                }
+            }
+            if fn_name == "sum" || fn_name == "mean" {
+                if args.len() != 1 {
+                    return Err(fn_name + "() expects 1 tensor argument")
+                }
+                let no_exp: Option[MType] = None
+                let t = c_check_expr(ctx, args[0], no_exp)?
+                return match t {
+                    MType::TTensor(_) => Ok(MType::TF32)
+                    _ => Err(fn_name + "() expects tensor f32[...], found " + c_mtype_str(t))
+                }
+            }
+            if fn_name == "mse_loss" || fn_name == "cross_entropy" {
+                if args.len() != 2 {
+                    return Err(fn_name + "() expects 2 tensor arguments")
+                }
+                let no_exp: Option[MType] = None
+                let lt = c_check_expr(ctx, args[0], no_exp)?
+                let rt = c_check_expr(ctx, args[1], Some(lt))?
+                let ld = match lt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err(fn_name + "() expects two tensors f32[...]")
+                    }
+                }
+                let rd = match rt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err(fn_name + "() expects two tensors f32[...]")
+                    }
+                }
+                if fn_name == "cross_entropy" && (ld.len() != 2 || rd.len() != 2) {
+                    return Err("error[E0302]: cross_entropy() expects 2D tensors [Batch, Classes]")
+                }
+                if ld.len() != rd.len() {
+                    return Err("error[E0302]: " + fn_name + "() expects exact matching shapes")
+                }
+                for i in 0..ld.len() {
+                    if ld[i] != rd[i] {
+                        return Err("error[E0302]: " + fn_name + "() expects exact matching shapes: " + sh_format_shape(ld) + " vs " + sh_format_shape(rd))
+                    }
+                }
+                return Ok(MType::TF32)
+            }
+            if fn_name == "l2_norm" {
+                if args.len() != 1 {
+                    return Err("l2_norm() expects 1 tensor argument")
+                }
+                let no_exp: Option[MType] = None
+                let t = c_check_expr(ctx, args[0], no_exp)?
+                return match t {
+                    MType::TTensor(dims) => {
+                        if dims.len() == 1 {
+                            return Ok(MType::TF32)
+                        }
+                        if dims.len() == 2 {
+                            let od: list[Dim] = [dims[0]]
+                            return Ok(MType::TTensor(od))
+                        }
+                        return Err("l2_norm() expects 1D or 2D tensor")
+                    }
+                    _ => Err("l2_norm() expects 1D or 2D tensor")
+                }
+            }
+            if fn_name == "cosine_sim" {
+                if args.len() != 2 {
+                    return Err("cosine_sim() expects 2 tensor arguments")
+                }
+                let no_exp: Option[MType] = None
+                let lt = c_check_expr(ctx, args[0], no_exp)?
+                let rt = c_check_expr(ctx, args[1], no_exp)?
+                let ld = match lt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("cosine_sim() expects two tensors")
+                    }
+                }
+                let rd = match rt {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("cosine_sim() expects two tensors")
+                    }
+                }
+                if ld.len() == 1 && rd.len() == 1 {
+                    let _ = c_check_dim_eq("cosine_sim", ld[0], rd[0])?
+                    return Ok(MType::TF32)
+                }
+                if ld.len() == 2 && rd.len() == 1 {
+                    let _ = c_check_dim_eq("cosine_sim", ld[1], rd[0])?
+                    let od: list[Dim] = [ld[0]]
+                    return Ok(MType::TTensor(od))
+                }
+                if ld.len() == 2 && rd.len() == 2 {
+                    let _ = c_check_dim_eq("cosine_sim", ld[1], rd[1])?
+                    let od: list[Dim] = [ld[0], rd[0]]
+                    return Ok(MType::TTensor(od))
+                }
+                return Err("cosine_sim() only supports (1D,1D), (2D,1D), or (2D,2D)")
+            }
+            if fn_name == "topk" {
+                if args.len() != 2 {
+                    return Err("topk() expects 2 arguments (scores: f32[N], k: i64)")
+                }
+                let no_exp: Option[MType] = None
+                let st = c_check_expr(ctx, args[0], no_exp)?
+                let kt = c_check_expr(ctx, args[1], Some(MType::TI64))?
+                let sdims = match st {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("topk() first arg must be 1D tensor f32[N]")
+                    }
+                }
+                if sdims.len() != 1 {
+                    return Err("topk() first arg must be 1D tensor f32[N]")
+                }
+                if kt != MType::TI64 {
+                    return Err("topk() k must be i64")
+                }
+                let out_l: list[MType] = [MType::TI64]
+                return Ok(MType::TList(out_l))
+            }
             if !ctx.fns.has(fn_name) {
                 return Err("undefined function '" + fn_name + "'")
             }
             let empty_p: list[str] = []
             let empty_t: list[MType] = []
-            let sig = ctx.fns.get(fn_name, FnSigInfo { name: fn_name, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid })
+            let empty_s: map[str, bool] = {}
+            let sig = ctx.fns.get(fn_name, FnSigInfo { name: fn_name, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
             if args.len() != sig.param_types.len() {
                 return Err("function '" + fn_name + "' expects " + str(sig.param_types.len()) + " args, got " + str(args.len()))
             }
+            var arg_types: list[MType] = []
             for i in 0..args.len() {
                 let pt = sig.param_types[i]
                 let at = c_check_expr(ctx, args[i], Some(pt))?
-                if at != pt {
-                    return Err("argument " + str(i + 1) + " of '" + fn_name + "': expected " + c_mtype_str(pt) + ", found " + c_mtype_str(at))
-                }
+                arg_types.push(at)
             }
-            return Ok(sig.ret_ty)
+            var sym_bindings: map[str, Dim] = {}
+            for i in 0..args.len() {
+                sym_bindings = c_collect_direct_dim_bindings(sig.param_types[i], arg_types[i], sym_bindings)
+            }
+            for i in 0..args.len() {
+                sym_bindings = c_solve_linear_dim_bindings(sig.param_types[i], arg_types[i], sym_bindings)
+            }
+            let empty_eb: map[str, Dim] = {}
+            var ust = UnifyState { bindings: sym_bindings, expr_bindings: empty_eb }
+            for i in 0..args.len() {
+                ust = c_unify_call_arg(fn_name, sig.param_names[i], sig.param_types[i], arg_types[i], ust)?
+            }
+            return Ok(c_substitute_type(sig.ret_ty, ust.bindings))
         }
         _ => {
             return Err("invalid call target")
@@ -942,7 +1898,7 @@ fn c_check_match(ctx: CheckCtx, scrut_e: Expr, arms: list[MatchArm], expected: O
         next_scopes.push(arm_scope)
         var next_muts = ctx.mut_scopes
         next_muts.push(arm_mut)
-        let arm_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, in_loop: ctx.in_loop, scopes: next_scopes, mut_scopes: next_muts }
+        let arm_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, sig_syms: ctx.sig_syms, runtime_syms: ctx.runtime_syms, in_loop: ctx.in_loop, scopes: next_scopes, mut_scopes: next_muts }
 
         var arm_div = false
         var arm_ty = MType::TVoid
@@ -1020,6 +1976,17 @@ fn c_check_match(ctx: CheckCtx, scrut_e: Expr, arms: list[MatchArm], expected: O
 }
 
 fn c_check_expr(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Result[MType, str] {
+    let ty = c_check_expr_raw(ctx, expr, expected)?
+    match ty {
+        MType::TUncheckedTensor(_, src) => {
+            return Err("error[E0304]: tensor value from '" + src + "' requires explicit shape annotation")
+        }
+        _ => {}
+    }
+    return Ok(ty)
+}
+
+fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Result[MType, str] {
     return match expr {
         Expr::IntLit(_) => Ok(MType::TI64)
         Expr::FloatLit(_) => Ok(MType::TF32)
@@ -1184,8 +2151,14 @@ fn c_check_expr(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Result[MT
             let no_exp: Option[MType] = None
             let it = c_check_expr(ctx, inners[0], no_exp)?
             if op == "-" {
-                if it != MType::TI64 && it != MType::TF32 {
-                    return Err("unary '-' expects i64 or f32")
+                let neg_ok = match it {
+                    MType::TI64 => true
+                    MType::TF32 => true
+                    MType::TTensor(_) => true
+                    _ => false
+                }
+                if !neg_ok {
+                    return Err("unary '-' expects i64, f32, or f32[...]")
                 }
                 return Ok(it)
             }
@@ -1231,15 +2204,55 @@ fn c_check_expr(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Result[MT
             }
             let lt = c_check_expr(ctx, left, no_exp)?
             let rt = c_check_expr(ctx, right, no_exp)?
-            if op == "+" {
-                if (lt == MType::TI64 && rt == MType::TI64) || (lt == MType::TF32 && rt == MType::TF32) || (lt == MType::TStr && rt == MType::TStr) {
-                    return Ok(lt)
+            if op == "@" {
+                match lt {
+                    MType::TTensor(ldims) => {
+                        match rt {
+                            MType::TTensor(rdims) => {
+                                let mr = sh_matmul_shape(ldims, rdims)?
+                                return match mr {
+                                    MatmulOut::MTensor(odims) => Ok(MType::TTensor(odims))
+                                    MatmulOut::MScalar => Ok(MType::TF32)
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
                 }
-                return Err("operator '+' unsupported for " + c_mtype_str(lt) + " and " + c_mtype_str(rt))
+                return Err("error[E0301]: operator '@' requires two f32[...] tensors, found " + c_mtype_str(lt) + " @ " + c_mtype_str(rt))
             }
-            if op == "-" || op == "*" || op == "/" {
+            if op == "+" || op == "-" || op == "*" || op == "/" {
                 if (lt == MType::TI64 && rt == MType::TI64) || (lt == MType::TF32 && rt == MType::TF32) {
                     return Ok(lt)
+                }
+                if op == "+" && lt == MType::TStr && rt == MType::TStr {
+                    return Ok(MType::TStr)
+                }
+                match lt {
+                    MType::TTensor(ldims) => {
+                        match rt {
+                            MType::TTensor(rdims) => {
+                                let bdims = sh_broadcast_shape(ldims, rdims)?
+                                return Ok(MType::TTensor(bdims))
+                            }
+                            _ => {
+                                if rt == MType::TF32 {
+                                    return Ok(lt)
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        if lt == MType::TF32 {
+                            match rt {
+                                MType::TTensor(_) => {
+                                    return Ok(rt)
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                 }
                 return Err("operator '" + op + "' unsupported for " + c_mtype_str(lt) + " and " + c_mtype_str(rt))
             }
@@ -1284,6 +2297,13 @@ fn c_check_expr(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Result[MT
                     }
                     return Err("ProcResult has no field '" + fname + "'")
                 }
+                MType::TTensor(_) => {
+                    if fname == "shape" {
+                        let inner: list[MType] = [MType::TI64]
+                        return Ok(MType::TList(inner))
+                    }
+                    return Err("tensor has no field '." + fname + "' (only '.shape')")
+                }
                 _ => Err("cannot access field '." + fname + "' on " + c_mtype_str(ot))
             }
         }
@@ -1304,6 +2324,16 @@ fn c_check_expr(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Result[MT
                         return Err("map key type mismatch")
                     }
                     return Ok(kv[1])
+                }
+                MType::TTensor(dims) => {
+                    let it = c_check_expr(ctx, idxs[0], Some(MType::TI64))?
+                    if it != MType::TI64 {
+                        return Err("tensor index must be i64")
+                    }
+                    if dims.len() != 1 {
+                        return Err("tensor indexing '[]' only supports 1D f32[N], found rank " + str(dims.len()))
+                    }
+                    return Ok(MType::TF32)
                 }
                 _ => Err("cannot index into " + c_mtype_str(ot))
             }
@@ -1435,6 +2465,7 @@ fn c_check_expr(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Result[MT
                 _ => Err("operator '?' requires Option or Result")
             }
         }
+        Expr::TypeArg(_) => Err("type annotation argument only allowed in json.parse")
     }
 }
 
@@ -1498,28 +2529,58 @@ fn c_check_block(ctx: CheckCtx, stmts: list[Stmt], push_scope: bool) -> Result[B
     }
 
     var diverged = false
+    var cur_rt_syms = ctx.runtime_syms
     for stmt in stmts {
-        let step_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, in_loop: ctx.in_loop, scopes: cur_scopes, mut_scopes: cur_muts }
+        let step_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, sig_syms: ctx.sig_syms, runtime_syms: cur_rt_syms, in_loop: ctx.in_loop, scopes: cur_scopes, mut_scopes: cur_muts }
         match stmt {
             Stmt::LetStmt(is_mut, vname, ann_opt, val_e) => {
                 var exp_t: Option[MType] = None
                 match ann_opt {
                     Some(ann) => {
-                        let resolved = c_resolve_type(ann, ctx.schemas, ctx.enums)?
-                        exp_t = Some(resolved)
+                        let resolved = c_resolve_type_ctx(ann, "body", ctx.schemas, ctx.enums, ctx.sig_syms, cur_rt_syms)?
+                        cur_rt_syms = resolved.runtime_syms
+                        exp_t = Some(resolved.ty)
                     }
                     None => {}
                 }
-                let val_t = c_check_expr(step_ctx, val_e, exp_t)?
+                let val_t = c_check_expr_raw(step_ctx, val_e, exp_t)?
                 var bind_t = val_t
-                match exp_t {
-                    Some(et) => {
-                        if val_t != et {
-                            return Err("type mismatch in 'let " + vname + "': expected " + c_mtype_str(et) + ", found " + c_mtype_str(val_t))
+                match val_t {
+                    MType::TUncheckedTensor(opt_rank, src) => {
+                        match exp_t {
+                            Some(et) => {
+                                match et {
+                                    MType::TTensor(ann_dims) => {
+                                        if opt_rank >= 0 && opt_rank != ann_dims.len() {
+                                            return Err("error[E0302]: tensor rank mismatch for '" + src + "': annotation has rank " + str(ann_dims.len()) + ", got rank " + str(opt_rank))
+                                        }
+                                        bind_t = et
+                                    }
+                                    _ => {
+                                        return Err("type mismatch in 'let " + vname + "': expected " + c_mtype_str(et) + ", found tensor from '" + src + "'")
+                                    }
+                                }
+                            }
+                            None => {
+                                return Err("error[E0304]: tensor value from '" + src + "' requires explicit shape annotation")
+                            }
                         }
-                        bind_t = et
                     }
-                    None => {}
+                    _ => {
+                        match exp_t {
+                            Some(et) => {
+                                if !c_types_compatible_for_let(et, val_t) {
+                                    return Err("type mismatch in 'let " + vname + "': expected " + c_mtype_str(et) + ", found " + c_mtype_str(val_t))
+                                }
+                                bind_t = et
+                            }
+                            None => {
+                                if val_t == MType::TVoid {
+                                    return Err("cannot bind void value to '" + vname + "'")
+                                }
+                            }
+                        }
+                    }
                 }
                 let top = cur_scopes.len() - 1
                 var top_t = cur_scopes[top]
@@ -1571,7 +2632,7 @@ fn c_check_block(ctx: CheckCtx, stmts: list[Stmt], push_scope: bool) -> Result[B
                 if ct != MType::TBool {
                     return Err("while condition must be bool")
                 }
-                let loop_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, in_loop: true, scopes: cur_scopes, mut_scopes: cur_muts }
+                let loop_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, sig_syms: ctx.sig_syms, runtime_syms: cur_rt_syms, in_loop: true, scopes: cur_scopes, mut_scopes: cur_muts }
                 let _ = c_check_block(loop_ctx, body_s, true)?
             }
             Stmt::ForRangeStmt(vname, start_e, end_e, body_s) => {
@@ -1588,7 +2649,7 @@ fn c_check_block(ctx: CheckCtx, stmts: list[Stmt], push_scope: bool) -> Result[B
                 next_s.push(ls)
                 var next_m = cur_muts
                 next_m.push(lm)
-                let loop_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, in_loop: true, scopes: next_s, mut_scopes: next_m }
+                let loop_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, sig_syms: ctx.sig_syms, runtime_syms: cur_rt_syms, in_loop: true, scopes: next_s, mut_scopes: next_m }
                 let _ = c_check_block(loop_ctx, body_s, false)?
             }
             Stmt::ForInStmt(vname, iter_e, body_s) => {
@@ -1604,7 +2665,7 @@ fn c_check_block(ctx: CheckCtx, stmts: list[Stmt], push_scope: bool) -> Result[B
                         next_s.push(ls)
                         var next_m = cur_muts
                         next_m.push(lm)
-                        let loop_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, in_loop: true, scopes: next_s, mut_scopes: next_m }
+                        let loop_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, sig_syms: ctx.sig_syms, runtime_syms: cur_rt_syms, in_loop: true, scopes: next_s, mut_scopes: next_m }
                         let _ = c_check_block(loop_ctx, body_s, false)?
                     }
                     _ => {
@@ -1681,7 +2742,10 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
         var ftypes: list[MType] = []
         for f in s.fields {
             fnames.push(f.name)
-            ftypes.push(c_resolve_type(f.ty, schemas, enums)?)
+            let es1: map[str, bool] = {}
+            let es2: map[str, bool] = {}
+            let fr = c_resolve_type_ctx(f.ty, "schema", schemas, enums, es1, es2)?
+            ftypes.push(fr.ty)
         }
         schemas[s.name] = SchemaInfo { name: s.name, field_names: fnames, field_types: ftypes }
     }
@@ -1691,7 +2755,10 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
         for v in e.variants {
             var vtypes: list[MType] = []
             for ft in v.fields {
-                vtypes.push(c_resolve_type(ft, schemas, enums)?)
+                let es1: map[str, bool] = {}
+                let es2: map[str, bool] = {}
+                let vr = c_resolve_type_ctx(ft, "schema", schemas, enums, es1, es2)?
+                vtypes.push(vr.ty)
             }
             vars.push(VariantInfo { name: v.name, fields: vtypes })
         }
@@ -1717,12 +2784,16 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
         }
         var pnames: list[str] = []
         var ptypes: list[MType] = []
+        var cur_sig: map[str, bool] = {}
+        let empty_rt: map[str, bool] = {}
         for p in f.params {
             pnames.push(p.name)
-            ptypes.push(c_resolve_type(p.ty, schemas, enums)?)
+            let pr = c_resolve_type_ctx(p.ty, "sig_param", schemas, enums, cur_sig, empty_rt)?
+            ptypes.push(pr.ty)
+            cur_sig = pr.sig_syms
         }
-        let rt = c_resolve_type(f.ret_ty, schemas, enums)?
-        fns[f.name] = FnSigInfo { name: f.name, param_names: pnames, param_types: ptypes, ret_ty: rt }
+        let rr = c_resolve_type_ctx(f.ret_ty, "sig_return", schemas, enums, cur_sig, empty_rt)?
+        fns[f.name] = FnSigInfo { name: f.name, param_names: pnames, param_types: ptypes, ret_ty: rr.ty, sig_syms: cur_sig }
     }
 
     if !fns.has("main") {
@@ -1730,13 +2801,14 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
     }
     let empty_p: list[str] = []
     let empty_t: list[MType] = []
-    let main_sig = fns.get("main", FnSigInfo { name: "main", param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid })
+    let empty_s: map[str, bool] = {}
+    let main_sig = fns.get("main", FnSigInfo { name: "main", param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
     if main_sig.param_types.len() != 0 || main_sig.ret_ty != MType::TVoid {
         return Err("'fn main()' must take 0 params and return void")
     }
 
     for f in prog.fns {
-        let sig = fns.get(f.name, FnSigInfo { name: f.name, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid })
+        let sig = fns.get(f.name, FnSigInfo { name: f.name, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
         var p_scope: map[str, MType] = {}
         var p_mut: map[str, bool] = {}
         for i in 0..sig.param_names.len() {
@@ -1745,7 +2817,8 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
         }
         let scopes: list[map[str, MType]] = [p_scope]
         let muts: list[map[str, bool]] = [p_mut]
-        let fn_ctx = CheckCtx { schemas: schemas, enums: enums, fns: fns, ret_ty: sig.ret_ty, in_loop: false, scopes: scopes, mut_scopes: muts }
+        let empty_rt2: map[str, bool] = {}
+        let fn_ctx = CheckCtx { schemas: schemas, enums: enums, fns: fns, ret_ty: sig.ret_ty, sig_syms: sig.sig_syms, runtime_syms: empty_rt2, in_loop: false, scopes: scopes, mut_scopes: muts }
         let bres = c_check_block(fn_ctx, f.body, false)?
         if sig.ret_ty != MType::TVoid && !bres.diverges {
             return Err("function '" + f.name + "' may exit without returning " + c_mtype_str(sig.ret_ty))

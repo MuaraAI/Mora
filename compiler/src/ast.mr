@@ -1,6 +1,14 @@
+enum DimAnn {
+    DLit(i64)
+    DSym(str)
+    DRuntime(str)
+    DBinOp(str, list[DimAnn])
+}
+
 enum TypeAnn {
     TI64
     TF32
+    TTensor(list[DimAnn])
     TBool
     TStr
     TVoid
@@ -67,6 +75,7 @@ enum Expr {
     EnumCtor(str, str, list[Expr])
     Match(list[Expr], list[MatchArm])
     TryOp(list[Expr])
+    TypeArg(TypeAnn)
 }
 
 enum Stmt {

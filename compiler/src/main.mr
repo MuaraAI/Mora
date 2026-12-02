@@ -8,7 +8,7 @@ fn compile_to_c(entry_path: str) -> Result[str, str] {
 }
 
 fn print_usage() {
-    print("morac 0.3.0 (Stage 1 Self-Hosting Mora Compiler)")
+    print("morac 0.3.0 (Stage 2a Self-Hosting Mora Compiler)")
     print("Usage:")
     print("  morac check <file.mr>")
     print("  morac emit-c <file.mr> -o <out.c>")

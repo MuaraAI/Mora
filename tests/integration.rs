@@ -5522,8 +5522,10 @@ fn p20_stage1_self_hosting_morac_fixed_point_bootstrap() {
         "compiler/src/ast.mr",
         "compiler/src/parser.mr",
         "compiler/src/loader.mr",
+        "compiler/src/shapes.mr",
         "compiler/src/checker.mr",
         "compiler/src/runtime_c.mr",
+        "compiler/src/runtime_tensor_c.mr",
         "compiler/src/codegen_c.mr",
         "compiler/src/main.mr",
     ];
@@ -5749,4 +5751,419 @@ fn main() {{
         .expect("stage3 check invalid");
     assert!(!bad_chk.status.success());
     assert!(String::from_utf8_lossy(&bad_chk.stderr).contains("non-exhaustive"));
+}
+
+#[test]
+fn p21_stage2a_morac_tensor_shape_autograd_gguf() {
+    use mora::gguf::{
+        f32_to_bf16, f32_to_f16, quantize_q4_0, quantize_q4_k, quantize_q6_k, quantize_q8_0,
+        write_gguf_v3, GgmlType, GgufMetaValue, GgufWriteTensor,
+    };
+
+    let dir = TempDirGuard::new("stage2a_tensor_autograd");
+    let entry_mr = repo_path("compiler/src/main.mr");
+
+    // 1. Build Stage 1 -> Stage 2 self-hosted morac
+    let stage1_bin = dir.file("morac_s1");
+    let b1 = Command::new(mora_bin())
+        .args(["build", "--native", "-o"])
+        .arg(&stage1_bin)
+        .arg(&entry_mr)
+        .output()
+        .expect("build morac s1");
+    assert!(b1.status.success(), "s1 build failed: {}", String::from_utf8_lossy(&b1.stderr));
+
+    let stage2_bin = dir.file("morac_s2");
+    let b2 = Command::new(&stage1_bin)
+        .arg("build")
+        .arg(&entry_mr)
+        .arg("-o")
+        .arg(&stage2_bin)
+        .output()
+        .expect("build morac s2");
+    assert!(b2.status.success(), "s2 build failed: {}", String::from_utf8_lossy(&b2.stderr));
+
+    // 2. Compile-time shape errors (E0301-E0305) + arithmetic dim algebra pass
+    let err_cases: [(&str, &str, &str); 4] = [
+        (
+            "e0302.mr",
+            "fn main() {\n    let a = ones(4, 256)\n    let b = ones(128)\n    print(a + b)\n}\n",
+            "E0302",
+        ),
+        (
+            "e0303.mr",
+            "fn f(x: f32[N, A], w: f32[B, 4]) -> f32[N, 4] {\n    return x @ w\n}\nfn main() {\n    print(f(ones(2, 3), ones(3, 4)))\n}\n",
+            "E0303",
+        ),
+        (
+            "e0304.mr",
+            "fn main() {\n    let w = gguf.load(\"x.gguf\", \"w\")\n    print(w.shape)\n}\n",
+            "E0304",
+        ),
+        (
+            "e0305.mr",
+            "fn f(x: f32[A, 4]) -> f32[B, 4] {\n    return x\n}\nfn main() {\n    print(f(ones(2, 4)))\n}\n",
+            "E0305",
+        ),
+    ];
+    let e0301_chk = Command::new(&stage2_bin)
+        .arg("check")
+        .arg(repo_path("examples/shape_error_demo.mr"))
+        .output()
+        .unwrap();
+    assert!(!e0301_chk.status.success());
+    assert!(
+        String::from_utf8_lossy(&e0301_chk.stderr).contains("E0301"),
+        "expected E0301, got: {}",
+        String::from_utf8_lossy(&e0301_chk.stderr)
+    );
+    for (fname, src, code) in err_cases {
+        let p = dir.file(fname);
+        fs::write(&p, src).unwrap();
+        let chk = Command::new(&stage2_bin).arg("check").arg(&p).output().unwrap();
+        assert!(!chk.status.success(), "{} unexpectedly passed", fname);
+        let err = String::from_utf8_lossy(&chk.stderr);
+        assert!(err.contains(code), "{}: expected {}, got:\n{}", fname, code, err);
+    }
+
+    let alg_mr = dir.file("sym_alg.mr");
+    let alg_bin = dir.file("sym_alg_bin");
+    fs::write(
+        &alg_mr,
+        "fn proj(x: f32[Batch, D * 4], w: f32[4 * D, (H * Dh) / H]) -> f32[Batch, Dh] {\n    return x @ w\n}\nfn main() {\n    let y = proj(ones(2, 12), ones(12, 5))\n    print(y.shape)\n}\n",
+    )
+    .unwrap();
+    let alg_b = Command::new(&stage2_bin)
+        .arg("build")
+        .arg(&alg_mr)
+        .arg("-o")
+        .arg(&alg_bin)
+        .output()
+        .unwrap();
+    assert!(alg_b.status.success(), "sym_alg failed: {}", String::from_utf8_lossy(&alg_b.stderr));
+    let alg_r = Command::new(&alg_bin).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&alg_r.stdout), "[2, 5]\n");
+
+    // 3. Stdout parity across core ML examples built with morac_stage2
+    for (tag, rel) in [
+        ("linear_relu", "examples/linear_relu.mr"),
+        ("mlp_bench", "examples/mlp_bench.mr"),
+        ("native_kernel", "examples/native_kernel.mr"),
+        ("tiny_llm_syn", "examples/tiny_llm/main.mr"),
+    ] {
+        let src_p = repo_path(rel);
+        let out_b = dir.file(&format!("{}_s2", tag));
+        let bld = Command::new(&stage2_bin)
+            .arg("build")
+            .arg(&src_p)
+            .arg("-o")
+            .arg(&out_b)
+            .output()
+            .unwrap();
+        assert!(
+            bld.status.success(),
+            "morac_s2 build {} failed: {}",
+            rel,
+            String::from_utf8_lossy(&bld.stderr)
+        );
+        let s2_run = Command::new(&out_b)
+            .env("MORA_TINY_LLM_GGUF", "")
+            .output()
+            .unwrap();
+        let ref_run = Command::new(mora_bin())
+            .arg("run")
+            .arg(&src_p)
+            .env("MORA_TINY_LLM_GGUF", "")
+            .output()
+            .unwrap();
+        assert!(s2_run.status.success());
+        assert!(ref_run.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&s2_run.stdout),
+            String::from_utf8_lossy(&ref_run.stdout),
+            "{} stdout mismatch between morac_s2 and mora run",
+            rel
+        );
+    }
+
+    // 4. Autograd training parity: examples/train_xor.mr
+    let xor_mr = repo_path("examples/train_xor.mr");
+    let xor_bin = dir.file("train_xor_s2");
+    let xor_bld = Command::new(&stage2_bin)
+        .arg("build")
+        .arg(&xor_mr)
+        .arg("-o")
+        .arg(&xor_bin)
+        .output()
+        .unwrap();
+    assert!(
+        xor_bld.status.success(),
+        "train_xor morac_s2 build failed: {}",
+        String::from_utf8_lossy(&xor_bld.stderr)
+    );
+    let xor_nat_bin = dir.file("train_xor_nat");
+    let xor_nat_bld = Command::new(mora_bin())
+        .arg("build")
+        .arg(&xor_mr)
+        .arg("-o")
+        .arg(&xor_nat_bin)
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(xor_nat_bld.status.success());
+    let xor_run = Command::new(&xor_bin).output().unwrap();
+    let xor_nat_run = Command::new(&xor_nat_bin).output().unwrap();
+    let xor_ref = Command::new(mora_bin()).arg("run").arg(&xor_mr).output().unwrap();
+    assert!(xor_run.status.success());
+    assert!(xor_nat_run.status.success());
+    let xor_s = String::from_utf8_lossy(&xor_run.stdout);
+    let xor_nat_s = String::from_utf8_lossy(&xor_nat_run.stdout);
+    let xor_ref_s = String::from_utf8_lossy(&xor_ref.stdout);
+    assert_eq!(xor_s, xor_nat_s, "train_xor morac_s2 vs rust --native mismatch");
+    let init_s2 = parse_prefixed_f32(&xor_s, "initial_loss=");
+    let init_ref = parse_prefixed_f32(&xor_ref_s, "initial_loss=");
+    let final_loss = parse_prefixed_f32(&xor_s, "final_loss=");
+    let final_ref = parse_prefixed_f32(&xor_ref_s, "final_loss=");
+    assert!(final_loss < 0.05, "train_xor did not converge: {}", xor_s);
+    assert!((init_s2 - init_ref).abs() < 1e-5, "{} vs {}", init_s2, init_ref);
+    assert!((final_loss - final_ref).abs() < 1e-5, "{} vs {}", final_loss, final_ref);
+    assert_eq!(xor_s.lines().last(), xor_ref_s.lines().last());
+
+    // 5. Quantized GGUF inference (local_gguf_inference + tiny_llm + Q4_K / Q6_K)
+    let mut w_data = vec![0.0f32; 32 * 16];
+    for r in 0..32 {
+        w_data[r * 16 + 7] = 1.0;
+    }
+    let b_data: Vec<f32> = (0..16).map(|i| if i == 7 { 2.0 } else { -5.0 }).collect();
+    let q4k_data: Vec<f32> = (0..256).map(|i| (i as f32) * 0.01 - 1.2).collect();
+    let q6k_data: Vec<f32> = (0..256).map(|i| ((i % 17) as f32 - 8.0) * 0.1).collect();
+
+    let gguf1_path = dir.file("mlp_quant.gguf");
+    let gguf1_bytes = write_gguf_v3(
+        &[("general.architecture", GgufMetaValue::Str("mora-mlp".into()))],
+        &[
+            GgufWriteTensor {
+                name: "layer0.weight",
+                shape: vec![32, 16],
+                ggml_type: GgmlType::Q8_0,
+                raw_bytes: quantize_q8_0(&w_data).unwrap(),
+            },
+            GgufWriteTensor {
+                name: "layer0.bias",
+                shape: vec![16],
+                ggml_type: GgmlType::F16,
+                raw_bytes: b_data.iter().flat_map(|v| f32_to_f16(*v).to_le_bytes()).collect(),
+            },
+            GgufWriteTensor {
+                name: "aux.q4k",
+                shape: vec![256],
+                ggml_type: GgmlType::Q4K,
+                raw_bytes: quantize_q4_k(&q4k_data).unwrap(),
+            },
+            GgufWriteTensor {
+                name: "aux.q6k",
+                shape: vec![256],
+                ggml_type: GgmlType::Q6K,
+                raw_bytes: quantize_q6_k(&q6k_data).unwrap(),
+            },
+        ],
+    )
+    .unwrap();
+    fs::write(&gguf1_path, gguf1_bytes).unwrap();
+
+    let gguf_mr = repo_path("examples/local_gguf_inference.mr");
+    let gguf_bin = dir.file("local_gguf_s2");
+    let gb = Command::new(&stage2_bin)
+        .arg("build")
+        .arg(&gguf_mr)
+        .arg("-o")
+        .arg(&gguf_bin)
+        .output()
+        .unwrap();
+    assert!(gb.status.success(), "local_gguf morac_s2 failed: {}", String::from_utf8_lossy(&gb.stderr));
+    let gr = Command::new(&gguf_bin).env("MORA_GGUF_PATH", &gguf1_path).output().unwrap();
+    let gref = Command::new(mora_bin())
+        .arg("run")
+        .arg(&gguf_mr)
+        .env("MORA_GGUF_PATH", &gguf1_path)
+        .output()
+        .unwrap();
+    assert!(gr.status.success());
+    assert_eq!(String::from_utf8_lossy(&gr.stdout), String::from_utf8_lossy(&gref.stdout));
+
+    // Verify tiny_llm with live quantized GGUF + Q4_K / Q6_K direct load parity
+    let mut tok_emb = vec![0.1f32; 16 * 32];
+    for r in 0..16 {
+        for c in 0..32 {
+            tok_emb[r * 32 + c] = ((r + c) % 5) as f32 * 0.25 - 0.3;
+        }
+    }
+    let rms_w = [1.0f32; 32];
+    let wq: Vec<f32> = (0..32 * 32).map(|i| ((i % 7) as f32 - 3.0) * 0.05).collect();
+    let wk: Vec<f32> = (0..32 * 32).map(|i| ((i % 5) as f32 - 2.0) * 0.05).collect();
+    let wv: Vec<f32> = (0..32 * 32).map(|i| ((i % 9) as f32 - 4.0) * 0.04).collect();
+    let w_gate = vec![0.05f32; 32 * 64];
+    let w_up = vec![0.05f32; 32 * 64];
+    let w_down = vec![0.05f32; 64 * 32];
+    let mut lm_head = vec![-0.1f32; 32 * 16];
+    for r in 0..32 {
+        lm_head[r * 16 + 11] = 0.8;
+    }
+    let gguf2_path = dir.file("tiny_s2.gguf");
+    let gguf2_bytes = write_gguf_v3(
+        &[("general.architecture", GgufMetaValue::Str("tiny-mora-llm".into()))],
+        &[
+            GgufWriteTensor {
+                name: "tok_emb",
+                shape: vec![16, 32],
+                ggml_type: GgmlType::Q8_0,
+                raw_bytes: quantize_q8_0(&tok_emb).unwrap(),
+            },
+            GgufWriteTensor {
+                name: "rms_w",
+                shape: vec![32],
+                ggml_type: GgmlType::F32,
+                raw_bytes: rms_w.iter().flat_map(|v| v.to_le_bytes()).collect(),
+            },
+            GgufWriteTensor {
+                name: "wq",
+                shape: vec![32, 32],
+                ggml_type: GgmlType::F16,
+                raw_bytes: wq.iter().flat_map(|v| f32_to_f16(*v).to_le_bytes()).collect(),
+            },
+            GgufWriteTensor {
+                name: "wk",
+                shape: vec![32, 32],
+                ggml_type: GgmlType::BF16,
+                raw_bytes: wk.iter().flat_map(|v| f32_to_bf16(*v).to_le_bytes()).collect(),
+            },
+            GgufWriteTensor {
+                name: "wv",
+                shape: vec![32, 32],
+                ggml_type: GgmlType::Q4_0,
+                raw_bytes: quantize_q4_0(&wv).unwrap(),
+            },
+            GgufWriteTensor {
+                name: "w_gate",
+                shape: vec![32, 64],
+                ggml_type: GgmlType::Q8_0,
+                raw_bytes: quantize_q8_0(&w_gate).unwrap(),
+            },
+            GgufWriteTensor {
+                name: "w_up",
+                shape: vec![32, 64],
+                ggml_type: GgmlType::Q8_0,
+                raw_bytes: quantize_q8_0(&w_up).unwrap(),
+            },
+            GgufWriteTensor {
+                name: "w_down",
+                shape: vec![64, 32],
+                ggml_type: GgmlType::F16,
+                raw_bytes: w_down.iter().flat_map(|v| f32_to_f16(*v).to_le_bytes()).collect(),
+            },
+            GgufWriteTensor {
+                name: "lm_head",
+                shape: vec![32, 16],
+                ggml_type: GgmlType::Q4_0,
+                raw_bytes: quantize_q4_0(&lm_head).unwrap(),
+            },
+        ],
+    )
+    .unwrap();
+    fs::write(&gguf2_path, gguf2_bytes).unwrap();
+
+    let llm_s2_bin = dir.file("tiny_llm_syn_s2");
+    let llm_g_run = Command::new(&llm_s2_bin).env("MORA_TINY_LLM_GGUF", &gguf2_path).output().unwrap();
+    let llm_g_ref = Command::new(mora_bin())
+        .arg("run")
+        .arg(repo_path("examples/tiny_llm/main.mr"))
+        .env("MORA_TINY_LLM_GGUF", &gguf2_path)
+        .output()
+        .unwrap();
+    assert!(llm_g_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&llm_g_run.stdout), String::from_utf8_lossy(&llm_g_ref.stdout));
+
+    // 6. Comprehensive tensor + autograd + K-quant + retrieval + Option[Tensor] probe
+    let probe_mr = dir.file("stage2a_probe.mr");
+    let probe_bin = dir.file("stage2a_probe_bin");
+    let probe_src = r#"fn maybe_vec(ok: bool) -> Option[f32[3]] {
+    if ok {
+        return Some(json.parse("[3,4,0]", f32[3]))
+    }
+    return None
+}
+
+fn main() {
+    let m: f32[2, 2] = json.parse("[[1,2],[3,4]]", f32[2, 2])
+    let mt = transpose(m)
+    print(mt)
+    print(softmax(json.parse("[1,2,3]", f32[3])))
+    print(sum(exp(json.parse("[0,1]", f32[2]))))
+    print(mean(log(json.parse("[1,1]", f32[2]))))
+
+    let v = json.parse("[3,4]", f32[2])
+    assert_near(l2_norm(v), 5.0, 1e-4)
+    print(v[0])
+    print(v[1])
+
+    let docs: list[str] = ["a", "b", "c"]
+    let vecs: f32[3, 2] = json.parse("[[1,0],[0,1],[0.6,0.8]]", f32[3, 2])
+    let q: f32[2] = json.parse("[0.6,0.8]", f32[2])
+    let sims = cosine_sim(vecs, q)
+    let top = topk(sims, 2)
+    assert_eq(top, [2, 1])
+    print(docs[top[0]])
+
+    match maybe_vec(true) {
+        Some(t) => assert_near(l2_norm(t), 5.0, 1e-4)
+        None => assert(false)
+    }
+
+    let p = env.get("MORA_GGUF_PATH")
+    let q4k: f32[256] = gguf.load(p, "aux.q4k")
+    let q6k: f32[256] = gguf.load(p, "aux.q6k")
+    print(q4k.shape)
+    print(q6k.shape)
+
+    autograd.reset()
+    let logits: f32[2, 2] = autograd.track(json.parse("[[2,0],[0,2]]", f32[2, 2]))
+    let targs: f32[2, 2] = json.parse("[[1,0],[0,1]]", f32[2, 2])
+    let ce = cross_entropy(logits, targs)
+    autograd.backward(ce)
+    let g = autograd.grad(logits)
+    assert_near(sum(g), 0.0, 1e-4)
+    assert(ce > 0.0)
+    print("CE_OK")
+}
+"#;
+    fs::write(&probe_mr, probe_src).unwrap();
+    let pb = Command::new(&stage2_bin)
+        .arg("build")
+        .arg(&probe_mr)
+        .arg("-o")
+        .arg(&probe_bin)
+        .output()
+        .unwrap();
+    assert!(pb.status.success(), "probe morac_s2 build failed: {}", String::from_utf8_lossy(&pb.stderr));
+    let pr = Command::new(&probe_bin).env("MORA_GGUF_PATH", &gguf1_path).output().unwrap();
+    let pref = Command::new(mora_bin())
+        .arg("run")
+        .arg(&probe_mr)
+        .env("MORA_GGUF_PATH", &gguf1_path)
+        .output()
+        .unwrap();
+    assert!(pr.status.success(), "probe runtime err: {}", String::from_utf8_lossy(&pr.stderr));
+    assert!(pref.status.success());
+    let pr_lines: Vec<&str> = std::str::from_utf8(&pr.stdout).unwrap().lines().collect();
+    let pref_lines: Vec<&str> = std::str::from_utf8(&pref.stdout).unwrap().lines().collect();
+    assert_eq!(pr_lines.len(), pref_lines.len());
+    for (i, (a, b)) in pr_lines.iter().zip(pref_lines.iter()).enumerate() {
+        if i == 2 {
+            let fa: f32 = a.parse().unwrap();
+            let fb: f32 = b.parse().unwrap();
+            assert!((fa - fb).abs() < 1e-5, "{} vs {}", fa, fb);
+        } else {
+            assert_eq!(a, b);
+        }
+    }
 }
