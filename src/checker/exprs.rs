@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::diagnostic::codes;
 use crate::span::Span;
 use crate::types::{broadcast_shape, format_shape, matmul_shape, MatmulResult, Type};
 
-use super::{Checker, FnCtx};
+use super::{Binding, Checker, FnCtx};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_expr(
@@ -54,6 +54,8 @@ impl<'a> Checker<'a> {
                     self.ident_defs
                         .insert((expr.span.line, expr.span.col), b.def_span);
                     Some(b.ty.clone())
+                } else if name == "None" {
+                    self.resolve_none_ctor(expr.span, expected)
                 } else {
                     self.error(
                         codes::E0307_UNDEFINED_SYMBOL,
@@ -252,8 +254,22 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Binary { op, left, right } => {
-                let lt = self.check_expr(left, None, ctx);
-                let rt = self.check_expr(right, None, ctx);
+                let (lt, rt) = if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+                    && Self::is_untyped_variant_ctor(left)
+                {
+                    let rt = self.check_expr(right, None, ctx);
+                    let lt = self.check_expr(left, rt.as_ref(), ctx);
+                    (lt, rt)
+                } else if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
+                    let lt = self.check_expr(left, None, ctx);
+                    let rt = self.check_expr(right, lt.as_ref(), ctx);
+                    (lt, rt)
+                } else {
+                    (
+                        self.check_expr(left, None, ctx),
+                        self.check_expr(right, None, ctx),
+                    )
+                };
                 let (Some(lt), Some(rt)) = (lt, rt) else {
                     return None;
                 };
@@ -447,7 +463,28 @@ impl<'a> Checker<'a> {
                 let inner_ty = self.check_expr(inner, None, ctx)?;
                 Some(Type::Task(Box::new(inner_ty)))
             }
-            ExprKind::Call { callee, args } => self.check_call(callee, args, expr.span, ctx),
+            ExprKind::EnumCtor {
+                enum_name,
+                enum_span,
+                variant,
+                variant_span,
+                args,
+            } => self.check_enum_ctor(
+                enum_name,
+                *enum_span,
+                variant,
+                *variant_span,
+                args,
+                expr.span,
+                expected,
+                ctx,
+            ),
+            ExprKind::Match { scrutinee, arms } => {
+                self.check_match_expr(scrutinee, arms, expr.span, expected, ctx)
+            }
+            ExprKind::Call { callee, args } => {
+                self.check_call(callee, args, expr.span, expected, ctx)
+            }
         }
     }
 
@@ -524,7 +561,8 @@ impl<'a> Checker<'a> {
                         | (Type::F32, Type::F32)
                         | (Type::Bool, Type::Bool)
                         | (Type::Str, Type::Str)
-                );
+                ) || (lt == rt
+                    && matches!(lt, Type::Option(_) | Type::Result(_, _) | Type::Enum(_)));
                 if valid {
                     Some(Type::Bool)
                 } else {
@@ -570,4 +608,682 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn is_untyped_variant_ctor(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Ident(s) if s == "None" => true,
+            ExprKind::EnumCtor {
+                enum_name,
+                variant,
+                ..
+            } if (enum_name == "Option" && variant == "None")
+                || (enum_name == "Result" && (variant == "Ok" || variant == "Err")) =>
+            {
+                true
+            }
+            ExprKind::Call { callee, .. } => matches!(
+                &callee.kind,
+                ExprKind::Ident(name) if name == "Ok" || name == "Err"
+            ),
+            _ => false,
+        }
+    }
+
+    pub(super) fn resolve_none_ctor(
+        &mut self,
+        span: Span,
+        expected: Option<&Type>,
+    ) -> Option<Type> {
+        match expected {
+            Some(Type::Option(inner)) => Some(Type::Option(inner.clone())),
+            _ => {
+                self.error(
+                    codes::E0306_TYPE_MISMATCH,
+                    span,
+                    "nilai 'None' membutuhkan konteks tipe 'Option[T]'".to_string(),
+                    Some("contoh: `let x: Option[i64] = None`".to_string()),
+                );
+                None
+            }
+        }
+    }
+
+    pub(super) fn resolve_some_ctor(
+        &mut self,
+        args: &[Expr],
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnCtx,
+    ) -> Option<Type> {
+        if args.len() != 1 {
+            self.error(
+                codes::E0311_INVALID_CALL,
+                span,
+                format!("konstruktor 'Some' membutuhkan 1 argumen, ditemukan {}", args.len()),
+                None,
+            );
+            return None;
+        }
+        let expected_inner = match expected {
+            Some(Type::Option(inner)) => Some(inner.as_ref()),
+            _ => None,
+        };
+        let vt = self.check_expr(&args[0], expected_inner, ctx)?;
+        if let Some(exp_in) = expected_inner {
+            if !self.types_compatible_for_let(exp_in, &vt) {
+                self.error(
+                    codes::E0306_TYPE_MISMATCH,
+                    args[0].span,
+                    format!("tipe nilai untuk 'Some' tidak cocok: mengharapkan {}, ditemukan {}", exp_in, vt),
+                    None,
+                );
+                return None;
+            }
+            return Some(Type::Option(Box::new(exp_in.clone())));
+        }
+        Some(Type::Option(Box::new(vt)))
+    }
+
+    pub(super) fn resolve_result_ctor(
+        &mut self,
+        is_ok: bool,
+        args: &[Expr],
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnCtx,
+    ) -> Option<Type> {
+        let ctor_name = if is_ok { "Ok" } else { "Err" };
+        if args.len() != 1 {
+            self.error(
+                codes::E0311_INVALID_CALL,
+                span,
+                format!(
+                    "konstruktor '{}' membutuhkan 1 argumen, ditemukan {}",
+                    ctor_name,
+                    args.len()
+                ),
+                None,
+            );
+            return None;
+        }
+        let Some(Type::Result(ok_ty, err_ty)) = expected else {
+            self.check_expr(&args[0], None, ctx);
+            self.error(
+                codes::E0306_TYPE_MISMATCH,
+                span,
+                format!(
+                    "konstruktor '{}' membutuhkan konteks tipe 'Result[T, E]'",
+                    ctor_name
+                ),
+                Some(format!(
+                    "contoh: `let r: Result[i64, str] = {}({})`",
+                    ctor_name,
+                    if is_ok { "42" } else { "\"gagal\"" }
+                )),
+            );
+            return None;
+        };
+        let target_ty = if is_ok { ok_ty.as_ref() } else { err_ty.as_ref() };
+        let val_ty = self.check_expr(&args[0], Some(target_ty), ctx)?;
+        if !self.types_compatible_for_let(target_ty, &val_ty) {
+            self.error(
+                codes::E0306_TYPE_MISMATCH,
+                args[0].span,
+                format!(
+                    "tipe nilai untuk '{}' tidak cocok: mengharapkan {}, ditemukan {}",
+                    ctor_name, target_ty, val_ty
+                ),
+                None,
+            );
+            return None;
+        }
+        Some(Type::Result(ok_ty.clone(), err_ty.clone()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_enum_ctor(
+        &mut self,
+        enum_name: &str,
+        enum_span: Span,
+        variant: &str,
+        variant_span: Span,
+        args: &[Expr],
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnCtx,
+    ) -> Option<Type> {
+        if enum_name == "Option" {
+            return match variant {
+                "Some" => self.resolve_some_ctor(args, span, expected, ctx),
+                "None" => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "konstruktor 'Option::None' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.resolve_none_ctor(span, expected)
+                }
+                _ => {
+                    self.error(
+                        codes::E0307_UNDEFINED_SYMBOL,
+                        variant_span,
+                        format!("Option tidak memiliki varian '{}'", variant),
+                        Some("gunakan `Option::Some(nilai)` atau `Option::None`".to_string()),
+                    );
+                    None
+                }
+            };
+        }
+        if enum_name == "Result" {
+            return match variant {
+                "Ok" => self.resolve_result_ctor(true, args, span, expected, ctx),
+                "Err" => self.resolve_result_ctor(false, args, span, expected, ctx),
+                _ => {
+                    self.error(
+                        codes::E0307_UNDEFINED_SYMBOL,
+                        variant_span,
+                        format!("Result tidak memiliki varian '{}'", variant),
+                        Some("gunakan `Result::Ok(nilai)` atau `Result::Err(err)`".to_string()),
+                    );
+                    None
+                }
+            };
+        }
+
+        let Some(enum_def) = self.enums.get(enum_name).cloned() else {
+            self.error(
+                codes::E0307_UNDEFINED_SYMBOL,
+                enum_span,
+                format!("enum '{}' tidak ditemukan", enum_name),
+                None,
+            );
+            return None;
+        };
+        let Some(field_tys) = enum_def.variant_map.get(variant) else {
+            self.error(
+                codes::E0307_UNDEFINED_SYMBOL,
+                variant_span,
+                format!("enum '{}' tidak memiliki varian '{}'", enum_name, variant),
+                None,
+            );
+            return None;
+        };
+        if args.len() != field_tys.len() {
+            self.error(
+                codes::E0306_TYPE_MISMATCH,
+                span,
+                format!(
+                    "varian '{}::{}' membutuhkan {} argumen payload, ditemukan {}",
+                    enum_name,
+                    variant,
+                    field_tys.len(),
+                    args.len()
+                ),
+                None,
+            );
+            return None;
+        }
+        for (arg, expected_ft) in args.iter().zip(field_tys.iter()) {
+            if let Some(at) = self.check_expr(arg, Some(expected_ft), ctx) {
+                if !self.types_compatible_for_let(expected_ft, &at) {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        arg.span,
+                        format!(
+                            "tipe argumen pada '{}::{}' tidak cocok: mengharapkan {}, ditemukan {}",
+                            enum_name, variant, expected_ft, at
+                        ),
+                        None,
+                    );
+                }
+            }
+        }
+        Some(Type::Enum(enum_name.to_string()))
+    }
+
+    fn bind_match_pattern(
+        &mut self,
+        pattern: &MatchPattern,
+        scrutinee_ty: &Type,
+        cov: &mut MatchCoverage,
+    ) -> (bool, Vec<(String, Type, Span)>) {
+        let mut bindings_out = Vec::new();
+        match pattern {
+            MatchPattern::Wildcard(_) => {
+                cov.has_wildcard = true;
+                (true, bindings_out)
+            }
+            MatchPattern::IntLit(v, sp) => {
+                if scrutinee_ty != &Type::I64 {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        *sp,
+                        format!("pola integer tidak cocok dengan tipe {}", scrutinee_ty),
+                        None,
+                    );
+                    return (false, bindings_out);
+                }
+                if !cov.seen_ints.insert(*v) {
+                    self.error(
+                        codes::E0309_DUPLICATE_DECL,
+                        *sp,
+                        format!("pola match '{}' duplikat", v),
+                        None,
+                    );
+                }
+                (true, bindings_out)
+            }
+            MatchPattern::BoolLit(b, sp) => {
+                if scrutinee_ty != &Type::Bool {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        *sp,
+                        format!("pola boolean tidak cocok dengan tipe {}", scrutinee_ty),
+                        None,
+                    );
+                    return (false, bindings_out);
+                }
+                let idx = usize::from(*b);
+                if cov.seen_bools[idx] {
+                    self.error(
+                        codes::E0309_DUPLICATE_DECL,
+                        *sp,
+                        format!("pola match '{}' duplikat", b),
+                        None,
+                    );
+                }
+                cov.seen_bools[idx] = true;
+                (true, bindings_out)
+            }
+            MatchPattern::StrLit(s, sp) => {
+                if scrutinee_ty != &Type::Str {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        *sp,
+                        format!("pola string tidak cocok dengan tipe {}", scrutinee_ty),
+                        None,
+                    );
+                    return (false, bindings_out);
+                }
+                if !cov.seen_strs.insert(s.clone()) {
+                    self.error(
+                        codes::E0309_DUPLICATE_DECL,
+                        *sp,
+                        format!("pola match {:?} duplikat", s),
+                        None,
+                    );
+                }
+                (true, bindings_out)
+            }
+            MatchPattern::Variant {
+                enum_name,
+                variant,
+                variant_span,
+                bindings,
+                span,
+            } => {
+                let expected_payloads: Vec<Type> = match scrutinee_ty {
+                    Type::Enum(ename) => {
+                        let Some((pat_en, pat_en_sp)) = enum_name else {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                *span,
+                                format!(
+                                    "pola varian enum '{}' harus ditulis qualified `{}::{}`",
+                                    variant, ename, variant
+                                ),
+                                None,
+                            );
+                            return (false, bindings_out);
+                        };
+                        if pat_en != ename {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                *pat_en_sp,
+                                format!(
+                                    "pola bertipe enum '{}' tetapi scrutinee bertipe '{}'",
+                                    pat_en, ename
+                                ),
+                                None,
+                            );
+                            return (false, bindings_out);
+                        }
+                        let Some(edef) = self.enums.get(ename) else {
+                            return (false, bindings_out);
+                        };
+                        let Some(ftys) = edef.variant_map.get(variant) else {
+                            self.error(
+                                codes::E0307_UNDEFINED_SYMBOL,
+                                *variant_span,
+                                format!("enum '{}' tidak memiliki varian '{}'", ename, variant),
+                                None,
+                            );
+                            return (false, bindings_out);
+                        };
+                        ftys.clone()
+                    }
+                    Type::Option(inner) => {
+                        if let Some((pat_en, pat_en_sp)) = enum_name {
+                            if pat_en != "Option" {
+                                self.error(
+                                    codes::E0306_TYPE_MISMATCH,
+                                    *pat_en_sp,
+                                    format!(
+                                        "pola '{}' tidak cocok dengan tipe {}",
+                                        pat_en, scrutinee_ty
+                                    ),
+                                    None,
+                                );
+                                return (false, bindings_out);
+                            }
+                        }
+                        match variant.as_str() {
+                            "Some" => vec![inner.as_ref().clone()],
+                            "None" => vec![],
+                            _ => {
+                                self.error(
+                                    codes::E0307_UNDEFINED_SYMBOL,
+                                    *variant_span,
+                                    format!("Option tidak memiliki varian '{}'", variant),
+                                    None,
+                                );
+                                return (false, bindings_out);
+                            }
+                        }
+                    }
+                    Type::Result(ok_t, err_t) => {
+                        if let Some((pat_en, pat_en_sp)) = enum_name {
+                            if pat_en != "Result" {
+                                self.error(
+                                    codes::E0306_TYPE_MISMATCH,
+                                    *pat_en_sp,
+                                    format!(
+                                        "pola '{}' tidak cocok dengan tipe {}",
+                                        pat_en, scrutinee_ty
+                                    ),
+                                    None,
+                                );
+                                return (false, bindings_out);
+                            }
+                        }
+                        match variant.as_str() {
+                            "Ok" => vec![ok_t.as_ref().clone()],
+                            "Err" => vec![err_t.as_ref().clone()],
+                            _ => {
+                                self.error(
+                                    codes::E0307_UNDEFINED_SYMBOL,
+                                    *variant_span,
+                                    format!("Result tidak memiliki varian '{}'", variant),
+                                    None,
+                                );
+                                return (false, bindings_out);
+                            }
+                        }
+                    }
+                    other => {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            *span,
+                            format!("pola varian '{}' tidak cocok dengan tipe {}", variant, other),
+                            None,
+                        );
+                        return (false, bindings_out);
+                    }
+                };
+
+                if !cov.seen_variants.insert(variant.clone()) {
+                    self.error(
+                        codes::E0309_DUPLICATE_DECL,
+                        *variant_span,
+                        format!("varian '{}' duplikat pada cabang match", variant),
+                        None,
+                    );
+                }
+                if bindings.len() != expected_payloads.len() {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        *span,
+                        format!(
+                            "pola '{}' mengharapkan {} binding payload, ditemukan {}",
+                            variant,
+                            expected_payloads.len(),
+                            bindings.len()
+                        ),
+                        None,
+                    );
+                    return (false, bindings_out);
+                }
+                let mut seen_names = HashSet::new();
+                for ((bname, bspan), bty) in bindings.iter().zip(expected_payloads) {
+                    if bname != "_" && !seen_names.insert(bname.clone()) {
+                        self.error(
+                            codes::E0309_DUPLICATE_DECL,
+                            *bspan,
+                            format!("nama binding '{}' duplikat di dalam pola '{}'", bname, variant),
+                            None,
+                        );
+                        continue;
+                    }
+                    bindings_out.push((bname.clone(), bty, *bspan));
+                }
+                (true, bindings_out)
+            }
+        }
+    }
+
+    fn check_match_expr(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnCtx,
+    ) -> Option<Type> {
+        let scrutinee_ty = self.check_expr(scrutinee, None, ctx)?;
+        if arms.is_empty() {
+            self.error(
+                codes::E0310_CONTROL_FLOW,
+                span,
+                "ekspresi 'match' harus memiliki minimal 1 cabang",
+                None,
+            );
+            return None;
+        }
+        if !matches!(
+            scrutinee_ty,
+            Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Bool | Type::I64 | Type::Str
+        ) {
+            self.error(
+                codes::E0306_TYPE_MISMATCH,
+                scrutinee.span,
+                format!(
+                    "'match' tidak mendukung scrutinee bertipe {} (dukung enum, Option, Result, bool, i64, str)",
+                    scrutinee_ty
+                ),
+                None,
+            );
+            return None;
+        }
+
+        let mut cov = MatchCoverage::default();
+        let mut all_patterns_ok = true;
+        let mut unified_ty: Option<Type> = None;
+
+        for arm in arms {
+            let (pat_ok, bound) = self.bind_match_pattern(&arm.pattern, &scrutinee_ty, &mut cov);
+            if !pat_ok {
+                all_patterns_ok = false;
+            }
+            ctx.scopes.push(HashMap::new());
+            if let Some(scope) = ctx.scopes.last_mut() {
+                for (bname, bty, bspan) in bound {
+                    if bname != "_" {
+                        self.ident_types
+                            .insert((bspan.line, bspan.col), bty.clone());
+                        self.ident_defs.insert((bspan.line, bspan.col), bspan);
+                        scope.insert(
+                            bname,
+                            Binding {
+                                ty: bty,
+                                mutable: false,
+                                def_span: bspan,
+                            },
+                        );
+                    }
+                }
+            }
+            let (diverges, arm_ty_opt) = match &arm.body {
+                MatchArmBody::Expr(e) => {
+                    let hint = expected.cloned().or_else(|| unified_ty.clone());
+                    let ty = self.check_expr(e, hint.as_ref(), ctx);
+                    (super::Checker::expr_definitely_diverges(e), ty)
+                }
+                MatchArmBody::Block(blk) => {
+                    self.check_block(blk, ctx, false);
+                    if super::Checker::block_definitely_diverges(blk) {
+                        (true, None)
+                    } else {
+                        (false, Some(Type::Void))
+                    }
+                }
+            };
+            ctx.scopes.pop();
+
+            if !diverges {
+                if let Some(arm_ty) = arm_ty_opt {
+                    match &unified_ty {
+                        None => unified_ty = Some(arm_ty),
+                        Some(prev) if prev != &arm_ty => {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                arm.span,
+                                format!(
+                                    "tipe hasil cabang 'match' tidak cocok: mengharapkan {}, ditemukan {}",
+                                    prev, arm_ty
+                                ),
+                                None,
+                            );
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
+
+        if all_patterns_ok && !cov.has_wildcard {
+            match &scrutinee_ty {
+                Type::Enum(ename) => {
+                    if let Some(edef) = self.enums.get(ename) {
+                        let missing: Vec<String> = edef
+                            .variants
+                            .iter()
+                            .filter(|(v, _)| !cov.seen_variants.contains(v))
+                            .map(|(v, _)| format!("{}::{}", ename, v))
+                            .collect();
+                        if !missing.is_empty() {
+                            self.error(
+                                codes::E0310_CONTROL_FLOW,
+                                span,
+                                format!(
+                                    "ekspresi 'match' pada '{}' tidak lengkap (non-exhaustive); varian belum ditangani: {}",
+                                    ename,
+                                    missing.join(", ")
+                                ),
+                                Some("tangani semua varian atau tambahkan cabang `_ => ...`".to_string()),
+                            );
+                        }
+                    }
+                }
+                Type::Option(_) => {
+                    let mut missing = Vec::new();
+                    if !cov.seen_variants.contains("Some") {
+                        missing.push("Some(...)");
+                    }
+                    if !cov.seen_variants.contains("None") {
+                        missing.push("None");
+                    }
+                    if !missing.is_empty() {
+                        self.error(
+                            codes::E0310_CONTROL_FLOW,
+                            span,
+                            format!(
+                                "ekspresi 'match' pada 'Option' tidak lengkap; cabang belum ditangani: {}",
+                                missing.join(", ")
+                            ),
+                            Some("tangani `Some(...)` dan `None`, atau tambahkan `_ => ...`".to_string()),
+                        );
+                    }
+                }
+                Type::Result(_, _) => {
+                    let mut missing = Vec::new();
+                    if !cov.seen_variants.contains("Ok") {
+                        missing.push("Ok(...)");
+                    }
+                    if !cov.seen_variants.contains("Err") {
+                        missing.push("Err(...)");
+                    }
+                    if !missing.is_empty() {
+                        self.error(
+                            codes::E0310_CONTROL_FLOW,
+                            span,
+                            format!(
+                                "ekspresi 'match' pada 'Result' tidak lengkap; cabang belum ditangani: {}",
+                                missing.join(", ")
+                            ),
+                            Some("tangani `Ok(...)` dan `Err(...)`, atau tambahkan `_ => ...`".to_string()),
+                        );
+                    }
+                }
+                Type::Bool => {
+                    let mut missing = Vec::new();
+                    if !cov.seen_bools[0] {
+                        missing.push("false");
+                    }
+                    if !cov.seen_bools[1] {
+                        missing.push("true");
+                    }
+                    if !missing.is_empty() {
+                        self.error(
+                            codes::E0310_CONTROL_FLOW,
+                            span,
+                            format!(
+                                "ekspresi 'match' pada 'bool' tidak lengkap; nilai belum ditangani: {}",
+                                missing.join(", ")
+                            ),
+                            None,
+                        );
+                    }
+                }
+                Type::I64 | Type::Str => {
+                    self.error(
+                        codes::E0310_CONTROL_FLOW,
+                        span,
+                        format!(
+                            "ekspresi 'match' pada tipe '{}' membutuhkan cabang wildcard `_ => ...` agar lengkap",
+                            scrutinee_ty
+                        ),
+                        Some("tambahkan `_ => ...` sebagai cabang default".to_string()),
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        Some(unified_ty.unwrap_or_else(|| expected.cloned().unwrap_or(Type::Void)))
+    }
+}
+
+#[derive(Default)]
+struct MatchCoverage {
+    has_wildcard: bool,
+    seen_variants: HashSet<String>,
+    seen_bools: [bool; 2],
+    seen_ints: HashSet<i64>,
+    seen_strs: HashSet<String>,
 }

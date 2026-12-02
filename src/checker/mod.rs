@@ -23,6 +23,13 @@ pub struct SchemaDef {
 }
 
 #[derive(Debug, Clone)]
+pub struct EnumDef {
+    pub name: String,
+    pub variants: Vec<(String, Vec<Type>)>,
+    pub variant_map: HashMap<String, Vec<Type>>,
+}
+
+#[derive(Debug, Clone)]
 pub struct FnSig {
     pub name: String,
     pub params: Vec<(String, Type)>,
@@ -34,6 +41,7 @@ pub struct FnSig {
 pub struct CheckedProgram {
     pub program: Program,
     pub schemas: HashMap<String, SchemaDef>,
+    pub enums: HashMap<String, EnumDef>,
     pub functions: HashMap<String, FnSig>,
     pub resolved_type_args: HashMap<(usize, usize), Type>,
     pub ident_types: HashMap<(usize, usize), Type>,
@@ -54,6 +62,7 @@ pub fn check(source: &SourceFile, program: Program) -> Result<CheckedProgram, Ve
         Ok(CheckedProgram {
             program,
             schemas: checker.schemas,
+            enums: checker.enums,
             functions: checker.functions,
             resolved_type_args: checker.resolved_type_args,
             ident_types: checker.ident_types,
@@ -67,6 +76,7 @@ pub fn check(source: &SourceFile, program: Program) -> Result<CheckedProgram, Ve
 struct Checker<'a> {
     source: &'a SourceFile,
     schemas: HashMap<String, SchemaDef>,
+    enums: HashMap<String, EnumDef>,
     functions: HashMap<String, FnSig>,
     fn_sig_syms: HashMap<String, HashSet<String>>,
     resolved_type_args: HashMap<(usize, usize), Type>,
@@ -80,6 +90,7 @@ impl<'a> Checker<'a> {
         Self {
             source,
             schemas: HashMap::new(),
+            enums: HashMap::new(),
             functions: HashMap::new(),
             fn_sig_syms: HashMap::new(),
             resolved_type_args: HashMap::new(),
@@ -193,6 +204,12 @@ impl<'a> Checker<'a> {
                 | "bool"
                 | "list"
                 | "map"
+                | "Option"
+                | "Result"
+                | "Some"
+                | "None"
+                | "Ok"
+                | "Err"
                 | "Task"
                 | "error"
                 | "Request"
@@ -202,8 +219,9 @@ impl<'a> Checker<'a> {
     }
 
     fn check_program(&mut self, program: &Program) {
-        // Register schema names first so mutual and forward references can resolve.
+        // Register schema and enum names first so mutual and forward references can resolve.
         let mut schema_decls = Vec::new();
+        let mut enum_decls = Vec::new();
         let mut fn_decls = Vec::new();
         let mut extern_decls = Vec::new();
         let mut test_decls = Vec::new();
@@ -227,7 +245,7 @@ impl<'a> Checker<'a> {
                         );
                         continue;
                     }
-                    if self.schemas.contains_key(&s.name) {
+                    if self.schemas.contains_key(&s.name) || self.enums.contains_key(&s.name) {
                         self.error(
                             codes::E0309_DUPLICATE_DECL,
                             s.name_span,
@@ -245,6 +263,44 @@ impl<'a> Checker<'a> {
                         },
                     );
                     schema_decls.push(s);
+                }
+                Item::Enum(e) => {
+                    if Self::is_reserved_builtin(&e.name) {
+                        self.error(
+                            codes::E0309_DUPLICATE_DECL,
+                            e.name_span,
+                            format!("nama enum '{}' bentrok dengan nama bawaan bahasa", e.name),
+                            None,
+                        );
+                        continue;
+                    }
+                    if self.schemas.contains_key(&e.name) || self.enums.contains_key(&e.name) {
+                        self.error(
+                            codes::E0309_DUPLICATE_DECL,
+                            e.name_span,
+                            format!("enum '{}' sudah dideklarasikan sebelumnya", e.name),
+                            None,
+                        );
+                        continue;
+                    }
+                    if e.variants.is_empty() {
+                        self.error(
+                            codes::E0202_EXPECTED_ELEMENT,
+                            e.span,
+                            format!("enum '{}' harus memiliki minimal 1 varian", e.name),
+                            None,
+                        );
+                        continue;
+                    }
+                    self.enums.insert(
+                        e.name.clone(),
+                        EnumDef {
+                            name: e.name.clone(),
+                            variants: Vec::new(),
+                            variant_map: HashMap::new(),
+                        },
+                    );
+                    enum_decls.push(e);
                 }
                 Item::Fn(f) => fn_decls.push(f),
                 Item::ExternFn(ef) => extern_decls.push(ef),
@@ -279,6 +335,39 @@ impl<'a> Checker<'a> {
             }
         }
 
+        for e in enum_decls {
+            let mut variants = Vec::new();
+            let mut variant_map = HashMap::new();
+            for var in &e.variants {
+                if variant_map.contains_key(&var.name) {
+                    self.error(
+                        codes::E0309_DUPLICATE_DECL,
+                        var.name_span,
+                        format!("varian '{}' duplikat di enum '{}'", var.name, e.name),
+                        None,
+                    );
+                    continue;
+                }
+                let mut ftypes = Vec::with_capacity(var.fields.len());
+                let mut ok = true;
+                for ann in &var.fields {
+                    if let Some(ty) = self.resolve_schema_type(ann) {
+                        ftypes.push(ty);
+                    } else {
+                        ok = false;
+                    }
+                }
+                if ok {
+                    variant_map.insert(var.name.clone(), ftypes.clone());
+                    variants.push((var.name.clone(), ftypes));
+                }
+            }
+            if let Some(def) = self.enums.get_mut(&e.name) {
+                def.variants = variants;
+                def.variant_map = variant_map;
+            }
+        }
+
         // Detect schema reference cycles (direct or via list) so JSON schema generation is always acyclic
         let schema_names: Vec<String> = self.schemas.keys().cloned().collect();
         for name in schema_names {
@@ -310,7 +399,10 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             }
-            if self.schemas.contains_key(&f.name) || self.functions.contains_key(&f.name) {
+            if self.schemas.contains_key(&f.name)
+                || self.enums.contains_key(&f.name)
+                || self.functions.contains_key(&f.name)
+            {
                 self.error(
                     codes::E0309_DUPLICATE_DECL,
                     f.name_span,
@@ -395,7 +487,10 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             }
-            if self.schemas.contains_key(&ef.name) || self.functions.contains_key(&ef.name) {
+            if self.schemas.contains_key(&ef.name)
+                || self.enums.contains_key(&ef.name)
+                || self.functions.contains_key(&ef.name)
+            {
                 self.error(
                     codes::E0309_DUPLICATE_DECL,
                     ef.name_span,
@@ -531,9 +626,10 @@ impl<'a> Checker<'a> {
         if !visiting.insert(name.to_string()) {
             return true;
         }
+        let mut visiting_enums = HashSet::new();
         if let Some(def) = self.schemas.get(name) {
             for (_, ty) in &def.fields {
-                if self.type_has_schema_cycle(ty, visiting, visited) {
+                if self.type_has_schema_cycle(ty, visiting, visited, &mut visiting_enums) {
                     return true;
                 }
             }
@@ -565,17 +661,48 @@ impl<'a> Checker<'a> {
         ty: &Type,
         visiting: &mut HashSet<String>,
         visited: &mut HashSet<String>,
+        visiting_enums: &mut HashSet<String>,
     ) -> bool {
         match ty {
             Type::Schema(other) => self.has_schema_cycle(other, visiting, visited),
-            Type::List(inner) | Type::Task(inner) => {
-                self.type_has_schema_cycle(inner, visiting, visited)
+            Type::Enum(ename) => {
+                if !visiting_enums.insert(ename.clone()) {
+                    return false;
+                }
+                let cyc = self.enums.get(ename).is_some_and(|ed| {
+                    ed.variants.iter().any(|(_, ftys)| {
+                        ftys.iter().any(|ft| {
+                            self.type_has_schema_cycle(ft, visiting, visited, visiting_enums)
+                        })
+                    })
+                });
+                visiting_enums.remove(ename);
+                cyc
             }
-            Type::Map(k, v) => {
-                self.type_has_schema_cycle(k, visiting, visited)
-                    || self.type_has_schema_cycle(v, visiting, visited)
+            Type::List(inner) | Type::Task(inner) | Type::Option(inner) => {
+                self.type_has_schema_cycle(inner, visiting, visited, visiting_enums)
+            }
+            Type::Map(k, v) | Type::Result(k, v) => {
+                self.type_has_schema_cycle(k, visiting, visited, visiting_enums)
+                    || self.type_has_schema_cycle(v, visiting, visited, visiting_enums)
             }
             _ => false,
+        }
+    }
+
+    fn resolve_named_type(&mut self, name: &str, sp: Span) -> Option<Type> {
+        if self.schemas.contains_key(name) {
+            Some(Type::Schema(name.to_string()))
+        } else if self.enums.contains_key(name) {
+            Some(Type::Enum(name.to_string()))
+        } else {
+            self.error(
+                codes::E0307_UNDEFINED_SYMBOL,
+                sp,
+                format!("tipe, schema, atau enum '{}' tidak ditemukan", name),
+                None,
+            );
+            None
         }
     }
 
@@ -603,6 +730,13 @@ impl<'a> Checker<'a> {
                 let vt = self.resolve_schema_type(v)?;
                 Some(Type::Map(Box::new(kt), Box::new(vt)))
             }
+            TypeAnn::Option(inner, _) => Some(Type::Option(Box::new(
+                self.resolve_schema_type(inner)?,
+            ))),
+            TypeAnn::Result(ok, err, _) => Some(Type::Result(
+                Box::new(self.resolve_schema_type(ok)?),
+                Box::new(self.resolve_schema_type(err)?),
+            )),
             TypeAnn::Task(sp_inner, sp) => {
                 let _ = sp_inner;
                 self.error(
@@ -621,19 +755,7 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Tensor(out))
             }
-            TypeAnn::Named(name, sp) => {
-                if self.schemas.contains_key(name) {
-                    Some(Type::Schema(name.clone()))
-                } else {
-                    self.error(
-                        codes::E0307_UNDEFINED_SYMBOL,
-                        *sp,
-                        format!("tipe atau schema '{}' tidak ditemukan", name),
-                        None,
-                    );
-                    None
-                }
-            }
+            TypeAnn::Named(name, sp) => self.resolve_named_type(name, *sp),
         }
     }
 
@@ -661,6 +783,13 @@ impl<'a> Checker<'a> {
                 let vt = self.resolve_sig_param_type(v, sig_syms)?;
                 Some(Type::Map(Box::new(kt), Box::new(vt)))
             }
+            TypeAnn::Option(inner, _) => Some(Type::Option(Box::new(
+                self.resolve_sig_param_type(inner, sig_syms)?,
+            ))),
+            TypeAnn::Result(ok, err, _) => Some(Type::Result(
+                Box::new(self.resolve_sig_param_type(ok, sig_syms)?),
+                Box::new(self.resolve_sig_param_type(err, sig_syms)?),
+            )),
             TypeAnn::Task(inner, _) => Some(Type::Task(Box::new(
                 self.resolve_sig_param_type(inner, sig_syms)?,
             ))),
@@ -671,19 +800,7 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Tensor(out))
             }
-            TypeAnn::Named(name, sp) => {
-                if self.schemas.contains_key(name) {
-                    Some(Type::Schema(name.clone()))
-                } else {
-                    self.error(
-                        codes::E0307_UNDEFINED_SYMBOL,
-                        *sp,
-                        format!("tipe atau schema '{}' tidak ditemukan", name),
-                        None,
-                    );
-                    None
-                }
-            }
+            TypeAnn::Named(name, sp) => self.resolve_named_type(name, *sp),
         }
     }
 
@@ -711,6 +828,13 @@ impl<'a> Checker<'a> {
                 let vt = self.resolve_sig_return_type(v, sig_syms)?;
                 Some(Type::Map(Box::new(kt), Box::new(vt)))
             }
+            TypeAnn::Option(inner, _) => Some(Type::Option(Box::new(
+                self.resolve_sig_return_type(inner, sig_syms)?,
+            ))),
+            TypeAnn::Result(ok, err, _) => Some(Type::Result(
+                Box::new(self.resolve_sig_return_type(ok, sig_syms)?),
+                Box::new(self.resolve_sig_return_type(err, sig_syms)?),
+            )),
             TypeAnn::Task(inner, _) => Some(Type::Task(Box::new(
                 self.resolve_sig_return_type(inner, sig_syms)?,
             ))),
@@ -721,19 +845,7 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Tensor(out))
             }
-            TypeAnn::Named(name, sp) => {
-                if self.schemas.contains_key(name) {
-                    Some(Type::Schema(name.clone()))
-                } else {
-                    self.error(
-                        codes::E0307_UNDEFINED_SYMBOL,
-                        *sp,
-                        format!("tipe atau schema '{}' tidak ditemukan", name),
-                        None,
-                    );
-                    None
-                }
-            }
+            TypeAnn::Named(name, sp) => self.resolve_named_type(name, *sp),
         }
     }
 
@@ -762,6 +874,13 @@ impl<'a> Checker<'a> {
                 let vt = self.resolve_body_type_ann(v, sig_syms, runtime_syms)?;
                 Some(Type::Map(Box::new(kt), Box::new(vt)))
             }
+            TypeAnn::Option(inner, _) => Some(Type::Option(Box::new(
+                self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
+            ))),
+            TypeAnn::Result(ok, err, _) => Some(Type::Result(
+                Box::new(self.resolve_body_type_ann(ok, sig_syms, runtime_syms)?),
+                Box::new(self.resolve_body_type_ann(err, sig_syms, runtime_syms)?),
+            )),
             TypeAnn::Task(inner, _) => Some(Type::Task(Box::new(
                 self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
             ))),
@@ -772,19 +891,7 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Tensor(out))
             }
-            TypeAnn::Named(name, sp) => {
-                if self.schemas.contains_key(name) {
-                    Some(Type::Schema(name.clone()))
-                } else {
-                    self.error(
-                        codes::E0307_UNDEFINED_SYMBOL,
-                        *sp,
-                        format!("tipe atau schema '{}' tidak ditemukan", name),
-                        None,
-                    );
-                    None
-                }
-            }
+            TypeAnn::Named(name, sp) => self.resolve_named_type(name, *sp),
         }
     }
 
@@ -1141,10 +1248,13 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            (Type::List(p_in), Type::List(a_in)) | (Type::Task(p_in), Type::Task(a_in)) => {
+            (Type::List(p_in), Type::List(a_in))
+            | (Type::Task(p_in), Type::Task(a_in))
+            | (Type::Option(p_in), Type::Option(a_in)) => {
                 Self::collect_direct_dim_bindings(p_in, a_in, sym_bindings);
             }
-            (Type::Map(pk, pv), Type::Map(ak, av)) => {
+            (Type::Map(pk, pv), Type::Map(ak, av))
+            | (Type::Result(pk, pv), Type::Result(ak, av)) => {
                 Self::collect_direct_dim_bindings(pk, ak, sym_bindings);
                 Self::collect_direct_dim_bindings(pv, av, sym_bindings);
             }
@@ -1170,10 +1280,13 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            (Type::List(p_in), Type::List(a_in)) | (Type::Task(p_in), Type::Task(a_in)) => {
+            (Type::List(p_in), Type::List(a_in))
+            | (Type::Task(p_in), Type::Task(a_in))
+            | (Type::Option(p_in), Type::Option(a_in)) => {
                 Self::solve_linear_dim_bindings(p_in, a_in, sym_bindings);
             }
-            (Type::Map(pk, pv), Type::Map(ak, av)) => {
+            (Type::Map(pk, pv), Type::Map(ak, av))
+            | (Type::Result(pk, pv), Type::Result(ak, av)) => {
                 Self::solve_linear_dim_bindings(pk, ak, sym_bindings);
                 Self::solve_linear_dim_bindings(pv, av, sym_bindings);
             }
@@ -1311,12 +1424,32 @@ impl<'a> Checker<'a> {
                     span,
                 );
             }
-            (Type::Task(p_in), Type::Task(a_in)) => {
+            (Type::Task(p_in), Type::Task(a_in)) | (Type::Option(p_in), Type::Option(a_in)) => {
                 self.unify_call_arg(
                     fn_name,
                     param_name,
                     p_in,
                     a_in,
+                    sym_bindings,
+                    expr_bindings,
+                    span,
+                );
+            }
+            (Type::Result(pk, pv), Type::Result(ak, av)) => {
+                self.unify_call_arg(
+                    fn_name,
+                    param_name,
+                    pk,
+                    ak,
+                    sym_bindings,
+                    expr_bindings,
+                    span,
+                );
+                self.unify_call_arg(
+                    fn_name,
+                    param_name,
+                    pv,
+                    av,
                     sym_bindings,
                     expr_bindings,
                     span,
@@ -1347,6 +1480,13 @@ impl<'a> Checker<'a> {
             Type::Map(k, v) => Type::Map(
                 Box::new(Self::substitute_type(k, sym_bindings)),
                 Box::new(Self::substitute_type(v, sym_bindings)),
+            ),
+            Type::Option(inner) => {
+                Type::Option(Box::new(Self::substitute_type(inner, sym_bindings)))
+            }
+            Type::Result(ok, err) => Type::Result(
+                Box::new(Self::substitute_type(ok, sym_bindings)),
+                Box::new(Self::substitute_type(err, sym_bindings)),
             ),
             Type::Task(inner) => Type::Task(Box::new(Self::substitute_type(inner, sym_bindings))),
             other => other.clone(),

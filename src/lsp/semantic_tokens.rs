@@ -201,7 +201,7 @@ impl LspServer {
                             fn_names.insert(name.clone());
                             ST_FUNCTION
                         }
-                        TopSymbolKind::Schema => {
+                        TopSymbolKind::Schema | TopSymbolKind::Enum => {
                             schema_names.insert(name.clone());
                             ST_STRUCT
                         }
@@ -342,6 +342,8 @@ impl LspServer {
                     | TokenKind::Break
                     | TokenKind::Continue
                     | TokenKind::Schema
+                    | TokenKind::Enum
+                    | TokenKind::Match
                     | TokenKind::Try
                     | TokenKind::Catch
                     | TokenKind::Spawn
@@ -359,6 +361,8 @@ impl LspServer {
                                 | "str"
                                 | "list"
                                 | "map"
+                                | "Option"
+                                | "Result"
                                 | "Task"
                                 | "Request"
                                 | "Response"

@@ -396,3 +396,90 @@ fn main() {
         .unwrap_err();
         assert_eq!(err.exit_code, Some(42));
     }
+
+    #[test]
+    fn eval_enums_option_result_and_match() {
+        let code = r#"
+enum AgentAction {
+    Reply(str)
+    CallTool(str, i64)
+    Stop
+}
+
+fn parse_pos(x: i64) -> Result[Option[AgentAction], str] {
+    if x < 0 {
+        return Err("negatif")
+    }
+    if x == 0 {
+        return Ok(None)
+    }
+    if x == 1 {
+        return Ok(Some(AgentAction::Stop))
+    }
+    if x == 2 {
+        return Ok(Some(AgentAction::Reply("halo")))
+    }
+    return Ok(Some(AgentAction::CallTool("search", x)))
+}
+
+fn run_case(x: i64) -> str {
+    let r = parse_pos(x)
+    let opt = match r {
+        Ok(o) => o
+        Err(msg) => {
+            return "ERR:" + msg
+        }
+    }
+    let act = match opt {
+        Some(a) => a
+        None => {
+            return "NONE"
+        }
+    }
+    return match act {
+        AgentAction::Reply(txt) => "TEXT:" + txt
+        AgentAction::CallTool(name, n) => "TOOL:" + name + ":" + str(n)
+        AgentAction::Stop => "STOP"
+    }
+}
+
+fn main() {
+    print(run_case(-3))
+    print(run_case(0))
+    print(run_case(1))
+    print(run_case(2))
+    print(run_case(7))
+
+    let a: Option[i64] = Some(10)
+    let b: Option[i64] = None
+    assert(a.is_some() && !a.is_none())
+    assert(b.is_none() && b != a)
+    assert_eq(b.unwrap_or(99), 99)
+
+    let r1: Result[i64, str] = Ok(5)
+    let r2: Result[i64, str] = Err("fail")
+    assert(r1.is_ok() && r2.is_err())
+    assert_eq(r2.unwrap_or(12), 12)
+    assert_eq(r1.ok().unwrap_or(0), 5)
+    assert_eq(r2.err().unwrap_or(""), "fail")
+    assert_eq(json.stringify(AgentAction::CallTool("q", 3)), "{\"enum\":\"AgentAction\",\"fields\":[\"q\",3],\"variant\":\"CallTool\"}")
+    print(str(AgentAction::Stop))
+}
+"#;
+        let src = SourceFile::new("enum_rt.mr", code);
+        let tokens = lex(&src).expect("lex ok");
+        let prog = parse(&src, &tokens).expect("parse ok");
+        let checked = check(&src, prog).expect("check ok");
+        let out = run_program_capturing(&checked, RuntimeConfig::default()).expect("run ok");
+        assert_eq!(
+            out,
+            vec![
+                "ERR:negatif",
+                "NONE",
+                "STOP",
+                "TEXT:halo",
+                "TOOL:search:7",
+                "AgentAction::Stop",
+            ]
+        );
+    }

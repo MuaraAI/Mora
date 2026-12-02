@@ -51,6 +51,7 @@ fn symbol_belonging_to_doc(
             Item::Fn(f) => f.name_span,
             Item::ExternFn(ef) => ef.name_span,
             Item::Schema(s) => s.name_span,
+            Item::Enum(e) => e.name_span,
             Item::Test(t) => t.name_span,
             Item::Import(_) => continue,
         };
@@ -96,6 +97,28 @@ fn symbol_belonging_to_doc(
                     "kind": 23,
                     "range": span_to_lsp_range(source, s.span, local_line),
                     "selectionRange": span_to_lsp_range(source, s.name_span, local_line),
+                    "children": children,
+                }));
+            }
+            Item::Enum(e) => {
+                let children: Vec<Value> = e
+                    .variants
+                    .iter()
+                    .map(|var| {
+                        let (_, vline) = source.locate_line(var.span.line);
+                        json!({
+                            "name": var.name,
+                            "kind": 22,
+                            "range": span_to_lsp_range(source, var.span, vline),
+                            "selectionRange": span_to_lsp_range(source, var.name_span, vline),
+                        })
+                    })
+                    .collect();
+                syms.push(json!({
+                    "name": e.name,
+                    "kind": 10,
+                    "range": span_to_lsp_range(source, e.span, local_line),
+                    "selectionRange": span_to_lsp_range(source, e.name_span, local_line),
                     "children": children,
                 }));
             }
@@ -356,6 +379,26 @@ impl LspServer {
                     }
                 });
             }
+            if let Some(en) = checked.enums.get(&ident) {
+                let vars: Vec<String> = en
+                    .variants
+                    .iter()
+                    .map(|(v, ftys)| {
+                        if ftys.is_empty() {
+                            format!("    {}", v)
+                        } else {
+                            let ps: Vec<String> = ftys.iter().map(ToString::to_string).collect();
+                            format!("    {}({})", v, ps.join(", "))
+                        }
+                    })
+                    .collect();
+                return json!({
+                    "contents": {
+                        "kind": "markdown",
+                        "value": format!("```mora\nenum {} {{\n{}\n}}\n```", en.name, vars.join("\n")),
+                    }
+                });
+            }
         }
 
         if let Some(doc) = builtin_hover_doc(&ident) {
@@ -447,6 +490,9 @@ impl LspServer {
                     }
                     Item::Schema(s) if s.name == ident => {
                         return location_for_span(&src, uri, s.name_span);
+                    }
+                    Item::Enum(e) if e.name == ident => {
+                        return location_for_span(&src, uri, e.name_span);
                     }
                     _ => {}
                 }
@@ -545,6 +591,8 @@ impl LspServer {
             ("fn", 14, "function declaration"),
             ("extern", 14, "external C ABI function"),
             ("schema", 14, "structured data type"),
+            ("enum", 14, "tagged union type"),
+            ("match", 14, "exhaustive pattern matching"),
             ("import", 14, "module import"),
             ("test", 14, "test block"),
             ("let", 14, "immutable binding"),
@@ -565,6 +613,12 @@ impl LspServer {
             ("str", 25, "UTF-8 string"),
             ("list", 25, "growable typed list"),
             ("map", 25, "ordered key-value map[K, V]"),
+            ("Option", 25, "optional value Option[T]"),
+            ("Result", 25, "result sum type Result[T, E]"),
+            ("Some", 4, "Option::Some(val)"),
+            ("None", 21, "Option::None"),
+            ("Ok", 4, "Result::Ok(val)"),
+            ("Err", 4, "Result::Err(err)"),
             ("Task", 25, "spawned async task handle"),
             ("Request", 25, "HTTP request"),
             ("Response", 25, "HTTP response"),
@@ -627,6 +681,11 @@ impl LspServer {
             for sch in checked.schemas.values() {
                 if seen.insert(sch.name.clone()) {
                     items.push(json!({ "label": sch.name, "kind": 22, "detail": "user schema" }));
+                }
+            }
+            for en in checked.enums.values() {
+                if seen.insert(en.name.clone()) {
+                    items.push(json!({ "label": en.name, "kind": 13, "detail": "user enum" }));
                 }
             }
         }
@@ -786,7 +845,7 @@ impl LspServer {
                     }
                 }
             }
-            if kind == TopSymbolKind::Schema {
+            if kind == TopSymbolKind::Schema || kind == TopSymbolKind::Enum {
                 for (n, sp) in &idx.named_type_refs {
                     if n == name && seen.insert((uri.clone(), sp.line, sp.col, false)) {
                         let range = span_to_exact_lsp_range(&doc_src, *sp);
@@ -964,6 +1023,7 @@ impl LspServer {
                     Item::Fn(f) => (f.name.clone(), 12, f.name_span),
                     Item::ExternFn(ef) => (ef.name.clone(), 12, ef.name_span),
                     Item::Schema(s) => (s.name.clone(), 23, s.name_span),
+                    Item::Enum(e) => (e.name.clone(), 10, e.name_span),
                     Item::Test(t) => (format!("test \"{}\"", t.name), 12, t.name_span),
                     Item::Import(_) => continue,
                 };

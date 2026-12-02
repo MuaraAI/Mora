@@ -94,6 +94,14 @@ fn expr_uses_db(expr: &Expr) -> bool {
         ExprKind::ListLit(items) => items.iter().any(expr_uses_db),
         ExprKind::MapLit(entries) => entries.iter().any(|(k, v)| expr_uses_db(k) || expr_uses_db(v)),
         ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, _, v)| expr_uses_db(v)),
+        ExprKind::EnumCtor { args, .. } => args.iter().any(expr_uses_db),
+        ExprKind::Match { scrutinee, arms } => {
+            expr_uses_db(scrutinee)
+                || arms.iter().any(|arm| match &arm.body {
+                    crate::ast::MatchArmBody::Expr(e) => expr_uses_db(e),
+                    crate::ast::MatchArmBody::Block(b) => block_uses_db(b),
+                })
+        }
         _ => false,
     }
 }
@@ -165,6 +173,14 @@ fn expr_uses_https(expr: &Expr) -> bool {
             .iter()
             .any(|(k, v)| expr_uses_https(k) || expr_uses_https(v)),
         ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, _, v)| expr_uses_https(v)),
+        ExprKind::EnumCtor { args, .. } => args.iter().any(expr_uses_https),
+        ExprKind::Match { scrutinee, arms } => {
+            expr_uses_https(scrutinee)
+                || arms.iter().any(|arm| match &arm.body {
+                    crate::ast::MatchArmBody::Expr(e) => expr_uses_https(e),
+                    crate::ast::MatchArmBody::Block(b) => block_uses_https(b),
+                })
+        }
         _ => false,
     }
 }
@@ -755,5 +771,49 @@ fn main() {{
         let re_bundled_again =
             encode_checked_bundle(&re_bundled, &v2_src, &v2_checked).unwrap();
         assert_eq!(find_bundle_start(&re_bundled_again), Some(fake_exe.len()));
+    }
+
+    #[test]
+    fn v2_bundle_enum_option_result_match_roundtrip() {
+        let code = r#"
+enum Reply {
+    Text(str)
+    Code(i64, bool)
+    Empty
+}
+
+fn eval(r: Result[Option[Reply], str]) -> str {
+    return match r {
+        Ok(o) => match o {
+            Some(rep) => match rep {
+                Reply::Text(s) => s
+                Reply::Code(n, ok) => str(n) + ":" + str(ok)
+                Reply::Empty => "empty"
+            }
+            None => "none"
+        }
+        Err(e) => "err:" + e
+    }
+}
+
+fn main() {
+    let a: Result[Option[Reply], str] = Ok(Some(Reply::Code(7, true)))
+    print(eval(a))
+}
+"#;
+        let src = SourceFile::new("enum_v2.mr", code);
+        let checked = check_source("enum_v2.mr", code).unwrap();
+        let fake_exe = b"ELF_FAKE_BINARY_CONTENT";
+        let bundled = encode_checked_bundle(fake_exe, &src, &checked).unwrap();
+        let decoded = decode_bundle_from_bytes(&bundled).unwrap().unwrap();
+        let EmbeddedBundle::V2Checked {
+            checked: dec_checked,
+            ..
+        } = decoded
+        else {
+            panic!("expected V2Checked");
+        };
+        assert!(dec_checked.enums.contains_key("Reply"));
+        assert_eq!(dec_checked.enums["Reply"].variants.len(), 3);
     }
 }

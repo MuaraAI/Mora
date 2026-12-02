@@ -6,7 +6,7 @@
 
 > Bahasa: [English](README.md) | **Bahasa Indonesia**
 
-Mora adalah bahasa pemrograman dari MuaraAI (`v0.2.0`, Apache-2.0) untuk menulis program AI agent, MCP server, dan komputasi tensor CPU/GPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur (`schema`, `llm.ask`, `llm.stream`), konkurensi (`spawn` dan `join`), SQLite + vector store tersemat (`db.*`), MCP server (`mcp.*`), serta dependensi `mora.toml`/`mora.lock` (`path` dan `git`) langsung di inti bahasa, lalu mengkompilasinya menjadi bundel AST biner `mora-rt` mandiri (`1.20–3.74 MiB`) atau executable C99 native `~49 KiB` (`--native`).
+Mora adalah bahasa pemrograman dari MuaraAI (`v0.2.0`, Apache-2.0) untuk menulis program AI agent, MCP server, dan komputasi tensor CPU/GPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur (`schema`, `llm.ask`, `llm.stream`), tipe sum `enum` / `Option[T]` / `Result[T, E]` dengan `match` exhaustive, konkurensi (`spawn` dan `join`), SQLite + vector store tersemat (`db.*`), MCP server (`mcp.*`), serta dependensi `mora.toml`/`mora.lock` (`path` dan `git`) langsung di inti bahasa, lalu mengkompilasinya menjadi bundel AST biner `mora-rt` mandiri (`1.20–3.74 MiB`) atau executable C99 native `~49 KiB` (`--native`).
 
 ## Masalah yang Dipecahkan & Cara Kerja Mora
 

@@ -199,6 +199,12 @@ impl<'a> Lexer<'a> {
                             TokenKind::EqEq,
                             Span::new(start_pos, self.pos, start_line, start_col),
                         ));
+                    } else if self.peek_byte() == Some(b'>') {
+                        self.advance_char();
+                        self.tokens.push(Token::new(
+                            TokenKind::FatArrow,
+                            Span::new(start_pos, self.pos, start_line, start_col),
+                        ));
                     } else {
                         self.tokens.push(Token::new(
                             TokenKind::Eq,
@@ -311,10 +317,18 @@ impl<'a> Lexer<'a> {
                 }
                 b':' => {
                     self.advance_char();
-                    self.tokens.push(Token::new(
-                        TokenKind::Colon,
-                        Span::new(start_pos, self.pos, start_line, start_col),
-                    ));
+                    if self.peek_byte() == Some(b':') {
+                        self.advance_char();
+                        self.tokens.push(Token::new(
+                            TokenKind::ColonColon,
+                            Span::new(start_pos, self.pos, start_line, start_col),
+                        ));
+                    } else {
+                        self.tokens.push(Token::new(
+                            TokenKind::Colon,
+                            Span::new(start_pos, self.pos, start_line, start_col),
+                        ));
+                    }
                 }
                 b'?' => {
                     self.advance_char();
@@ -584,6 +598,8 @@ impl<'a> Lexer<'a> {
             "break" => TokenKind::Break,
             "continue" => TokenKind::Continue,
             "schema" => TokenKind::Schema,
+            "enum" => TokenKind::Enum,
+            "match" => TokenKind::Match,
             "try" => TokenKind::Try,
             "catch" => TokenKind::Catch,
             "spawn" => TokenKind::Spawn,

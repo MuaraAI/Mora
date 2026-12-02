@@ -414,6 +414,83 @@ pub(super) async fn eval_call(
                     ),
                 };
             }
+            "is_some" => {
+                let obj = eval_expr(shared, object, env).await?;
+                return match obj {
+                    Value::Option(opt) => Ok(Value::Bool(opt.is_some())),
+                    _ => Err(
+                        RuntimeError::new("runtime", "method '.is_some()' hanya untuk Option")
+                            .with_span(span),
+                    ),
+                };
+            }
+            "is_none" => {
+                let obj = eval_expr(shared, object, env).await?;
+                return match obj {
+                    Value::Option(opt) => Ok(Value::Bool(opt.is_none())),
+                    _ => Err(
+                        RuntimeError::new("runtime", "method '.is_none()' hanya untuk Option")
+                            .with_span(span),
+                    ),
+                };
+            }
+            "is_ok" => {
+                let obj = eval_expr(shared, object, env).await?;
+                return match obj {
+                    Value::Result(res) => Ok(Value::Bool(res.is_ok())),
+                    _ => Err(
+                        RuntimeError::new("runtime", "method '.is_ok()' hanya untuk Result")
+                            .with_span(span),
+                    ),
+                };
+            }
+            "is_err" => {
+                let obj = eval_expr(shared, object, env).await?;
+                return match obj {
+                    Value::Result(res) => Ok(Value::Bool(res.is_err())),
+                    _ => Err(
+                        RuntimeError::new("runtime", "method '.is_err()' hanya untuk Result")
+                            .with_span(span),
+                    ),
+                };
+            }
+            "unwrap_or" => {
+                let obj = eval_expr(shared.clone(), object, env).await?;
+                let default_val = eval_expr(shared, &args[0], env).await?;
+                return match obj {
+                    Value::Option(Some(v)) => Ok(*v),
+                    Value::Option(None) => Ok(default_val),
+                    Value::Result(Ok(v)) => Ok(*v),
+                    Value::Result(Err(_)) => Ok(default_val),
+                    _ => Err(RuntimeError::new(
+                        "runtime",
+                        "method '.unwrap_or()' hanya untuk Option atau Result",
+                    )
+                    .with_span(span)),
+                };
+            }
+            "ok" => {
+                let obj = eval_expr(shared, object, env).await?;
+                return match obj {
+                    Value::Result(Ok(v)) => Ok(Value::Option(Some(v))),
+                    Value::Result(Err(_)) => Ok(Value::Option(None)),
+                    _ => Err(
+                        RuntimeError::new("runtime", "method '.ok()' hanya untuk Result")
+                            .with_span(span),
+                    ),
+                };
+            }
+            "err" => {
+                let obj = eval_expr(shared, object, env).await?;
+                return match obj {
+                    Value::Result(Ok(_)) => Ok(Value::Option(None)),
+                    Value::Result(Err(e)) => Ok(Value::Option(Some(e))),
+                    _ => Err(
+                        RuntimeError::new("runtime", "method '.err()' hanya untuk Result")
+                            .with_span(span),
+                    ),
+                };
+            }
             _ => {
                 return Err(RuntimeError::new(
                     "runtime",
@@ -434,6 +511,24 @@ pub(super) async fn eval_call(
     }
 
     match fn_name.as_str() {
+        "Some" => {
+            let v = arg_vals.into_iter().next().ok_or_else(|| {
+                RuntimeError::new("runtime", "'Some' membutuhkan 1 argumen").with_span(span)
+            })?;
+            Ok(Value::Option(Some(Box::new(v))))
+        }
+        "Ok" => {
+            let v = arg_vals.into_iter().next().ok_or_else(|| {
+                RuntimeError::new("runtime", "'Ok' membutuhkan 1 argumen").with_span(span)
+            })?;
+            Ok(Value::Result(Ok(Box::new(v))))
+        }
+        "Err" => {
+            let e = arg_vals.into_iter().next().ok_or_else(|| {
+                RuntimeError::new("runtime", "'Err' membutuhkan 1 argumen").with_span(span)
+            })?;
+            Ok(Value::Result(Err(Box::new(e))))
+        }
         "print" => {
             shared.output.borrow_mut().write_line(&format!("{}", arg_vals[0]));
             Ok(Value::Void)

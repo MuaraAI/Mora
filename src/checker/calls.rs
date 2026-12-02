@@ -16,6 +16,7 @@ impl<'a> Checker<'a> {
         callee: &Expr,
         args: &[Expr],
         span: Span,
+        expected: Option<&Type>,
         ctx: &mut FnCtx,
     ) -> Option<Type> {
         if let ExprKind::Field {
@@ -168,6 +169,100 @@ impl<'a> Checker<'a> {
                     }
                     return Some(Type::Str);
                 }
+                (Type::Option(_), "is_some") | (Type::Option(_), "is_none") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.{}()' tidak menerima argumen, ditemukan {}",
+                                field,
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Bool);
+                }
+                (Type::Option(inner), "unwrap_or") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.unwrap_or()' membutuhkan 1 argumen default, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &inner, "argumen default '.unwrap_or'", ctx);
+                    return Some(*inner);
+                }
+                (Type::Result(_, _), "is_ok") | (Type::Result(_, _), "is_err") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.{}()' tidak menerima argumen, ditemukan {}",
+                                field,
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Bool);
+                }
+                (Type::Result(ok_t, _), "unwrap_or") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.unwrap_or()' membutuhkan 1 argumen default, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &ok_t, "argumen default '.unwrap_or'", ctx);
+                    return Some(*ok_t);
+                }
+                (Type::Result(ok_t, _), "ok") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.ok()' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Option(ok_t));
+                }
+                (Type::Result(_, err_t), "err") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.err()' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Option(err_t));
+                }
                 (other, m) => {
                     self.error(
                         codes::E0307_UNDEFINED_SYMBOL,
@@ -191,6 +286,9 @@ impl<'a> Checker<'a> {
         };
 
         match fn_name.as_str() {
+            "Some" => return self.resolve_some_ctor(args, span, expected, ctx),
+            "Ok" => return self.resolve_result_ctor(true, args, span, expected, ctx),
+            "Err" => return self.resolve_result_ctor(false, args, span, expected, ctx),
             "print" => {
                 if args.len() != 1 {
                     self.error(

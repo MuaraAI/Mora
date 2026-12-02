@@ -12,6 +12,7 @@ pub struct Program {
 pub enum Item {
     Import(ImportDecl),
     Schema(SchemaDecl),
+    Enum(EnumDecl),
     Fn(FnDecl),
     ExternFn(ExternFnDecl),
     Test(TestDecl),
@@ -57,6 +58,22 @@ pub struct SchemaField {
 }
 
 #[derive(Debug, Clone)]
+pub struct EnumDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub variants: Vec<EnumVariant>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumVariant {
+    pub name: String,
+    pub name_span: Span,
+    pub fields: Vec<TypeAnn>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct FnDecl {
     pub name: String,
     pub name_span: Span,
@@ -85,6 +102,8 @@ pub enum TypeAnn {
     ProcResult(Span),
     List(Box<TypeAnn>, Span),
     Map(Box<TypeAnn>, Box<TypeAnn>, Span),
+    Option(Box<TypeAnn>, Span),
+    Result(Box<TypeAnn>, Box<TypeAnn>, Span),
     Task(Box<TypeAnn>, Span),
     Tensor(Vec<DimAnn>, Span),
     Named(String, Span),
@@ -102,6 +121,8 @@ impl TypeAnn {
             | TypeAnn::ProcResult(s)
             | TypeAnn::List(_, s)
             | TypeAnn::Map(_, _, s)
+            | TypeAnn::Option(_, s)
+            | TypeAnn::Result(_, _, s)
             | TypeAnn::Task(_, s)
             | TypeAnn::Tensor(_, s)
             | TypeAnn::Named(_, s) => *s,
@@ -275,7 +296,46 @@ pub enum ExprKind {
         object: Box<Expr>,
         index: Box<Expr>,
     },
+    EnumCtor {
+        enum_name: String,
+        enum_span: Span,
+        variant: String,
+        variant_span: Span,
+        args: Vec<Expr>,
+    },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
     Spawn(Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: MatchPattern,
+    pub body: MatchArmBody,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum MatchArmBody {
+    Expr(Box<Expr>),
+    Block(Block),
+}
+
+#[derive(Debug, Clone)]
+pub enum MatchPattern {
+    Wildcard(Span),
+    IntLit(i64, Span),
+    BoolLit(bool, Span),
+    StrLit(String, Span),
+    Variant {
+        enum_name: Option<(String, Span)>,
+        variant: String,
+        variant_span: Span,
+        bindings: Vec<(String, Span)>,
+        span: Span,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -49,6 +49,52 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn expr_definitely_diverges(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Match { arms, .. } if !arms.is_empty() => arms.iter().all(|arm| match &arm.body {
+                MatchArmBody::Block(b) => Self::block_definitely_diverges(b),
+                MatchArmBody::Expr(e) => Self::expr_definitely_diverges(e),
+            }),
+            _ => false,
+        }
+    }
+
+    pub(super) fn block_definitely_diverges(block: &Block) -> bool {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Return(_, _) | Stmt::Break(_) | Stmt::Continue(_) => return true,
+                Stmt::If {
+                    then_block,
+                    else_branch: Some(eb),
+                    ..
+                } => {
+                    let else_div = match eb {
+                        ElseBranch::Block(b) => Self::block_definitely_diverges(b),
+                        ElseBranch::If(nested) => Self::block_definitely_diverges(&Block {
+                            stmts: vec![(**nested).clone()],
+                            span: Span::dummy(),
+                        }),
+                    };
+                    if Self::block_definitely_diverges(then_block) && else_div {
+                        return true;
+                    }
+                }
+                Stmt::TryCatch {
+                    try_block,
+                    catch_block,
+                    ..
+                } if Self::block_definitely_diverges(try_block)
+                    && Self::block_definitely_diverges(catch_block) =>
+                {
+                    return true;
+                }
+                Stmt::ExprStmt(expr, _) if Self::expr_definitely_diverges(expr) => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
     pub(super) fn block_definitely_returns(block: &Block) -> bool {
         for stmt in &block.stmts {
             match stmt {
@@ -77,6 +123,15 @@ impl<'a> Checker<'a> {
                     ..
                 } if Self::block_definitely_returns(try_block)
                     && Self::block_definitely_returns(catch_block) =>
+                {
+                    return true;
+                }
+                Stmt::ExprStmt(Expr { kind: ExprKind::Match { arms, .. }, .. }, _)
+                    if !arms.is_empty()
+                        && arms.iter().all(|arm| match &arm.body {
+                            MatchArmBody::Block(b) => Self::block_definitely_returns(b),
+                            MatchArmBody::Expr(_) => false,
+                        }) =>
                 {
                     return true;
                 }
@@ -589,6 +644,10 @@ impl<'a> Checker<'a> {
             }
             (Type::Map(ak, av), Type::Map(vk, vv)) => {
                 ak == vk && self.types_compatible_for_let(av, vv)
+            }
+            (Type::Option(a_in), Type::Option(v_in)) => self.types_compatible_for_let(a_in, v_in),
+            (Type::Result(ao, ae), Type::Result(vo, ve)) => {
+                self.types_compatible_for_let(ao, vo) && self.types_compatible_for_let(ae, ve)
             }
             _ => false,
         }

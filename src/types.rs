@@ -493,8 +493,11 @@ pub enum Type {
     ProcResult,
     List(Box<Type>),
     Map(Box<Type>, Box<Type>),
+    Option(Box<Type>),
+    Result(Box<Type>, Box<Type>),
     Task(Box<Type>),
     Schema(String),
+    Enum(String),
     Tensor(Vec<Dim>),
     UncheckedTensor { rank: Option<usize>, source: String },
 }
@@ -523,8 +526,10 @@ impl fmt::Display for Type {
             Type::ProcResult => write!(f, "ProcResult"),
             Type::List(inner) => write!(f, "list[{}]", inner),
             Type::Map(k, v) => write!(f, "map[{}, {}]", k, v),
+            Type::Option(inner) => write!(f, "Option[{}]", inner),
+            Type::Result(ok, err) => write!(f, "Result[{}, {}]", ok, err),
             Type::Task(inner) => write!(f, "Task[{}]", inner),
-            Type::Schema(name) => write!(f, "{}", name),
+            Type::Schema(name) | Type::Enum(name) => write!(f, "{}", name),
             Type::Tensor(dims) => {
                 let parts: Vec<String> = dims.iter().map(|d| d.to_string()).collect();
                 write!(f, "f32[{}]", parts.join(", "))

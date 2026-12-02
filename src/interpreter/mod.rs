@@ -263,7 +263,7 @@ pub(crate) fn build_shared_state(
             Item::ExternFn(ef) => {
                 extern_fns.insert(ef.name.clone());
             }
-            Item::Schema(_) | Item::Import(_) | Item::Test(_) => {}
+            Item::Schema(_) | Item::Enum(_) | Item::Import(_) | Item::Test(_) => {}
         }
     }
 

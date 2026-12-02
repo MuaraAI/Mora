@@ -6,7 +6,7 @@
 
 > Language: **English** | [Bahasa Indonesia](README_ID.md)
 
-Mora is a programming language by MuaraAI (`v0.2.0`, Apache-2.0) built for writing AI agents, MCP servers, and CPU/GPU tensor programs in plain `.mr` files. It catches matrix shape mismatches before your code runs, builds structured LLM outputs (`schema` and `llm.ask` / `llm.stream`), concurrency (`spawn` and `join`), embedded SQLite + vector store (`db.*`), MCP servers (`mcp.*`), and `mora.toml`/`mora.lock` `path` + `git` dependencies directly into the language, compiling either to a standalone `mora-rt` binary AST bundle (`1.20–3.74 MiB`) or a `~49 KiB` native C99 executable (`--native`).
+Mora is a programming language by MuaraAI (`v0.2.0`, Apache-2.0) built for writing AI agents, MCP servers, and CPU/GPU tensor programs in plain `.mr` files. It catches matrix shape mismatches before your code runs, builds structured LLM outputs (`schema` and `llm.ask` / `llm.stream`), exhaustive `enum` / `Option[T]` / `Result[T, E]` sum types with `match`, concurrency (`spawn` and `join`), embedded SQLite + vector store (`db.*`), MCP servers (`mcp.*`), and `mora.toml`/`mora.lock` `path` + `git` dependencies directly into the language, compiling either to a standalone `mora-rt` binary AST bundle (`1.20–3.74 MiB`) or a `~49 KiB` native C99 executable (`--native`).
 
 ## Why Mora Exists: Problem and Solution
 

@@ -592,3 +592,63 @@ use super::semantic_tokens::*;
             Some(PathBuf::from("c:/Users/runneradmin/helper.mr"))
         );
     }
+
+    #[test]
+    fn lsp_enum_option_result_match_support() {
+        let dir = LspTempDir::new();
+        let file = dir.0.join("agent.mr");
+        let uri = path_to_uri(&file);
+        let text = r#"enum State {
+    Ready(i64)
+    Done
+}
+
+fn step(r: Result[Option[State], str]) -> i64 {
+    return match r {
+        Ok(o) => match o {
+            Some(st) => match st {
+                State::Ready(n) => n
+                State::Done => 0
+            }
+            None => -1
+        }
+        Err(_) => -2
+    }
+}
+"#;
+        std::fs::write(&file, text).unwrap();
+        let mut server = LspServer::new();
+        server.docs.insert(uri.clone(), text.to_string());
+
+        let syms = server.handle_document_symbol(&json!({ "textDocument": { "uri": uri } }));
+        let arr = syms.as_array().unwrap();
+        let enum_sym = arr
+            .iter()
+            .find(|s| s["name"].as_str() == Some("State"))
+            .unwrap();
+        assert_eq!(enum_sym["kind"].as_u64(), Some(10));
+        assert_eq!(enum_sym["children"].as_array().unwrap().len(), 2);
+
+        let hover = server.handle_hover(&json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 0, "character": 7 }
+        }));
+        assert!(hover["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("enum State"));
+
+        let comp = server.handle_completion(&json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 6, "character": 0 }
+        }));
+        let labels: Vec<&str> = comp
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["label"].as_str())
+            .collect();
+        assert!(
+            labels.contains(&"Option") && labels.contains(&"Result") && labels.contains(&"State")
+        );
+    }

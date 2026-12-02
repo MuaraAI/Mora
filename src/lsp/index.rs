@@ -3,7 +3,10 @@
 
 use std::collections::HashMap;
 
-use crate::ast::{AssignTarget, Block, DimAnn, ElseBranch, Expr, ExprKind, Item, Program, Stmt, TypeAnn};
+use crate::ast::{
+    AssignTarget, Block, DimAnn, ElseBranch, Expr, ExprKind, Item, MatchArmBody, MatchPattern,
+    Program, Stmt, TypeAnn,
+};
 use crate::span::Span;
 
 use super::docs::is_builtin_namespace;
@@ -13,6 +16,7 @@ use super::semantic_tokens::{MOD_READONLY, MOD_STATIC, ST_NUMBER, ST_TYPE_PARAM}
 pub(super) enum TopSymbolKind {
     Fn,
     Schema,
+    Enum,
 }
 
 #[derive(Debug, Clone)]
@@ -64,8 +68,10 @@ fn collect_dim_ann_info(d: &DimAnn, out: &mut DocAstIndex) {
 
 fn collect_type_ann_info(ty: &TypeAnn, out: &mut DocAstIndex) {
     match ty {
-        TypeAnn::List(inner, _) | TypeAnn::Task(inner, _) => collect_type_ann_info(inner, out),
-        TypeAnn::Map(k, v, _) => {
+        TypeAnn::List(inner, _) | TypeAnn::Task(inner, _) | TypeAnn::Option(inner, _) => {
+            collect_type_ann_info(inner, out)
+        }
+        TypeAnn::Map(k, v, _) | TypeAnn::Result(k, v, _) => {
             collect_type_ann_info(k, out);
             collect_type_ann_info(v, out);
         }
@@ -158,6 +164,55 @@ fn walk_expr_for_index(
         ExprKind::Index { object, index } => {
             walk_expr_for_index(object, scopes, out);
             walk_expr_for_index(index, scopes, out);
+        }
+        ExprKind::EnumCtor {
+            enum_name,
+            enum_span,
+            args,
+            ..
+        } => {
+            if enum_name != "Option" && enum_name != "Result" {
+                out.named_type_refs.push((enum_name.clone(), *enum_span));
+            }
+            for a in args {
+                walk_expr_for_index(a, scopes, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            walk_expr_for_index(scrutinee, scopes, out);
+            for arm in arms {
+                scopes.push(HashMap::new());
+                if let MatchPattern::Variant {
+                    enum_name,
+                    bindings,
+                    ..
+                } = &arm.pattern
+                {
+                    if let Some((en, en_sp)) = enum_name {
+                        if en != "Option" && en != "Result" {
+                            out.named_type_refs.push((en.clone(), *en_sp));
+                        }
+                    }
+                    for (bname, bsp) in bindings {
+                        if bname != "_" {
+                            let info = LocalBindingInfo {
+                                def_span: *bsp,
+                                is_param: false,
+                                mutable: false,
+                            };
+                            out.local_defs.push((*bsp, bname.clone(), info));
+                            if let Some(cur) = scopes.last_mut() {
+                                cur.insert(bname.clone(), info);
+                            }
+                        }
+                    }
+                }
+                match &arm.body {
+                    MatchArmBody::Expr(e) => walk_expr_for_index(e, scopes, out),
+                    MatchArmBody::Block(b) => walk_block_for_index(b, scopes, out),
+                }
+                scopes.pop();
+            }
         }
     }
 }
@@ -341,6 +396,16 @@ pub(super) fn index_program(prog: &Program) -> DocAstIndex {
                 for fld in &s.fields {
                     out.field_refs.push((fld.name_span, false));
                     collect_type_ann_info(&fld.ty, &mut out);
+                }
+            }
+            Item::Enum(e) => {
+                out.top_decls
+                    .push((e.name.clone(), TopSymbolKind::Enum, e.name_span));
+                for var in &e.variants {
+                    out.field_refs.push((var.name_span, false));
+                    for ft in &var.fields {
+                        collect_type_ann_info(ft, &mut out);
+                    }
                 }
             }
             Item::ExternFn(ef) => {
