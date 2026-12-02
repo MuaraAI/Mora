@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use crate::ast::{
     AssignTarget, BinaryOp, Block, DimAnn, DimOp, ElseBranch, EnumDecl, EnumVariant, Expr,
     ExprKind, ExternFnDecl, FnDecl, ImportDecl, Item, MatchArm, MatchArmBody, MatchPattern, Param,
-    Program, SchemaDecl, SchemaField, Stmt, TestDecl, TypeAnn, UnaryOp,
+    Program, SchemaDecl, SchemaField, SelectArm, SelectSource, Stmt, TestDecl, TypeAnn, UnaryOp,
 };
 use crate::checker::{CheckedProgram, EnumDef, FnSig, SchemaDef};
 use crate::hybrid::{HybridExportDesc, HybridNativeArtifact, HybridValKind};
@@ -210,6 +210,10 @@ impl Encoder {
                 self.write_str(name)?;
             }
             Type::ChildProc => self.write_u8(18),
+            Type::Chan(inner) => {
+                self.write_u8(19);
+                self.write_type(inner)?;
+            }
         }
         Ok(())
     }
@@ -314,6 +318,11 @@ impl Encoder {
             }
             TypeAnn::ChildProc(sp) => {
                 self.write_u8(14);
+                self.write_span(*sp);
+            }
+            TypeAnn::Chan(inner, sp) => {
+                self.write_u8(15);
+                self.write_type_ann(inner)?;
                 self.write_span(*sp);
             }
         }
@@ -640,22 +649,70 @@ impl Encoder {
                 self.write_usize(arms.len());
                 for arm in arms {
                     self.write_match_pattern(&arm.pattern)?;
-                    match &arm.body {
-                        MatchArmBody::Expr(e) => {
-                            self.write_u8(0);
-                            self.write_expr(e)?;
-                        }
-                        MatchArmBody::Block(b) => {
-                            self.write_u8(1);
-                            self.write_block(b)?;
-                        }
-                    }
+                    self.write_arm_body(&arm.body)?;
                     self.write_span(arm.span);
                 }
             }
             ExprKind::TryOp(inner) => {
                 self.write_u8(17);
                 self.write_expr(inner)?;
+            }
+            ExprKind::Select { arms } => {
+                self.write_u8(18);
+                self.write_usize(arms.len());
+                for arm in arms {
+                    self.write_select_source(&arm.source)?;
+                    match &arm.binding {
+                        Some((name, sp)) => {
+                            self.write_bool(true);
+                            self.write_str(name)?;
+                            self.write_span(*sp);
+                        }
+                        None => self.write_bool(false),
+                    }
+                    self.write_arm_body(&arm.body)?;
+                    self.write_span(arm.span);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn write_arm_body(&mut self, body: &MatchArmBody) -> Result<(), String> {
+        match body {
+            MatchArmBody::Expr(e) => {
+                self.write_u8(0);
+                self.write_expr(e)?;
+            }
+            MatchArmBody::Block(b) => {
+                self.write_u8(1);
+                self.write_block(b)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_select_source(&mut self, src: &SelectSource) -> Result<(), String> {
+        match src {
+            SelectSource::ChanRecv(e) => {
+                self.write_u8(0);
+                self.write_expr(e)?;
+            }
+            SelectSource::ChildStdout(e) => {
+                self.write_u8(1);
+                self.write_expr(e)?;
+            }
+            SelectSource::ChildStderr(e) => {
+                self.write_u8(2);
+                self.write_expr(e)?;
+            }
+            SelectSource::Timeout(e) => {
+                self.write_u8(3);
+                self.write_expr(e)?;
+            }
+            SelectSource::Default(sp) => {
+                self.write_u8(4);
+                self.write_span(*sp);
             }
         }
         Ok(())
@@ -1008,6 +1065,7 @@ impl<'a> Decoder<'a> {
             )),
             17 => Ok(Type::Enum(self.read_str()?)),
             18 => Ok(Type::ChildProc),
+            19 => Ok(Type::Chan(Box::new(self.read_type(depth + 1)?))),
             tag => Err(format!("tag Type bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1074,6 +1132,10 @@ impl<'a> Decoder<'a> {
                 self.read_span()?,
             )),
             14 => Ok(TypeAnn::ChildProc(self.read_span()?)),
+            15 => Ok(TypeAnn::Chan(
+                Box::new(self.read_type_ann(depth + 1)?),
+                self.read_span()?,
+            )),
             tag => Err(format!("tag TypeAnn bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1338,13 +1400,7 @@ impl<'a> Decoder<'a> {
                 let mut arms = Vec::with_capacity(count.min(1024));
                 for _ in 0..count {
                     let pattern = self.read_match_pattern()?;
-                    let body = match self.read_u8()? {
-                        0 => MatchArmBody::Expr(Box::new(self.read_expr(depth + 1)?)),
-                        1 => MatchArmBody::Block(self.read_block(depth + 1)?),
-                        tag => {
-                            return Err(format!("tag MatchArmBody bundle V2 tidak valid: {}", tag));
-                        }
-                    };
+                    let body = self.read_arm_body(depth)?;
                     let arm_span = self.read_span()?;
                     arms.push(MatchArm {
                         pattern,
@@ -1355,9 +1411,49 @@ impl<'a> Decoder<'a> {
                 ExprKind::Match { scrutinee, arms }
             }
             17 => ExprKind::TryOp(Box::new(self.read_expr(depth + 1)?)),
+            18 => {
+                let count = self.read_count()?;
+                let mut arms = Vec::with_capacity(count.min(1024));
+                for _ in 0..count {
+                    let source = self.read_select_source(depth)?;
+                    let binding = if self.read_bool()? {
+                        Some((self.read_str()?, self.read_span()?))
+                    } else {
+                        None
+                    };
+                    let body = self.read_arm_body(depth)?;
+                    let arm_span = self.read_span()?;
+                    arms.push(SelectArm {
+                        source,
+                        binding,
+                        body,
+                        span: arm_span,
+                    });
+                }
+                ExprKind::Select { arms }
+            }
             tag => return Err(format!("tag ExprKind bundle V2 tidak valid: {}", tag)),
         };
         Ok(Expr { kind, span })
+    }
+
+    fn read_arm_body(&mut self, depth: usize) -> Result<MatchArmBody, String> {
+        match self.read_u8()? {
+            0 => Ok(MatchArmBody::Expr(Box::new(self.read_expr(depth + 1)?))),
+            1 => Ok(MatchArmBody::Block(self.read_block(depth + 1)?)),
+            tag => Err(format!("tag MatchArmBody bundle V2 tidak valid: {}", tag)),
+        }
+    }
+
+    fn read_select_source(&mut self, depth: usize) -> Result<SelectSource, String> {
+        match self.read_u8()? {
+            0 => Ok(SelectSource::ChanRecv(Box::new(self.read_expr(depth + 1)?))),
+            1 => Ok(SelectSource::ChildStdout(Box::new(self.read_expr(depth + 1)?))),
+            2 => Ok(SelectSource::ChildStderr(Box::new(self.read_expr(depth + 1)?))),
+            3 => Ok(SelectSource::Timeout(Box::new(self.read_expr(depth + 1)?))),
+            4 => Ok(SelectSource::Default(self.read_span()?)),
+            tag => Err(format!("tag SelectSource bundle V2 tidak valid: {}", tag)),
+        }
     }
 
     fn read_match_pattern(&mut self) -> Result<MatchPattern, String> {

@@ -609,6 +609,13 @@ impl<'a> Parser<'a> {
                 let close = self.expect_kind(TokenKind::RBracket, "']' menutup Task[...]", true)?;
                 Some(TypeAnn::Task(Box::new(inner), span.merge(close.span)))
             }
+            "chan" => {
+                self.expect_kind(TokenKind::LBracket, "'[' setelah 'chan'", false)?;
+                let inner = self.parse_type_ann()?;
+                self.skip_newlines();
+                let close = self.expect_kind(TokenKind::RBracket, "']' menutup chan[...]", true)?;
+                Some(TypeAnn::Chan(Box::new(inner), span.merge(close.span)))
+            }
             "Option" => {
                 self.expect_kind(TokenKind::LBracket, "'[' setelah 'Option'", false)?;
                 let inner = self.parse_type_ann()?;
@@ -1132,10 +1139,14 @@ impl<'a> Parser<'a> {
             TokenKind::LBracket => self.parse_list_lit(),
             TokenKind::LBrace if allow_struct_lit => self.parse_map_lit(),
             TokenKind::Ident(name) => {
-                // Check for TypeArg like `f32[?N, 1536]`, `list[str]`, `map[str, i64]`, `Task[str]`, `Option[str]`, `Result[str, str]`
+                if name == "select" && self.peek_raw(1).kind == TokenKind::LBrace {
+                    return self.parse_select_expr();
+                }
+
+                // Check for TypeArg like `f32[?N, 1536]`, `list[str]`, `map[str, i64]`, `Task[str]`, `chan[str]`, `Option[str]`, `Result[str, str]`
                 if matches!(
                     name.as_str(),
-                    "f32" | "list" | "map" | "Task" | "Option" | "Result"
+                    "f32" | "list" | "map" | "Task" | "chan" | "Option" | "Result"
                 ) && self.peek_raw(1).kind == TokenKind::LBracket
                 {
                     let ty = self.parse_type_ann()?;
@@ -1525,6 +1536,217 @@ impl<'a> Parser<'a> {
                     tok.span,
                     format!(
                         "mengharapkan baris baru, ',', atau '}}' setelah cabang match, ditemukan {}",
+                        tok.kind.describe()
+                    ),
+                    None,
+                );
+                return None;
+            }
+        }
+    }
+
+    fn parse_select_expr(&mut self) -> Option<Expr> {
+        let kw = self.advance(); // contextual 'select'
+        self.expect_kind(TokenKind::LBrace, "'{' setelah 'select'", true)?;
+        let mut arms = Vec::new();
+        loop {
+            while matches!(
+                self.current().kind,
+                TokenKind::Newline | TokenKind::Comma | TokenKind::Semicolon
+            ) {
+                self.advance();
+            }
+            if self.current().kind == TokenKind::RBrace {
+                let close = self.advance();
+                return Some(Expr::new(
+                    ExprKind::Select { arms },
+                    kw.span.merge(close.span),
+                ));
+            }
+            if self.at_eof() {
+                let sp = self.current().span;
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    sp,
+                    "blok 'select' tidak ditutup dengan '}'",
+                    None,
+                );
+                return None;
+            }
+
+            let (arm_start, pre_binding) = if self.current().kind == TokenKind::Let {
+                let let_tok = self.advance();
+                let (var_name, var_span) =
+                    self.expect_ident("nama variabel setelah 'let' pada select")?;
+                self.expect_kind(TokenKind::Eq, "'=' setelah nama variabel di select", true)?;
+                self.skip_newlines();
+                let binding = if var_name == "_" {
+                    None
+                } else {
+                    Some((var_name, var_span))
+                };
+                (Some(let_tok.span), Some(binding))
+            } else {
+                (None, None)
+            };
+
+            let src_expr = self.parse_expr(false)?;
+            let src_span = src_expr.span;
+            let source = match src_expr.kind {
+                ExprKind::Ident(ref name) if name == "default" => SelectSource::Default(src_span),
+                ExprKind::Call { callee, mut args }
+                    if matches!(&callee.kind, ExprKind::Ident(name) if name == "timeout") =>
+                {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0201_SYNTAX_ERROR,
+                            src_span,
+                            "cabang 'timeout(...)' di dalam select memerlukan tepat 1 argumen durasi ms",
+                            None,
+                        );
+                        return None;
+                    }
+                    SelectSource::Timeout(Box::new(args.remove(0)))
+                }
+                ExprKind::Call { callee, args }
+                    if matches!(
+                        &callee.kind,
+                        ExprKind::Field { field, .. }
+                            if matches!(field.as_str(), "recv" | "read_line" | "read_stderr_line")
+                    ) =>
+                {
+                    let ExprKind::Field { object, field, .. } = callee.kind else {
+                        unreachable!();
+                    };
+                    match field.as_str() {
+                        "recv" => {
+                            if !args.is_empty() {
+                                self.error(
+                                    codes::E0201_SYNTAX_ERROR,
+                                    src_span,
+                                    "'.recv()' di dalam select tidak menerima argumen; gunakan cabang 'timeout(ms) => ...'",
+                                    None,
+                                );
+                                return None;
+                            }
+                            SelectSource::ChanRecv(object)
+                        }
+                        "read_line" => {
+                            if !args.is_empty() {
+                                self.error(
+                                    codes::E0201_SYNTAX_ERROR,
+                                    src_span,
+                                    "'.read_line()' di dalam select tidak menerima argumen",
+                                    None,
+                                );
+                                return None;
+                            }
+                            SelectSource::ChildStdout(object)
+                        }
+                        "read_stderr_line" => {
+                            if !args.is_empty() {
+                                self.error(
+                                    codes::E0201_SYNTAX_ERROR,
+                                    src_span,
+                                    "'.read_stderr_line()' di dalam select tidak menerima argumen",
+                                    None,
+                                );
+                                return None;
+                            }
+                            SelectSource::ChildStderr(object)
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                _ => {
+                    self.error(
+                        codes::E0201_SYNTAX_ERROR,
+                        src_span,
+                        "sumber cabang 'select' tidak valid; gunakan <chan>.recv(), <proc>.read_line(), <proc>.read_stderr_line(), timeout(ms), atau default",
+                        None,
+                    );
+                    return None;
+                }
+            };
+
+            if pre_binding.is_some()
+                && !matches!(
+                    source,
+                    SelectSource::ChanRecv(_)
+                        | SelectSource::ChildStdout(_)
+                        | SelectSource::ChildStderr(_)
+                )
+            {
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    arm_start.unwrap_or(src_span),
+                    "ikatan 'let <var> = ...' pada select hanya berlaku untuk <chan>.recv(), <proc>.read_line(), atau <proc>.read_stderr_line()",
+                    None,
+                );
+                return None;
+            }
+
+            self.expect_kind(TokenKind::FatArrow, "'=>'", true)?;
+            self.skip_newlines();
+
+            let allows_value_binding = matches!(
+                source,
+                SelectSource::ChanRecv(_)
+                    | SelectSource::ChildStdout(_)
+                    | SelectSource::ChildStderr(_)
+            );
+            let binding = if let Some(pb) = pre_binding {
+                pb
+            } else {
+                match &self.current().kind {
+                    TokenKind::Ident(var) if var == "_" => {
+                        self.advance();
+                        self.skip_newlines();
+                        None
+                    }
+                    TokenKind::Ident(_)
+                        if allows_value_binding && self.peek_raw(1).kind == TokenKind::LBrace =>
+                    {
+                        let tok = self.advance();
+                        if let TokenKind::Ident(var) = tok.kind {
+                            Some((var, tok.span))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            };
+
+            let (body, end_span) = if self.current().kind == TokenKind::LBrace
+                && !self.looks_like_map_lit()
+            {
+                let blk = self.parse_block()?;
+                let sp = blk.span;
+                (MatchArmBody::Block(blk), sp)
+            } else {
+                let e = self.parse_expr(true)?;
+                let sp = e.span;
+                (MatchArmBody::Expr(Box::new(e)), sp)
+            };
+
+            arms.push(SelectArm {
+                source,
+                binding,
+                body,
+                span: arm_start.unwrap_or(src_span).merge(end_span),
+            });
+
+            if !matches!(
+                self.current().kind,
+                TokenKind::Newline | TokenKind::Comma | TokenKind::Semicolon | TokenKind::RBrace
+            ) {
+                let tok = self.current().clone();
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!(
+                        "mengharapkan baris baru, ',', atau '}}' setelah cabang select, ditemukan {}",
                         tok.kind.describe()
                     ),
                     None,

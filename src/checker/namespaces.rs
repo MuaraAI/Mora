@@ -915,6 +915,25 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[0], &Type::I64, "code 'os.exit'", ctx);
                 Some(Type::Void)
             }
+            ("chan", "new") => {
+                if args.is_empty() || args.len() > 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'chan.new' membutuhkan 1 atau 2 argumen (T, [cap: i64]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                let elem_ty = self.resolve_type_arg_expr(&args[0], ctx)?;
+                if args.len() == 2 {
+                    self.expect_arg_type(&args[1], &Type::I64, "kapasitas 'chan.new'", ctx);
+                }
+                Some(Type::Chan(Box::new(elem_ty)))
+            }
             ("proc", "run") | ("proc", "spawn") => {
                 let is_spawn = method == "spawn";
                 let ctx_name = if is_spawn { "proc.spawn" } else { "proc.run" };
@@ -1371,6 +1390,7 @@ impl<'a> Checker<'a> {
                                 | Type::Request
                                 | Type::Response
                                 | Type::Task(_)
+                                | Type::Chan(_)
                                 | Type::UncheckedTensor { .. }
                         ) {
                             self.error(

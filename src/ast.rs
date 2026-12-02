@@ -106,6 +106,7 @@ pub enum TypeAnn {
     Option(Box<TypeAnn>, Span),
     Result(Box<TypeAnn>, Box<TypeAnn>, Span),
     Task(Box<TypeAnn>, Span),
+    Chan(Box<TypeAnn>, Span),
     Tensor(Vec<DimAnn>, Span),
     Named(String, Span),
 }
@@ -126,6 +127,7 @@ impl TypeAnn {
             | TypeAnn::Option(_, s)
             | TypeAnn::Result(_, _, s)
             | TypeAnn::Task(_, s)
+            | TypeAnn::Chan(_, s)
             | TypeAnn::Tensor(_, s)
             | TypeAnn::Named(_, s) => *s,
         }
@@ -311,6 +313,26 @@ pub enum ExprKind {
     },
     TryOp(Box<Expr>),
     Spawn(Box<Expr>),
+    Select {
+        arms: Vec<SelectArm>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct SelectArm {
+    pub source: SelectSource,
+    pub binding: Option<(String, Span)>,
+    pub body: MatchArmBody,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum SelectSource {
+    ChanRecv(Box<Expr>),
+    ChildStdout(Box<Expr>),
+    ChildStderr(Box<Expr>),
+    Timeout(Box<Expr>),
+    Default(Span),
 }
 
 #[derive(Debug, Clone)]

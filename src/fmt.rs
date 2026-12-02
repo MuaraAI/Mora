@@ -970,4 +970,14 @@ return http.json(200,Ping{ok:true})
         assert!(formatted.contains("let p: ChildProc = proc.spawn(\"sh\", [\"-c\", \"cat\"])"));
         assert_eq!(format_source("proc_spawn.mr", &formatted).unwrap(), formatted);
     }
+
+    #[test]
+    fn format_preserves_chan_and_select() {
+        let code = "fn main(){\nlet c:chan[i64]=chan(2)\nlet d:chan[str]=chan.new(str,4)\nlet out=select{\nlet v=c.recv()=>v.unwrap_or(0)\nd.recv()=>s{\nprint(s)\n}\ntimeout(10)=>0\ndefault=>-1\n}\n}\n";
+        let formatted = format_source("chan_select.mr", code).expect("format ok");
+        assert!(formatted.contains("let c: chan[i64] = chan(2)"));
+        assert!(formatted.contains("let d: chan[str] = chan.new(str, 4)"));
+        assert!(formatted.contains("select {"));
+        assert_eq!(format_source("chan_select.mr", &formatted).unwrap(), formatted);
+    }
 }

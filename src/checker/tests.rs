@@ -1051,3 +1051,135 @@ fn main() {
             codes::E0311_INVALID_CALL
         );
     }
+
+    #[test]
+    fn chan_and_select_typechecking() {
+        let ok = r#"
+fn worker(c: chan[i64]) {
+    let sent: bool = c.send(42)
+    let tried: bool = c.try_send(43)
+    if sent && tried {
+        c.close()
+    }
+}
+
+fn diverge_via_select(c: chan[i64]) -> i64 {
+    select {
+        c.recv() => msg {
+            return msg.unwrap_or(0)
+        }
+        timeout(25) => {
+            return -1
+        }
+    }
+}
+
+fn main() {
+    let c1: chan[i64] = chan.new(i64)
+    let c2: chan[str] = chan(4)
+    let _c3: chan[chan[i64]] = chan.new(chan[i64], 2)
+    let p: ChildProc = proc.spawn("sh", ["-c", "cat"])
+    worker(c1)
+    let closed: bool = c1.is_closed()
+    let qlen: i64 = c1.len() + len(c1)
+    let r1: Option[i64] = c1.try_recv()
+    let r2: Option[i64] = c1.recv(50)
+    let _picked: str = select {
+        let s = c2.recv() => s.unwrap_or("closed")
+        let line = p.read_line() => line.unwrap_or("eof")
+        let _err = p.read_stderr_line() => "err"
+        timeout(10) => "timeout"
+    }
+    select {
+        c2.recv() => s {
+            print(s.unwrap_or("closed"))
+        }
+        p.read_line() => line {
+            print(line.unwrap_or("eof"))
+            p.close_stdin()
+        }
+        p.read_stderr_line() => _ { }
+        default => { }
+    }
+    if closed && qlen >= 0 && r1.is_none() && r2.is_none() {
+        print(diverge_via_select(c1))
+    }
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        // chan() without chan[T] expectation -> E0306
+        let bad_unannotated = r#"
+fn main() {
+    let _c = chan()
+}
+"#;
+        assert_eq!(
+            check_code(bad_unannotated).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        // chan[T] disallowed inside schema field -> E0306
+        let bad_schema = r#"
+schema BadChan {
+    ch: chan[i64]
+}
+fn main() {}
+"#;
+        assert_eq!(
+            check_code(bad_schema).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        // Wrong element type passed to .send() -> E0306
+        let bad_send = r#"
+fn main() {
+    let c = chan.new(i64)
+    c.send("wrong")
+}
+"#;
+        assert_eq!(
+            check_code(bad_send).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        // Mismatched select arm expression types -> E0306
+        let bad_arm_ty = r#"
+fn main() {
+    let c = chan.new(i64)
+    let _x: i64 = select {
+        c.recv() => _ 10
+        default => "bad"
+    }
+}
+"#;
+        assert_eq!(
+            check_code(bad_arm_ty).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        // Duplicate default arm in select -> E0310
+        let dup_default = r#"
+fn main() {
+    select {
+        default => 1
+        default => 2
+    }
+}
+"#;
+        assert_eq!(
+            check_code(dup_default).unwrap_err()[0].code,
+            codes::E0310_CONTROL_FLOW
+        );
+
+        // Empty select -> E0310
+        let empty_select = r#"
+fn main() {
+    select {}
+}
+"#;
+        assert_eq!(
+            check_code(empty_select).unwrap_err()[0].code,
+            codes::E0310_CONTROL_FLOW
+        );
+    }

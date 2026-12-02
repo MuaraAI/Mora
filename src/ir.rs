@@ -2046,6 +2046,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 Box::new(self.resolve_type_ann(v)),
             ),
             TypeAnn::Task(inner, _) => Type::Task(Box::new(self.resolve_type_ann(inner))),
+            TypeAnn::Chan(inner, _) => Type::Chan(Box::new(self.resolve_type_ann(inner))),
             TypeAnn::Option(inner, _) => Type::Option(Box::new(self.resolve_type_ann(inner))),
             TypeAnn::Result(ok, err, _) => Type::Result(
                 Box::new(self.resolve_type_ann(ok)),
@@ -2713,6 +2714,10 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             } => self.lower_enum_ctor(enum_name, variant, args, expr.span, expected),
             ExprKind::Match { scrutinee, arms } => {
                 self.lower_match(scrutinee, arms, expr.span, expected)
+            }
+            ExprKind::Select { .. } => {
+                self.parent.unsupported(expr.span, "select");
+                (self.alloc_reg(), Type::Void)
             }
             ExprKind::TryOp(inner) => self.lower_try_op(inner, expr.span, expected),
             ExprKind::StructLit { name, fields, .. } => {
@@ -4865,6 +4870,27 @@ fn main() {
         assert!(
             err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
             "expected E0501 for proc.spawn / ChildProc, got {:?}",
+            err
+        );
+    }
+
+    #[test]
+    fn chan_and_select_rejected_with_e0501() {
+        let code = r#"
+fn main() {
+    let c: chan[i64] = chan.new(i64)
+    select {
+        c.recv() => _ {}
+        default => {}
+    }
+}
+"#;
+        let src = SourceFile::new("ir_chan.mr", code);
+        let checked = check_source("ir_chan.mr", code).unwrap();
+        let err = lower_program(&src, &checked).unwrap_err();
+        assert!(
+            err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for chan / select, got {:?}",
             err
         );
     }

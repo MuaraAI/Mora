@@ -10,7 +10,7 @@ use crate::diagnostic::RuntimeError;
 use crate::span::Span;
 use crate::tensor::{MatmulOut, Tensor};
 use crate::types::Type;
-use crate::value::Value;
+use crate::value::{ChanHandle, ChanInner, Value};
 
 use super::eval::{collect_lvalue_path, eval_expr, map_key_to_value, navigate_mut, value_to_map_key};
 use super::namespaces::{call_namespace_eval, eval_llm_stream_args, run_llm_stream};
@@ -49,7 +49,8 @@ pub(super) async fn eval_spawn_call(
                         || (ns_s == "db" && method_s == "query" && i == 2)
                         || (ns_s == "db" && method_s == "query_params" && i == 3)
                         || (ns_s == "py" && method_s == "eval" && i == 1)
-                        || (ns_s == "py" && method_s == "call" && i + 1 == args.len());
+                        || (ns_s == "py" && method_s == "call" && i + 1 == args.len())
+                        || (ns_s == "chan" && method_s == "new" && i == 0);
                     if is_type_arg {
                         type_arg = shared
                             .resolved_type_args
@@ -285,7 +286,8 @@ pub(super) async fn eval_call(
                         || (ns == "db" && field == "query" && i == 2)
                         || (ns == "db" && field == "query_params" && i == 3)
                         || (ns == "py" && field == "eval" && i == 1)
-                        || (ns == "py" && field == "call" && i + 1 == args.len());
+                        || (ns == "py" && field == "call" && i + 1 == args.len())
+                        || (ns == "chan" && field == "new" && i == 0);
                     if is_type_arg {
                         type_arg = shared
                             .resolved_type_args
@@ -337,6 +339,7 @@ pub(super) async fn eval_call(
                     Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
                     Value::Map(m) => Ok(Value::Int(m.len() as i64)),
                     Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
+                    Value::Chan(ch) => Ok(Value::Int(ch.state.borrow().buf.len() as i64)),
                     _ => Err(RuntimeError::new("runtime", "method '.len()' tidak valid")
                         .with_span(span)),
                 };
@@ -527,7 +530,8 @@ pub(super) async fn eval_call(
             }
             "read_line" | "read_stderr_line" => {
                 let obj = eval_expr(shared.clone(), object, env).await?;
-                let timeout_ms = eval_optional_timeout_ms(shared, args, field, span, env).await?;
+                let timeout_ms =
+                    eval_optional_timeout_ms(shared, args, field, "proc", span, env).await?;
                 let Value::ChildProc(cp) = obj else {
                     return Err(RuntimeError::new("proc", format!("method '.{}()' hanya untuk ChildProc", field)).with_span(span));
                 };
@@ -553,7 +557,8 @@ pub(super) async fn eval_call(
             }
             "wait" => {
                 let obj = eval_expr(shared.clone(), object, env).await?;
-                let timeout_ms = eval_optional_timeout_ms(shared, args, "wait", span, env).await?;
+                let timeout_ms =
+                    eval_optional_timeout_ms(shared, args, "wait", "proc", span, env).await?;
                 let Value::ChildProc(cp) = obj else {
                     return Err(RuntimeError::new("proc", "method '.wait()' hanya untuk ChildProc").with_span(span));
                 };
@@ -566,6 +571,98 @@ pub(super) async fn eval_call(
                 };
                 kill_child_proc(&cp, span)?;
                 return Ok(Value::Void);
+            }
+            "send" => {
+                let obj = eval_expr(shared.clone(), object, env).await?;
+                let val = eval_expr(shared, &args[0], env).await?;
+                let Value::Chan(ch) = obj else {
+                    return Err(RuntimeError::new("chan", "method '.send()' hanya untuk chan[T]").with_span(span));
+                };
+                return Ok(Value::Bool(chan_send_wait(&ch, val).await));
+            }
+            "try_send" => {
+                let obj = eval_expr(shared.clone(), object, env).await?;
+                let val = eval_expr(shared, &args[0], env).await?;
+                let Value::Chan(ch) = obj else {
+                    return Err(RuntimeError::new("chan", "method '.try_send()' hanya untuk chan[T]").with_span(span));
+                };
+                let sent = {
+                    let mut st = ch.state.borrow_mut();
+                    let has_room = !st.closed
+                        && match st.capacity {
+                            None => true,
+                            Some(cap) => st.buf.len() < cap,
+                        };
+                    if has_room {
+                        st.buf.push_back(val);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if sent {
+                    ch.recv_notify.notify_one();
+                }
+                return Ok(Value::Bool(sent));
+            }
+            "recv" => {
+                let obj = eval_expr(shared.clone(), object, env).await?;
+                let timeout_ms =
+                    eval_optional_timeout_ms(shared, args, "recv", "chan", span, env).await?;
+                let Value::Chan(ch) = obj else {
+                    return Err(RuntimeError::new("chan", "method '.recv()' hanya untuk chan[T]").with_span(span));
+                };
+                let recv_opt = match timeout_ms {
+                    Some(ms) => match tokio::time::timeout(
+                        std::time::Duration::from_millis(ms as u64),
+                        chan_recv_wait(&ch),
+                    )
+                    .await
+                    {
+                        Ok(v) => v,
+                        Err(_) => {
+                            return Err(RuntimeError::new(
+                                "chan",
+                                format!("timeout pada '.recv()' setelah {} ms", ms),
+                            )
+                            .with_span(span));
+                        }
+                    },
+                    None => chan_recv_wait(&ch).await,
+                };
+                return Ok(Value::Option(recv_opt.map(Box::new)));
+            }
+            "try_recv" => {
+                let obj = eval_expr(shared, object, env).await?;
+                let Value::Chan(ch) = obj else {
+                    return Err(RuntimeError::new("chan", "method '.try_recv()' hanya untuk chan[T]").with_span(span));
+                };
+                let popped = {
+                    let mut st = ch.state.borrow_mut();
+                    st.buf.pop_front()
+                };
+                if popped.is_some() {
+                    ch.send_notify.notify_one();
+                }
+                return Ok(Value::Option(popped.map(Box::new)));
+            }
+            "close" => {
+                let obj = eval_expr(shared, object, env).await?;
+                let Value::Chan(ch) = obj else {
+                    return Err(RuntimeError::new("chan", "method '.close()' hanya untuk chan[T]").with_span(span));
+                };
+                ch.state.borrow_mut().closed = true;
+                ch.recv_notify.notify_waiters();
+                ch.send_notify.notify_waiters();
+                return Ok(Value::Void);
+            }
+            "is_closed" => {
+                let obj = eval_expr(shared, object, env).await?;
+                let Value::Chan(ch) = obj else {
+                    return Err(RuntimeError::new("chan", "method '.is_closed()' hanya untuk chan[T]").with_span(span));
+                };
+                let closed = ch.state.borrow().closed;
+                return Ok(Value::Bool(closed));
             }
             _ => {
                 return Err(RuntimeError::new(
@@ -613,8 +710,9 @@ pub(super) async fn eval_call(
             Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
             Value::Map(m) => Ok(Value::Int(m.len() as i64)),
             Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
+            Value::Chan(ch) => Ok(Value::Int(ch.state.borrow().buf.len() as i64)),
             _ => Err(
-                RuntimeError::new("runtime", "len mengharapkan list, map, atau str")
+                RuntimeError::new("runtime", "len mengharapkan list, map, chan, atau str")
                     .with_span(span),
             ),
         },
@@ -663,6 +761,24 @@ pub(super) async fn eval_call(
                     .with_span(span)
             })?;
             joined.map_err(|e| e.with_span(span))
+        }
+        "chan" => {
+            let cap = if arg_vals.is_empty() {
+                None
+            } else {
+                let Value::Int(c) = arg_vals[0] else {
+                    return Err(RuntimeError::new("chan", "kapasitas 'chan' harus i64").with_span(span));
+                };
+                if c <= 0 {
+                    return Err(RuntimeError::new(
+                        "chan",
+                        format!("kapasitas 'chan' harus > 0, ditemukan {}", c),
+                    )
+                    .with_span(span));
+                }
+                Some(c as usize)
+            };
+            Ok(Value::Chan(ChanInner::new(cap)))
         }
         "zeros" | "ones" | "rand" => {
             let mut shape = Vec::with_capacity(arg_vals.len());
@@ -1023,6 +1139,7 @@ async fn eval_optional_timeout_ms(
     shared: Rc<SharedState>,
     args: &[Expr],
     method: &str,
+    err_kind: &str,
     span: Span,
     env: &mut Env,
 ) -> Result<Option<i64>, RuntimeError> {
@@ -1031,19 +1148,67 @@ async fn eval_optional_timeout_ms(
     }
     let Value::Int(ms) = eval_expr(shared, &args[0], env).await? else {
         return Err(RuntimeError::new(
-            "proc",
+            err_kind,
             format!("argumen timeout_ms '.{}()' harus i64", method),
         )
         .with_span(span));
     };
     if ms < 0 {
         return Err(RuntimeError::new(
-            "proc",
+            err_kind,
             format!("timeout_ms '.{}()' tidak boleh negatif: {}", method, ms),
         )
         .with_span(span));
     }
     Ok(Some(ms))
+}
+
+async fn chan_send_wait(ch: &ChanHandle, val: Value) -> bool {
+    let mut pending = Some(val);
+    loop {
+        let notified = ch.send_notify.notified();
+        let mut notified = std::pin::pin!(notified);
+        notified.as_mut().enable();
+        {
+            let mut st = ch.state.borrow_mut();
+            if st.closed {
+                return false;
+            }
+            let has_room = match st.capacity {
+                None => true,
+                Some(cap) => st.buf.len() < cap,
+            };
+            if has_room {
+                if let Some(v) = pending.take() {
+                    st.buf.push_back(v);
+                }
+                drop(st);
+                ch.recv_notify.notify_one();
+                return true;
+            }
+        }
+        notified.await;
+    }
+}
+
+pub(super) async fn chan_recv_wait(ch: &ChanHandle) -> Option<Value> {
+    loop {
+        let notified = ch.recv_notify.notified();
+        let mut notified = std::pin::pin!(notified);
+        notified.as_mut().enable();
+        {
+            let mut st = ch.state.borrow_mut();
+            if let Some(v) = st.buf.pop_front() {
+                drop(st);
+                ch.send_notify.notify_one();
+                return Some(v);
+            }
+            if st.closed {
+                return None;
+            }
+        }
+        notified.await;
+    }
 }
 
 fn check_child_alive(cp: &crate::value::ChildProcHandle, span: Span) -> Result<bool, RuntimeError> {

@@ -6496,3 +6496,172 @@ fn main() {
         String::from_utf8_lossy(&nat_out.stderr)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn p24_phase4_chan_and_select_concurrency() {
+    let dir = TempDirGuard::new("mora_p24_chan_select");
+    let mr_path = dir.file("chan_select_demo.mr");
+    let bin_path = dir.file("chan_select_bin");
+
+    let code = r#"
+fn producer(ch: chan[i64], count: i64) {
+    for i in 0..count {
+        assert(ch.send(i + 10))
+    }
+    ch.close()
+}
+
+fn delayed_echo(ch: chan[str], msg: str, ms: i64) {
+    time.sleep_ms(ms)
+    ch.send(msg)
+}
+
+fn main() {
+    // 1. Bounded channel backpressure + drain on close
+    let b: chan[i64] = chan(2)
+    let prod = spawn producer(b, 5)
+    var sum = 0
+    while true {
+        match b.recv() {
+            Some(v) => { sum = sum + v }
+            None => { break }
+        }
+    }
+    join(prod)
+    assert(b.is_closed())
+    assert_eq(sum, 60)
+
+    // 2. Non-blocking default + timeout + async wakeup select
+    let c1 = chan.new(str)
+    let c2 = chan.new(str)
+    let def_res: str = select {
+        c1.recv() => _ "c1"
+        default => "IDLE"
+    }
+    assert_eq(def_res, "IDLE")
+
+    let t1 = spawn delayed_echo(c1, "FAST", 10)
+    let t2 = spawn delayed_echo(c2, "SLOW", 120)
+    let fast_res: str = select {
+        let v = c1.recv() => v.unwrap_or("closed")
+        let v = c2.recv() => v.unwrap_or("closed")
+        timeout(1000) => "TIMEOUT"
+    }
+    assert_eq(fast_res, "FAST")
+    join(t1)
+    join(t2)
+    assert_eq(c2.recv().unwrap_or(""), "SLOW")
+
+    // 3. Round-robin fairness across simultaneously ready channels
+    let fa: chan[i64] = chan.new(i64, 4)
+    let fb: chan[i64] = chan.new(i64, 4)
+    for k in 0..4 {
+        assert(fa.try_send(1))
+        assert(fb.try_send(10))
+    }
+    var from_a = 0
+    var from_b = 0
+    var trace: list[str] = []
+    for k in 0..8 {
+        select {
+            fa.recv() => v {
+                from_a = from_a + v.unwrap_or(0)
+                trace = append(trace, "a")
+            }
+            fb.recv() => v {
+                from_b = from_b + v.unwrap_or(0)
+                trace = append(trace, "b")
+            }
+        }
+    }
+    assert_eq(from_a, 4)
+    assert_eq(from_b, 40)
+    assert(trace[0] != trace[1] || trace[1] != trace[2])
+
+    // 4. Combine ChildProc pipes and channel inside one select loop
+    let child: ChildProc = proc.spawn("sh", ["-c", "echo out_line; echo err_line >&2"])
+    let done_ch = chan.new(str)
+    done_ch.send("CHAN_OK")
+    var got_out = false
+    var got_err = false
+    var got_ch = false
+    while !got_out || !got_err || !got_ch {
+        select {
+            child.read_line() => l {
+                match l {
+                    Some(s) => {
+                        if s == "out_line" { got_out = true }
+                    }
+                    None => {}
+                }
+            }
+            child.read_stderr_line() => e {
+                match e {
+                    Some(s) => {
+                        if s == "err_line" { got_err = true }
+                    }
+                    None => {}
+                }
+            }
+            done_ch.recv() => m {
+                match m {
+                    Some(s) => {
+                        if s == "CHAN_OK" { got_ch = true }
+                    }
+                    None => {}
+                }
+            }
+            timeout(2000) => {
+                assert(false, "select ChildProc timeout")
+            }
+        }
+    }
+    assert_eq(child.wait(2000), 0)
+    print("PHASE4_CHAN_SELECT_OK")
+}
+"#;
+    fs::write(&mr_path, code).unwrap();
+
+    let chk = Command::new(mora_bin()).arg("check").arg(&mr_path).output().unwrap();
+    assert!(chk.status.success(), "check failed: {}", String::from_utf8_lossy(&chk.stderr));
+
+    let run_out = Command::new(mora_bin()).arg("run").arg(&mr_path).output().unwrap();
+    assert!(run_out.status.success(), "run failed: {}", String::from_utf8_lossy(&run_out.stderr));
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "PHASE4_CHAN_SELECT_OK\n");
+
+    let bld = Command::new(mora_bin())
+        .arg("build")
+        .arg(&mr_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(bld.status.success(), "build failed: {}", String::from_utf8_lossy(&bld.stderr));
+    let bin_run = Command::new(&bin_path).output().unwrap();
+    assert!(bin_run.status.success(), "bundled run failed: {}", String::from_utf8_lossy(&bin_run.stderr));
+    assert_eq!(String::from_utf8_lossy(&bin_run.stdout), "PHASE4_CHAN_SELECT_OK\n");
+
+    let vm_out = Command::new(mora_bin()).args(["run", "--vm"]).arg(&mr_path).output().unwrap();
+    assert!(!vm_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&vm_out.stderr).contains("E0501"),
+        "expected E0501 on --vm, got: {}",
+        String::from_utf8_lossy(&vm_out.stderr)
+    );
+
+    let nat_bin = dir.file("chan_select_native");
+    let nat_out = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr_path)
+        .arg("-o")
+        .arg(&nat_bin)
+        .output()
+        .unwrap();
+    assert!(!nat_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&nat_out.stderr).contains("E0501"),
+        "expected E0501 on --native, got: {}",
+        String::from_utf8_lossy(&nat_out.stderr)
+    );
+}

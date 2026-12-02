@@ -368,6 +368,7 @@ impl LspServer {
                                 | "Response"
                                 | "ProcResult"
                                 | "ChildProc"
+                                | "chan"
                                 | "error"
                                 | "void"
                         ) =>

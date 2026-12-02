@@ -577,3 +577,196 @@ fn main() {
         let out = eval_code(code).expect("proc_spawn unit ok");
         assert_eq!(out, vec!["out:ping", "err:ping", "EOF", "code=4"]);
     }
+
+    #[test]
+    fn chan_unbounded_and_bounded_backpressure() {
+        let code = r#"
+fn producer(ch: chan[i64]) {
+    assert(ch.try_send(1))
+    assert(ch.try_send(2))
+    assert(!ch.try_send(3))
+    assert_eq(ch.len(), 2)
+    assert(ch.send(3))
+    ch.close()
+    assert(ch.is_closed())
+    assert(!ch.send(4))
+    assert(!ch.try_send(4))
+}
+
+fn main() {
+    let u = chan.new(str)
+    assert(u.try_recv().is_none())
+    assert(u.send("hello"))
+    assert_eq(len(u), 1)
+    assert_eq(u.recv().unwrap_or(""), "hello")
+    u.close()
+    assert(u.recv().is_none())
+
+    let b: chan[i64] = chan(2)
+    let t = spawn producer(b)
+    // Yield slightly so producer fills capacity=2 and blocks on send(3)
+    time.sleep_ms(10)
+    assert_eq(b.len(), 2)
+    assert_eq(b.recv().unwrap_or(-1), 1)
+    assert_eq(b.recv().unwrap_or(-1), 2)
+    assert_eq(b.recv().unwrap_or(-1), 3)
+    assert(b.recv().is_none())
+    join(t)
+
+    let empty_ch = chan.new(i64)
+    try {
+        let _x = empty_ch.recv(15)
+        assert(false, "expected recv timeout")
+    } catch e {
+        assert_eq(e.kind, "chan")
+        print("RECV_TIMEOUT_OK")
+    }
+}
+"#;
+        let out = eval_code(code).expect("chan unit ok");
+        assert_eq!(out, vec!["RECV_TIMEOUT_OK"]);
+    }
+
+    #[test]
+    fn select_multiplexing_fairness_timeout_and_default() {
+        let code = r#"
+fn delayed_send(ch: chan[str], msg: str) {
+    time.sleep_ms(15)
+    ch.send(msg)
+}
+
+fn loop_break_select(ch: chan[i64]) -> i64 {
+    var acc = 0
+    while true {
+        select {
+            ch.recv() => v {
+                match v {
+                    Some(n) => { acc = acc + n }
+                    None => { break }
+                }
+            }
+            timeout(500) => { break }
+        }
+    }
+    return acc
+}
+
+fn main() {
+    let c1 = chan.new(i64)
+    let c2 = chan.new(i64)
+
+    let d = select {
+        c1.recv() => _ "c1"
+        default => "def"
+    }
+    assert_eq(d, "def")
+
+    let to = select {
+        let m = c1.recv() => str(m.unwrap_or(-1))
+        timeout(15) => "timed_out"
+    }
+    assert_eq(to, "timed_out")
+
+    // Fairness when both c1 and c2 are simultaneously ready
+    for i in 0..4 {
+        c1.send(1)
+        c2.send(10)
+    }
+    var sum1 = 0
+    var sum2 = 0
+    var first_picks: list[str] = []
+    for k in 0..8 {
+        select {
+            c1.recv() => v {
+                sum1 = sum1 + v.unwrap_or(0)
+                first_picks = append(first_picks, "c1")
+            }
+            c2.recv() => v {
+                sum2 = sum2 + v.unwrap_or(0)
+                first_picks = append(first_picks, "c2")
+            }
+        }
+    }
+    assert_eq(sum1, 4)
+    assert_eq(sum2, 40)
+    // Round-robin rotation ensures c2 gets picked before c1 drains all 4
+    assert(first_picks[0] != first_picks[1] || first_picks[1] != first_picks[2])
+
+    // Wakeup select on async send
+    let async_ch = chan.new(str)
+    let t = spawn delayed_send(async_ch, "pong")
+    let got = select {
+        let msg = async_ch.recv() => msg.unwrap_or("none")
+        timeout(1000) => "timeout"
+    }
+    assert_eq(got, "pong")
+    join(t)
+
+    // Control flow (break) from select inside loop
+    c1.send(5)
+    c1.send(7)
+    c1.close()
+    assert_eq(loop_break_select(c1), 12)
+    print("SELECT_OK")
+}
+"#;
+        let out = eval_code(code).expect("select unit ok");
+        assert_eq!(out, vec!["SELECT_OK"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn select_with_child_proc_and_channel() {
+        let code = r#"
+fn main() {
+    let p: ChildProc = proc.spawn("sh", ["-c", "echo out1; echo err1 >&2"])
+    let ch = chan.new(str)
+    ch.send("ch_msg")
+    var saw_out = false
+    var saw_err = false
+    var saw_ch = false
+    while !saw_out || !saw_err || !saw_ch {
+        select {
+            p.read_line() => l {
+                match l {
+                    Some(s) => {
+                        if s == "out1" {
+                            saw_out = true
+                        }
+                    }
+                    None => {}
+                }
+            }
+            p.read_stderr_line() => e {
+                match e {
+                    Some(s) => {
+                        if s == "err1" {
+                            saw_err = true
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ch.recv() => m {
+                match m {
+                    Some(s) => {
+                        if s == "ch_msg" {
+                            saw_ch = true
+                        }
+                    }
+                    None => {}
+                }
+            }
+            timeout(2000) => {
+                assert(false, "unexpected timeout")
+            }
+        }
+    }
+    let st = p.wait(2000)
+    assert_eq(st, 0)
+    print("SELECT_PROC_OK")
+}
+"#;
+        let out = eval_code(code).expect("select_proc unit ok");
+        assert_eq!(out, vec!["SELECT_PROC_OK"]);
+    }
