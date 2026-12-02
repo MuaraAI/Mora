@@ -1,0 +1,98 @@
+enum TypeAnn {
+    TI64
+    TF32
+    TBool
+    TStr
+    TVoid
+    TProcResult
+    TList(list[TypeAnn])
+    TMap(list[TypeAnn])
+    TOption(list[TypeAnn])
+    TResult(list[TypeAnn])
+    TNamed(str)
+}
+
+schema FieldDecl {
+    name: str
+    ty: TypeAnn
+}
+
+schema VariantDecl {
+    name: str
+    fields: list[TypeAnn]
+}
+
+schema SchemaDecl {
+    name: str
+    fields: list[FieldDecl]
+}
+
+schema EnumDecl {
+    name: str
+    variants: list[VariantDecl]
+}
+
+schema ParamDecl {
+    name: str
+    ty: TypeAnn
+}
+
+enum MatchPat {
+    PatWild
+    PatInt(i64)
+    PatBool(bool)
+    PatStr(str)
+    PatVariant(str, str, list[str])
+}
+
+enum MatchArm {
+    ArmExpr(MatchPat, list[Expr])
+    ArmBlock(MatchPat, list[Stmt])
+}
+
+enum Expr {
+    IntLit(i64)
+    FloatLit(str)
+    BoolLit(bool)
+    StrLit(str)
+    Ident(str)
+    ListLit(list[Expr])
+    MapLit(list[Expr], list[Expr])
+    StructLit(str, list[str], list[Expr])
+    Unary(str, list[Expr])
+    Binary(str, list[Expr])
+    Call(list[Expr], list[Expr])
+    Field(list[Expr], str)
+    Index(list[Expr], list[Expr])
+    EnumCtor(str, str, list[Expr])
+    Match(list[Expr], list[MatchArm])
+    TryOp(list[Expr])
+}
+
+enum Stmt {
+    LetStmt(bool, str, Option[TypeAnn], Expr)
+    AssignVar(str, Expr)
+    AssignPath(Expr, Expr)
+    IfStmt(Expr, list[Stmt], list[Stmt])
+    WhileStmt(Expr, list[Stmt])
+    ForRangeStmt(str, Expr, Expr, list[Stmt])
+    ForInStmt(str, Expr, list[Stmt])
+    BreakStmt
+    ContinueStmt
+    ReturnStmt(Option[Expr])
+    ExprStmt(Expr)
+}
+
+schema FnDecl {
+    name: str
+    params: list[ParamDecl]
+    ret_ty: TypeAnn
+    body: list[Stmt]
+}
+
+schema Program {
+    imports: list[str]
+    schemas: list[SchemaDecl]
+    enums: list[EnumDecl]
+    fns: list[FnDecl]
+}

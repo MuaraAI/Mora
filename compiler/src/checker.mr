@@ -1,0 +1,1756 @@
+import "./ast.mr"
+enum MType {
+    TI64
+    TF32
+    TBool
+    TStr
+    TVoid
+    TProcResult
+    TList(list[MType])
+    TMap(list[MType])
+    TOption(list[MType])
+    TResult(list[MType])
+    TSchema(str)
+    TEnum(str)
+}
+
+schema SchemaInfo {
+    name: str
+    field_names: list[str]
+    field_types: list[MType]
+}
+
+schema VariantInfo {
+    name: str
+    fields: list[MType]
+}
+
+schema EnumInfo {
+    name: str
+    variants: list[VariantInfo]
+}
+
+schema FnSigInfo {
+    name: str
+    param_names: list[str]
+    param_types: list[MType]
+    ret_ty: MType
+}
+
+schema CheckedProgram {
+    prog: Program
+    schemas: map[str, SchemaInfo]
+    enums: map[str, EnumInfo]
+    fns: map[str, FnSigInfo]
+}
+
+schema CheckCtx {
+    schemas: map[str, SchemaInfo]
+    enums: map[str, EnumInfo]
+    fns: map[str, FnSigInfo]
+    ret_ty: MType
+    in_loop: bool
+    scopes: list[map[str, MType]]
+    mut_scopes: list[map[str, bool]]
+}
+
+schema BlockCheckRes {
+    diverges: bool
+}
+
+fn c_mtype_str(t: MType) -> str {
+    return match t {
+        MType::TI64 => "i64"
+        MType::TF32 => "f32"
+        MType::TBool => "bool"
+        MType::TStr => "str"
+        MType::TVoid => "void"
+        MType::TProcResult => "ProcResult"
+        MType::TList(xs) => "list[" + c_mtype_str(xs[0]) + "]"
+        MType::TMap(xs) => "map[" + c_mtype_str(xs[0]) + ", " + c_mtype_str(xs[1]) + "]"
+        MType::TOption(xs) => "Option[" + c_mtype_str(xs[0]) + "]"
+        MType::TResult(xs) => "Result[" + c_mtype_str(xs[0]) + ", " + c_mtype_str(xs[1]) + "]"
+        MType::TSchema(n) => n
+        MType::TEnum(n) => n
+    }
+}
+
+fn c_is_map_key(t: MType) -> bool {
+    return t == MType::TI64 || t == MType::TStr || t == MType::TBool
+}
+
+fn c_resolve_type(ann: TypeAnn, schemas: map[str, SchemaInfo], enums: map[str, EnumInfo]) -> Result[MType, str] {
+    return match ann {
+        TypeAnn::TI64 => Ok(MType::TI64)
+        TypeAnn::TF32 => Ok(MType::TF32)
+        TypeAnn::TBool => Ok(MType::TBool)
+        TypeAnn::TStr => Ok(MType::TStr)
+        TypeAnn::TVoid => Ok(MType::TVoid)
+        TypeAnn::TProcResult => Ok(MType::TProcResult)
+        TypeAnn::TList(xs) => {
+            let inner = c_resolve_type(xs[0], schemas, enums)?
+            let pair: list[MType] = [inner]
+            return Ok(MType::TList(pair))
+        }
+        TypeAnn::TOption(xs) => {
+            let inner = c_resolve_type(xs[0], schemas, enums)?
+            let pair: list[MType] = [inner]
+            return Ok(MType::TOption(pair))
+        }
+        TypeAnn::TMap(xs) => {
+            let kt = c_resolve_type(xs[0], schemas, enums)?
+            if !c_is_map_key(kt) {
+                return Err("map key must be str, i64, or bool, found " + c_mtype_str(kt))
+            }
+            let vt = c_resolve_type(xs[1], schemas, enums)?
+            let pair: list[MType] = [kt, vt]
+            return Ok(MType::TMap(pair))
+        }
+        TypeAnn::TResult(xs) => {
+            let ok_t = c_resolve_type(xs[0], schemas, enums)?
+            let err_t = c_resolve_type(xs[1], schemas, enums)?
+            let pair: list[MType] = [ok_t, err_t]
+            return Ok(MType::TResult(pair))
+        }
+        TypeAnn::TNamed(name) => {
+            if schemas.has(name) {
+                return Ok(MType::TSchema(name))
+            }
+            if enums.has(name) {
+                return Ok(MType::TEnum(name))
+            }
+            return Err("unknown type '" + name + "'")
+        }
+    }
+}
+
+fn c_has_direct_cycle(t: MType, schemas: map[str, SchemaInfo], enums: map[str, EnumInfo], visiting: map[str, bool]) -> bool {
+    return match t {
+        MType::TList(_) => false
+        MType::TMap(_,) => false
+        MType::TOption(xs) => c_has_direct_cycle(xs[0], schemas, enums, visiting)
+        MType::TResult(xs) => c_has_direct_cycle(xs[0], schemas, enums, visiting) || c_has_direct_cycle(xs[1], schemas, enums, visiting)
+        MType::TSchema(name) => {
+            let key = "S:" + name
+            if visiting.has(key) {
+                return true
+            }
+            var next_vis = visiting
+            next_vis[key] = true
+            let empty_f: list[str] = []
+            let empty_t: list[MType] = []
+            let info = schemas.get(name, SchemaInfo { name: name, field_names: empty_f, field_types: empty_t })
+            for ft in info.field_types {
+                if c_has_direct_cycle(ft, schemas, enums, next_vis) {
+                    return true
+                }
+            }
+            return false
+        }
+        MType::TEnum(name) => {
+            let key = "E:" + name
+            if visiting.has(key) {
+                return true
+            }
+            var next_vis = visiting
+            next_vis[key] = true
+            let empty_v: list[VariantInfo] = []
+            let info = enums.get(name, EnumInfo { name: name, variants: empty_v })
+            for v in info.variants {
+                for ft in v.fields {
+                    if c_has_direct_cycle(ft, schemas, enums, next_vis) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+        _ => false
+    }
+}
+
+fn c_lookup_var(ctx: CheckCtx, name: str) -> Option[MType] {
+    var i = ctx.scopes.len() - 1
+    while i >= 0 {
+        let sc = ctx.scopes[i]
+        if sc.has(name) {
+            return Some(sc.get(name, MType::TVoid))
+        }
+        i = i - 1
+    }
+    let no_ty: Option[MType] = None
+    return no_ty
+}
+
+fn c_is_var_mut(ctx: CheckCtx, name: str) -> bool {
+    var i = ctx.mut_scopes.len() - 1
+    while i >= 0 {
+        let sc = ctx.mut_scopes[i]
+        if sc.has(name) {
+            return sc.get(name, false)
+        }
+        i = i - 1
+    }
+    return false
+}
+
+fn c_check_root_mut(ctx: CheckCtx, e: Expr) -> Result[bool, str] {
+    return match e {
+        Expr::Ident(name) => {
+            if !c_is_var_mut(ctx, name) {
+                return Err("cannot mutate immutable binding '" + name + "' (declare with 'var')")
+            }
+            return Ok(true)
+        }
+        Expr::Field(objs, _) => c_check_root_mut(ctx, objs[0])
+        Expr::Index(objs, _) => c_check_root_mut(ctx, objs[0])
+        _ => Err("invalid mutable target")
+    }
+}
+
+fn c_schema_field_ty(schemas: map[str, SchemaInfo], sname: str, fname: str) -> Option[MType] {
+    let empty_f: list[str] = []
+    let empty_t: list[MType] = []
+    let info = schemas.get(sname, SchemaInfo { name: sname, field_names: empty_f, field_types: empty_t })
+    for i in 0..info.field_names.len() {
+        if info.field_names[i] == fname {
+            return Some(info.field_types[i])
+        }
+    }
+    let no_ty: Option[MType] = None
+    return no_ty
+}
+
+fn c_enum_variant(enums: map[str, EnumInfo], ename: str, vname: str) -> Option[VariantInfo] {
+    let empty_v: list[VariantInfo] = []
+    let info = enums.get(ename, EnumInfo { name: ename, variants: empty_v })
+    for v in info.variants {
+        if v.name == vname {
+            return Some(v)
+        }
+    }
+    let no_v: Option[VariantInfo] = None
+    return no_v
+}
+
+fn c_is_untyped_ctor(e: Expr) -> bool {
+    return match e {
+        Expr::Ident(n) => n == "None"
+        Expr::ListLit(xs) => xs.len() == 0
+        Expr::MapLit(ks, _) => ks.len() == 0
+        Expr::EnumCtor(en, vn, _) => (en == "Option" && vn == "None") || (en == "Result" && (vn == "Ok" || vn == "Err"))
+        Expr::Call(callees, _) => {
+            return match callees[0] {
+                Expr::Ident(n) => n == "Ok" || n == "Err"
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+fn c_expr_diverges(e: Expr) -> bool {
+    return match e {
+        Expr::Match(_, arms) => {
+            if arms.len() == 0 {
+                return false
+            }
+            for arm in arms {
+                let ok = match arm {
+                    MatchArm::ArmBlock(_, blk) => c_block_diverges(blk)
+                    MatchArm::ArmExpr(_, es) => c_expr_diverges(es[0])
+                }
+                if !ok {
+                    return false
+                }
+            }
+            return true
+        }
+        _ => false
+    }
+}
+
+fn c_stmt_diverges(s: Stmt) -> bool {
+    return match s {
+        Stmt::ReturnStmt(_) => true
+        Stmt::BreakStmt => true
+        Stmt::ContinueStmt => true
+        Stmt::IfStmt(_, then_s, else_s) => else_s.len() > 0 && c_block_diverges(then_s) && c_block_diverges(else_s)
+        Stmt::ExprStmt(e) => c_expr_diverges(e)
+        _ => false
+    }
+}
+
+fn c_block_diverges(stmts: list[Stmt]) -> bool {
+    for s in stmts {
+        if c_stmt_diverges(s) {
+            return true
+        }
+    }
+    return false
+}
+
+fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Result[MType, str] {
+    if ns == "str" {
+        if method == "split" {
+            if args.len() != 2 {
+                return Err("str.split expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            if a0 != MType::TStr || a1 != MType::TStr {
+                return Err("str.split arguments must be str")
+            }
+            let inner: list[MType] = [MType::TStr]
+            return Ok(MType::TList(inner))
+        }
+        if method == "contains" || method == "starts_with" || method == "ends_with" {
+            if args.len() != 2 {
+                return Err("str." + method + " expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            if a0 != MType::TStr || a1 != MType::TStr {
+                return Err("str." + method + " arguments must be str")
+            }
+            return Ok(MType::TBool)
+        }
+        if method == "lower" || method == "upper" || method == "trim" {
+            if args.len() != 1 {
+                return Err("str." + method + " expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("str." + method + " expects str")
+            }
+            return Ok(MType::TStr)
+        }
+        if method == "replace" {
+            if args.len() != 3 {
+                return Err("str.replace expects 3 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            let a2 = c_check_expr(ctx, args[2], Some(MType::TStr))?
+            if a0 != MType::TStr || a1 != MType::TStr || a2 != MType::TStr {
+                return Err("str.replace expects str arguments")
+            }
+            return Ok(MType::TStr)
+        }
+        if method == "slice" {
+            if args.len() != 3 {
+                return Err("str.slice expects 3 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TI64))?
+            let a2 = c_check_expr(ctx, args[2], Some(MType::TI64))?
+            if a0 != MType::TStr || a1 != MType::TI64 || a2 != MType::TI64 {
+                return Err("str.slice expects (str, i64, i64)")
+            }
+            return Ok(MType::TStr)
+        }
+        if method == "join" {
+            if args.len() != 2 {
+                return Err("str.join expects 2 arguments")
+            }
+            let str_list_elems: list[MType] = [MType::TStr]
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TList(str_list_elems)))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            if a0 != MType::TList(str_list_elems) || a1 != MType::TStr {
+                return Err("str.join expects (list[str], str)")
+            }
+            return Ok(MType::TStr)
+        }
+        if method == "byte_at" {
+            if args.len() != 2 {
+                return Err("str.byte_at expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TI64))?
+            if a0 != MType::TStr || a1 != MType::TI64 {
+                return Err("str.byte_at expects (str, i64)")
+            }
+            return Ok(MType::TI64)
+        }
+        if method == "from_byte" {
+            if args.len() != 1 {
+                return Err("str.from_byte expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+            if a0 != MType::TI64 {
+                return Err("str.from_byte expects i64")
+            }
+            return Ok(MType::TStr)
+        }
+        return Err("unknown str." + method + "()")
+    }
+
+    if ns == "fs" {
+        if method == "read" {
+            if args.len() != 1 {
+                return Err("fs.read expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("fs.read expects str path")
+            }
+            return Ok(MType::TStr)
+        }
+        if method == "write" {
+            if args.len() != 2 {
+                return Err("fs.write expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            if a0 != MType::TStr || a1 != MType::TStr {
+                return Err("fs.write expects (str, str)")
+            }
+            return Ok(MType::TVoid)
+        }
+        if method == "exists" || method == "is_dir" {
+            if args.len() != 1 {
+                return Err("fs." + method + " expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("fs." + method + " expects str")
+            }
+            return Ok(MType::TBool)
+        }
+        if method == "mkdir" || method == "remove" {
+            if args.len() != 1 {
+                return Err("fs." + method + " expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("fs." + method + " expects str")
+            }
+            return Ok(MType::TVoid)
+        }
+        if method == "list_dir" {
+            if args.len() != 1 {
+                return Err("fs.list_dir expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("fs.list_dir expects str")
+            }
+            let inner: list[MType] = [MType::TStr]
+            return Ok(MType::TList(inner))
+        }
+        return Err("unknown fs." + method + "()")
+    }
+
+    if ns == "os" {
+        if method == "args" {
+            if args.len() != 0 {
+                return Err("os.args expects 0 arguments")
+            }
+            let inner: list[MType] = [MType::TStr]
+            return Ok(MType::TList(inner))
+        }
+        if method == "exit" {
+            if args.len() != 1 {
+                return Err("os.exit expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+            if a0 != MType::TI64 {
+                return Err("os.exit expects i64 status")
+            }
+            return Ok(MType::TVoid)
+        }
+        return Err("unknown os." + method + "()")
+    }
+
+    if ns == "io" {
+        if method == "eprint" {
+            if args.len() != 1 {
+                return Err("io.eprint expects 1 argument")
+            }
+            let no_exp: Option[MType] = None
+            let _ = c_check_expr(ctx, args[0], no_exp)?
+            return Ok(MType::TVoid)
+        }
+        if method == "read_line" {
+            if args.len() != 0 {
+                return Err("io.read_line expects 0 arguments")
+            }
+            return Ok(MType::TStr)
+        }
+        return Err("unknown io." + method + "()")
+    }
+
+    if ns == "proc" {
+        if method == "run" {
+            if args.len() != 2 && args.len() != 3 {
+                return Err("proc.run expects 2 or 3 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let arg_list_elems: list[MType] = [MType::TStr]
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TList(arg_list_elems)))?
+            if a0 != MType::TStr || a1 != MType::TList(arg_list_elems) {
+                return Err("proc.run expects (str, list[str], ...)")
+            }
+            if args.len() == 3 {
+                let env_pair: list[MType] = [MType::TStr, MType::TStr]
+                let a2 = c_check_expr(ctx, args[2], Some(MType::TMap(env_pair)))?
+                if a2 != MType::TMap(env_pair) {
+                    return Err("proc.run env must be map[str, str]")
+                }
+            }
+            return Ok(MType::TProcResult)
+        }
+        return Err("unknown proc." + method + "()")
+    }
+
+    if ns == "env" {
+        if method == "get" {
+            if args.len() != 1 {
+                return Err("env.get expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("env.get expects str")
+            }
+            return Ok(MType::TStr)
+        }
+        if method == "get_or" {
+            if args.len() != 2 {
+                return Err("env.get_or expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            if a0 != MType::TStr || a1 != MType::TStr {
+                return Err("env.get_or expects (str, str)")
+            }
+            return Ok(MType::TStr)
+        }
+        return Err("unknown env." + method + "()")
+    }
+
+    return Err("unknown namespace '" + ns + "'")
+}
+
+fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[MType]) -> Result[MType, str] {
+    match callee {
+        Expr::Field(objs, method) => {
+            let obj_expr = objs[0]
+            match obj_expr {
+                Expr::Ident(ns) => {
+                    let var_opt = c_lookup_var(ctx, ns)
+                    if var_opt.is_none() {
+                        return c_check_ns_call(ctx, ns, method, args)
+                    }
+                }
+                _ => {}
+            }
+            let no_exp: Option[MType] = None
+            let obj_ty = c_check_expr(ctx, obj_expr, no_exp)?
+            return match obj_ty {
+                MType::TList(elems) => {
+                    if method == "push" {
+                        let _ = c_check_root_mut(ctx, obj_expr)?
+                        if args.len() != 1 {
+                            return Err(".push() expects 1 argument")
+                        }
+                        let at = c_check_expr(ctx, args[0], Some(elems[0]))?
+                        if at != elems[0] {
+                            return Err(".push() type mismatch: expected " + c_mtype_str(elems[0]) + ", found " + c_mtype_str(at))
+                        }
+                        return Ok(MType::TVoid)
+                    }
+                    if method == "len" {
+                        if args.len() != 0 {
+                            return Err(".len() expects 0 arguments")
+                        }
+                        return Ok(MType::TI64)
+                    }
+                    return Err("unknown method ." + method + "() on " + c_mtype_str(obj_ty))
+                }
+                MType::TStr => {
+                    if method == "len" && args.len() == 0 {
+                        return Ok(MType::TI64)
+                    }
+                    return Err("unknown method ." + method + "() on str")
+                }
+                MType::TMap(kv) => {
+                    let k_ty = kv[0]
+                    let v_ty = kv[1]
+                    if method == "len" && args.len() == 0 {
+                        return Ok(MType::TI64)
+                    }
+                    if method == "get" {
+                        if args.len() != 2 {
+                            return Err(".get() expects 2 arguments")
+                        }
+                        let ak = c_check_expr(ctx, args[0], Some(k_ty))?
+                        let av = c_check_expr(ctx, args[1], Some(v_ty))?
+                        if ak != k_ty || av != v_ty {
+                            return Err("map.get() argument type mismatch")
+                        }
+                        return Ok(v_ty)
+                    }
+                    if method == "has" {
+                        if args.len() != 1 {
+                            return Err(".has() expects 1 argument")
+                        }
+                        let ak = c_check_expr(ctx, args[0], Some(k_ty))?
+                        if ak != k_ty {
+                            return Err("map.has() key type mismatch")
+                        }
+                        return Ok(MType::TBool)
+                    }
+                    if method == "remove" {
+                        let _ = c_check_root_mut(ctx, obj_expr)?
+                        if args.len() != 1 {
+                            return Err(".remove() expects 1 argument")
+                        }
+                        let ak = c_check_expr(ctx, args[0], Some(k_ty))?
+                        if ak != k_ty {
+                            return Err("map.remove() key type mismatch")
+                        }
+                        return Ok(MType::TBool)
+                    }
+                    if method == "keys" && args.len() == 0 {
+                        let list_k: list[MType] = [k_ty]
+                        return Ok(MType::TList(list_k))
+                    }
+                    if method == "values" && args.len() == 0 {
+                        let list_v: list[MType] = [v_ty]
+                        return Ok(MType::TList(list_v))
+                    }
+                    return Err("unknown method ." + method + "() on map")
+                }
+                MType::TOption(inners) => {
+                    let inner = inners[0]
+                    if (method == "is_some" || method == "is_none") && args.len() == 0 {
+                        return Ok(MType::TBool)
+                    }
+                    if method == "unwrap_or" && args.len() == 1 {
+                        let ad = c_check_expr(ctx, args[0], Some(inner))?
+                        if ad != inner {
+                            return Err("Option.unwrap_or() default type mismatch")
+                        }
+                        return Ok(inner)
+                    }
+                    return Err("unknown method ." + method + "() on Option")
+                }
+                MType::TResult(pair) => {
+                    let ok_t = pair[0]
+                    let err_t = pair[1]
+                    if (method == "is_ok" || method == "is_err") && args.len() == 0 {
+                        return Ok(MType::TBool)
+                    }
+                    if method == "unwrap_or" && args.len() == 1 {
+                        let ad = c_check_expr(ctx, args[0], Some(ok_t))?
+                        if ad != ok_t {
+                            return Err("Result.unwrap_or() default type mismatch")
+                        }
+                        return Ok(ok_t)
+                    }
+                    if method == "ok" && args.len() == 0 {
+                        let list_ok: list[MType] = [ok_t]
+                        return Ok(MType::TOption(list_ok))
+                    }
+                    if method == "err" && args.len() == 0 {
+                        let list_err: list[MType] = [err_t]
+                        return Ok(MType::TOption(list_err))
+                    }
+                    return Err("unknown method ." + method + "() on Result")
+                }
+                _ => Err("type " + c_mtype_str(obj_ty) + " has no method ." + method + "()")
+            }
+        }
+        Expr::Ident(fn_name) => {
+            if fn_name == "Some" {
+                if args.len() != 1 {
+                    return Err("Some() expects 1 argument")
+                }
+                var exp_inner: Option[MType] = None
+                match expected {
+                    Some(exp_ty) => {
+                        match exp_ty {
+                            MType::TOption(xs) => {
+                                exp_inner = Some(xs[0])
+                            }
+                            _ => {}
+                        }
+                    }
+                    None => {}
+                }
+                let vt = c_check_expr(ctx, args[0], exp_inner)?
+                let boxed: list[MType] = [vt]
+                return Ok(MType::TOption(boxed))
+            }
+            if fn_name == "Ok" || fn_name == "Err" {
+                if args.len() != 1 {
+                    return Err(fn_name + "() expects 1 argument")
+                }
+                match expected {
+                    Some(exp_ty) => {
+                        return match exp_ty {
+                            MType::TResult(pair) => {
+                                var target = pair[1]
+                                if fn_name == "Ok" {
+                                    target = pair[0]
+                                }
+                                let vt = c_check_expr(ctx, args[0], Some(target))?
+                                if vt != target {
+                                    return Err(fn_name + "() type mismatch: expected " + c_mtype_str(target) + ", found " + c_mtype_str(vt))
+                                }
+                                return Ok(exp_ty)
+                            }
+                            _ => Err(fn_name + "() requires Result[T, E] type context")
+                        }
+                    }
+                    None => {
+                        return Err(fn_name + "() requires Result[T, E] type context")
+                    }
+                }
+            }
+            if fn_name == "print" {
+                if args.len() != 1 {
+                    return Err("print() expects 1 argument")
+                }
+                let no_exp: Option[MType] = None
+                let _ = c_check_expr(ctx, args[0], no_exp)?
+                return Ok(MType::TVoid)
+            }
+            if fn_name == "len" {
+                if args.len() != 1 {
+                    return Err("len() expects 1 argument")
+                }
+                let no_exp: Option[MType] = None
+                let t = c_check_expr(ctx, args[0], no_exp)?
+                return match t {
+                    MType::TList(_) => Ok(MType::TI64)
+                    MType::TMap(_) => Ok(MType::TI64)
+                    MType::TStr => Ok(MType::TI64)
+                    _ => Err("len() expects list, map, or str")
+                }
+            }
+            if fn_name == "str" {
+                if args.len() != 1 {
+                    return Err("str() expects 1 argument")
+                }
+                let no_exp: Option[MType] = None
+                let _ = c_check_expr(ctx, args[0], no_exp)?
+                return Ok(MType::TStr)
+            }
+            if fn_name == "int" {
+                if args.len() != 1 {
+                    return Err("int() expects 1 argument")
+                }
+                let no_exp: Option[MType] = None
+                let t = c_check_expr(ctx, args[0], no_exp)?
+                if t != MType::TI64 && t != MType::TF32 && t != MType::TStr && t != MType::TBool {
+                    return Err("int() unsupported argument type " + c_mtype_str(t))
+                }
+                return Ok(MType::TI64)
+            }
+            if fn_name == "float" {
+                if args.len() != 1 {
+                    return Err("float() expects 1 argument")
+                }
+                let no_exp: Option[MType] = None
+                let t = c_check_expr(ctx, args[0], no_exp)?
+                if t != MType::TI64 && t != MType::TF32 && t != MType::TStr {
+                    return Err("float() unsupported argument type " + c_mtype_str(t))
+                }
+                return Ok(MType::TF32)
+            }
+            if fn_name == "append" {
+                if args.len() != 2 {
+                    return Err("append() expects 2 arguments")
+                }
+                let no_exp: Option[MType] = None
+                let lt = c_check_expr(ctx, args[0], no_exp)?
+                return match lt {
+                    MType::TList(elems) => {
+                        let vt = c_check_expr(ctx, args[1], Some(elems[0]))?
+                        if vt != elems[0] {
+                            return Err("append() element type mismatch")
+                        }
+                        return Ok(lt)
+                    }
+                    _ => Err("append() expects list")
+                }
+            }
+            if fn_name == "env" {
+                if args.len() != 1 {
+                    return Err("env() expects 1 argument")
+                }
+                let t = c_check_expr(ctx, args[0], Some(MType::TStr))?
+                if t != MType::TStr {
+                    return Err("env() expects str")
+                }
+                return Ok(MType::TStr)
+            }
+            if !ctx.fns.has(fn_name) {
+                return Err("undefined function '" + fn_name + "'")
+            }
+            let empty_p: list[str] = []
+            let empty_t: list[MType] = []
+            let sig = ctx.fns.get(fn_name, FnSigInfo { name: fn_name, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid })
+            if args.len() != sig.param_types.len() {
+                return Err("function '" + fn_name + "' expects " + str(sig.param_types.len()) + " args, got " + str(args.len()))
+            }
+            for i in 0..args.len() {
+                let pt = sig.param_types[i]
+                let at = c_check_expr(ctx, args[i], Some(pt))?
+                if at != pt {
+                    return Err("argument " + str(i + 1) + " of '" + fn_name + "': expected " + c_mtype_str(pt) + ", found " + c_mtype_str(at))
+                }
+            }
+            return Ok(sig.ret_ty)
+        }
+        _ => {
+            return Err("invalid call target")
+        }
+    }
+}
+
+fn c_check_match(ctx: CheckCtx, scrut_e: Expr, arms: list[MatchArm], expected: Option[MType]) -> Result[MType, str] {
+    if arms.len() == 0 {
+        return Err("match must have at least one arm")
+    }
+    let no_exp: Option[MType] = None
+    let scrut_ty = c_check_expr(ctx, scrut_e, no_exp)?
+    let is_supported = match scrut_ty {
+        MType::TEnum(_) => true
+        MType::TOption(_) => true
+        MType::TResult(_) => true
+        MType::TBool => true
+        MType::TI64 => true
+        MType::TStr => true
+        _ => false
+    }
+    if !is_supported {
+        return Err("match does not support type " + c_mtype_str(scrut_ty))
+    }
+
+    var has_wild = false
+    var seen_variants: map[str, bool] = {}
+    var seen_true = false
+    var seen_false = false
+    var unified_ty: Option[MType] = None
+
+    for arm in arms {
+        var arm_scope: map[str, MType] = {}
+        var arm_mut: map[str, bool] = {}
+
+        let pat = match arm {
+            MatchArm::ArmExpr(p, _) => p
+            MatchArm::ArmBlock(p, _) => p
+        }
+        match pat {
+            MatchPat::PatWild => {
+                has_wild = true
+            }
+            MatchPat::PatInt(_) => {
+                if scrut_ty != MType::TI64 {
+                    return Err("integer pattern does not match " + c_mtype_str(scrut_ty))
+                }
+            }
+            MatchPat::PatBool(b) => {
+                if scrut_ty != MType::TBool {
+                    return Err("bool pattern does not match " + c_mtype_str(scrut_ty))
+                }
+                if b {
+                    if seen_true {
+                        return Err("duplicate true match arm")
+                    }
+                    seen_true = true
+                } else {
+                    if seen_false {
+                        return Err("duplicate false match arm")
+                    }
+                    seen_false = true
+                }
+            }
+            MatchPat::PatStr(_) => {
+                if scrut_ty != MType::TStr {
+                    return Err("string pattern does not match " + c_mtype_str(scrut_ty))
+                }
+            }
+            MatchPat::PatVariant(pat_en, pat_vn, binds) => {
+                var field_tys: list[MType] = []
+                match scrut_ty {
+                    MType::TEnum(ename) => {
+                        if pat_en != ename {
+                            return Err("match pattern enum '" + pat_en + "::" + pat_vn + "' does not match " + ename)
+                        }
+                        let v_opt = c_enum_variant(ctx.enums, ename, pat_vn)
+                        match v_opt {
+                            Some(vinfo) => {
+                                field_tys = vinfo.fields
+                            }
+                            None => {
+                                return Err("enum '" + ename + "' has no variant '" + pat_vn + "'")
+                            }
+                        }
+                    }
+                    MType::TOption(inners) => {
+                        if pat_en != "" && pat_en != "Option" {
+                            return Err("Option pattern enum mismatch")
+                        }
+                        if pat_vn == "Some" {
+                            field_tys = [inners[0]]
+                        } else if pat_vn == "None" {
+                            field_tys = []
+                        } else {
+                            return Err("Option has no variant '" + pat_vn + "'")
+                        }
+                    }
+                    MType::TResult(pair) => {
+                        if pat_en != "" && pat_en != "Result" {
+                            return Err("Result pattern enum mismatch")
+                        }
+                        if pat_vn == "Ok" {
+                            field_tys = [pair[0]]
+                        } else if pat_vn == "Err" {
+                            field_tys = [pair[1]]
+                        } else {
+                            return Err("Result has no variant '" + pat_vn + "'")
+                        }
+                    }
+                    _ => {
+                        return Err("variant pattern does not match " + c_mtype_str(scrut_ty))
+                    }
+                }
+                if seen_variants.has(pat_vn) {
+                    return Err("duplicate match variant '" + pat_vn + "'")
+                }
+                seen_variants[pat_vn] = true
+                if binds.len() != field_tys.len() {
+                    return Err("variant '" + pat_vn + "' expects " + str(field_tys.len()) + " bindings, found " + str(binds.len()))
+                }
+                for bi in 0..binds.len() {
+                    let bname = binds[bi]
+                    if bname != "_" {
+                        if arm_scope.has(bname) {
+                            return Err("duplicate binding '" + bname + "' in match pattern")
+                        }
+                        arm_scope[bname] = field_tys[bi]
+                        arm_mut[bname] = false
+                    }
+                }
+            }
+        }
+
+        var next_scopes = ctx.scopes
+        next_scopes.push(arm_scope)
+        var next_muts = ctx.mut_scopes
+        next_muts.push(arm_mut)
+        let arm_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, in_loop: ctx.in_loop, scopes: next_scopes, mut_scopes: next_muts }
+
+        var arm_div = false
+        var arm_ty = MType::TVoid
+        match arm {
+            MatchArm::ArmBlock(_, blk) => {
+                let bres = c_check_block(arm_ctx, blk, false)?
+                arm_div = bres.diverges
+                arm_ty = MType::TVoid
+            }
+            MatchArm::ArmExpr(_, es) => {
+                var hint = expected
+                if hint.is_none() {
+                    hint = unified_ty
+                }
+                arm_ty = c_check_expr(arm_ctx, es[0], hint)?
+                arm_div = c_expr_diverges(es[0])
+            }
+        }
+
+        if !arm_div {
+            match unified_ty {
+                None => {
+                    unified_ty = Some(arm_ty)
+                }
+                Some(prev) => {
+                    if prev != arm_ty {
+                        return Err("match arm types do not match: expected " + c_mtype_str(prev) + ", found " + c_mtype_str(arm_ty))
+                    }
+                }
+            }
+        }
+    }
+
+    if !has_wild {
+        match scrut_ty {
+            MType::TEnum(ename) => {
+                let empty_v: list[VariantInfo] = []
+                let info = ctx.enums.get(ename, EnumInfo { name: ename, variants: empty_v })
+                for v in info.variants {
+                    if !seen_variants.has(v.name) {
+                        return Err("non-exhaustive match on '" + ename + "': missing " + v.name)
+                    }
+                }
+            }
+            MType::TOption(_) => {
+                if !seen_variants.has("Some") || !seen_variants.has("None") {
+                    return Err("non-exhaustive match on Option")
+                }
+            }
+            MType::TResult(_) => {
+                if !seen_variants.has("Ok") || !seen_variants.has("Err") {
+                    return Err("non-exhaustive match on Result")
+                }
+            }
+            MType::TBool => {
+                if !seen_true || !seen_false {
+                    return Err("non-exhaustive match on bool")
+                }
+            }
+            _ => {
+                return Err("non-exhaustive match requires '_' wildcard arm")
+            }
+        }
+    }
+
+    return match unified_ty {
+        Some(t) => Ok(t)
+        None => {
+            return match expected {
+                Some(et) => Ok(et)
+                None => Ok(MType::TVoid)
+            }
+        }
+    }
+}
+
+fn c_check_expr(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Result[MType, str] {
+    return match expr {
+        Expr::IntLit(_) => Ok(MType::TI64)
+        Expr::FloatLit(_) => Ok(MType::TF32)
+        Expr::BoolLit(_) => Ok(MType::TBool)
+        Expr::StrLit(_) => Ok(MType::TStr)
+        Expr::Ident(name) => {
+            let v_opt = c_lookup_var(ctx, name)
+            return match v_opt {
+                Some(t) => Ok(t)
+                None => {
+                    if name == "None" {
+                        return match expected {
+                            Some(exp_ty) => {
+                                return match exp_ty {
+                                    MType::TOption(_) => Ok(exp_ty)
+                                    _ => Err("'None' requires Option[T] context")
+                                }
+                            }
+                            None => Err("'None' requires Option[T] context")
+                        }
+                    }
+                    return Err("undefined identifier '" + name + "'")
+                }
+            }
+        }
+        Expr::ListLit(items) => {
+            var exp_elem: Option[MType] = None
+            match expected {
+                Some(exp_ty) => {
+                    match exp_ty {
+                        MType::TList(xs) => {
+                            exp_elem = Some(xs[0])
+                        }
+                        _ => {}
+                    }
+                }
+                None => {}
+            }
+            if items.len() == 0 {
+                return match exp_elem {
+                    Some(elem_t) => {
+                        let pair: list[MType] = [elem_t]
+                        return Ok(MType::TList(pair))
+                    }
+                    None => Err("empty list literal '[]' requires type annotation")
+                }
+            }
+            var first_t = c_check_expr(ctx, items[0], exp_elem)?
+            match exp_elem {
+                Some(et) => {
+                    if first_t != et {
+                        return Err("list element type mismatch: expected " + c_mtype_str(et) + ", found " + c_mtype_str(first_t))
+                    }
+                    first_t = et
+                }
+                None => {}
+            }
+            for i in 1..items.len() {
+                let it = c_check_expr(ctx, items[i], Some(first_t))?
+                if it != first_t {
+                    return Err("list element type mismatch: expected " + c_mtype_str(first_t) + ", found " + c_mtype_str(it))
+                }
+            }
+            let pair: list[MType] = [first_t]
+            return Ok(MType::TList(pair))
+        }
+        Expr::MapLit(mkeys, mvals) => {
+            var exp_k: Option[MType] = None
+            var exp_v: Option[MType] = None
+            match expected {
+                Some(exp_ty) => {
+                    match exp_ty {
+                        MType::TMap(kv) => {
+                            exp_k = Some(kv[0])
+                            exp_v = Some(kv[1])
+                        }
+                        _ => {}
+                    }
+                }
+                None => {}
+            }
+            if mkeys.len() == 0 {
+                return match exp_k {
+                    Some(kt) => {
+                        return match exp_v {
+                            Some(vt) => {
+                                let pair: list[MType] = [kt, vt]
+                                return Ok(MType::TMap(pair))
+                            }
+                            None => Err("empty map literal '{}' requires type annotation")
+                        }
+                    }
+                    None => Err("empty map literal '{}' requires type annotation")
+                }
+            }
+            var k_t = c_check_expr(ctx, mkeys[0], exp_k)?
+            var v_t = c_check_expr(ctx, mvals[0], exp_v)?
+            if !c_is_map_key(k_t) {
+                return Err("map key must be str, i64, or bool")
+            }
+            match exp_k {
+                Some(ek) => {
+                    if k_t != ek {
+                        return Err("map key type mismatch")
+                    }
+                }
+                None => {}
+            }
+            match exp_v {
+                Some(ev) => {
+                    if v_t != ev {
+                        return Err("map value type mismatch")
+                    }
+                }
+                None => {}
+            }
+            for i in 1..mkeys.len() {
+                let ki = c_check_expr(ctx, mkeys[i], Some(k_t))?
+                let vi = c_check_expr(ctx, mvals[i], Some(v_t))?
+                if ki != k_t || vi != v_t {
+                    return Err("map entry type mismatch")
+                }
+            }
+            let pair: list[MType] = [k_t, v_t]
+            return Ok(MType::TMap(pair))
+        }
+        Expr::StructLit(sname, fnames, fvals) => {
+            if !ctx.schemas.has(sname) {
+                return Err("unknown schema '" + sname + "'")
+            }
+            let empty_f: list[str] = []
+            let empty_t: list[MType] = []
+            let sinfo = ctx.schemas.get(sname, SchemaInfo { name: sname, field_names: empty_f, field_types: empty_t })
+            var seen_f: map[str, bool] = {}
+            for i in 0..fnames.len() {
+                let fnm = fnames[i]
+                if seen_f.has(fnm) {
+                    return Err("duplicate field '" + fnm + "' in " + sname)
+                }
+                seen_f[fnm] = true
+                let ft_opt = c_schema_field_ty(ctx.schemas, sname, fnm)
+                match ft_opt {
+                    Some(ft) => {
+                        let vt = c_check_expr(ctx, fvals[i], Some(ft))?
+                        if vt != ft {
+                            return Err("field '" + fnm + "' in " + sname + ": expected " + c_mtype_str(ft) + ", found " + c_mtype_str(vt))
+                        }
+                    }
+                    None => {
+                        return Err("schema '" + sname + "' has no field '" + fnm + "'")
+                    }
+                }
+            }
+            for fnm in sinfo.field_names {
+                if !seen_f.has(fnm) {
+                    return Err("missing field '" + fnm + "' in " + sname)
+                }
+            }
+            return Ok(MType::TSchema(sname))
+        }
+        Expr::Unary(op, inners) => {
+            let no_exp: Option[MType] = None
+            let it = c_check_expr(ctx, inners[0], no_exp)?
+            if op == "-" {
+                if it != MType::TI64 && it != MType::TF32 {
+                    return Err("unary '-' expects i64 or f32")
+                }
+                return Ok(it)
+            }
+            if op == "!" {
+                if it != MType::TBool {
+                    return Err("unary '!' expects bool")
+                }
+                return Ok(MType::TBool)
+            }
+            return Err("unknown unary op " + op)
+        }
+        Expr::Binary(op, pair) => {
+            let left = pair[0]
+            let right = pair[1]
+            let no_exp: Option[MType] = None
+            if op == "==" || op == "!=" {
+                var lt = MType::TVoid
+                var rt = MType::TVoid
+                if c_is_untyped_ctor(left) {
+                    rt = c_check_expr(ctx, right, no_exp)?
+                    lt = c_check_expr(ctx, left, Some(rt))?
+                } else {
+                    lt = c_check_expr(ctx, left, no_exp)?
+                    rt = c_check_expr(ctx, right, Some(lt))?
+                }
+                if lt != rt {
+                    return Err("cannot compare " + c_mtype_str(lt) + " with " + c_mtype_str(rt))
+                }
+                let cmp_ok = match lt {
+                    MType::TI64 => true
+                    MType::TF32 => true
+                    MType::TBool => true
+                    MType::TStr => true
+                    MType::TOption(_) => true
+                    MType::TResult(_) => true
+                    MType::TEnum(_) => true
+                    _ => false
+                }
+                if !cmp_ok {
+                    return Err("cannot compare type " + c_mtype_str(lt))
+                }
+                return Ok(MType::TBool)
+            }
+            let lt = c_check_expr(ctx, left, no_exp)?
+            let rt = c_check_expr(ctx, right, no_exp)?
+            if op == "+" {
+                if (lt == MType::TI64 && rt == MType::TI64) || (lt == MType::TF32 && rt == MType::TF32) || (lt == MType::TStr && rt == MType::TStr) {
+                    return Ok(lt)
+                }
+                return Err("operator '+' unsupported for " + c_mtype_str(lt) + " and " + c_mtype_str(rt))
+            }
+            if op == "-" || op == "*" || op == "/" {
+                if (lt == MType::TI64 && rt == MType::TI64) || (lt == MType::TF32 && rt == MType::TF32) {
+                    return Ok(lt)
+                }
+                return Err("operator '" + op + "' unsupported for " + c_mtype_str(lt) + " and " + c_mtype_str(rt))
+            }
+            if op == "%" {
+                if lt == MType::TI64 && rt == MType::TI64 {
+                    return Ok(MType::TI64)
+                }
+                return Err("operator '%' expects i64")
+            }
+            if op == "<" || op == "<=" || op == ">" || op == ">=" {
+                if (lt == MType::TI64 && rt == MType::TI64) || (lt == MType::TF32 && rt == MType::TF32) || (lt == MType::TStr && rt == MType::TStr) {
+                    return Ok(MType::TBool)
+                }
+                return Err("comparison '" + op + "' unsupported for " + c_mtype_str(lt))
+            }
+            if op == "&&" || op == "||" {
+                if lt == MType::TBool && rt == MType::TBool {
+                    return Ok(MType::TBool)
+                }
+                return Err("logical '" + op + "' expects bool")
+            }
+            return Err("unsupported binary operator " + op)
+        }
+        Expr::Call(callees, args) => c_check_call(ctx, callees[0], args, expected)
+        Expr::Field(objs, fname) => {
+            let no_exp: Option[MType] = None
+            let ot = c_check_expr(ctx, objs[0], no_exp)?
+            return match ot {
+                MType::TSchema(sname) => {
+                    let ft_opt = c_schema_field_ty(ctx.schemas, sname, fname)
+                    return match ft_opt {
+                        Some(ft) => Ok(ft)
+                        None => Err("schema '" + sname + "' has no field '" + fname + "'")
+                    }
+                }
+                MType::TProcResult => {
+                    if fname == "status" {
+                        return Ok(MType::TI64)
+                    }
+                    if fname == "stdout" || fname == "stderr" {
+                        return Ok(MType::TStr)
+                    }
+                    return Err("ProcResult has no field '" + fname + "'")
+                }
+                _ => Err("cannot access field '." + fname + "' on " + c_mtype_str(ot))
+            }
+        }
+        Expr::Index(objs, idxs) => {
+            let no_exp: Option[MType] = None
+            let ot = c_check_expr(ctx, objs[0], no_exp)?
+            return match ot {
+                MType::TList(elems) => {
+                    let it = c_check_expr(ctx, idxs[0], Some(MType::TI64))?
+                    if it != MType::TI64 {
+                        return Err("list index must be i64")
+                    }
+                    return Ok(elems[0])
+                }
+                MType::TMap(kv) => {
+                    let kt = c_check_expr(ctx, idxs[0], Some(kv[0]))?
+                    if kt != kv[0] {
+                        return Err("map key type mismatch")
+                    }
+                    return Ok(kv[1])
+                }
+                _ => Err("cannot index into " + c_mtype_str(ot))
+            }
+        }
+        Expr::EnumCtor(en, vn, args) => {
+            if en == "Option" {
+                if vn == "Some" {
+                    if args.len() != 1 {
+                        return Err("Option::Some expects 1 arg")
+                    }
+                    var exp_in: Option[MType] = None
+                    match expected {
+                        Some(et) => {
+                            match et {
+                                MType::TOption(xs) => {
+                                    exp_in = Some(xs[0])
+                                }
+                                _ => {}
+                            }
+                        }
+                        None => {}
+                    }
+                    let vt = c_check_expr(ctx, args[0], exp_in)?
+                    let boxed: list[MType] = [vt]
+                    return Ok(MType::TOption(boxed))
+                }
+                if vn == "None" {
+                    if args.len() != 0 {
+                        return Err("Option::None expects 0 args")
+                    }
+                    return match expected {
+                        Some(et) => {
+                            return match et {
+                                MType::TOption(_) => Ok(et)
+                                _ => Err("Option::None requires Option[T] context")
+                            }
+                        }
+                        None => Err("Option::None requires Option[T] context")
+                    }
+                }
+                return Err("Option has no variant '" + vn + "'")
+            }
+            if en == "Result" {
+                if vn != "Ok" && vn != "Err" {
+                    return Err("Result has no variant '" + vn + "'")
+                }
+                if args.len() != 1 {
+                    return Err("Result::" + vn + " expects 1 arg")
+                }
+                return match expected {
+                    Some(et) => {
+                        return match et {
+                            MType::TResult(pair) => {
+                                var target = pair[1]
+                                if vn == "Ok" {
+                                    target = pair[0]
+                                }
+                                let vt = c_check_expr(ctx, args[0], Some(target))?
+                                if vt != target {
+                                    return Err("Result::" + vn + " type mismatch")
+                                }
+                                return Ok(et)
+                            }
+                            _ => Err("Result::" + vn + " requires Result[T, E] context")
+                        }
+                    }
+                    None => Err("Result::" + vn + " requires Result[T, E] context")
+                }
+            }
+            if !ctx.enums.has(en) {
+                return Err("unknown enum '" + en + "'")
+            }
+            let v_opt = c_enum_variant(ctx.enums, en, vn)
+            return match v_opt {
+                Some(vinfo) => {
+                    if args.len() != vinfo.fields.len() {
+                        return Err(en + "::" + vn + " expects " + str(vinfo.fields.len()) + " args")
+                    }
+                    for i in 0..args.len() {
+                        let ft = vinfo.fields[i]
+                        let at = c_check_expr(ctx, args[i], Some(ft))?
+                        if at != ft {
+                            return Err(en + "::" + vn + " arg type mismatch: expected " + c_mtype_str(ft) + ", found " + c_mtype_str(at))
+                        }
+                    }
+                    return Ok(MType::TEnum(en))
+                }
+                None => Err("enum '" + en + "' has no variant '" + vn + "'")
+            }
+        }
+        Expr::Match(scrs, arms) => c_check_match(ctx, scrs[0], arms, expected)
+        Expr::TryOp(inners) => {
+            var inner_exp: Option[MType] = None
+            match expected {
+                Some(et) => {
+                    match ctx.ret_ty {
+                        MType::TOption(_) => {
+                            let b: list[MType] = [et]
+                            inner_exp = Some(MType::TOption(b))
+                        }
+                        MType::TResult(rpair) => {
+                            let b: list[MType] = [et, rpair[1]]
+                            inner_exp = Some(MType::TResult(b))
+                        }
+                        _ => {}
+                    }
+                }
+                None => {}
+            }
+            let inner_t = c_check_expr(ctx, inners[0], inner_exp)?
+            return match inner_t {
+                MType::TOption(xs) => {
+                    return match ctx.ret_ty {
+                        MType::TOption(_) => Ok(xs[0])
+                        _ => Err("operator '?' on Option requires Option return type")
+                    }
+                }
+                MType::TResult(pair) => {
+                    return match ctx.ret_ty {
+                        MType::TResult(rpair) => {
+                            if pair[1] != rpair[1] {
+                                return Err("operator '?' error type mismatch: " + c_mtype_str(pair[1]) + " vs " + c_mtype_str(rpair[1]))
+                            }
+                            return Ok(pair[0])
+                        }
+                        _ => Err("operator '?' on Result requires Result return type")
+                    }
+                }
+                _ => Err("operator '?' requires Option or Result")
+            }
+        }
+    }
+}
+
+fn c_lvalue_ty(ctx: CheckCtx, target: Expr) -> Result[MType, str] {
+    let _ = c_check_root_mut(ctx, target)?
+    return match target {
+        Expr::Ident(vname) => {
+            let v_opt = c_lookup_var(ctx, vname)
+            return match v_opt {
+                Some(t) => Ok(t)
+                None => Err("undefined variable '" + vname + "'")
+            }
+        }
+        Expr::Field(objs, fname) => {
+            let no_exp: Option[MType] = None
+            let ot = c_check_expr(ctx, objs[0], no_exp)?
+            return match ot {
+                MType::TSchema(sname) => {
+                    let ft_opt = c_schema_field_ty(ctx.schemas, sname, fname)
+                    return match ft_opt {
+                        Some(ft) => Ok(ft)
+                        None => Err("schema '" + sname + "' has no field '" + fname + "'")
+                    }
+                }
+                _ => Err("cannot assign field '." + fname + "' on non-schema")
+            }
+        }
+        Expr::Index(objs, idxs) => {
+            let no_exp: Option[MType] = None
+            let ot = c_check_expr(ctx, objs[0], no_exp)?
+            return match ot {
+                MType::TList(elems) => {
+                    let it = c_check_expr(ctx, idxs[0], Some(MType::TI64))?
+                    if it != MType::TI64 {
+                        return Err("list index must be i64")
+                    }
+                    return Ok(elems[0])
+                }
+                MType::TMap(kv) => {
+                    let kt = c_check_expr(ctx, idxs[0], Some(kv[0]))?
+                    if kt != kv[0] {
+                        return Err("map key type mismatch")
+                    }
+                    return Ok(kv[1])
+                }
+                _ => Err("cannot index assign on " + c_mtype_str(ot))
+            }
+        }
+        _ => Err("invalid assignment target")
+    }
+}
+
+fn c_check_block(ctx: CheckCtx, stmts: list[Stmt], push_scope: bool) -> Result[BlockCheckRes, str] {
+    var cur_scopes = ctx.scopes
+    var cur_muts = ctx.mut_scopes
+    if push_scope {
+        let empty_t: map[str, MType] = {}
+        let empty_m: map[str, bool] = {}
+        cur_scopes.push(empty_t)
+        cur_muts.push(empty_m)
+    }
+
+    var diverged = false
+    for stmt in stmts {
+        let step_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, in_loop: ctx.in_loop, scopes: cur_scopes, mut_scopes: cur_muts }
+        match stmt {
+            Stmt::LetStmt(is_mut, vname, ann_opt, val_e) => {
+                var exp_t: Option[MType] = None
+                match ann_opt {
+                    Some(ann) => {
+                        let resolved = c_resolve_type(ann, ctx.schemas, ctx.enums)?
+                        exp_t = Some(resolved)
+                    }
+                    None => {}
+                }
+                let val_t = c_check_expr(step_ctx, val_e, exp_t)?
+                var bind_t = val_t
+                match exp_t {
+                    Some(et) => {
+                        if val_t != et {
+                            return Err("type mismatch in 'let " + vname + "': expected " + c_mtype_str(et) + ", found " + c_mtype_str(val_t))
+                        }
+                        bind_t = et
+                    }
+                    None => {}
+                }
+                let top = cur_scopes.len() - 1
+                var top_t = cur_scopes[top]
+                var top_m = cur_muts[top]
+                top_t[vname] = bind_t
+                top_m[vname] = is_mut
+                cur_scopes[top] = top_t
+                cur_muts[top] = top_m
+            }
+            Stmt::AssignVar(vname, val_e) => {
+                if !c_is_var_mut(step_ctx, vname) {
+                    return Err("cannot assign to immutable variable '" + vname + "'")
+                }
+                let v_opt = c_lookup_var(step_ctx, vname)
+                match v_opt {
+                    Some(expected_t) => {
+                        let vt = c_check_expr(step_ctx, val_e, Some(expected_t))?
+                        if vt != expected_t {
+                            return Err("assignment type mismatch for '" + vname + "'")
+                        }
+                    }
+                    None => {
+                        return Err("undefined variable '" + vname + "'")
+                    }
+                }
+            }
+            Stmt::AssignPath(lhs_e, val_e) => {
+                let target_t = c_lvalue_ty(step_ctx, lhs_e)?
+                let vt = c_check_expr(step_ctx, val_e, Some(target_t))?
+                if vt != target_t {
+                    return Err("indexed/field assignment type mismatch")
+                }
+            }
+            Stmt::IfStmt(cond_e, then_s, else_s) => {
+                let ct = c_check_expr(step_ctx, cond_e, Some(MType::TBool))?
+                if ct != MType::TBool {
+                    return Err("if condition must be bool")
+                }
+                let r1 = c_check_block(step_ctx, then_s, true)?
+                if else_s.len() > 0 {
+                    let r2 = c_check_block(step_ctx, else_s, true)?
+                    if r1.diverges && r2.diverges {
+                        diverged = true
+                    }
+                }
+            }
+            Stmt::WhileStmt(cond_e, body_s) => {
+                let ct = c_check_expr(step_ctx, cond_e, Some(MType::TBool))?
+                if ct != MType::TBool {
+                    return Err("while condition must be bool")
+                }
+                let loop_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, in_loop: true, scopes: cur_scopes, mut_scopes: cur_muts }
+                let _ = c_check_block(loop_ctx, body_s, true)?
+            }
+            Stmt::ForRangeStmt(vname, start_e, end_e, body_s) => {
+                let st_t = c_check_expr(step_ctx, start_e, Some(MType::TI64))?
+                let en_t = c_check_expr(step_ctx, end_e, Some(MType::TI64))?
+                if st_t != MType::TI64 || en_t != MType::TI64 {
+                    return Err("for range bounds must be i64")
+                }
+                var ls: map[str, MType] = {}
+                ls[vname] = MType::TI64
+                var lm: map[str, bool] = {}
+                lm[vname] = false
+                var next_s = cur_scopes
+                next_s.push(ls)
+                var next_m = cur_muts
+                next_m.push(lm)
+                let loop_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, in_loop: true, scopes: next_s, mut_scopes: next_m }
+                let _ = c_check_block(loop_ctx, body_s, false)?
+            }
+            Stmt::ForInStmt(vname, iter_e, body_s) => {
+                let no_exp: Option[MType] = None
+                let it = c_check_expr(step_ctx, iter_e, no_exp)?
+                match it {
+                    MType::TList(elems) => {
+                        var ls: map[str, MType] = {}
+                        ls[vname] = elems[0]
+                        var lm: map[str, bool] = {}
+                        lm[vname] = false
+                        var next_s = cur_scopes
+                        next_s.push(ls)
+                        var next_m = cur_muts
+                        next_m.push(lm)
+                        let loop_ctx = CheckCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, in_loop: true, scopes: next_s, mut_scopes: next_m }
+                        let _ = c_check_block(loop_ctx, body_s, false)?
+                    }
+                    _ => {
+                        return Err("for-in expects list[T], found " + c_mtype_str(it))
+                    }
+                }
+            }
+            Stmt::BreakStmt => {
+                if !ctx.in_loop {
+                    return Err("'break' used outside loop")
+                }
+                diverged = true
+            }
+            Stmt::ContinueStmt => {
+                if !ctx.in_loop {
+                    return Err("'continue' used outside loop")
+                }
+                diverged = true
+            }
+            Stmt::ReturnStmt(val_opt) => {
+                match val_opt {
+                    Some(ve) => {
+                        if ctx.ret_ty == MType::TVoid {
+                            return Err("cannot return value from void function")
+                        }
+                        let vt = c_check_expr(step_ctx, ve, Some(ctx.ret_ty))?
+                        if vt != ctx.ret_ty {
+                            return Err("return type mismatch: expected " + c_mtype_str(ctx.ret_ty) + ", found " + c_mtype_str(vt))
+                        }
+                    }
+                    None => {
+                        if ctx.ret_ty != MType::TVoid {
+                            return Err("missing return value for " + c_mtype_str(ctx.ret_ty))
+                        }
+                    }
+                }
+                diverged = true
+            }
+            Stmt::ExprStmt(e) => {
+                let no_exp: Option[MType] = None
+                let _ = c_check_expr(step_ctx, e, no_exp)?
+                if c_expr_diverges(e) {
+                    diverged = true
+                }
+            }
+        }
+    }
+
+    return Ok(BlockCheckRes { diverges: diverged })
+}
+
+fn check_program(prog: Program) -> Result[CheckedProgram, str] {
+    var schemas: map[str, SchemaInfo] = {}
+    var enums: map[str, EnumInfo] = {}
+
+    for s in prog.schemas {
+        if schemas.has(s.name) || enums.has(s.name) {
+            return Err("duplicate type '" + s.name + "'")
+        }
+        let empty_f: list[str] = []
+        let empty_t: list[MType] = []
+        schemas[s.name] = SchemaInfo { name: s.name, field_names: empty_f, field_types: empty_t }
+    }
+    for e in prog.enums {
+        if schemas.has(e.name) || enums.has(e.name) {
+            return Err("duplicate type '" + e.name + "'")
+        }
+        let empty_v: list[VariantInfo] = []
+        enums[e.name] = EnumInfo { name: e.name, variants: empty_v }
+    }
+
+    for s in prog.schemas {
+        var fnames: list[str] = []
+        var ftypes: list[MType] = []
+        for f in s.fields {
+            fnames.push(f.name)
+            ftypes.push(c_resolve_type(f.ty, schemas, enums)?)
+        }
+        schemas[s.name] = SchemaInfo { name: s.name, field_names: fnames, field_types: ftypes }
+    }
+
+    for e in prog.enums {
+        var vars: list[VariantInfo] = []
+        for v in e.variants {
+            var vtypes: list[MType] = []
+            for ft in v.fields {
+                vtypes.push(c_resolve_type(ft, schemas, enums)?)
+            }
+            vars.push(VariantInfo { name: v.name, fields: vtypes })
+        }
+        enums[e.name] = EnumInfo { name: e.name, variants: vars }
+    }
+
+    let empty_vis: map[str, bool] = {}
+    for s in prog.schemas {
+        if c_has_direct_cycle(MType::TSchema(s.name), schemas, enums, empty_vis) {
+            return Err("direct by-value recursive schema cycle in '" + s.name + "'")
+        }
+    }
+    for e in prog.enums {
+        if c_has_direct_cycle(MType::TEnum(e.name), schemas, enums, empty_vis) {
+            return Err("direct by-value recursive enum cycle in '" + e.name + "'")
+        }
+    }
+
+    var fns: map[str, FnSigInfo] = {}
+    for f in prog.fns {
+        if fns.has(f.name) {
+            return Err("duplicate function '" + f.name + "'")
+        }
+        var pnames: list[str] = []
+        var ptypes: list[MType] = []
+        for p in f.params {
+            pnames.push(p.name)
+            ptypes.push(c_resolve_type(p.ty, schemas, enums)?)
+        }
+        let rt = c_resolve_type(f.ret_ty, schemas, enums)?
+        fns[f.name] = FnSigInfo { name: f.name, param_names: pnames, param_types: ptypes, ret_ty: rt }
+    }
+
+    if !fns.has("main") {
+        return Err("program has no entry point 'fn main()'")
+    }
+    let empty_p: list[str] = []
+    let empty_t: list[MType] = []
+    let main_sig = fns.get("main", FnSigInfo { name: "main", param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid })
+    if main_sig.param_types.len() != 0 || main_sig.ret_ty != MType::TVoid {
+        return Err("'fn main()' must take 0 params and return void")
+    }
+
+    for f in prog.fns {
+        let sig = fns.get(f.name, FnSigInfo { name: f.name, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid })
+        var p_scope: map[str, MType] = {}
+        var p_mut: map[str, bool] = {}
+        for i in 0..sig.param_names.len() {
+            p_scope[sig.param_names[i]] = sig.param_types[i]
+            p_mut[sig.param_names[i]] = false
+        }
+        let scopes: list[map[str, MType]] = [p_scope]
+        let muts: list[map[str, bool]] = [p_mut]
+        let fn_ctx = CheckCtx { schemas: schemas, enums: enums, fns: fns, ret_ty: sig.ret_ty, in_loop: false, scopes: scopes, mut_scopes: muts }
+        let bres = c_check_block(fn_ctx, f.body, false)?
+        if sig.ret_ty != MType::TVoid && !bres.diverges {
+            return Err("function '" + f.name + "' may exit without returning " + c_mtype_str(sig.ret_ty))
+        }
+    }
+
+    return Ok(CheckedProgram { prog: prog, schemas: schemas, enums: enums, fns: fns })
+}

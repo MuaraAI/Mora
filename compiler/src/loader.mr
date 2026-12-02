@@ -1,0 +1,119 @@
+import "./lexer.mr"
+import "./parser.mr"
+fn path_dirname(path: str) -> str {
+    let parts = str.split(path, "/")
+    if parts.len() <= 1 {
+        return "."
+    }
+    var out: list[str] = []
+    let n = parts.len()
+    for i in 0..(n - 1) {
+        out.push(parts[i])
+    }
+    let joined = str.join(out, "/")
+    if joined == "" {
+        if str.starts_with(path, "/") {
+            return "/"
+        }
+        return "."
+    }
+    return joined
+}
+
+fn path_join_norm(base_dir: str, rel: str) -> str {
+    var combined = rel
+    if !str.starts_with(rel, "/") && base_dir != "." {
+        combined = base_dir + "/" + rel
+    }
+    let is_abs = str.starts_with(combined, "/")
+    let raw = str.split(combined, "/")
+    var segs: list[str] = []
+    for seg in raw {
+        if seg == "" || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            if segs.len() > 0 && segs[segs.len() - 1] != ".." {
+                var trimmed: list[str] = []
+                for j in 0..(segs.len() - 1) {
+                    trimmed.push(segs[j])
+                }
+                segs = trimmed
+            } else if !is_abs {
+                segs.push("..")
+            }
+        } else {
+            segs.push(seg)
+        }
+    }
+    let joined = str.join(segs, "/")
+    if is_abs {
+        return "/" + joined
+    }
+    if joined == "" {
+        return "."
+    }
+    return joined
+}
+
+schema LoadState {
+    visited: map[str, bool]
+    visiting: map[str, bool]
+    schemas: list[SchemaDecl]
+    enums: list[EnumDecl]
+    fns: list[FnDecl]
+}
+
+fn load_module_rec(path: str, state: LoadState) -> Result[LoadState, str] {
+    if state.visited.has(path) {
+        return Ok(state)
+    }
+    if state.visiting.has(path) {
+        return Err("cyclic import detected: " + path)
+    }
+    var cur = state
+    cur.visiting[path] = true
+
+    if !fs.exists(path) {
+        return Err("import file not found: " + path)
+    }
+    let src = fs.read(path)
+    let toks = lex_source(path, src)?
+    let prog = parse_tokens(path, toks)?
+
+    let dir = path_dirname(path)
+    for imp in prog.imports {
+        if !str.starts_with(imp, "./") && !str.starts_with(imp, "../") {
+            return Err("package imports outside relative paths not supported in Stage 1: " + imp)
+        }
+        let child_path = path_join_norm(dir, imp)
+        cur = load_module_rec(child_path, cur)?
+    }
+
+    for s in prog.schemas {
+        cur.schemas.push(s)
+    }
+    for e in prog.enums {
+        cur.enums.push(e)
+    }
+    for f in prog.fns {
+        cur.fns.push(f)
+    }
+
+    cur.visiting.remove(path)
+    cur.visited[path] = true
+    return Ok(cur)
+}
+
+fn load_program(entry_path: str) -> Result[Program, str] {
+    let norm = path_join_norm(".", entry_path)
+    let empty_visited: map[str, bool] = {}
+    let empty_visiting: map[str, bool] = {}
+    let empty_schemas: list[SchemaDecl] = []
+    let empty_enums: list[EnumDecl] = []
+    let empty_fns: list[FnDecl] = []
+    let init = LoadState { visited: empty_visited, visiting: empty_visiting, schemas: empty_schemas, enums: empty_enums, fns: empty_fns }
+    let final_state = load_module_rec(norm, init)?
+    let no_imps: list[str] = []
+    return Ok(Program { imports: no_imps, schemas: final_state.schemas, enums: final_state.enums, fns: final_state.fns })
+}
