@@ -1,0 +1,1003 @@
+schema DepSpec {
+    name: str
+    kind: str
+    path: str
+    git: str
+    rev: str
+    branch: str
+    tag: str
+    subdir: str
+    entry: str
+}
+
+schema ManifestPkg {
+    name: str
+    version: str
+    entry: str
+    description: str
+    deps: map[str, DepSpec]
+}
+
+schema LockDep {
+    name: str
+    source_kind: str
+    path: str
+    git: str
+    git_ref: str
+    rev: str
+    subdir: str
+    entry_rel: str
+    sha256: str
+}
+
+fn mf_empty_dep(name: str) -> DepSpec {
+    return DepSpec { name: name, kind: "path", path: "", git: "", rev: "", branch: "", tag: "", subdir: "", entry: "" }
+}
+
+fn mf_empty_lock(name: str) -> LockDep {
+    return LockDep { name: name, source_kind: "path", path: "", git: "", git_ref: "", rev: "", subdir: "", entry_rel: "", sha256: "" }
+}
+
+fn mf_path_dirname(path: str) -> str {
+    let parts = str.split(path, "/")
+    if parts.len() <= 1 {
+        return "."
+    }
+    var out: list[str] = []
+    let n = parts.len()
+    for i in 0..(n - 1) {
+        out.push(parts[i])
+    }
+    let joined = str.join(out, "/")
+    if joined == "" {
+        if str.starts_with(path, "/") {
+            return "/"
+        }
+        return "."
+    }
+    return joined
+}
+
+fn mf_path_join_norm(base_dir: str, rel: str) -> str {
+    var combined = rel
+    if !str.starts_with(rel, "/") && base_dir != "." {
+        combined = base_dir + "/" + rel
+    }
+    let is_abs = str.starts_with(combined, "/")
+    let raw = str.split(combined, "/")
+    var segs: list[str] = []
+    for seg in raw {
+        if seg == "" || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            if segs.len() > 0 && segs[segs.len() - 1] != ".." {
+                var trimmed: list[str] = []
+                for j in 0..(segs.len() - 1) {
+                    trimmed.push(segs[j])
+                }
+                segs = trimmed
+            } else if !is_abs {
+                segs.push("..")
+            }
+        } else {
+            segs.push(seg)
+        }
+    }
+    let joined = str.join(segs, "/")
+    if is_abs {
+        return "/" + joined
+    }
+    if joined == "" {
+        return "."
+    }
+    return joined
+}
+
+fn mf_cwd() -> str {
+    let pr = proc.run("pwd", [])
+    if pr.status == 0 {
+        let trimmed = str.trim(pr.stdout)
+        if trimmed != "" {
+            return trimmed
+        }
+    }
+    return env.get_or("PWD", ".")
+}
+
+fn mf_abs_norm(path: str) -> str {
+    if str.starts_with(path, "/") {
+        return mf_path_join_norm("/", path)
+    }
+    return mf_path_join_norm(mf_cwd(), path)
+}
+
+fn mf_is_path_import(raw_spec: str) -> bool {
+    return str.starts_with(raw_spec, "./") || str.starts_with(raw_spec, "../") || str.starts_with(raw_spec, "/") || str.ends_with(raw_spec, ".mr")
+}
+
+fn mf_split_first_byte(s: str, target_byte: i64) -> Option[list[str]] {
+    let n = len(s)
+    for i in 0..n {
+        if str.byte_at(s, i) == target_byte {
+            let pair: list[str] = [str.slice(s, 0, i), str.slice(s, i + 1, n)]
+            return Some(pair)
+        }
+    }
+    let no_pair: Option[list[str]] = None
+    return no_pair
+}
+
+fn mf_strip_quotes_outer(s: str) -> str {
+    let t = str.trim(s)
+    let n = len(t)
+    if n >= 2 {
+        let b0 = str.byte_at(t, 0)
+        let b1 = str.byte_at(t, n - 1)
+        if (b0 == 34 && b1 == 34) || (b0 == 39 && b1 == 39) {
+            return str.slice(t, 1, n - 1)
+        }
+    }
+    return t
+}
+
+fn mf_strip_comment(raw: str) -> str {
+    let n = len(raw)
+    var in_dq = false
+    var in_sq = false
+    var esc = false
+    for i in 0..n {
+        let b = str.byte_at(raw, i)
+        if esc {
+            esc = false
+            continue
+        }
+        if in_dq {
+            if b == 92 {
+                esc = true
+            } else if b == 34 {
+                in_dq = false
+            }
+        } else if in_sq {
+            if b == 39 {
+                in_sq = false
+            }
+        } else {
+            if b == 34 {
+                in_dq = true
+            } else if b == 39 {
+                in_sq = true
+            } else if b == 35 {
+                return str.trim(str.slice(raw, 0, i))
+            }
+        }
+    }
+    return str.trim(raw)
+}
+
+fn mf_parse_toml_str(raw: str, line_no: i64) -> Result[str, str] {
+    let s = str.trim(raw)
+    let n = len(s)
+    if n >= 2 && str.byte_at(s, 0) == 34 && str.byte_at(s, n - 1) == 34 {
+        var chars: list[str] = []
+        var i = 1
+        while i < n - 1 {
+            let b = str.byte_at(s, i)
+            if b == 92 && i + 1 < n - 1 {
+                let eb = str.byte_at(s, i + 1)
+                if eb == 110 {
+                    chars.push("\n")
+                } else if eb == 114 {
+                    chars.push("\r")
+                } else if eb == 116 {
+                    chars.push("\t")
+                } else if eb == 34 {
+                    chars.push("\"")
+                } else if eb == 92 {
+                    chars.push("\\")
+                } else {
+                    chars.push("\\" + str.from_byte(eb))
+                }
+                i = i + 2
+            } else {
+                chars.push(str.from_byte(b))
+                i = i + 1
+            }
+        }
+        return Ok(str.join(chars, ""))
+    }
+    if n >= 2 && str.byte_at(s, 0) == 39 && str.byte_at(s, n - 1) == 39 {
+        return Ok(str.slice(s, 1, n - 1))
+    }
+    return Err("mora.toml line " + str(line_no) + ": expected quoted string, found '" + s + "'")
+}
+
+fn mf_split_inline_pairs(body: str, line_no: i64) -> Result[list[list[str]], str] {
+    var pairs: list[list[str]] = []
+    var start = 0
+    var in_dq = false
+    var in_sq = false
+    var esc = false
+    let n = len(body)
+    for i in 0..n {
+        let b = str.byte_at(body, i)
+        if esc {
+            esc = false
+            continue
+        }
+        if in_dq {
+            if b == 92 {
+                esc = true
+            } else if b == 34 {
+                in_dq = false
+            }
+        } else if in_sq {
+            if b == 39 {
+                in_sq = false
+            }
+        } else {
+            if b == 34 {
+                in_dq = true
+            } else if b == 39 {
+                in_sq = true
+            } else if b == 44 {
+                let item = str.trim(str.slice(body, start, i))
+                if item != "" {
+                    let kv = match mf_split_first_byte(item, 61) {
+                        Some(p) => p
+                        None => {
+                            return Err("mora.toml line " + str(line_no) + ": invalid inline table pair '" + item + "'")
+                        }
+                    }
+                    let pair: list[str] = [str.trim(kv[0]), str.trim(kv[1])]
+                    pairs.push(pair)
+                }
+                start = i + 1
+            }
+        }
+    }
+    let tail = str.trim(str.slice(body, start, n))
+    if tail != "" {
+        let kv = match mf_split_first_byte(tail, 61) {
+            Some(p) => p
+            None => {
+                return Err("mora.toml line " + str(line_no) + ": invalid inline table pair '" + tail + "'")
+            }
+        }
+        let pair: list[str] = [str.trim(kv[0]), str.trim(kv[1])]
+        pairs.push(pair)
+    }
+    return Ok(pairs)
+}
+
+fn mf_validate_git_url(url: str, line_no: i64, dep_name: str) -> Result[str, str] {
+    let t = str.trim(url)
+    if t == "" {
+        return Err("mora.toml line " + str(line_no) + ": empty git URL for dependency '" + dep_name + "'")
+    }
+    if str.starts_with(t, "-") {
+        return Err("mora.toml line " + str(line_no) + ": git URL cannot start with '-': '" + t + "'")
+    }
+    return Ok(t)
+}
+
+fn mf_validate_git_ref(raw: str, kind: str, line_no: i64, dep_name: str) -> Result[str, str] {
+    let t = str.trim(raw)
+    if t == "" {
+        return Err("mora.toml line " + str(line_no) + ": git " + kind + " for '" + dep_name + "' cannot be empty")
+    }
+    if str.starts_with(t, "-") {
+        return Err("mora.toml line " + str(line_no) + ": git " + kind + " cannot start with '-': '" + t + "'")
+    }
+    return Ok(t)
+}
+
+fn mf_validate_rel_subdir(raw: str, line_no: i64, dep_name: str) -> Result[str, str] {
+    let t = str.trim(raw)
+    if t == "" || str.starts_with(t, "/") {
+        return Err("mora.toml line " + str(line_no) + ": invalid subdir '" + t + "' for '" + dep_name + "'")
+    }
+    let parts = str.split(t, "/")
+    for p in parts {
+        if p == ".." {
+            return Err("mora.toml line " + str(line_no) + ": subdir cannot contain '..': '" + t + "'")
+        }
+    }
+    return Ok(t)
+}
+
+fn mf_parse_manifest(src: str) -> Result[ManifestPkg, str] {
+    var sec = 0
+    var pkg_name = ""
+    var has_name = false
+    var pkg_version = "0.1.0"
+    var pkg_entry = "src/main.mr"
+    var pkg_desc = ""
+    var deps: map[str, DepSpec] = {}
+
+    let lines = str.split(src, "\n")
+    for idx in 0..lines.len() {
+        let line_no = idx + 1
+        let line = mf_strip_comment(lines[idx])
+        if line == "" {
+            continue
+        }
+        if str.starts_with(line, "[") && str.ends_with(line, "]") {
+            let hdr = str.trim(str.slice(line, 1, len(line) - 1))
+            if hdr == "package" {
+                sec = 1
+            } else if hdr == "dependencies" {
+                sec = 2
+            } else {
+                return Err("mora.toml line " + str(line_no) + ": unknown section '[" + hdr + "]'")
+            }
+            continue
+        }
+        let kv = match mf_split_first_byte(line, 61) {
+            Some(p) => p
+            None => {
+                return Err("mora.toml line " + str(line_no) + ": invalid syntax '" + line + "'")
+            }
+        }
+        let key = mf_strip_quotes_outer(kv[0])
+        let val = str.trim(kv[1])
+        if key == "" {
+            return Err("mora.toml line " + str(line_no) + ": empty key")
+        }
+        if sec == 0 {
+            return Err("mora.toml line " + str(line_no) + ": key '" + key + "' must be inside [package] or [dependencies]")
+        }
+        if sec == 1 {
+            let s = mf_parse_toml_str(val, line_no)?
+            if key == "name" {
+                pkg_name = s
+                has_name = true
+            } else if key == "version" {
+                pkg_version = s
+            } else if key == "entry" {
+                pkg_entry = s
+            } else if key == "description" {
+                pkg_desc = s
+            } else {
+                return Err("mora.toml line " + str(line_no) + ": unknown [package] field '" + key + "'")
+            }
+            continue
+        }
+
+        // [dependencies]
+        if str.starts_with(val, "{") && str.ends_with(val, "}") {
+            let inner = str.slice(val, 1, len(val) - 1)
+            let pairs = mf_split_inline_pairs(inner, line_no)?
+            var d_path = ""
+            var has_path = false
+            var d_git = ""
+            var has_git = false
+            var d_rev = ""
+            var has_rev = false
+            var d_branch = ""
+            var has_branch = false
+            var d_tag = ""
+            var has_tag = false
+            var d_subdir = ""
+            var d_entry = ""
+            for pair in pairs {
+                let pk = pair[0]
+                let pstr = mf_parse_toml_str(pair[1], line_no)?
+                if pk == "path" {
+                    d_path = pstr
+                    has_path = true
+                } else if pk == "git" {
+                    d_git = mf_validate_git_url(pstr, line_no, key)?
+                    has_git = true
+                } else if pk == "rev" {
+                    d_rev = mf_validate_git_ref(pstr, "rev", line_no, key)?
+                    has_rev = true
+                } else if pk == "branch" {
+                    d_branch = mf_validate_git_ref(pstr, "branch", line_no, key)?
+                    has_branch = true
+                } else if pk == "tag" {
+                    d_tag = mf_validate_git_ref(pstr, "tag", line_no, key)?
+                    has_tag = true
+                } else if pk == "subdir" {
+                    d_subdir = mf_validate_rel_subdir(pstr, line_no, key)?
+                } else if pk == "entry" {
+                    d_entry = pstr
+                } else {
+                    return Err("mora.toml line " + str(line_no) + ": unknown dependency field '" + pk + "' on '" + key + "'")
+                }
+            }
+            if has_path && has_git {
+                return Err("mora.toml line " + str(line_no) + ": dependency '" + key + "' cannot specify both 'path' and 'git'")
+            }
+            var ref_count = 0
+            if has_rev {
+                ref_count = ref_count + 1
+            }
+            if has_branch {
+                ref_count = ref_count + 1
+            }
+            if has_tag {
+                ref_count = ref_count + 1
+            }
+            if ref_count > 1 {
+                return Err("mora.toml line " + str(line_no) + ": dependency '" + key + "' may specify at most one of rev/branch/tag")
+            }
+            if has_git {
+                deps[key] = DepSpec { name: key, kind: "git", path: "", git: d_git, rev: d_rev, branch: d_branch, tag: d_tag, subdir: d_subdir, entry: d_entry }
+            } else if has_path {
+                deps[key] = DepSpec { name: key, kind: "path", path: d_path, git: "", rev: "", branch: "", tag: "", subdir: "", entry: d_entry }
+            } else {
+                return Err("mora.toml line " + str(line_no) + ": dependency '" + key + "' must specify 'path' or 'git'")
+            }
+        } else {
+            let dp = mf_parse_toml_str(val, line_no)?
+            deps[key] = DepSpec { name: key, kind: "path", path: dp, git: "", rev: "", branch: "", tag: "", subdir: "", entry: "" }
+        }
+    }
+
+    if !has_name || str.trim(pkg_name) == "" {
+        return Err("mora.toml must contain [package] name = \"...\"")
+    }
+    return Ok(ManifestPkg { name: pkg_name, version: pkg_version, entry: pkg_entry, description: pkg_desc, deps: deps })
+}
+
+fn mf_load_manifest(path: str) -> Result[ManifestPkg, str] {
+    if !fs.exists(path) {
+        return Err("manifest not found: " + path)
+    }
+    let src = fs.read(path)
+    return mf_parse_manifest(src)
+}
+
+fn mf_find_manifest(start: str) -> Option[str] {
+    let abs = mf_abs_norm(start)
+    var dir = abs
+    if !fs.is_dir(abs) {
+        dir = mf_path_dirname(abs)
+    }
+    while true {
+        let cand = mf_path_join_norm(dir, "mora.toml")
+        if fs.exists(cand) && !fs.is_dir(cand) {
+            return Some(cand)
+        }
+        if dir == "/" || dir == "." {
+            break
+        }
+        let parent = mf_path_dirname(dir)
+        if parent == dir {
+            break
+        }
+        dir = parent
+    }
+    let no_m: Option[str] = None
+    return no_m
+}
+
+fn mf_load_lockfile(manifest_dir: str) -> map[str, LockDep] {
+    var out: map[str, LockDep] = {}
+    let lp = mf_path_join_norm(manifest_dir, "mora.lock")
+    if !fs.exists(lp) {
+        return out
+    }
+    let src = fs.read(lp)
+    var cur_name = ""
+    var cur_source = ""
+    var cur_path = ""
+    var cur_git = ""
+    var cur_ref = ""
+    var cur_rev = ""
+    var cur_subdir = ""
+    var cur_entry = ""
+    var cur_sha = ""
+    var in_pkg = false
+
+    let lines = str.split(src, "\n")
+    for idx in 0..lines.len() {
+        let line = mf_strip_comment(lines[idx])
+        if line == "" {
+            continue
+        }
+        if line == "[[package]]" {
+            if in_pkg && cur_name != "" {
+                var knd = cur_source
+                if knd == "" {
+                    if cur_git != "" {
+                        knd = "git"
+                    } else {
+                        knd = "path"
+                    }
+                }
+                out[cur_name] = LockDep { name: cur_name, source_kind: knd, path: cur_path, git: cur_git, git_ref: cur_ref, rev: cur_rev, subdir: cur_subdir, entry_rel: cur_entry, sha256: cur_sha }
+            }
+            cur_name = ""
+            cur_source = ""
+            cur_path = ""
+            cur_git = ""
+            cur_ref = ""
+            cur_rev = ""
+            cur_subdir = ""
+            cur_entry = ""
+            cur_sha = ""
+            in_pkg = true
+            continue
+        }
+        if !in_pkg {
+            continue
+        }
+        let kv = match mf_split_first_byte(line, 61) {
+            Some(p) => p
+            None => {
+                continue
+            }
+        }
+        let k = str.trim(kv[0])
+        let v = mf_strip_quotes_outer(kv[1])
+        if k == "name" {
+            cur_name = v
+        } else if k == "source" {
+            cur_source = v
+        } else if k == "path" {
+            cur_path = v
+        } else if k == "git" {
+            cur_git = v
+        } else if k == "ref" {
+            cur_ref = v
+        } else if k == "rev" {
+            cur_rev = v
+        } else if k == "subdir" {
+            cur_subdir = v
+        } else if k == "entry" {
+            cur_entry = v
+        } else if k == "sha256" {
+            cur_sha = v
+        }
+    }
+    if in_pkg && cur_name != "" {
+        var knd = cur_source
+        if knd == "" {
+            if cur_git != "" {
+                knd = "git"
+            } else {
+                knd = "path"
+            }
+        }
+        out[cur_name] = LockDep { name: cur_name, source_kind: knd, path: cur_path, git: cur_git, git_ref: cur_ref, rev: cur_rev, subdir: cur_subdir, entry_rel: cur_entry, sha256: cur_sha }
+    }
+    return out
+}
+
+// Pure-Mora SHA-256 over ASCII/UTF-8 bytes (32-bit exact integer modular arithmetic)
+fn mf_u32_pow2() -> list[i64] {
+    var p: list[i64] = []
+    var v = 1
+    for _ in 0..33 {
+        p.push(v)
+        v = v * 2
+    }
+    return p
+}
+
+fn mf_band32(a: i64, b: i64, p2: list[i64]) -> i64 {
+    var res = 0
+    for i in 0..32 {
+        let bit_a = (a / p2[i]) % 2
+        let bit_b = (b / p2[i]) % 2
+        if bit_a == 1 && bit_b == 1 {
+            res = res + p2[i]
+        }
+    }
+    return res
+}
+
+fn mf_bxor32(a: i64, b: i64, p2: list[i64]) -> i64 {
+    var res = 0
+    for i in 0..32 {
+        let bit_a = (a / p2[i]) % 2
+        let bit_b = (b / p2[i]) % 2
+        if bit_a != bit_b {
+            res = res + p2[i]
+        }
+    }
+    return res
+}
+
+fn mf_bnot32(a: i64) -> i64 {
+    return 4294967295 - a
+}
+
+fn mf_shr32(a: i64, n: i64, p2: list[i64]) -> i64 {
+    return a / p2[n]
+}
+
+fn mf_rotr32(a: i64, n: i64, p2: list[i64]) -> i64 {
+    let hi = a / p2[n]
+    let lo = a % p2[n]
+    return hi + lo * p2[32 - n]
+}
+
+fn mf_u32_hex(w: i64, p2: list[i64]) -> str {
+    let hex = "0123456789abcdef"
+    var s = ""
+    for i in 0..8 {
+        let shift = (7 - i) * 4
+        let nib = (w / p2[shift]) % 16
+        s = s + str.slice(hex, nib, nib + 1)
+    }
+    return s
+}
+
+fn mf_sha256_hex(msg: str) -> str {
+    let p2 = mf_u32_pow2()
+    let m32 = p2[32]
+    let k: list[i64] = [
+        1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+        3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+        3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+        2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+        666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+        2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+        430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+        1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298
+    ]
+    var h0 = 1779033703
+    var h1 = 3144134277
+    var h2 = 1013904242
+    var h3 = 2773480762
+    var h4 = 1359893119
+    var h5 = 2600822924
+    var h6 = 528734635
+    var h7 = 1541459225
+
+    var bytes: list[i64] = []
+    let msg_len = len(msg)
+    for i in 0..msg_len {
+        bytes.push(str.byte_at(msg, i))
+    }
+    let bit_len = msg_len * 8
+    bytes.push(128)
+    while (bytes.len() % 64) != 56 {
+        bytes.push(0)
+    }
+    // 64-bit big-endian bit length
+    let bit_len_hi = bit_len / m32
+    let bit_len_lo = bit_len % m32
+    for bi in 0..4 {
+        let shift_bits = (3 - bi) * 8
+        bytes.push((bit_len_hi / p2[shift_bits]) % 256)
+    }
+    for bi in 0..4 {
+        let shift_bits = (3 - bi) * 8
+        bytes.push((bit_len_lo / p2[shift_bits]) % 256)
+    }
+
+    var off = 0
+    while off < bytes.len() {
+        var w: list[i64] = []
+        for wi in 0..16 {
+            let b0 = bytes[off + wi * 4]
+            let b1 = bytes[off + wi * 4 + 1]
+            let b2 = bytes[off + wi * 4 + 2]
+            let b3 = bytes[off + wi * 4 + 3]
+            w.push(b0 * 16777216 + b1 * 65536 + b2 * 256 + b3)
+        }
+        for wi in 16..64 {
+            let x1 = w[wi - 15]
+            let x2 = w[wi - 2]
+            let s0 = mf_bxor32(mf_bxor32(mf_rotr32(x1, 7, p2), mf_rotr32(x1, 18, p2), p2), mf_shr32(x1, 3, p2), p2)
+            let s1 = mf_bxor32(mf_bxor32(mf_rotr32(x2, 17, p2), mf_rotr32(x2, 19, p2), p2), mf_shr32(x2, 10, p2), p2)
+            w.push((w[wi - 16] + s0 + w[wi - 7] + s1) % m32)
+        }
+
+        var a = h0
+        var b = h1
+        var c = h2
+        var d = h3
+        var e = h4
+        var f = h5
+        var g = h6
+        var hv = h7
+        for r in 0..64 {
+            let s1 = mf_bxor32(mf_bxor32(mf_rotr32(e, 6, p2), mf_rotr32(e, 11, p2), p2), mf_rotr32(e, 25, p2), p2)
+            let ch = mf_bxor32(mf_band32(e, f, p2), mf_band32(mf_bnot32(e), g, p2), p2)
+            let t1 = (hv + s1 + ch + k[r] + w[r]) % m32
+            let s0 = mf_bxor32(mf_bxor32(mf_rotr32(a, 2, p2), mf_rotr32(a, 13, p2), p2), mf_rotr32(a, 22, p2), p2)
+            let maj = mf_bxor32(mf_bxor32(mf_band32(a, b, p2), mf_band32(a, c, p2), p2), mf_band32(b, c, p2), p2)
+            let t2 = (s0 + maj) % m32
+            hv = g
+            g = f
+            f = e
+            e = (d + t1) % m32
+            d = c
+            c = b
+            b = a
+            a = (t1 + t2) % m32
+        }
+        h0 = (h0 + a) % m32
+        h1 = (h1 + b) % m32
+        h2 = (h2 + c) % m32
+        h3 = (h3 + d) % m32
+        h4 = (h4 + e) % m32
+        h5 = (h5 + f) % m32
+        h6 = (h6 + g) % m32
+        h7 = (h7 + hv) % m32
+        off = off + 64
+    }
+
+    return mf_u32_hex(h0, p2) + mf_u32_hex(h1, p2) + mf_u32_hex(h2, p2) + mf_u32_hex(h3, p2) + mf_u32_hex(h4, p2) + mf_u32_hex(h5, p2) + mf_u32_hex(h6, p2) + mf_u32_hex(h7, p2)
+}
+
+fn mf_git_cache_root() -> str {
+    let over = env.get_or("MORA_PKG_CACHE", "")
+    if over != "" {
+        return over
+    }
+    let mhome = env.get_or("MORA_HOME", "")
+    if mhome != "" {
+        return mf_path_join_norm(mhome, "git")
+    }
+    let home = env.get_or("HOME", "")
+    if home != "" {
+        return mf_path_join_norm(home, ".mora/git")
+    }
+    return "/tmp/mora-git-cache"
+}
+
+fn mf_git_slug(dep_name: str, url: str) -> str {
+    var chars: list[str] = []
+    for i in 0..len(dep_name) {
+        let b = str.byte_at(dep_name, i)
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 {
+            chars.push(str.from_byte(b))
+        } else {
+            chars.push("_")
+        }
+    }
+    let dig = mf_sha256_hex(url)
+    return str.join(chars, "") + "-" + str.slice(dig, 0, 16)
+}
+
+fn mf_run_git(args: list[str], idx_path: str, ctx: str) -> Result[str, str] {
+    var ge: map[str, str] = {}
+    ge["GIT_TERMINAL_PROMPT"] = "0"
+    if idx_path != "" {
+        ge["GIT_INDEX_FILE"] = idx_path
+    }
+    let pr = proc.run("git", args, ge)
+    if pr.status != 0 {
+        var msg = str.trim(pr.stderr)
+        if msg == "" {
+            msg = "exit status " + str(pr.status)
+        }
+        return Err("git command failed during " + ctx + ": " + msg)
+    }
+    return Ok(str.trim(pr.stdout))
+}
+
+fn mf_resolve_git_commit(repo_dir: str, rev: str, branch: str, tag: str) -> Option[str] {
+    var cands: list[str] = []
+    if rev != "" {
+        cands.push(rev + "^{commit}")
+    } else if tag != "" {
+        cands.push("refs/tags/" + tag + "^{commit}")
+        cands.push(tag + "^{commit}")
+    } else if branch != "" {
+        cands.push("refs/heads/" + branch + "^{commit}")
+        cands.push("refs/remotes/origin/" + branch + "^{commit}")
+    } else {
+        cands.push("HEAD^{commit}")
+    }
+    for cand in cands {
+        let res = mf_run_git(["--git-dir", repo_dir, "rev-parse", "--verify", "--quiet", cand], "", "resolve commit")
+        match res {
+            Ok(sha) => {
+                if sha != "" {
+                    return Some(sha)
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    let no_s: Option[str] = None
+    return no_s
+}
+
+fn mf_apply_subdir(root: str, subdir: str, dep_name: str) -> Result[str, str] {
+    if subdir == "" {
+        return Ok(root)
+    }
+    let joined = mf_path_join_norm(root, subdir)
+    if !fs.is_dir(joined) {
+        return Err("subdir '" + subdir + "' on git dependency '" + dep_name + "' not found in '" + joined + "'")
+    }
+    return Ok(joined)
+}
+
+fn mf_resolve_git_root(dep: DepSpec, lock_map: map[str, LockDep]) -> Result[str, str] {
+    var req_ref = ""
+    if dep.rev != "" {
+        req_ref = "rev:" + dep.rev
+    } else if dep.branch != "" {
+        req_ref = "branch:" + dep.branch
+    } else if dep.tag != "" {
+        req_ref = "tag:" + dep.tag
+    }
+
+    let cache_root = mf_git_cache_root()
+    let slug = mf_git_slug(dep.name, dep.git)
+    let repos_dir = mf_path_join_norm(cache_root, "repos")
+    let checkouts_dir = mf_path_join_norm(cache_root, "checkouts")
+    let repo_dir = mf_path_join_norm(repos_dir, slug)
+
+    var eff_rev = dep.rev
+    if eff_rev == "" && lock_map.has(dep.name) {
+        let pin = lock_map.get(dep.name, mf_empty_lock(dep.name))
+        if pin.source_kind == "git" && pin.git == dep.git && pin.git_ref == req_ref && pin.rev != "" {
+            let short_sha = str.slice(pin.rev, 0, 12)
+            let co_dir = mf_path_join_norm(checkouts_dir, slug + "-" + short_sha)
+            let marker = mf_path_join_norm(co_dir, ".mora-checked-out")
+            if fs.exists(marker) && str.trim(fs.read(marker)) == pin.rev {
+                return mf_apply_subdir(co_dir, dep.subdir, dep.name)
+            }
+            eff_rev = pin.rev
+        }
+    }
+
+    var did_fetch = false
+    if !fs.exists(repo_dir) {
+        fs.mkdir(repos_dir)
+        let _r = mf_run_git(["clone", "--bare", "--", dep.git, repo_dir], "", "clone git dependency '" + dep.name + "'")?
+        did_fetch = true
+    }
+
+    var resolved_sha = mf_resolve_git_commit(repo_dir, eff_rev, dep.branch, dep.tag)
+    var sha = ""
+    match resolved_sha {
+        Some(s) => {
+            sha = s
+        }
+        None => {
+            if !did_fetch {
+                let _f = mf_run_git(["--git-dir", repo_dir, "fetch", "--prune", "--tags", "origin", "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"], "", "fetch git dependency '" + dep.name + "'")?
+                resolved_sha = mf_resolve_git_commit(repo_dir, eff_rev, dep.branch, dep.tag)
+            }
+            match resolved_sha {
+                Some(s2) => {
+                    sha = s2
+                }
+                None => {
+                    return Err("failed to resolve git commit for dependency '" + dep.name + "'")
+                }
+            }
+        }
+    }
+
+    var short_sha = sha
+    if len(sha) > 12 {
+        short_sha = str.slice(sha, 0, 12)
+    }
+    let co_dir = mf_path_join_norm(checkouts_dir, slug + "-" + short_sha)
+    let marker = mf_path_join_norm(co_dir, ".mora-checked-out")
+    if !(fs.exists(marker) && str.trim(fs.read(marker)) == sha) {
+        fs.mkdir(co_dir)
+        let temp_idx = mf_path_join_norm(checkouts_dir, slug + "-" + short_sha + ".idx.tmp")
+        if fs.exists(temp_idx) {
+            fs.remove(temp_idx)
+        }
+        let co_res = mf_run_git(["-c", "core.autocrlf=false", "--git-dir", repo_dir, "--work-tree", co_dir, "checkout", "--force", sha, "--", "."], temp_idx, "checkout '" + dep.name + "'")
+        if fs.exists(temp_idx) {
+            fs.remove(temp_idx)
+        }
+        let _ok = co_res?
+        fs.write(marker, sha + "\n")
+    }
+    return mf_apply_subdir(co_dir, dep.subdir, dep.name)
+}
+
+fn mf_resolve_entry_inside_root(dep_name: str, dep: DepSpec, dep_root: str, subpath: Option[str]) -> Result[str, str] {
+    match subpath {
+        Some(sub) => {
+            if fs.exists(dep_root) && !fs.is_dir(dep_root) {
+                return Err("cannot import submodule '" + dep_name + "/" + sub + "' from single-file dependency")
+            }
+            var cands: list[str] = [mf_path_join_norm(dep_root, sub)]
+            if !str.ends_with(sub, ".mr") {
+                cands.push(mf_path_join_norm(dep_root, sub + ".mr"))
+            }
+            cands.push(mf_path_join_norm(dep_root, "src/" + sub))
+            if !str.ends_with(sub, ".mr") {
+                cands.push(mf_path_join_norm(dep_root, "src/" + sub + ".mr"))
+            }
+            for cand in cands {
+                if fs.exists(cand) && !fs.is_dir(cand) {
+                    return Ok(cand)
+                }
+            }
+            return Err("submodule '" + dep_name + "/" + sub + "' not found in '" + dep_root + "'")
+        }
+        None => {}
+    }
+
+    if fs.exists(dep_root) && !fs.is_dir(dep_root) {
+        return Ok(dep_root)
+    }
+    if dep.entry != "" {
+        let p = mf_path_join_norm(dep_root, dep.entry)
+        if fs.exists(p) && !fs.is_dir(p) {
+            return Ok(p)
+        }
+        return Err("entry '" + dep.entry + "' for package '" + dep_name + "' not found")
+    }
+    let sub_toml = mf_path_join_norm(dep_root, "mora.toml")
+    if fs.exists(sub_toml) && !fs.is_dir(sub_toml) {
+        let sub_m = mf_load_manifest(sub_toml)?
+        let p = mf_path_join_norm(dep_root, sub_m.entry)
+        if fs.exists(p) && !fs.is_dir(p) {
+            return Ok(p)
+        }
+        return Err("entry '" + sub_m.entry + "' recorded in '" + sub_toml + "' not found")
+    }
+    let fallbacks: list[str] = ["src/lib.mr", "lib.mr", "src/main.mr", "main.mr"]
+    for rel in fallbacks {
+        let cand = mf_path_join_norm(dep_root, rel)
+        if fs.exists(cand) && !fs.is_dir(cand) {
+            return Ok(cand)
+        }
+    }
+    return Err("entry file for package '" + dep_name + "' not found in '" + dep_root + "'")
+}
+
+fn mf_resolve_package_import(from_dir: str, raw_spec: str) -> Result[str, str] {
+    var pkg_name = str.trim(raw_spec)
+    var subpath: Option[str] = None
+    match mf_split_first_byte(raw_spec, 47) {
+        Some(pair) => {
+            pkg_name = str.trim(pair[0])
+            subpath = Some(str.trim(pair[1]))
+        }
+        None => {}
+    }
+    if pkg_name == "" {
+        return Err("invalid package import specification: '" + raw_spec + "'")
+    }
+    let m_path = match mf_find_manifest(from_dir) {
+        Some(p) => p
+        None => {
+            return Err("package import '" + raw_spec + "' requires mora.toml in project or parent directory")
+        }
+    }
+    let manifest = mf_load_manifest(m_path)?
+    if !manifest.deps.has(pkg_name) {
+        return Err("package '" + pkg_name + "' is not listed under [dependencies] in '" + m_path + "'")
+    }
+    let dep = manifest.deps.get(pkg_name, mf_empty_dep(pkg_name))
+    let m_dir = mf_path_dirname(m_path)
+    var dep_root = ""
+    if dep.kind == "path" {
+        dep_root = mf_path_join_norm(m_dir, dep.path)
+        if !fs.exists(dep_root) {
+            return Err("dependency package path '" + dep_root + "' for '" + pkg_name + "' not found")
+        }
+    } else {
+        let lock_map = mf_load_lockfile(m_dir)
+        dep_root = mf_resolve_git_root(dep, lock_map)?
+    }
+    return mf_resolve_entry_inside_root(pkg_name, dep, dep_root, subpath)
+}
+
+fn mf_resolve_entry_file(maybe_file: Option[str]) -> Result[str, str] {
+    match maybe_file {
+        Some(f) => {
+            return Ok(f)
+        }
+        None => {}
+    }
+    let m_path = match mf_find_manifest(".") {
+        Some(p) => p
+        None => {
+            return Err("provide a .mr file path or run inside a project containing mora.toml")
+        }
+    }
+    let manifest = mf_load_manifest(m_path)?
+    let m_dir = mf_path_dirname(m_path)
+    return Ok(mf_path_join_norm(m_dir, manifest.entry))
+}

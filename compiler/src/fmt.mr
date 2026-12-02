@@ -1,0 +1,846 @@
+import "./lexer.mr"
+import "./parser.mr"
+enum FmtKind {
+    Word(str)
+    Number(str)
+    StrLit(str)
+    Plus
+    Minus
+    Star
+    Slash
+    Percent
+    At
+    Eq
+    EqEq
+    BangEq
+    Lt
+    LtEq
+    Gt
+    GtEq
+    AndAnd
+    OrOr
+    Bang
+    Arrow
+    FatArrow
+    ColonColon
+    DotDot
+    Dot
+    Comma
+    Colon
+    Question
+    LParen
+    RParen
+    LBrace
+    RBrace
+    LBracket
+    RBracket
+    Semicolon
+    Newline
+    LineComment(str)
+    BlockComment(str)
+}
+
+schema FmtEntry {
+    kind: FmtKind
+    is_unary: bool
+}
+
+fn fmt_kind_text(k: FmtKind) -> str {
+    return match k {
+        FmtKind::Word(s) => s
+        FmtKind::Number(s) => s
+        FmtKind::StrLit(s) => s
+        FmtKind::Plus => "+"
+        FmtKind::Minus => "-"
+        FmtKind::Star => "*"
+        FmtKind::Slash => "/"
+        FmtKind::Percent => "%"
+        FmtKind::At => "@"
+        FmtKind::Eq => "="
+        FmtKind::EqEq => "=="
+        FmtKind::BangEq => "!="
+        FmtKind::Lt => "<"
+        FmtKind::LtEq => "<="
+        FmtKind::Gt => ">"
+        FmtKind::GtEq => ">="
+        FmtKind::AndAnd => "&&"
+        FmtKind::OrOr => "||"
+        FmtKind::Bang => "!"
+        FmtKind::Arrow => "->"
+        FmtKind::FatArrow => "=>"
+        FmtKind::ColonColon => "::"
+        FmtKind::DotDot => ".."
+        FmtKind::Dot => "."
+        FmtKind::Comma => ","
+        FmtKind::Colon => ":"
+        FmtKind::Question => "?"
+        FmtKind::LParen => "("
+        FmtKind::RParen => ")"
+        FmtKind::LBrace => "{"
+        FmtKind::RBrace => "}"
+        FmtKind::LBracket => "["
+        FmtKind::RBracket => "]"
+        FmtKind::Semicolon => ";"
+        FmtKind::Newline => "\n"
+        FmtKind::LineComment(s) => s
+        FmtKind::BlockComment(s) => s
+    }
+}
+
+fn fmt_is_comment(k: FmtKind) -> bool {
+    return match k {
+        FmtKind::LineComment(_) => true
+        FmtKind::BlockComment(_) => true
+        _ => false
+    }
+}
+
+fn fmt_is_word_val(k: FmtKind, w: str) -> bool {
+    return match k {
+        FmtKind::Word(s) => s == w
+        _ => false
+    }
+}
+
+fn fmt_is_any_word(k: FmtKind) -> bool {
+    return match k {
+        FmtKind::Word(_) => true
+        _ => false
+    }
+}
+
+fn fmt_is_binary_op(k: FmtKind) -> bool {
+    return match k {
+        FmtKind::Plus => true
+        FmtKind::Minus => true
+        FmtKind::Star => true
+        FmtKind::Slash => true
+        FmtKind::Percent => true
+        FmtKind::At => true
+        FmtKind::Eq => true
+        FmtKind::EqEq => true
+        FmtKind::BangEq => true
+        FmtKind::Lt => true
+        FmtKind::LtEq => true
+        FmtKind::Gt => true
+        FmtKind::GtEq => true
+        FmtKind::AndAnd => true
+        FmtKind::OrOr => true
+        FmtKind::Arrow => true
+        FmtKind::FatArrow => true
+        _ => false
+    }
+}
+
+fn fmt_is_unary_prefix_ctx(k: FmtKind) -> bool {
+    return match k {
+        FmtKind::Eq => true
+        FmtKind::LParen => true
+        FmtKind::LBracket => true
+        FmtKind::LBrace => true
+        FmtKind::Comma => true
+        FmtKind::Colon => true
+        FmtKind::DotDot => true
+        FmtKind::Plus => true
+        FmtKind::Minus => true
+        FmtKind::Star => true
+        FmtKind::Slash => true
+        FmtKind::Percent => true
+        FmtKind::At => true
+        FmtKind::EqEq => true
+        FmtKind::BangEq => true
+        FmtKind::Lt => true
+        FmtKind::LtEq => true
+        FmtKind::Gt => true
+        FmtKind::GtEq => true
+        FmtKind::AndAnd => true
+        FmtKind::OrOr => true
+        FmtKind::Bang => true
+        FmtKind::Arrow => true
+        FmtKind::FatArrow => true
+        FmtKind::Word(w) => w == "return" || w == "if" || w == "while" || w == "in" || w == "match"
+        _ => false
+    }
+}
+
+fn fmt_scan_items(content: str) -> list[FmtKind] {
+    var items: list[FmtKind] = []
+    let n = len(content)
+    var pos = 0
+    while pos < n {
+        let b = str.byte_at(content, pos)
+        if b == 32 || b == 9 || b == 13 {
+            pos = pos + 1
+            continue
+        }
+        if b == 10 {
+            pos = pos + 1
+            items.push(FmtKind::Newline)
+            continue
+        }
+        if b == 47 && pos + 1 < n {
+            let b2 = str.byte_at(content, pos + 1)
+            if b2 == 47 {
+                let start = pos
+                pos = pos + 2
+                while pos < n && str.byte_at(content, pos) != 10 {
+                    pos = pos + 1
+                }
+                var end_c = pos
+                while end_c > start {
+                    let cb = str.byte_at(content, end_c - 1)
+                    if cb == 32 || cb == 9 || cb == 13 {
+                        end_c = end_c - 1
+                    } else {
+                        break
+                    }
+                }
+                items.push(FmtKind::LineComment(str.slice(content, start, end_c)))
+                continue
+            }
+            if b2 == 42 {
+                let start = pos
+                pos = pos + 2
+                var depth = 1
+                while pos < n && depth > 0 {
+                    if str.byte_at(content, pos) == 47 && pos + 1 < n && str.byte_at(content, pos + 1) == 42 {
+                        pos = pos + 2
+                        depth = depth + 1
+                    } else if str.byte_at(content, pos) == 42 && pos + 1 < n && str.byte_at(content, pos + 1) == 47 {
+                        pos = pos + 2
+                        depth = depth - 1
+                    } else {
+                        pos = pos + 1
+                    }
+                }
+                items.push(FmtKind::BlockComment(str.slice(content, start, pos)))
+                continue
+            }
+        }
+        if b == 34 {
+            let start = pos
+            pos = pos + 1
+            while pos < n {
+                let sb = str.byte_at(content, pos)
+                if sb == 92 && pos + 1 < n {
+                    pos = pos + 2
+                } else if sb == 34 {
+                    pos = pos + 1
+                    break
+                } else {
+                    pos = pos + 1
+                }
+            }
+            items.push(FmtKind::StrLit(str.slice(content, start, pos)))
+            continue
+        }
+        if b >= 48 && b <= 57 {
+            let start = pos
+            while pos < n {
+                let nb = str.byte_at(content, pos)
+                if (nb >= 48 && nb <= 57) || nb == 95 {
+                    pos = pos + 1
+                } else {
+                    break
+                }
+            }
+            if pos + 1 < n && str.byte_at(content, pos) == 46 {
+                let nb2 = str.byte_at(content, pos + 1)
+                if nb2 >= 48 && nb2 <= 57 {
+                    pos = pos + 1
+                    while pos < n {
+                        let nb3 = str.byte_at(content, pos)
+                        if (nb3 >= 48 && nb3 <= 57) || nb3 == 95 {
+                            pos = pos + 1
+                        } else {
+                            break
+                        }
+                    }
+                }
+            }
+            if pos < n && (str.byte_at(content, pos) == 101 || str.byte_at(content, pos) == 69) {
+                var valid_exp = false
+                if pos + 1 < n {
+                    let eb = str.byte_at(content, pos + 1)
+                    if eb >= 48 && eb <= 57 {
+                        valid_exp = true
+                    } else if (eb == 43 || eb == 45) && pos + 2 < n {
+                        let eb2 = str.byte_at(content, pos + 2)
+                        if eb2 >= 48 && eb2 <= 57 {
+                            valid_exp = true
+                        }
+                    }
+                }
+                if valid_exp {
+                    pos = pos + 1
+                    if pos < n && (str.byte_at(content, pos) == 43 || str.byte_at(content, pos) == 45) {
+                        pos = pos + 1
+                    }
+                    while pos < n {
+                        let eb3 = str.byte_at(content, pos)
+                        if (eb3 >= 48 && eb3 <= 57) || eb3 == 95 {
+                            pos = pos + 1
+                        } else {
+                            break
+                        }
+                    }
+                }
+            }
+            items.push(FmtKind::Number(str.slice(content, start, pos)))
+            continue
+        }
+        if is_alpha_byte(b) {
+            let start = pos
+            while pos < n && is_alnum_byte(str.byte_at(content, pos)) {
+                pos = pos + 1
+            }
+            items.push(FmtKind::Word(str.slice(content, start, pos)))
+            continue
+        }
+        if b == 43 {
+            pos = pos + 1
+            items.push(FmtKind::Plus)
+        } else if b == 45 {
+            if pos + 1 < n && str.byte_at(content, pos + 1) == 62 {
+                pos = pos + 2
+                items.push(FmtKind::Arrow)
+            } else {
+                pos = pos + 1
+                items.push(FmtKind::Minus)
+            }
+        } else if b == 42 {
+            pos = pos + 1
+            items.push(FmtKind::Star)
+        } else if b == 47 {
+            pos = pos + 1
+            items.push(FmtKind::Slash)
+        } else if b == 37 {
+            pos = pos + 1
+            items.push(FmtKind::Percent)
+        } else if b == 64 {
+            pos = pos + 1
+            items.push(FmtKind::At)
+        } else if b == 61 {
+            if pos + 1 < n && str.byte_at(content, pos + 1) == 61 {
+                pos = pos + 2
+                items.push(FmtKind::EqEq)
+            } else if pos + 1 < n && str.byte_at(content, pos + 1) == 62 {
+                pos = pos + 2
+                items.push(FmtKind::FatArrow)
+            } else {
+                pos = pos + 1
+                items.push(FmtKind::Eq)
+            }
+        } else if b == 33 {
+            if pos + 1 < n && str.byte_at(content, pos + 1) == 61 {
+                pos = pos + 2
+                items.push(FmtKind::BangEq)
+            } else {
+                pos = pos + 1
+                items.push(FmtKind::Bang)
+            }
+        } else if b == 60 {
+            if pos + 1 < n && str.byte_at(content, pos + 1) == 61 {
+                pos = pos + 2
+                items.push(FmtKind::LtEq)
+            } else {
+                pos = pos + 1
+                items.push(FmtKind::Lt)
+            }
+        } else if b == 62 {
+            if pos + 1 < n && str.byte_at(content, pos + 1) == 61 {
+                pos = pos + 2
+                items.push(FmtKind::GtEq)
+            } else {
+                pos = pos + 1
+                items.push(FmtKind::Gt)
+            }
+        } else if b == 38 && pos + 1 < n && str.byte_at(content, pos + 1) == 38 {
+            pos = pos + 2
+            items.push(FmtKind::AndAnd)
+        } else if b == 124 && pos + 1 < n && str.byte_at(content, pos + 1) == 124 {
+            pos = pos + 2
+            items.push(FmtKind::OrOr)
+        } else if b == 46 {
+            if pos + 1 < n && str.byte_at(content, pos + 1) == 46 {
+                pos = pos + 2
+                items.push(FmtKind::DotDot)
+            } else {
+                pos = pos + 1
+                items.push(FmtKind::Dot)
+            }
+        } else if b == 44 {
+            pos = pos + 1
+            items.push(FmtKind::Comma)
+        } else if b == 58 {
+            if pos + 1 < n && str.byte_at(content, pos + 1) == 58 {
+                pos = pos + 2
+                items.push(FmtKind::ColonColon)
+            } else {
+                pos = pos + 1
+                items.push(FmtKind::Colon)
+            }
+        } else if b == 63 {
+            pos = pos + 1
+            items.push(FmtKind::Question)
+        } else if b == 40 {
+            pos = pos + 1
+            items.push(FmtKind::LParen)
+        } else if b == 41 {
+            pos = pos + 1
+            items.push(FmtKind::RParen)
+        } else if b == 123 {
+            pos = pos + 1
+            items.push(FmtKind::LBrace)
+        } else if b == 125 {
+            pos = pos + 1
+            items.push(FmtKind::RBrace)
+        } else if b == 91 {
+            pos = pos + 1
+            items.push(FmtKind::LBracket)
+        } else if b == 93 {
+            pos = pos + 1
+            items.push(FmtKind::RBracket)
+        } else if b == 59 {
+            pos = pos + 1
+            items.push(FmtKind::Semicolon)
+        } else {
+            pos = pos + 1
+        }
+    }
+    return items
+}
+
+schema FmtState {
+    items: list[FmtKind]
+    chunks: list[str]
+    brace_depth: i64
+    paren_depth: i64
+    line_buf: list[FmtEntry]
+    inline_brace_depth: i64
+    pending_blank: bool
+    need_top_level_sep: bool
+    at_start_of_file: bool
+    just_flushed_structural: bool
+}
+
+fn fmt_next_non_nl(items: list[FmtKind], from: i64) -> Option[FmtKind] {
+    var idx = from
+    while idx < items.len() {
+        let it = items[idx]
+        let is_nl = match it {
+            FmtKind::Newline => true
+            FmtKind::Semicolon => true
+            _ => false
+        }
+        if is_nl {
+            idx = idx + 1
+        } else {
+            return Some(it)
+        }
+    }
+    let no_k: Option[FmtKind] = None
+    return no_k
+}
+
+fn fmt_is_single_line_brace_lit(st: FmtState, open_idx: i64) -> bool {
+    var prev_opt: Option[FmtKind] = None
+    var rev_i = st.line_buf.len() - 1
+    while rev_i >= 0 {
+        let k = st.line_buf[rev_i].kind
+        if !fmt_is_comment(k) {
+            prev_opt = Some(k)
+            break
+        }
+        rev_i = rev_i - 1
+    }
+    for ent in st.line_buf {
+        if fmt_is_word_val(ent.kind, "schema") {
+            return false
+        }
+    }
+    var is_struct_head = false
+    var is_map_expr_head = false
+    match prev_opt {
+        Some(pk) => {
+            match pk {
+                FmtKind::Word(w) => {
+                    if w != "else" && w != "try" && w != "catch" && w != "return" {
+                        is_struct_head = true
+                    }
+                    if w == "return" {
+                        is_map_expr_head = true
+                    }
+                }
+                FmtKind::Eq => {
+                    is_map_expr_head = true
+                }
+                FmtKind::LParen => {
+                    is_map_expr_head = true
+                }
+                FmtKind::LBracket => {
+                    is_map_expr_head = true
+                }
+                FmtKind::Comma => {
+                    is_map_expr_head = true
+                }
+                FmtKind::Colon => {
+                    is_map_expr_head = true
+                }
+                _ => {}
+            }
+        }
+        None => {}
+    }
+    if !is_struct_head && !is_map_expr_head {
+        return false
+    }
+
+    var j = open_idx + 1
+    var looks_like_lit = false
+    if j < st.items.len() && st.items[j] == FmtKind::RBrace {
+        looks_like_lit = true
+    } else if is_struct_head {
+        if j + 1 < st.items.len() && fmt_is_any_word(st.items[j]) && st.items[j + 1] == FmtKind::Colon {
+            looks_like_lit = true
+        }
+    } else {
+        var k = j
+        var inner_paren = 0
+        var inner_bracket = 0
+        var saw_colon = false
+        while k < st.items.len() {
+            let it = st.items[k]
+            if it == FmtKind::Newline || it == FmtKind::Semicolon || it == FmtKind::LBrace {
+                break
+            } else if it == FmtKind::RBrace && inner_paren == 0 && inner_bracket == 0 {
+                break
+            } else if it == FmtKind::LParen {
+                inner_paren = inner_paren + 1
+            } else if it == FmtKind::RParen {
+                if inner_paren > 0 {
+                    inner_paren = inner_paren - 1
+                }
+            } else if it == FmtKind::LBracket {
+                inner_bracket = inner_bracket + 1
+            } else if it == FmtKind::RBracket {
+                if inner_bracket > 0 {
+                    inner_bracket = inner_bracket - 1
+                }
+            } else if it == FmtKind::Colon && inner_paren == 0 && inner_bracket == 0 {
+                saw_colon = true
+                break
+            }
+            k = k + 1
+        }
+        looks_like_lit = saw_colon
+    }
+    if !looks_like_lit {
+        return false
+    }
+
+    var depth = 1
+    while j < st.items.len() {
+        let it = st.items[j]
+        if it == FmtKind::Newline || it == FmtKind::Semicolon {
+            return false
+        }
+        if it == FmtKind::LBrace {
+            depth = depth + 1
+        } else if it == FmtKind::RBrace {
+            depth = depth - 1
+            if depth == 0 {
+                return true
+            }
+        }
+        j = j + 1
+    }
+    return false
+}
+
+fn fmt_needs_space(prev: FmtKind, prev_unary: bool, curr: FmtKind, curr_unary: bool) -> bool {
+    if fmt_is_comment(curr) || fmt_is_comment(prev) {
+        return true
+    }
+    if prev_unary {
+        return false
+    }
+    if prev == FmtKind::LParen || prev == FmtKind::LBracket || prev == FmtKind::Dot || prev == FmtKind::DotDot || prev == FmtKind::ColonColon {
+        return false
+    }
+    if prev == FmtKind::Question && fmt_is_any_word(curr) {
+        return false
+    }
+    if curr == FmtKind::Comma || curr == FmtKind::Colon || curr == FmtKind::RParen || curr == FmtKind::RBracket || curr == FmtKind::Dot || curr == FmtKind::DotDot || curr == FmtKind::ColonColon {
+        return false
+    }
+    if curr == FmtKind::Question {
+        if fmt_is_any_word(prev) || prev == FmtKind::RParen || prev == FmtKind::RBracket || prev == FmtKind::RBrace || prev == FmtKind::Question {
+            return false
+        }
+    }
+    if prev == FmtKind::LBrace {
+        return curr != FmtKind::RBrace
+    }
+    if curr == FmtKind::RBrace {
+        return prev != FmtKind::LBrace
+    }
+    if curr == FmtKind::LBrace {
+        return true
+    }
+    if curr == FmtKind::LParen {
+        return match prev {
+            FmtKind::Word(w) => w == "if" || w == "while" || w == "for" || w == "return" || w == "catch" || w == "spawn" || w == "in" || w == "match"
+            FmtKind::RParen => false
+            FmtKind::RBracket => false
+            FmtKind::Question => false
+            _ => true
+        }
+    }
+    if curr == FmtKind::LBracket {
+        return match prev {
+            FmtKind::Word(w) => w == "return" || w == "in" || w == "if" || w == "while"
+            FmtKind::RParen => false
+            FmtKind::RBracket => false
+            FmtKind::Question => false
+            _ => true
+        }
+    }
+    if prev == FmtKind::Comma || prev == FmtKind::Colon {
+        return true
+    }
+    if curr_unary {
+        return true
+    }
+    if fmt_is_binary_op(prev) || fmt_is_binary_op(curr) {
+        return true
+    }
+    if prev == FmtKind::RParen || prev == FmtKind::RBracket {
+        return true
+    }
+    return true
+}
+
+fn fmt_push_token(st: FmtState, kind: FmtKind) -> FmtState {
+    var cur = st
+    var is_un = false
+    if kind == FmtKind::Minus || kind == FmtKind::Bang {
+        var found_prev = false
+        var prev_ctx = false
+        var ri = cur.line_buf.len() - 1
+        while ri >= 0 {
+            let pk = cur.line_buf[ri].kind
+            if !fmt_is_comment(pk) {
+                found_prev = true
+                prev_ctx = fmt_is_unary_prefix_ctx(pk)
+                break
+            }
+            ri = ri - 1
+        }
+        if !found_prev || prev_ctx {
+            is_un = true
+        }
+    }
+    cur.line_buf.push(FmtEntry { kind: kind, is_unary: is_un })
+    return cur
+}
+
+fn fmt_flush_line(st: FmtState) -> FmtState {
+    var cur = st
+    if cur.line_buf.len() == 0 {
+        return cur
+    }
+    if cur.brace_depth == 0 && cur.need_top_level_sep && !cur.at_start_of_file {
+        cur.chunks.push("\n")
+        cur.need_top_level_sep = false
+        cur.pending_blank = false
+    } else if cur.pending_blank && !cur.at_start_of_file {
+        cur.chunks.push("\n")
+        cur.pending_blank = false
+    } else {
+        cur.pending_blank = false
+    }
+
+    var lead_b = 0
+    var lead_p = 0
+    for ent in cur.line_buf {
+        if ent.kind == FmtKind::RBrace {
+            lead_b = lead_b + 1
+        } else if ent.kind == FmtKind::RParen || ent.kind == FmtKind::RBracket {
+            lead_p = lead_p + 1
+        } else {
+            break
+        }
+    }
+    var eff_b = cur.brace_depth - lead_b
+    if eff_b < 0 {
+        eff_b = 0
+    }
+    var eff_p = cur.paren_depth - lead_p
+    if eff_p < 0 {
+        eff_p = 0
+    }
+    let indent = eff_b + eff_p
+    for _ in 0..indent {
+        cur.chunks.push("    ")
+    }
+
+    for idx in 0..cur.line_buf.len() {
+        let ce = cur.line_buf[idx]
+        if idx > 0 {
+            let pe = cur.line_buf[idx - 1]
+            if fmt_needs_space(pe.kind, pe.is_unary, ce.kind, ce.is_unary) {
+                cur.chunks.push(" ")
+            }
+        }
+        cur.chunks.push(fmt_kind_text(ce.kind))
+    }
+    cur.chunks.push("\n")
+    cur.at_start_of_file = false
+
+    var closed_top = false
+    for ent in cur.line_buf {
+        if ent.kind == FmtKind::LBrace {
+            cur.brace_depth = cur.brace_depth + 1
+        } else if ent.kind == FmtKind::RBrace {
+            if cur.brace_depth > 0 {
+                cur.brace_depth = cur.brace_depth - 1
+            }
+            if cur.brace_depth == 0 {
+                closed_top = true
+            }
+        } else if ent.kind == FmtKind::LParen || ent.kind == FmtKind::LBracket {
+            cur.paren_depth = cur.paren_depth + 1
+        } else if ent.kind == FmtKind::RParen || ent.kind == FmtKind::RBracket {
+            if cur.paren_depth > 0 {
+                cur.paren_depth = cur.paren_depth - 1
+            }
+        }
+    }
+    let empty_lb: list[FmtEntry] = []
+    cur.line_buf = empty_lb
+    if closed_top {
+        cur.need_top_level_sep = true
+    }
+    return cur
+}
+
+fn fmt_run_items(items: list[FmtKind]) -> str {
+    let empty_ch: list[str] = []
+    let empty_lb: list[FmtEntry] = []
+    var st = FmtState {
+        items: items,
+        chunks: empty_ch,
+        brace_depth: 0,
+        paren_depth: 0,
+        line_buf: empty_lb,
+        inline_brace_depth: 0,
+        pending_blank: false,
+        need_top_level_sep: false,
+        at_start_of_file: true,
+        just_flushed_structural: false
+    }
+    var i = 0
+    while i < st.items.len() {
+        let item = st.items[i]
+        if item == FmtKind::Newline {
+            if st.just_flushed_structural {
+                st.just_flushed_structural = false
+            } else if st.line_buf.len() == 0 {
+                if st.brace_depth > 0 && !st.need_top_level_sep {
+                    st.pending_blank = true
+                }
+            } else {
+                st = fmt_flush_line(st)
+            }
+            i = i + 1
+        } else if item == FmtKind::Semicolon {
+            if st.line_buf.len() > 0 {
+                if i + 1 < st.items.len() && fmt_is_comment(st.items[i + 1]) {
+                    st = fmt_push_token(st, st.items[i + 1])
+                    i = i + 1
+                }
+                st = fmt_flush_line(st)
+                st.just_flushed_structural = true
+            }
+            i = i + 1
+        } else if item == FmtKind::LBrace {
+            st.just_flushed_structural = false
+            if st.inline_brace_depth > 0 || fmt_is_single_line_brace_lit(st, i) {
+                st.inline_brace_depth = st.inline_brace_depth + 1
+                st = fmt_push_token(st, FmtKind::LBrace)
+                i = i + 1
+                continue
+            }
+            if i + 1 < st.items.len() && st.items[i + 1] == FmtKind::RBrace {
+                st = fmt_push_token(st, FmtKind::LBrace)
+                st = fmt_push_token(st, FmtKind::RBrace)
+                i = i + 2
+                continue
+            }
+            st = fmt_push_token(st, FmtKind::LBrace)
+            if i + 1 < st.items.len() && fmt_is_comment(st.items[i + 1]) {
+                st = fmt_push_token(st, st.items[i + 1])
+                i = i + 1
+            }
+            st = fmt_flush_line(st)
+            st.just_flushed_structural = true
+            i = i + 1
+        } else if item == FmtKind::RBrace {
+            st.just_flushed_structural = false
+            if st.inline_brace_depth > 0 {
+                st.inline_brace_depth = st.inline_brace_depth - 1
+                st = fmt_push_token(st, FmtKind::RBrace)
+                i = i + 1
+                continue
+            }
+            if st.line_buf.len() > 0 {
+                st = fmt_flush_line(st)
+            }
+            st.pending_blank = false
+            st = fmt_push_token(st, FmtKind::RBrace)
+            var keep_else = false
+            match fmt_next_non_nl(st.items, i + 1) {
+                Some(nk) => {
+                    if fmt_is_word_val(nk, "else") || fmt_is_word_val(nk, "catch") {
+                        keep_else = true
+                    }
+                }
+                None => {}
+            }
+            if keep_else {
+                var j = i + 1
+                while j < st.items.len() && st.items[j] == FmtKind::Newline {
+                    j = j + 1
+                }
+                i = j
+                continue
+            }
+            if i + 1 < st.items.len() && fmt_is_comment(st.items[i + 1]) {
+                st = fmt_push_token(st, st.items[i + 1])
+                i = i + 1
+            }
+            st = fmt_flush_line(st)
+            st.just_flushed_structural = true
+            i = i + 1
+        } else {
+            st.just_flushed_structural = false
+            st = fmt_push_token(st, item)
+            i = i + 1
+        }
+    }
+    if st.line_buf.len() > 0 {
+        st = fmt_flush_line(st)
+    }
+    return str.join(st.chunks, "")
+}
+
+fn fmt_format_source(filename: str, content: str) -> Result[str, str] {
+    let toks = lex_source(filename, content)?
+    let _prog = parse_tokens(filename, toks)?
+    let items = fmt_scan_items(content)
+    let formatted = fmt_run_items(items)
+    let ftoks = lex_source(filename, formatted)?
+    let _fprog = parse_tokens(filename, ftoks)?
+    return Ok(formatted)
+}

@@ -213,7 +213,7 @@ fn cg_scan_stmts(stmts: list[Stmt], st: CgFeatures) -> CgFeatures {
     return cur
 }
 
-fn cg_scan_features(prog: Program) -> CgFeatures {
+fn cg_scan_features(prog: Program, include_tests: list[i64]) -> CgFeatures {
     var cur = CgFeatures { uses_tensor: false, uses_autograd: false, uses_gguf: false }
     for s in prog.schemas {
         for f in s.fields {
@@ -233,6 +233,11 @@ fn cg_scan_features(prog: Program) -> CgFeatures {
         }
         cur = cg_scan_type_ann(f.ret_ty, cur)
         cur = cg_scan_stmts(f.body, cur)
+    }
+    for ti in include_tests {
+        if ti >= 0 && ti < prog.tests.len() {
+            cur = cg_scan_stmts(prog.tests[ti].body, cur)
+        }
     }
     return cur
 }
@@ -3370,8 +3375,11 @@ fn cg_is_primitive_builtin(t: MType) -> bool {
     }
 }
 
-fn emit_c99(checked: CheckedProgram) -> Result[str, str] {
-    let feat = cg_scan_features(checked.prog)
+fn cg_emit_c99_core(checked: CheckedProgram, is_test_mode: bool, test_indices: list[i64]) -> Result[str, str] {
+    if !is_test_mode && !checked.fns.has("main") {
+        return Err("program has no entry point 'fn main()'")
+    }
+    let feat = cg_scan_features(checked.prog, test_indices)
     let use_ag = feat.uses_autograd
     var out: list[str] = []
     out.push(emit_runtime_c())
@@ -3439,6 +3447,27 @@ fn emit_c99(checked: CheckedProgram) -> Result[str, str] {
         }
         fn_lines.push("}")
         fn_lines.push("")
+    }
+
+    if is_test_mode {
+        for ti in test_indices {
+            if ti >= 0 && ti < checked.prog.tests.len() {
+                let td = checked.prog.tests[ti]
+                fn_lines.push("static void mc_test_" + str(ti) + "(void) {")
+                let empty_sc_t: map[str, MType] = {}
+                let empty_sc_c: map[str, str] = {}
+                let tctx = CgCtx { schemas: checked.schemas, enums: checked.enums, fns: checked.fns, ret_ty: MType::TVoid, use_autograd: use_ag, scopes: [empty_sc_t], c_names: [empty_sc_c], loop_id: 0 }
+                let tbres = cg_emit_block(tctx, td.body, false, 0, 0, 0, 0)?
+                for t in tbres.types {
+                    all_types[cg_mangle(t)] = t
+                }
+                for s in tbres.stmts {
+                    fn_lines.push(s)
+                }
+                fn_lines.push("}")
+                fn_lines.push("")
+            }
+        }
     }
 
     // 1. Unified composite typedefs
@@ -3765,7 +3794,17 @@ fn emit_c99(checked: CheckedProgram) -> Result[str, str] {
     out.push("int main(int argc, char **argv) {")
     out.push("    g_mc_argc = argc;")
     out.push("    g_mc_argv = argv;")
-    out.push("    mc_fn_main();")
+    if is_test_mode {
+        out.push("    int _tid = argc > 1 ? atoi(argv[1]) : -1;")
+        out.push("    switch (_tid) {")
+        for ti in test_indices {
+            out.push("        case " + str(ti) + ": mc_test_" + str(ti) + "(); break;")
+        }
+        out.push("        default: fprintf(stderr, \"unknown test index %d\\n\", _tid); return 1;")
+        out.push("    }")
+    } else {
+        out.push("    mc_fn_main();")
+    }
     if feat.uses_autograd {
         out.push("    mc_ag_free();")
     }
@@ -3773,4 +3812,13 @@ fn emit_c99(checked: CheckedProgram) -> Result[str, str] {
     out.push("    return 0;")
     out.push("}")
     return Ok(str.join(out, "\n") + "\n")
+}
+
+fn emit_c99(checked: CheckedProgram) -> Result[str, str] {
+    let empty_t: list[i64] = []
+    return cg_emit_c99_core(checked, false, empty_t)
+}
+
+fn emit_c99_tests(checked: CheckedProgram, test_indices: list[i64]) -> Result[str, str] {
+    return cg_emit_c99_core(checked, true, test_indices)
 }

@@ -1,18 +1,362 @@
 import "./loader.mr"
 import "./checker.mr"
 import "./codegen_c.mr"
+import "./fmt.mr"
+schema DiscoveredTestFile {
+    path: str
+    explicit: bool
+}
+
 fn compile_to_c(entry_path: str) -> Result[str, str] {
     let prog = load_program(entry_path)?
     let checked = check_program(prog)?
     return emit_c99(checked)
 }
 
+fn invoke_cc_binary(c_src: str, out_bin: str) -> Result[str, str] {
+    let c_tmp = out_bin + ".morac.c"
+    fs.write(c_tmp, c_src)
+    let cc = env.get_or("CC", "cc")
+    let pr = proc.run(cc, ["-std=c99", "-O2", "-pthread", c_tmp, "-o", out_bin, "-lm"])
+    if fs.exists(c_tmp) {
+        fs.remove(c_tmp)
+    }
+    if pr.status != 0 {
+        return Err("C compiler failed:\n" + pr.stderr)
+    }
+    return Ok(out_bin)
+}
+
+fn print_raw_stdout(s: str) {
+    if len(s) == 0 {
+        return
+    }
+    if str.ends_with(s, "\n") {
+        print(str.slice(s, 0, len(s) - 1))
+    } else {
+        print(s)
+    }
+}
+
+fn print_raw_stderr(s: str) {
+    if len(s) == 0 {
+        return
+    }
+    if str.ends_with(s, "\n") {
+        io.eprint(str.slice(s, 0, len(s) - 1))
+    } else {
+        io.eprint(s)
+    }
+}
+
+fn walk_test_dir(dir: str, out: list[DiscoveredTestFile]) -> Result[list[DiscoveredTestFile], str] {
+    var cur = out
+    let entries = fs.list_dir(dir)
+    for name in entries {
+        if str.starts_with(name, ".") || name == "target" || name == "node_modules" || name == "example" {
+            continue
+        }
+        let child = mf_path_join_norm(dir, name)
+        if fs.is_dir(child) {
+            cur = walk_test_dir(child, cur)?
+        } else if str.ends_with(child, ".mr") {
+            cur.push(DiscoveredTestFile { path: child, explicit: false })
+        }
+    }
+    return Ok(cur)
+}
+
+fn discover_test_files(paths: list[str]) -> Result[list[DiscoveredTestFile], str] {
+    var roots = paths
+    if roots.len() == 0 {
+        roots = ["."]
+    }
+    var out: list[DiscoveredTestFile] = []
+    for p in roots {
+        if !fs.exists(p) {
+            return Err("test path not found: " + p)
+        }
+        if fs.is_dir(p) {
+            out = walk_test_dir(p, out)?
+        } else {
+            out.push(DiscoveredTestFile { path: p, explicit: true })
+        }
+    }
+    return Ok(out)
+}
+
+fn cmd_fmt(args: list[str]) -> i64 {
+    var check = false
+    var stdout_flag = false
+    var files: list[str] = []
+    for i in 1..args.len() {
+        let a = args[i]
+        if a == "--check" {
+            check = true
+        } else if a == "--stdout" {
+            stdout_flag = true
+        } else if str.starts_with(a, "-") {
+            io.eprint("error: unknown flag for morac fmt: " + a)
+            return 1
+        } else {
+            files.push(a)
+        }
+    }
+    if files.len() == 0 {
+        io.eprint("error: morac fmt expects <file.mr...>")
+        return 1
+    }
+    if stdout_flag && files.len() != 1 {
+        io.eprint("error: morac fmt --stdout expects exactly 1 file")
+        return 1
+    }
+    var needs_format = false
+    var had_error = false
+    for f in files {
+        if !fs.exists(f) || fs.is_dir(f) {
+            io.eprint("error: cannot read file '" + f + "'")
+            had_error = true
+            continue
+        }
+        let raw = fs.read(f)
+        let res = fmt_format_source(f, raw)
+        match res {
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                had_error = true
+            }
+            Ok(formatted) => {
+                if stdout_flag {
+                    print_raw_stdout(formatted)
+                } else if check {
+                    if formatted != raw {
+                        needs_format = true
+                        io.eprint("Needs formatting: " + f)
+                    }
+                } else if formatted != raw {
+                    fs.write(f, formatted)
+                    print("Formatted: " + f)
+                }
+            }
+        }
+    }
+    if had_error || (check && needs_format) {
+        return 1
+    }
+    return 0
+}
+
+fn cmd_test(args: list[str]) -> i64 {
+    var paths: list[str] = []
+    var filter = ""
+    var i = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--filter" {
+            if i + 1 >= args.len() {
+                io.eprint("error: morac test --filter expects a pattern")
+                return 1
+            }
+            filter = args[i + 1]
+            i = i + 2
+        } else if str.starts_with(a, "--filter=") {
+            filter = str.slice(a, 9, len(a))
+            i = i + 1
+        } else if str.starts_with(a, "-") {
+            io.eprint("error: unknown flag for morac test: " + a)
+            return 1
+        } else {
+            paths.push(a)
+            i = i + 1
+        }
+    }
+
+    let files = match discover_test_files(paths) {
+        Ok(v) => v
+        Err(msg) => {
+            io.eprint("error: " + msg)
+            return 1
+        }
+    }
+
+    var total_passed = 0
+    var total_failed = 0
+    var had_error = false
+    let tmp_dir = env.get_or("TMPDIR", "/tmp")
+
+    for df in files {
+        if !df.explicit {
+            let raw = fs.read(df.path)
+            let toks_res = lex_source(df.path, raw)
+            var has_tests = false
+            match toks_res {
+                Ok(toks) => {
+                    match parse_tokens(df.path, toks) {
+                        Ok(p) => {
+                            if p.tests.len() > 0 {
+                                has_tests = true
+                            }
+                        }
+                        Err(_) => {
+                            has_tests = true
+                        }
+                    }
+                }
+                Err(_) => {
+                    has_tests = true
+                }
+            }
+            if !has_tests {
+                continue
+            }
+        }
+
+        let prog = match load_program(df.path) {
+            Ok(p) => p
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                had_error = true
+                continue
+            }
+        }
+        let checked = match check_program(prog) {
+            Ok(c) => c
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                had_error = true
+                continue
+            }
+        }
+
+        let abs_target = mf_abs_norm(df.path)
+        var indices: list[i64] = []
+        for ti in 0..checked.prog.tests.len() {
+            let td = checked.prog.tests[ti]
+            if td.file == abs_target {
+                if filter == "" || str.contains(td.name, filter) {
+                    indices.push(ti)
+                }
+            }
+        }
+        if indices.len() == 0 {
+            continue
+        }
+
+        let c_src = match emit_c99_tests(checked, indices) {
+            Ok(s) => s
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                had_error = true
+                continue
+            }
+        }
+        let bin_path = mf_path_join_norm(tmp_dir, "morac_test_" + str.slice(mf_sha256_hex(abs_target), 0, 12))
+        match invoke_cc_binary(c_src, bin_path) {
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                had_error = true
+                continue
+            }
+            Ok(_) => {}
+        }
+
+        for ti in indices {
+            let td = checked.prog.tests[ti]
+            let pr = proc.run(bin_path, [str(ti)])
+            if pr.status == 0 {
+                total_passed = total_passed + 1
+                print("  PASS  " + df.path + " :: " + td.name + " (0 ms)")
+            } else {
+                total_failed = total_failed + 1
+                print("  FAIL  " + df.path + " :: " + td.name + " (0 ms)")
+                print_raw_stderr(pr.stderr)
+            }
+        }
+        if fs.exists(bin_path) {
+            fs.remove(bin_path)
+        }
+    }
+
+    let ok = total_failed == 0 && !had_error
+    var st_word = "FAILED"
+    if ok {
+        st_word = "ok"
+    }
+    print("test result: " + st_word + ". " + str(total_passed) + " passed; " + str(total_failed) + " failed")
+    if ok {
+        return 0
+    }
+    return 1
+}
+
+fn cmd_run(args: list[str]) -> i64 {
+    var maybe_file: Option[str] = None
+    var user_args: list[str] = []
+    if args.len() >= 2 && args[1] != "--" {
+        maybe_file = Some(args[1])
+        var sep = -1
+        for i in 2..args.len() {
+            if args[i] == "--" {
+                sep = i
+                break
+            }
+        }
+        if sep >= 0 {
+            for j in (sep + 1)..args.len() {
+                user_args.push(args[j])
+            }
+        } else {
+            for j in 2..args.len() {
+                user_args.push(args[j])
+            }
+        }
+    } else if args.len() >= 2 && args[1] == "--" {
+        for j in 2..args.len() {
+            user_args.push(args[j])
+        }
+    }
+
+    let entry_path = match mf_resolve_entry_file(maybe_file) {
+        Ok(p) => p
+        Err(msg) => {
+            io.eprint("error: " + msg)
+            return 1
+        }
+    }
+    let c_src = match compile_to_c(entry_path) {
+        Ok(s) => s
+        Err(msg) => {
+            io.eprint("error: " + msg)
+            return 1
+        }
+    }
+    let tmp_dir = env.get_or("TMPDIR", "/tmp")
+    let bin_path = mf_path_join_norm(tmp_dir, "morac_run_" + str.slice(mf_sha256_hex(mf_abs_norm(entry_path)), 0, 12))
+    match invoke_cc_binary(c_src, bin_path) {
+        Err(msg) => {
+            io.eprint("error: " + msg)
+            return 1
+        }
+        Ok(_) => {}
+    }
+    let pr = proc.run(bin_path, user_args)
+    if fs.exists(bin_path) {
+        fs.remove(bin_path)
+    }
+    print_raw_stdout(pr.stdout)
+    print_raw_stderr(pr.stderr)
+    return pr.status
+}
+
 fn print_usage() {
-    print("morac 0.3.0 (Stage 2a Self-Hosting Mora Compiler)")
+    print("morac 0.3.0 (Stage 2b Self-Hosting Mora Compiler)")
     print("Usage:")
-    print("  morac check <file.mr>")
-    print("  morac emit-c <file.mr> -o <out.c>")
-    print("  morac build <file.mr> -o <out_bin>")
+    print("  morac check [file.mr]")
+    print("  morac run [file.mr] [-- <args...>]")
+    print("  morac test [paths...] [--filter substr]")
+    print("  morac fmt <file.mr...> [--check] [--stdout]")
+    print("  morac emit-c [file.mr] -o <out.c>")
+    print("  morac build [file.mr] -o <out_bin>")
     print("  morac version")
 }
 
@@ -32,78 +376,107 @@ fn run_cli(args: list[str]) -> i64 {
     }
 
     if cmd == "check" {
-        if args.len() < 2 {
-            io.eprint("error: morac check expects <file.mr>")
-            return 1
+        var maybe_f: Option[str] = None
+        if args.len() >= 2 {
+            maybe_f = Some(args[1])
         }
-        let path = args[1]
-        let prog_res = load_program(path)
-        return match prog_res {
+        let path = match mf_resolve_entry_file(maybe_f) {
+            Ok(p) => p
             Err(msg) => {
                 io.eprint("error: " + msg)
                 return 1
             }
-            Ok(prog) => {
-                let chk_res = check_program(prog)
-                return match chk_res {
-                    Err(msg) => {
-                        io.eprint("error: " + msg)
-                        return 1
-                    }
-                    Ok(_) => {
-                        print("OK: " + path)
-                        return 0
-                    }
-                }
+        }
+        let prog = match load_program(path) {
+            Ok(p) => p
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                return 1
             }
         }
+        let _chk = match check_program(prog) {
+            Ok(c) => c
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                return 1
+            }
+        }
+        print("OK: " + path)
+        return 0
+    }
+
+    if cmd == "run" {
+        return cmd_run(args)
+    }
+    if cmd == "fmt" {
+        return cmd_fmt(args)
+    }
+    if cmd == "test" {
+        return cmd_test(args)
     }
 
     if cmd == "emit-c" {
-        if args.len() < 4 || args[2] != "-o" {
-            io.eprint("error: morac emit-c expects <file.mr> -o <out.c>")
+        var maybe_f: Option[str] = None
+        var out_c = ""
+        if args.len() >= 4 && args[2] == "-o" {
+            maybe_f = Some(args[1])
+            out_c = args[3]
+        } else if args.len() >= 3 && args[1] == "-o" {
+            out_c = args[2]
+        } else {
+            io.eprint("error: morac emit-c expects [file.mr] -o <out.c>")
             return 1
         }
-        let in_path = args[1]
-        let out_c = args[3]
-        let c_res = compile_to_c(in_path)
-        return match c_res {
+        let in_path = match mf_resolve_entry_file(maybe_f) {
+            Ok(p) => p
             Err(msg) => {
                 io.eprint("error: " + msg)
                 return 1
             }
-            Ok(c_src) => {
-                fs.write(out_c, c_src)
-                return 0
+        }
+        let c_src = match compile_to_c(in_path) {
+            Ok(s) => s
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                return 1
             }
         }
+        fs.write(out_c, c_src)
+        return 0
     }
 
     if cmd == "build" {
-        if args.len() < 4 || args[2] != "-o" {
-            io.eprint("error: morac build expects <file.mr> -o <out_bin>")
+        var maybe_f: Option[str] = None
+        var out_bin = ""
+        if args.len() >= 4 && args[2] == "-o" {
+            maybe_f = Some(args[1])
+            out_bin = args[3]
+        } else if args.len() >= 3 && args[1] == "-o" {
+            out_bin = args[2]
+        } else {
+            io.eprint("error: morac build expects [file.mr] -o <out_bin>")
             return 1
         }
-        let in_path = args[1]
-        let out_bin = args[3]
-        let c_res = compile_to_c(in_path)
-        return match c_res {
+        let in_path = match mf_resolve_entry_file(maybe_f) {
+            Ok(p) => p
             Err(msg) => {
                 io.eprint("error: " + msg)
                 return 1
             }
-            Ok(c_src) => {
-                let c_tmp = out_bin + ".morac.c"
-                fs.write(c_tmp, c_src)
-                let cc = env.get_or("CC", "cc")
-                let pr = proc.run(cc, ["-std=c99", "-O2", c_tmp, "-o", out_bin, "-lm"])
-                if fs.exists(c_tmp) {
-                    fs.remove(c_tmp)
-                }
-                if pr.status != 0 {
-                    io.eprint("error: C compiler failed:\n" + pr.stderr)
-                    return 1
-                }
+        }
+        let c_src = match compile_to_c(in_path) {
+            Ok(s) => s
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                return 1
+            }
+        }
+        match invoke_cc_binary(c_src, out_bin) {
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                return 1
+            }
+            Ok(_) => {
                 return 0
             }
         }
