@@ -4527,3 +4527,278 @@ fn main() {
         "native stdout mismatch"
     );
 }
+
+#[test]
+fn p16_git_dependency_pkg_add_lock_check_run_and_bundle() {
+    let dir = TempDirGuard::new("p16_git_dep");
+    let cache_dir = dir.file("pkg_cache");
+    let repo_dir = dir.file("mathgit_upstream");
+    let app_dir = dir.file("consumer_app");
+    let bundle_bin = dir.file("consumer_bundle");
+    let native_bin = dir.file("consumer_native");
+
+    let run_git_repo = |args: &[&str]| -> String {
+        let out = Command::new("git")
+            .current_dir(&repo_dir)
+            .args([
+                "-c",
+                "user.name=MoraTest",
+                "-c",
+                "user.email=test@mora.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    fs::create_dir_all(repo_dir.join("src")).unwrap();
+    let init_git = Command::new("git")
+        .current_dir(&repo_dir)
+        .args(["-c", "init.defaultBranch=main", "init"])
+        .output()
+        .unwrap();
+    assert!(
+        init_git.status.success(),
+        "git init failed: {}",
+        String::from_utf8_lossy(&init_git.stderr)
+    );
+    fs::write(
+        repo_dir.join("mora.toml"),
+        "[package]\nname = \"mathgit\"\nversion = \"0.1.0\"\nentry = \"src/lib.mr\"\n",
+    )
+    .unwrap();
+    fs::write(
+        repo_dir.join("src/lib.mr"),
+        "fn pkg_scale(x: f32[N]) -> f32 {\n    return sum(x * 2.0)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo_dir.join("src/extra.mr"),
+        "fn pkg_tag() -> i64 {\n    return 101\n}\n",
+    )
+    .unwrap();
+    run_git_repo(&["add", "."]);
+    run_git_repo(&["commit", "-m", "release v0.1.0"]);
+    run_git_repo(&["tag", "v0.1.0"]);
+    let sha1 = run_git_repo(&["rev-parse", "HEAD"]);
+
+    fs::write(
+        repo_dir.join("src/lib.mr"),
+        "fn pkg_scale(x: f32[N]) -> f32 {\n    return sum(x * 3.0)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo_dir.join("src/extra.mr"),
+        "fn pkg_tag() -> i64 {\n    return 202\n}\n",
+    )
+    .unwrap();
+    run_git_repo(&["add", "src/lib.mr", "src/extra.mr"]);
+    run_git_repo(&["commit", "-m", "main v0.2.0"]);
+    let sha2 = run_git_repo(&["rev-parse", "HEAD"]);
+    assert_ne!(sha1, sha2);
+
+    let repo_url = {
+        let s = repo_dir.to_string_lossy().replace('\\', "/");
+        if s.starts_with('/') {
+            format!("file://{}", s)
+        } else {
+            format!("file:///{}", s)
+        }
+    };
+
+    let init_app = Command::new(mora_bin())
+        .arg("init")
+        .arg(&app_dir)
+        .arg("--name")
+        .arg("consumer_app")
+        .output()
+        .unwrap();
+    assert!(
+        init_app.status.success(),
+        "mora init failed: {}",
+        String::from_utf8_lossy(&init_app.stderr)
+    );
+
+    let add_tag = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .args([
+            "pkg", "add", "mathgit", "--git", &repo_url, "--tag", "v0.1.0", "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add_tag.status.success(),
+        "mora pkg add --git failed: {}",
+        String::from_utf8_lossy(&add_tag.stderr)
+    );
+    let add_json: Value = serde_json::from_slice(&add_tag.stdout).unwrap();
+    assert_eq!(add_json["source"], "git");
+    assert_eq!(add_json["tag"], "v0.1.0");
+
+    let list_out = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .args(["pkg", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(list_out.status.success());
+    let list_json: Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(list_json["dependencies"][0]["source"], "git");
+    assert_eq!(list_json["dependencies"][0]["tag"], "v0.1.0");
+
+    let lock_out = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .args(["pkg", "lock", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        lock_out.status.success(),
+        "mora pkg lock failed: {}",
+        String::from_utf8_lossy(&lock_out.stderr)
+    );
+    let lock_json: Value = serde_json::from_slice(&lock_out.stdout).unwrap();
+    assert_eq!(lock_json["packages"][0]["source"], "git");
+    assert_eq!(lock_json["packages"][0]["rev"], sha1);
+    assert_eq!(
+        lock_json["packages"][0]["sha256"].as_str().unwrap().len(),
+        64
+    );
+    let lock_text = fs::read_to_string(app_dir.join("mora.lock")).unwrap();
+    assert!(
+        lock_text.contains("source = \"git\"") && !lock_text.contains(cache_dir.to_string_lossy().as_ref()),
+        "unexpected mora.lock contents: {}",
+        lock_text
+    );
+
+    fs::write(
+        app_dir.join("src/main.mr"),
+        r#"
+import "mathgit"
+import "mathgit/extra"
+
+fn main() {
+    let x = ones(4)
+    print(pkg_scale(x))
+    print(pkg_tag())
+}
+"#,
+    )
+    .unwrap();
+
+    let pkg_chk = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .args(["pkg", "check"])
+        .output()
+        .unwrap();
+    assert!(
+        pkg_chk.status.success(),
+        "mora pkg check failed: {}",
+        String::from_utf8_lossy(&pkg_chk.stderr)
+    );
+
+    let run_v1 = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .arg("run")
+        .output()
+        .unwrap();
+    assert!(
+        run_v1.status.success(),
+        "mora run v1 failed: {}",
+        String::from_utf8_lossy(&run_v1.stderr)
+    );
+    let out_v1 = String::from_utf8_lossy(&run_v1.stdout).replace("\r\n", "\n");
+    assert_eq!(out_v1.trim(), "8\n101");
+
+    let bld_bundle = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .args(["build", "-o"])
+        .arg(&bundle_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld_bundle.status.success(),
+        "mora build failed: {}",
+        String::from_utf8_lossy(&bld_bundle.stderr)
+    );
+    let bbytes = fs::read(&bundle_bin).unwrap();
+    assert!(bbytes.ends_with(b"MORA_BUNDLE_V02!"));
+
+    // Bundled executable runs cleanly even without any git cache directory
+    let run_bundle = Command::new(&bundle_bin)
+        .env("MORA_PKG_CACHE", dir.file("nonexistent_cache"))
+        .output()
+        .unwrap();
+    assert!(run_bundle.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run_bundle.stdout).replace("\r\n", "\n"),
+        out_v1
+    );
+
+    let bld_native = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .args(["build", "--native", "-o"])
+        .arg(&native_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld_native.status.success(),
+        "mora build --native failed: {}",
+        String::from_utf8_lossy(&bld_native.stderr)
+    );
+    let run_native = Command::new(&native_bin).output().unwrap();
+    assert!(run_native.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run_native.stdout).replace("\r\n", "\n"),
+        out_v1
+    );
+
+    // Switch dependency to `--branch main` and re-lock -> resolves commit 2
+    let add_branch = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .args(["pkg", "add", "mathgit", "--git", &repo_url, "--branch", "main"])
+        .output()
+        .unwrap();
+    assert!(
+        add_branch.status.success(),
+        "mora pkg add --branch failed: {}",
+        String::from_utf8_lossy(&add_branch.stderr)
+    );
+    let lock_v2 = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .args(["pkg", "lock", "--json"])
+        .output()
+        .unwrap();
+    assert!(lock_v2.status.success());
+    let lock_v2_json: Value = serde_json::from_slice(&lock_v2.stdout).unwrap();
+    assert_eq!(lock_v2_json["packages"][0]["rev"], sha2);
+
+    let run_v2 = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .arg("run")
+        .output()
+        .unwrap();
+    assert!(run_v2.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run_v2.stdout)
+            .replace("\r\n", "\n")
+            .trim(),
+        "12\n202"
+    );
+}

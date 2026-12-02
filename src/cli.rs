@@ -23,7 +23,8 @@ use crate::interpreter::{run_program, run_tests_for_file};
 use crate::ir::lower_program;
 use crate::lexer::lex;
 use crate::manifest::{
-    add_dependency, find_manifest, init_project, load_manifest, write_lockfile,
+    add_dependency_spec, find_manifest, init_project, load_manifest, write_lockfile,
+    DependencySource, DependencySpec,
 };
 use crate::parser::parse;
 use crate::runtime::{load_dotenv_for_target, RuntimeConfig};
@@ -186,13 +187,28 @@ pub enum PkgCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Register a local path dependency in mora.toml
+    /// Register a local path or git dependency in mora.toml
     Add {
         /// Dependency package name (for `import "<name>"`)
         name: String,
         /// Local directory or .mr file path relative to mora.toml
-        #[arg(long = "path")]
-        dep_path: String,
+        #[arg(long = "path", conflicts_with = "git")]
+        dep_path: Option<String>,
+        /// Git repository URL (https://, ssh://, file://, etc.)
+        #[arg(long = "git", conflicts_with = "dep_path")]
+        git: Option<String>,
+        /// Pin git dependency to an exact commit SHA
+        #[arg(long = "rev", requires = "git", conflicts_with_all = ["branch", "tag"])]
+        rev: Option<String>,
+        /// Track a git branch
+        #[arg(long = "branch", requires = "git", conflicts_with_all = ["rev", "tag"])]
+        branch: Option<String>,
+        /// Pin git dependency to a git tag
+        #[arg(long = "tag", requires = "git", conflicts_with_all = ["rev", "branch"])]
+        tag: Option<String>,
+        /// Subdirectory inside git repository containing the Mora package
+        #[arg(long = "subdir", requires = "git")]
+        subdir: Option<String>,
         /// Optional custom entry file inside dependency directory
         #[arg(long)]
         entry: Option<String>,
@@ -944,12 +960,29 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
                 let deps: Vec<_> = m
                     .dependencies
                     .values()
-                    .map(|d| {
-                        serde_json::json!({
+                    .map(|d| match &d.source {
+                        DependencySource::Path(p) => serde_json::json!({
                             "name": d.name,
-                            "path": d.path,
+                            "source": "path",
+                            "path": p,
                             "entry": d.entry,
-                        })
+                        }),
+                        DependencySource::Git {
+                            url,
+                            rev,
+                            branch,
+                            tag,
+                            subdir,
+                        } => serde_json::json!({
+                            "name": d.name,
+                            "source": "git",
+                            "git": url,
+                            "rev": rev,
+                            "branch": branch,
+                            "tag": tag,
+                            "subdir": subdir,
+                            "entry": d.entry,
+                        }),
                     })
                     .collect();
                 let out = serde_json::json!({
@@ -970,8 +1003,8 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
                     println!("Dependencies:");
                     for (k, d) in &m.dependencies {
                         match &d.entry {
-                            Some(e) => println!("  - {} = {} (entry: {})", k, d.path, e),
-                            None => println!("  - {} = {}", k, d.path),
+                            Some(e) => println!("  - {} = {} (entry: {})", k, d.display_source(), e),
+                            None => println!("  - {} = {}", k, d.display_source()),
                         }
                     }
                 }
@@ -1028,6 +1061,11 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
         PkgCommand::Add {
             name,
             dep_path,
+            git,
+            rev,
+            branch,
+            tag,
+            subdir,
             entry,
             manifest,
             json,
@@ -1036,20 +1074,68 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            match add_dependency(&mpath, &name, &dep_path, entry.as_deref()) {
+            let source = match (dep_path, git) {
+                (Some(p), None) => DependencySource::Path(p),
+                (None, Some(url)) => DependencySource::Git {
+                    url,
+                    rev,
+                    branch,
+                    tag,
+                    subdir,
+                },
+                _ => {
+                    emit_simple_error(
+                        codes::E0204_MODULE_ERROR,
+                        "manifest",
+                        &mpath.to_string_lossy(),
+                        "harus menyertakan `--path <dir>` atau `--git <url>`".to_string(),
+                        json,
+                    );
+                    return ExitCode::from(1);
+                }
+            };
+            let spec = DependencySpec {
+                name: name.clone(),
+                source: source.clone(),
+                entry: entry.clone(),
+            };
+            match add_dependency_spec(&mpath, spec.clone()) {
                 Ok(()) => {
                     if json {
-                        println!(
-                            "{}",
-                            serde_json::json!({
+                        let out = match &source {
+                            DependencySource::Path(p) => serde_json::json!({
                                 "status": "ok",
                                 "added": name,
-                                "path": dep_path,
+                                "source": "path",
+                                "path": p,
                                 "manifest": mpath.to_string_lossy(),
-                            })
-                        );
+                            }),
+                            DependencySource::Git {
+                                url,
+                                rev,
+                                branch,
+                                tag,
+                                subdir,
+                            } => serde_json::json!({
+                                "status": "ok",
+                                "added": name,
+                                "source": "git",
+                                "git": url,
+                                "rev": rev,
+                                "branch": branch,
+                                "tag": tag,
+                                "subdir": subdir,
+                                "manifest": mpath.to_string_lossy(),
+                            }),
+                        };
+                        println!("{}", out);
                     } else {
-                        println!("Added dependency '{}' = {} to {}", name, dep_path, mpath.display());
+                        println!(
+                            "Added dependency '{}' = {} to {}",
+                            name,
+                            spec.display_source(),
+                            mpath.display()
+                        );
                     }
                     ExitCode::SUCCESS
                 }
@@ -1078,7 +1164,12 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
                             .map(|d| {
                                 serde_json::json!({
                                     "name": d.name,
+                                    "source": d.source_kind,
                                     "path": d.path,
+                                    "git": d.git,
+                                    "ref": d.git_ref,
+                                    "rev": d.rev,
+                                    "subdir": d.subdir,
                                     "entry": d.entry_rel,
                                     "sha256": d.sha256,
                                 })
