@@ -104,6 +104,20 @@ fn expr_uses_db(expr: &Expr) -> bool {
                     crate::ast::MatchArmBody::Block(b) => block_uses_db(b),
                 })
         }
+        ExprKind::Select { arms } => arms.iter().any(|arm| {
+            let src_used = match &arm.source {
+                crate::ast::SelectSource::ChanRecv(e)
+                | crate::ast::SelectSource::ChildStdout(e)
+                | crate::ast::SelectSource::ChildStderr(e)
+                | crate::ast::SelectSource::Timeout(e) => expr_uses_db(e),
+                crate::ast::SelectSource::Default(_) => false,
+            };
+            let body_used = match &arm.body {
+                crate::ast::MatchArmBody::Expr(e) => expr_uses_db(e),
+                crate::ast::MatchArmBody::Block(b) => block_uses_db(b),
+            };
+            src_used || body_used
+        }),
         _ => false,
     }
 }
@@ -185,6 +199,20 @@ fn expr_uses_https(expr: &Expr) -> bool {
                     crate::ast::MatchArmBody::Block(b) => block_uses_https(b),
                 })
         }
+        ExprKind::Select { arms } => arms.iter().any(|arm| {
+            let src_used = match &arm.source {
+                crate::ast::SelectSource::ChanRecv(e)
+                | crate::ast::SelectSource::ChildStdout(e)
+                | crate::ast::SelectSource::ChildStderr(e)
+                | crate::ast::SelectSource::Timeout(e) => expr_uses_https(e),
+                crate::ast::SelectSource::Default(_) => false,
+            };
+            let body_used = match &arm.body {
+                crate::ast::MatchArmBody::Expr(e) => expr_uses_https(e),
+                crate::ast::MatchArmBody::Block(b) => block_uses_https(b),
+            };
+            src_used || body_used
+        }),
         _ => false,
     }
 }
@@ -847,6 +875,47 @@ fn main() {
         assert_eq!(
             dec_checked.functions["helper"].params,
             vec![("p".to_string(), crate::types::Type::ChildProc)]
+        );
+    }
+
+    #[test]
+    fn v2_bundle_chan_and_select_roundtrip() {
+        let code = r#"
+fn pick(c: chan[i64], p: ChildProc) -> str {
+    return select {
+        let v = c.recv() => str(v.unwrap_or(0))
+        let l = p.read_line() => l.unwrap_or("eof")
+        let _e = p.read_stderr_line() => "err"
+        timeout(10) => "to"
+        default => "def"
+    }
+}
+fn main() {
+    let ch: chan[i64] = chan(2)
+    select {
+        ch.recv() => m { print(m.is_some()) }
+        default => { print(ch.is_closed()) }
+    }
+}
+"#;
+        let src = SourceFile::new("chan_v2.mr", code);
+        let checked = check_source("chan_v2.mr", code).unwrap();
+        let fake_exe = b"ELF_FAKE_BINARY_CONTENT";
+        let bundled = encode_checked_bundle(fake_exe, &src, &checked).unwrap();
+        let decoded = decode_bundle_from_bytes(&bundled).unwrap().unwrap();
+        let EmbeddedBundle::V2Checked {
+            checked: dec_checked,
+            ..
+        } = decoded
+        else {
+            panic!("expected V2Checked");
+        };
+        assert_eq!(
+            dec_checked.functions["pick"].params[0],
+            (
+                "c".to_string(),
+                crate::types::Type::Chan(Box::new(crate::types::Type::I64))
+            )
         );
     }
 }

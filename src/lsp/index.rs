@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::ast::{
     AssignTarget, Block, DimAnn, ElseBranch, Expr, ExprKind, Item, MatchArmBody, MatchPattern,
-    Program, Stmt, TypeAnn,
+    Program, SelectSource, Stmt, TypeAnn,
 };
 use crate::span::Span;
 
@@ -68,7 +68,10 @@ fn collect_dim_ann_info(d: &DimAnn, out: &mut DocAstIndex) {
 
 fn collect_type_ann_info(ty: &TypeAnn, out: &mut DocAstIndex) {
     match ty {
-        TypeAnn::List(inner, _) | TypeAnn::Task(inner, _) | TypeAnn::Option(inner, _) => {
+        TypeAnn::List(inner, _)
+        | TypeAnn::Task(inner, _)
+        | TypeAnn::Chan(inner, _)
+        | TypeAnn::Option(inner, _) => {
             collect_type_ann_info(inner, out)
         }
         TypeAnn::Map(k, v, _) | TypeAnn::Result(k, v, _) => {
@@ -206,6 +209,36 @@ fn walk_expr_for_index(
                             if let Some(cur) = scopes.last_mut() {
                                 cur.insert(bname.clone(), info);
                             }
+                        }
+                    }
+                }
+                match &arm.body {
+                    MatchArmBody::Expr(e) => walk_expr_for_index(e, scopes, out),
+                    MatchArmBody::Block(b) => walk_block_for_index(b, scopes, out),
+                }
+                scopes.pop();
+            }
+        }
+        ExprKind::Select { arms } => {
+            for arm in arms {
+                match &arm.source {
+                    SelectSource::ChanRecv(e)
+                    | SelectSource::ChildStdout(e)
+                    | SelectSource::ChildStderr(e)
+                    | SelectSource::Timeout(e) => walk_expr_for_index(e, scopes, out),
+                    SelectSource::Default(_) => {}
+                }
+                scopes.push(HashMap::new());
+                if let Some((bname, bsp)) = &arm.binding {
+                    if bname != "_" {
+                        let info = LocalBindingInfo {
+                            def_span: *bsp,
+                            is_param: false,
+                            mutable: false,
+                        };
+                        out.local_defs.push((*bsp, bname.clone(), info));
+                        if let Some(cur) = scopes.last_mut() {
+                            cur.insert(bname.clone(), info);
                         }
                     }
                 }

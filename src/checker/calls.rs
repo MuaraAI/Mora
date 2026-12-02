@@ -286,6 +286,102 @@ impl<'a> Checker<'a> {
                     }
                     return Some(Type::I64);
                 }
+                (Type::Chan(inner), "send") | (Type::Chan(inner), "try_send") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.{}()' membutuhkan 1 argumen bertipe {}, ditemukan {}",
+                                field,
+                                inner,
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &inner, &format!("nilai '.{}'", field), ctx);
+                    return Some(Type::Bool);
+                }
+                (Type::Chan(inner), "recv") => {
+                    if args.len() > 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.recv()' menerima 0 atau 1 argumen ([timeout_ms: i64]), ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    if args.len() == 1 {
+                        self.expect_arg_type(&args[0], &Type::I64, "timeout_ms '.recv'", ctx);
+                    }
+                    return Some(Type::Option(inner));
+                }
+                (Type::Chan(inner), "try_recv") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.try_recv()' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Option(inner));
+                }
+                (Type::Chan(_), "close") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.close()' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Void);
+                }
+                (Type::Chan(_), "is_closed") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.is_closed()' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Bool);
+                }
+                (Type::Chan(_), "len") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.len()' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::I64);
+                }
                 (Type::Option(_), "is_some") | (Type::Option(_), "is_none") => {
                     if !args.is_empty() {
                         self.error(
@@ -430,13 +526,19 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let t = self.check_expr(&args[0], None, ctx)?;
-                if matches!(t, Type::List(_) | Type::Str | Type::Map(_, _)) {
+                if matches!(
+                    t,
+                    Type::List(_) | Type::Str | Type::Map(_, _) | Type::Chan(_)
+                ) {
                     return Some(Type::I64);
                 }
                 self.error(
                     codes::E0306_TYPE_MISMATCH,
                     args[0].span,
-                    format!("'len' mengharapkan 'list[...]', 'map[...]', atau 'str', ditemukan {}", t),
+                    format!(
+                        "'len' mengharapkan 'list[...]', 'map[...]', 'chan[...]', atau 'str', ditemukan {}",
+                        t
+                    ),
                     None,
                 );
                 return None;
@@ -659,6 +761,33 @@ impl<'a> Checker<'a> {
                     codes::E0306_TYPE_MISMATCH,
                     args[0].span,
                     format!("'join' mengharapkan 'Task[T]', ditemukan {}", t),
+                    None,
+                );
+                return None;
+            }
+            "chan" => {
+                if args.len() > 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'chan' menerima 0 atau 1 argumen ([cap: i64]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                if args.len() == 1 {
+                    self.expect_arg_type(&args[0], &Type::I64, "kapasitas 'chan'", ctx);
+                }
+                if let Some(Type::Chan(inner)) = expected {
+                    return Some(Type::Chan(inner.clone()));
+                }
+                self.error(
+                    codes::E0306_TYPE_MISMATCH,
+                    span,
+                    "tidak dapat menyimpulkan tipe elemen 'chan(...)'; tambahkan anotasi 'chan[T]' (mis. 'let ch: chan[i64] = chan()') atau gunakan 'chan.new(T)'",
                     None,
                 );
                 return None;

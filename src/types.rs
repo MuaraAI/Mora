@@ -497,6 +497,7 @@ pub enum Type {
     Option(Box<Type>),
     Result(Box<Type>, Box<Type>),
     Task(Box<Type>),
+    Chan(Box<Type>),
     Schema(String),
     Enum(String),
     Tensor(Vec<Dim>),
@@ -531,6 +532,7 @@ impl fmt::Display for Type {
             Type::Option(inner) => write!(f, "Option[{}]", inner),
             Type::Result(ok, err) => write!(f, "Result[{}, {}]", ok, err),
             Type::Task(inner) => write!(f, "Task[{}]", inner),
+            Type::Chan(inner) => write!(f, "chan[{}]", inner),
             Type::Schema(name) | Type::Enum(name) => write!(f, "{}", name),
             Type::Tensor(dims) => {
                 let parts: Vec<String> = dims.iter().map(|d| d.to_string()).collect();

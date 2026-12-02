@@ -482,6 +482,9 @@ impl<'a> Checker<'a> {
             ExprKind::Match { scrutinee, arms } => {
                 self.check_match_expr(scrutinee, arms, expr.span, expected, ctx)
             }
+            ExprKind::Select { arms } => {
+                self.check_select_expr(arms, expr.span, expected, ctx)
+            }
             ExprKind::TryOp(inner) => {
                 let inner_expected = match (expected, &ctx.sig.return_type) {
                     (Some(t), Type::Option(_)) => Some(Type::Option(Box::new(t.clone()))),
@@ -1203,42 +1206,8 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            let (diverges, arm_ty_opt) = match &arm.body {
-                MatchArmBody::Expr(e) => {
-                    let hint = expected.cloned().or_else(|| unified_ty.clone());
-                    let ty = self.check_expr(e, hint.as_ref(), ctx);
-                    (super::Checker::expr_definitely_diverges(e), ty)
-                }
-                MatchArmBody::Block(blk) => {
-                    self.check_block(blk, ctx, false);
-                    if super::Checker::block_definitely_diverges(blk) {
-                        (true, None)
-                    } else {
-                        (false, Some(Type::Void))
-                    }
-                }
-            };
+            self.check_arm_body(&arm.body, arm.span, expected, &mut unified_ty, "match", ctx);
             ctx.scopes.pop();
-
-            if !diverges {
-                if let Some(arm_ty) = arm_ty_opt {
-                    match &unified_ty {
-                        None => unified_ty = Some(arm_ty),
-                        Some(prev) if prev != &arm_ty => {
-                            self.error(
-                                codes::E0306_TYPE_MISMATCH,
-                                arm.span,
-                                format!(
-                                    "tipe hasil cabang 'match' tidak cocok: mengharapkan {}, ditemukan {}",
-                                    prev, arm_ty
-                                ),
-                                None,
-                            );
-                        }
-                        Some(_) => {}
-                    }
-                }
-            }
         }
 
         if all_patterns_ok && !cov.has_wildcard {
@@ -1338,6 +1307,157 @@ impl<'a> Checker<'a> {
                 }
                 _ => {}
             }
+        }
+
+        Some(unified_ty.unwrap_or_else(|| expected.cloned().unwrap_or(Type::Void)))
+    }
+
+    fn check_arm_body(
+        &mut self,
+        body: &MatchArmBody,
+        arm_span: Span,
+        expected: Option<&Type>,
+        unified_ty: &mut Option<Type>,
+        kw_name: &str,
+        ctx: &mut FnCtx,
+    ) {
+        let (diverges, arm_ty_opt) = match body {
+            MatchArmBody::Expr(e) => {
+                let hint = expected.cloned().or_else(|| unified_ty.clone());
+                let ty = self.check_expr(e, hint.as_ref(), ctx);
+                (super::Checker::expr_definitely_diverges(e), ty)
+            }
+            MatchArmBody::Block(blk) => {
+                self.check_block(blk, ctx, false);
+                if super::Checker::block_definitely_diverges(blk) {
+                    (true, None)
+                } else {
+                    (false, Some(Type::Void))
+                }
+            }
+        };
+        if !diverges {
+            if let Some(arm_ty) = arm_ty_opt {
+                match unified_ty {
+                    None => *unified_ty = Some(arm_ty),
+                    Some(prev) if prev != &arm_ty => {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            arm_span,
+                            format!(
+                                "tipe hasil cabang '{}' tidak cocok: mengharapkan {}, ditemukan {}",
+                                kw_name, prev, arm_ty
+                            ),
+                            None,
+                        );
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+
+    fn check_select_expr(
+        &mut self,
+        arms: &[SelectArm],
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnCtx,
+    ) -> Option<Type> {
+        if arms.is_empty() {
+            self.error(
+                codes::E0310_CONTROL_FLOW,
+                span,
+                "ekspresi 'select' harus memiliki minimal 1 cabang",
+                None,
+            );
+            return None;
+        }
+
+        let mut seen_default = false;
+        let mut unified_ty: Option<Type> = None;
+
+        for arm in arms {
+            let bound_ty: Option<Type> = match &arm.source {
+                SelectSource::ChanRecv(ch_expr) => {
+                    match self.check_expr(ch_expr, None, ctx) {
+                        Some(Type::Chan(elem_ty)) => Some(Type::Option(elem_ty)),
+                        Some(other) => {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                ch_expr.span,
+                                format!(
+                                    "'.recv()' pada select mengharapkan tipe 'chan[T]', ditemukan {}",
+                                    other
+                                ),
+                                None,
+                            );
+                            None
+                        }
+                        None => None,
+                    }
+                }
+                SelectSource::ChildStdout(proc_expr) | SelectSource::ChildStderr(proc_expr) => {
+                    match self.check_expr(proc_expr, None, ctx) {
+                        Some(Type::ChildProc) => Some(Type::Option(Box::new(Type::Str))),
+                        Some(other) => {
+                            let m = if matches!(&arm.source, SelectSource::ChildStdout(_)) {
+                                "read_line"
+                            } else {
+                                "read_stderr_line"
+                            };
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                proc_expr.span,
+                                format!(
+                                    "'.{}()' pada select mengharapkan tipe 'ChildProc', ditemukan {}",
+                                    m, other
+                                ),
+                                None,
+                            );
+                            None
+                        }
+                        None => None,
+                    }
+                }
+                SelectSource::Timeout(ms_expr) => {
+                    self.expect_arg_type(ms_expr, &Type::I64, "durasi 'timeout' di select", ctx);
+                    None
+                }
+                SelectSource::Default(dspan) => {
+                    if seen_default {
+                        self.error(
+                            codes::E0310_CONTROL_FLOW,
+                            *dspan,
+                            "ekspresi 'select' hanya boleh memiliki paling banyak 1 cabang 'default'",
+                            None,
+                        );
+                    }
+                    seen_default = true;
+                    None
+                }
+            };
+
+            ctx.scopes.push(HashMap::new());
+            if let (Some((bname, bspan)), Some(bty)) = (&arm.binding, bound_ty) {
+                if bname != "_" {
+                    self.ident_types
+                        .insert((bspan.line, bspan.col), bty.clone());
+                    self.ident_defs.insert((bspan.line, bspan.col), *bspan);
+                    if let Some(scope) = ctx.scopes.last_mut() {
+                        scope.insert(
+                            bname.clone(),
+                            Binding {
+                                ty: bty,
+                                mutable: false,
+                                def_span: *bspan,
+                            },
+                        );
+                    }
+                }
+            }
+            self.check_arm_body(&arm.body, arm.span, expected, &mut unified_ty, "select", ctx);
+            ctx.scopes.pop();
         }
 
         Some(unified_ty.unwrap_or_else(|| expected.cloned().unwrap_or(Type::Void)))

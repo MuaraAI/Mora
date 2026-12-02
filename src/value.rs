@@ -2,7 +2,7 @@
 // Copyright 2026 MuaraAI
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::rc::Rc;
 
@@ -74,6 +74,36 @@ impl Drop for ChildProcInner {
 
 pub type ChildProcHandle = Rc<ChildProcInner>;
 
+#[derive(Debug)]
+pub struct ChanState {
+    pub buf: VecDeque<Value>,
+    pub capacity: Option<usize>,
+    pub closed: bool,
+}
+
+#[derive(Debug)]
+pub struct ChanInner {
+    pub state: RefCell<ChanState>,
+    pub recv_notify: tokio::sync::Notify,
+    pub send_notify: tokio::sync::Notify,
+}
+
+impl ChanInner {
+    pub fn new(capacity: Option<usize>) -> ChanHandle {
+        Rc::new(Self {
+            state: RefCell::new(ChanState {
+                buf: VecDeque::new(),
+                capacity,
+                closed: false,
+            }),
+            recv_notify: tokio::sync::Notify::new(),
+            send_notify: tokio::sync::Notify::new(),
+        })
+    }
+}
+
+pub type ChanHandle = Rc<ChanInner>;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MapKey {
     Str(String),
@@ -119,6 +149,7 @@ pub enum Value {
     Response(Rc<HttpResponse>),
     ProcResult(Rc<ProcOutput>),
     ChildProc(ChildProcHandle),
+    Chan(ChanHandle),
     Task(TaskHandle),
     Void,
 }
@@ -152,6 +183,11 @@ impl fmt::Debug for Value {
             Value::Response(r) => write!(f, "Response({} {})", r.status, r.content_type),
             Value::ProcResult(p) => write!(f, "ProcResult(status={})", p.status),
             Value::ChildProc(p) => write!(f, "ChildProc(pid={})", p.pid),
+            Value::Chan(c) => write!(
+                f,
+                "<Chan len={}>",
+                c.state.try_borrow().map(|s| s.buf.len()).unwrap_or(0)
+            ),
             Value::Task(_) => write!(f, "<Task>"),
             Value::Void => write!(f, "Void"),
         }
@@ -267,6 +303,7 @@ impl fmt::Display for Value {
             Value::Response(r) => write!(f, "Response({}: {})", r.status, r.body),
             Value::ProcResult(p) => write!(f, "ProcResult(status={})", p.status),
             Value::ChildProc(p) => write!(f, "ChildProc(pid={})", p.pid),
+            Value::Chan(_) => write!(f, "<Chan>"),
             Value::Task(_) => write!(f, "<Task>"),
             Value::Void => write!(f, "()"),
         }
@@ -321,6 +358,7 @@ impl PartialEq for Value {
             (Value::Response(a), Value::Response(b)) => a == b,
             (Value::ProcResult(a), Value::ProcResult(b)) => a == b,
             (Value::ChildProc(a), Value::ChildProc(b)) => Rc::ptr_eq(a, b),
+            (Value::Chan(a), Value::Chan(b)) => Rc::ptr_eq(a, b),
             (Value::Void, Value::Void) => true,
             _ => false,
         }

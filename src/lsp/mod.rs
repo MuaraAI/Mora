@@ -624,6 +624,8 @@ impl LspServer {
             ("Response", 25, "HTTP response"),
             ("ProcResult", 25, "process execution result"),
             ("ChildProc", 25, "bidirectional child process pipe handle"),
+            ("chan", 25, "typed FIFO channel chan[T] / chan.new(T, [cap])"),
+            ("select", 14, "multiplexed channel / child pipe / timeout wait"),
             ("error", 25, "caught runtime error"),
             ("rmsnorm", 3, "rmsnorm(x, weight, eps)"),
             ("silu", 3, "silu(x)"),

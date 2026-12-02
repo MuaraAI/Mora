@@ -35,6 +35,8 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "match" => Some("```mora\nmatch expr { Pattern => body }\n```\nExhaustive pattern matching over `enum`, `Option`, `Result`, `bool`, `i64`, and `str`."),
         "ProcResult" => Some("```mora\nschema ProcResult { status: i64, stdout: str, stderr: str }\n```\nCaptured exit status, stdout, and stderr returned by `proc.run(...)`."),
         "ChildProc" => Some("```mora\nChildProc\n```\nBidirectional subprocess handle returned by `proc.spawn(...)` with `.write_line()`, `.read_line()`, `.read_stderr_line()`, `.try_read_line()`, `.close_stdin()`, `.wait()`, `.kill()`, `.pid()`, `.is_alive()`."),
+        "chan" => Some("```mora\nchan[T]\n```\nTyped FIFO channel created with `chan([cap])` or `chan.new(T, [cap])`. Methods: `.send(v)`, `.try_send(v)`, `.recv([timeout_ms])`, `.try_recv()`, `.close()`, `.is_closed()`, `.len()`."),
+        "select" => Some("```mora\nselect { ch.recv() => msg { ... }, proc.read_line() => line { ... }, timeout(ms) => { ... }, default => { ... } }\n```\nFair multiplexed wait over channels, child process stdout/stderr pipes, timeouts, and optional `default`."),
         "llm" => Some("`llm` namespace: `llm.ask`, `llm.stream`, `llm.embed`, `llm.embed_one`."),
         "http" => Some("`http` namespace: `http.get`, `http.post`, `http.get_json`, `http.serve`, `http.text`, `http.json`, `http.response`."),
         "json" => Some("`json` namespace: `json.parse(raw, Type)`, `json.stringify(val)`."),
@@ -88,6 +90,7 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("os", "exit") => Some("```mora\nos.exit(code: i64) -> void\n```"),
         ("proc", "run") => Some("```mora\nproc.run(cmd: str, args: list[str], [env: map[str, str]]) -> ProcResult\n```"),
         ("proc", "spawn") => Some("```mora\nproc.spawn(cmd: str, args: list[str], [env: map[str, str]]) -> ChildProc\n```"),
+        ("chan", "new") => Some("```mora\nchan.new(T, [cap: i64]) -> chan[T]\n```"),
         ("time", "now_ms") => Some("```mora\ntime.now_ms() -> i64\n```"),
         ("time", "sleep_ms") => Some("```mora\ntime.sleep_ms(ms: i64) -> void\n```"),
         ("io", "eprint") => Some("```mora\nio.eprint(value: any) -> void\n```"),
@@ -178,6 +181,9 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
             ("run", "proc.run(cmd, args, [env]) -> ProcResult"),
             ("spawn", "proc.spawn(cmd, args, [env]) -> ChildProc"),
         ],
+        "chan" => vec![
+            ("new", "chan.new(T, [cap]) -> chan[T]"),
+        ],
         "time" => vec![
             ("now_ms", "time.now_ms() -> i64"),
             ("sleep_ms", "time.sleep_ms(ms) -> void"),
@@ -259,6 +265,7 @@ pub(super) fn is_keyword_or_primitive(name: &str) -> bool {
             | "schema"
             | "enum"
             | "match"
+            | "select"
             | "try"
             | "catch"
             | "spawn"
@@ -282,6 +289,7 @@ pub(super) fn is_keyword_or_primitive(name: &str) -> bool {
             | "Response"
             | "ProcResult"
             | "ChildProc"
+            | "chan"
             | "error"
             | "void"
     )
@@ -305,6 +313,7 @@ pub(super) fn is_builtin_namespace(name: &str) -> bool {
             | "io"
             | "os"
             | "proc"
+            | "chan"
     )
 }
 

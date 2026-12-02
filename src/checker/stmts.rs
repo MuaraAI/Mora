@@ -55,6 +55,10 @@ impl<'a> Checker<'a> {
                 MatchArmBody::Block(b) => Self::block_definitely_diverges(b),
                 MatchArmBody::Expr(e) => Self::expr_definitely_diverges(e),
             }),
+            ExprKind::Select { arms } if !arms.is_empty() => arms.iter().all(|arm| match &arm.body {
+                MatchArmBody::Block(b) => Self::block_definitely_diverges(b),
+                MatchArmBody::Expr(e) => Self::expr_definitely_diverges(e),
+            }),
             _ => false,
         }
     }
@@ -127,6 +131,15 @@ impl<'a> Checker<'a> {
                     return true;
                 }
                 Stmt::ExprStmt(Expr { kind: ExprKind::Match { arms, .. }, .. }, _)
+                    if !arms.is_empty()
+                        && arms.iter().all(|arm| match &arm.body {
+                            MatchArmBody::Block(b) => Self::block_definitely_returns(b),
+                            MatchArmBody::Expr(_) => false,
+                        }) =>
+                {
+                    return true;
+                }
+                Stmt::ExprStmt(Expr { kind: ExprKind::Select { arms }, .. }, _)
                     if !arms.is_empty()
                         && arms.iter().all(|arm| match &arm.body {
                             MatchArmBody::Block(b) => Self::block_definitely_returns(b),

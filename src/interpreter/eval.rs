@@ -2,7 +2,9 @@
 // Copyright 2026 MuaraAI
 
 use std::collections::BTreeMap;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::ast::*;
 use crate::autograd::TapeOp;
@@ -11,9 +13,9 @@ use crate::runtime::enforce_tensor_dims;
 use crate::span::Span;
 use crate::tensor::{ElementwiseOp, MatmulOut};
 use crate::types::Dim;
-use crate::value::{MapKey, Value};
+use crate::value::{ChanHandle, ChildProcHandle, MapKey, Value};
 
-use super::calls::{eval_call, eval_spawn_call};
+use super::calls::{chan_recv_wait, eval_call, eval_spawn_call};
 use super::{BoxFut, Env, Flow, SharedState};
 
 pub(super) fn eval_block<'a>(
@@ -42,15 +44,22 @@ fn eval_stmt<'a>(
             Stmt::Let {
                 name, ty, value, span, ..
             } => {
-                let val = if let ExprKind::Match { scrutinee, arms } = &value.kind {
-                    match eval_match_outcome(shared.clone(), scrutinee, arms, env, value.span)
-                        .await?
-                    {
-                        MatchOutcome::Value(v) => v,
-                        MatchOutcome::Flow(sig) => return Ok(sig),
+                let val = match &value.kind {
+                    ExprKind::Match { scrutinee, arms } => {
+                        match eval_match_outcome(shared.clone(), scrutinee, arms, env, value.span)
+                            .await?
+                        {
+                            MatchOutcome::Value(v) => v,
+                            MatchOutcome::Flow(sig) => return Ok(sig),
+                        }
                     }
-                } else {
-                    eval_expr(shared.clone(), value, env).await?
+                    ExprKind::Select { arms } => {
+                        match eval_select_outcome(shared.clone(), arms, env, value.span).await? {
+                            MatchOutcome::Value(v) => v,
+                            MatchOutcome::Flow(sig) => return Ok(sig),
+                        }
+                    }
+                    _ => eval_expr(shared.clone(), value, env).await?,
                 };
                 if let (Some(ann), Value::Tensor(t)) = (ty, &val) {
                     let expected_dims = resolve_ann_dims(ann, env);
@@ -61,15 +70,22 @@ fn eval_stmt<'a>(
                 Ok(Flow::Normal)
             }
             Stmt::Assign { target, value, span } => {
-                let new_val = if let ExprKind::Match { scrutinee, arms } = &value.kind {
-                    match eval_match_outcome(shared.clone(), scrutinee, arms, env, value.span)
-                        .await?
-                    {
-                        MatchOutcome::Value(v) => v,
-                        MatchOutcome::Flow(sig) => return Ok(sig),
+                let new_val = match &value.kind {
+                    ExprKind::Match { scrutinee, arms } => {
+                        match eval_match_outcome(shared.clone(), scrutinee, arms, env, value.span)
+                            .await?
+                        {
+                            MatchOutcome::Value(v) => v,
+                            MatchOutcome::Flow(sig) => return Ok(sig),
+                        }
                     }
-                } else {
-                    eval_expr(shared.clone(), value, env).await?
+                    ExprKind::Select { arms } => {
+                        match eval_select_outcome(shared.clone(), arms, env, value.span).await? {
+                            MatchOutcome::Value(v) => v,
+                            MatchOutcome::Flow(sig) => return Ok(sig),
+                        }
+                    }
+                    _ => eval_expr(shared.clone(), value, env).await?,
                 };
                 assign_to_target(shared, target, new_val, env, *span).await?;
                 Ok(Flow::Normal)
@@ -183,16 +199,21 @@ fn eval_stmt<'a>(
             }
             Stmt::Return(expr_opt, _) => {
                 let val = match expr_opt {
-                    Some(e) => {
-                        if let ExprKind::Match { scrutinee, arms } = &e.kind {
+                    Some(e) => match &e.kind {
+                        ExprKind::Match { scrutinee, arms } => {
                             match eval_match_outcome(shared, scrutinee, arms, env, e.span).await? {
                                 MatchOutcome::Value(v) => v,
                                 MatchOutcome::Flow(sig) => return Ok(sig),
                             }
-                        } else {
-                            eval_expr(shared, e, env).await?
                         }
-                    }
+                        ExprKind::Select { arms } => {
+                            match eval_select_outcome(shared, arms, env, e.span).await? {
+                                MatchOutcome::Value(v) => v,
+                                MatchOutcome::Flow(sig) => return Ok(sig),
+                            }
+                        }
+                        _ => eval_expr(shared, e, env).await?,
+                    },
                     None => Value::Void,
                 };
                 Ok(Flow::Return(val))
@@ -228,17 +249,24 @@ fn eval_stmt<'a>(
                     }
                 }
             }
-            Stmt::ExprStmt(expr, _) => {
-                if let ExprKind::Match { scrutinee, arms } = &expr.kind {
+            Stmt::ExprStmt(expr, _) => match &expr.kind {
+                ExprKind::Match { scrutinee, arms } => {
                     match eval_match_outcome(shared, scrutinee, arms, env, expr.span).await? {
                         MatchOutcome::Value(_) => Ok(Flow::Normal),
                         MatchOutcome::Flow(sig) => Ok(sig),
                     }
-                } else {
+                }
+                ExprKind::Select { arms } => {
+                    match eval_select_outcome(shared, arms, env, expr.span).await? {
+                        MatchOutcome::Value(_) => Ok(Flow::Normal),
+                        MatchOutcome::Flow(sig) => Ok(sig),
+                    }
+                }
+                _ => {
                     eval_expr(shared, expr, env).await?;
                     Ok(Flow::Normal)
                 }
-            }
+            },
         }
     })
 }
@@ -774,6 +802,16 @@ pub(super) fn eval_expr<'a>(
                     .with_span(expr.span)),
                 }
             }
+            ExprKind::Select { arms } => {
+                match eval_select_outcome(shared, arms, env, expr.span).await? {
+                    MatchOutcome::Value(v) => Ok(v),
+                    MatchOutcome::Flow(_) => Err(RuntimeError::new(
+                        "runtime",
+                        "return/break/continue keluar dari ekspresi 'select' bersarang",
+                    )
+                    .with_span(expr.span)),
+                }
+            }
             ExprKind::TryOp(inner) => {
                 let val = eval_expr(shared, inner, env).await?;
                 match val {
@@ -1122,17 +1160,16 @@ fn eval_match_outcome<'a>(
                         Ok(sig) => Ok(MatchOutcome::Flow(sig)),
                         Err(e) => Err(e),
                     },
-                    MatchArmBody::Expr(e) => {
-                        if let ExprKind::Match {
+                    MatchArmBody::Expr(e) => match &e.kind {
+                        ExprKind::Match {
                             scrutinee: inner_s,
                             arms: inner_arms,
-                        } = &e.kind
-                        {
-                            eval_match_outcome(shared, inner_s, inner_arms, env, e.span).await
-                        } else {
-                            eval_expr(shared, e, env).await.map(MatchOutcome::Value)
+                        } => eval_match_outcome(shared, inner_s, inner_arms, env, e.span).await,
+                        ExprKind::Select { arms: inner_arms } => {
+                            eval_select_outcome(shared, inner_arms, env, e.span).await
                         }
-                    }
+                        _ => eval_expr(shared, e, env).await.map(MatchOutcome::Value),
+                    },
                 };
                 env.pop_scope();
                 return res;
@@ -1143,6 +1180,209 @@ fn eval_match_outcome<'a>(
             format!("tidak ada cabang match yang cocok untuk nilai {}", scrut_val),
         )
         .with_span(span))
+    })
+}
+
+enum PreparedSelectSource {
+    ChanRecv(ChanHandle),
+    ChildStdout(ChildProcHandle),
+    ChildStderr(ChildProcHandle),
+    Timeout(u64),
+    Default,
+}
+
+fn try_poll_child_pipe(
+    mtx: &tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<String>>,
+) -> Option<Value> {
+    let Ok(mut rx) = mtx.try_lock() else {
+        return None;
+    };
+    match rx.try_recv() {
+        Ok(line) => Some(Value::Option(Some(Box::new(Value::Str(Rc::new(line)))))),
+        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => Some(Value::Option(None)),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => None,
+    }
+}
+
+fn eval_select_outcome<'a>(
+    shared: Rc<SharedState>,
+    arms: &'a [SelectArm],
+    env: &'a mut Env,
+    span: Span,
+) -> BoxFut<'a, Result<MatchOutcome, RuntimeError>> {
+    Box::pin(async move {
+        if arms.is_empty() {
+            return Err(RuntimeError::new("runtime", "blok 'select' kosong").with_span(span));
+        }
+
+        static SELECT_RR: AtomicUsize = AtomicUsize::new(0);
+
+        let mut prepared = Vec::with_capacity(arms.len());
+        let mut default_idx = None;
+        for (idx, arm) in arms.iter().enumerate() {
+            let src = match &arm.source {
+                SelectSource::ChanRecv(ch_expr) => {
+                    let Value::Chan(ch) = eval_expr(shared.clone(), ch_expr, env).await? else {
+                        return Err(
+                            RuntimeError::new("chan", "sumber '.recv()' di select harus chan[T]")
+                                .with_span(ch_expr.span),
+                        );
+                    };
+                    PreparedSelectSource::ChanRecv(ch)
+                }
+                SelectSource::ChildStdout(proc_expr) | SelectSource::ChildStderr(proc_expr) => {
+                    let Value::ChildProc(cp) = eval_expr(shared.clone(), proc_expr, env).await?
+                    else {
+                        return Err(RuntimeError::new(
+                            "proc",
+                            "sumber pipe di select harus ChildProc",
+                        )
+                        .with_span(proc_expr.span));
+                    };
+                    if matches!(arm.source, SelectSource::ChildStdout(_)) {
+                        PreparedSelectSource::ChildStdout(cp)
+                    } else {
+                        PreparedSelectSource::ChildStderr(cp)
+                    }
+                }
+                SelectSource::Timeout(ms_expr) => {
+                    let Value::Int(ms) = eval_expr(shared.clone(), ms_expr, env).await? else {
+                        return Err(
+                            RuntimeError::new("runtime", "durasi 'timeout' di select harus i64")
+                                .with_span(ms_expr.span),
+                        );
+                    };
+                    if ms < 0 {
+                        return Err(RuntimeError::new(
+                            "runtime",
+                            format!("durasi 'timeout' di select tidak boleh negatif: {}", ms),
+                        )
+                        .with_span(ms_expr.span));
+                    }
+                    PreparedSelectSource::Timeout(ms as u64)
+                }
+                SelectSource::Default(_) => {
+                    default_idx = Some(idx);
+                    PreparedSelectSource::Default
+                }
+            };
+            prepared.push(src);
+        }
+
+        let n = prepared.len();
+        let start = SELECT_RR.fetch_add(1, Ordering::Relaxed) % n;
+
+        let mut ready_winner: Option<(usize, Option<Value>)> = None;
+        for step in 0..n {
+            let i = (start + step) % n;
+            match &prepared[i] {
+                PreparedSelectSource::ChanRecv(ch) => {
+                    let (popped, closed) = {
+                        let mut st = ch.state.borrow_mut();
+                        let v = st.buf.pop_front();
+                        let cl = st.closed;
+                        (v, cl)
+                    };
+                    if let Some(v) = popped {
+                        ch.send_notify.notify_one();
+                        ready_winner = Some((i, Some(Value::Option(Some(Box::new(v))))));
+                        break;
+                    }
+                    if closed {
+                        ready_winner = Some((i, Some(Value::Option(None))));
+                        break;
+                    }
+                }
+                PreparedSelectSource::ChildStdout(cp) => {
+                    if let Some(v) = try_poll_child_pipe(&cp.stdout_rx) {
+                        ready_winner = Some((i, Some(v)));
+                        break;
+                    }
+                }
+                PreparedSelectSource::ChildStderr(cp) => {
+                    if let Some(v) = try_poll_child_pipe(&cp.stderr_rx) {
+                        ready_winner = Some((i, Some(v)));
+                        break;
+                    }
+                }
+                PreparedSelectSource::Timeout(0) => {
+                    ready_winner = Some((i, None));
+                    break;
+                }
+                PreparedSelectSource::Timeout(_) | PreparedSelectSource::Default => {}
+            }
+        }
+
+        let (winner_idx, winner_val) = if let Some(w) = ready_winner {
+            w
+        } else if let Some(di) = default_idx {
+            (di, None)
+        } else {
+            type SelectFut<'b> = Pin<Box<dyn std::future::Future<Output = Option<Value>> + 'b>>;
+            let mut futs: Vec<SelectFut<'_>> = Vec::with_capacity(n);
+            for src in &prepared {
+                let f: SelectFut<'_> = match src {
+                    PreparedSelectSource::ChanRecv(ch) => Box::pin(async move {
+                        Some(Value::Option(chan_recv_wait(ch).await.map(Box::new)))
+                    }),
+                    PreparedSelectSource::ChildStdout(cp) => Box::pin(async move {
+                        let mut rx = cp.stdout_rx.lock().await;
+                        Some(Value::Option(
+                            rx.recv().await.map(|s| Box::new(Value::Str(Rc::new(s)))),
+                        ))
+                    }),
+                    PreparedSelectSource::ChildStderr(cp) => Box::pin(async move {
+                        let mut rx = cp.stderr_rx.lock().await;
+                        Some(Value::Option(
+                            rx.recv().await.map(|s| Box::new(Value::Str(Rc::new(s)))),
+                        ))
+                    }),
+                    PreparedSelectSource::Timeout(ms) => Box::pin(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(*ms)).await;
+                        None
+                    }),
+                    PreparedSelectSource::Default => Box::pin(std::future::pending()),
+                };
+                futs.push(f);
+            }
+            std::future::poll_fn(|cx| {
+                for step in 0..n {
+                    let i = (start + step) % n;
+                    if let std::task::Poll::Ready(res) = futs[i].as_mut().poll(cx) {
+                        return std::task::Poll::Ready((i, res));
+                    }
+                }
+                std::task::Poll::Pending
+            })
+            .await
+        };
+
+        drop(prepared);
+
+        let arm = &arms[winner_idx];
+        env.push_scope();
+        if let (Some((bname, _)), Some(val)) = (&arm.binding, winner_val) {
+            env.define(bname, val);
+        }
+        let res = match &arm.body {
+            MatchArmBody::Block(blk) => match eval_block(shared, blk, env).await {
+                Ok(Flow::Normal) => Ok(MatchOutcome::Value(Value::Void)),
+                Ok(sig) => Ok(MatchOutcome::Flow(sig)),
+                Err(e) => Err(e),
+            },
+            MatchArmBody::Expr(e) => match &e.kind {
+                ExprKind::Match {
+                    scrutinee: inner_s,
+                    arms: inner_arms,
+                } => eval_match_outcome(shared, inner_s, inner_arms, env, e.span).await,
+                ExprKind::Select { arms: inner_arms } => {
+                    eval_select_outcome(shared, inner_arms, env, e.span).await
+                }
+                _ => eval_expr(shared, e, env).await.map(MatchOutcome::Value),
+            },
+        };
+        env.pop_scope();
+        res
     })
 }
 

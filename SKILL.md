@@ -20,7 +20,7 @@ Top-level items may ONLY be `import "..."`, `schema`, `enum`, `fn`, `extern fn`,
 - `extern fn name(p: Type) -> RetType` declares an external C ABI function (supports `i64`, `f32`, `bool`, `str`, `void`, `f32[...]`; runnable via `mora build --native`/`--shared`).
 Functions returning a value MUST declare `-> ReturnType` (omitting `->` means `void`).
 Primitive types: `i64`, `f32`, `bool`, `str`, `error` (fields: `.kind: str`, `.message: str`), `Request`, `Response`, `ProcResult` (fields: `.status: i64`, `.stdout: str`, `.stderr: str`), `ChildProc` (async bidirectional subprocess handle).
-Compound types: `list[T]`, `map[K, V]` (`K` in `str`, `i64`, `bool`), `Option[T]` (`Some`/`None`), `Result[T, E]` (`Ok`/`Err`), `Task[T]`, named `schema` / `enum`, tensor `f32[d1, d2, ...]`.
+Compound types: `list[T]`, `map[K, V]` (`K` in `str`, `i64`, `bool`), `Option[T]` (`Some`/`None`), `Result[T, E]` (`Ok`/`Err`), `Task[T]`, `chan[T]`, named `schema` / `enum`, tensor `f32[d1, d2, ...]`.
 - Algebraic sum types, exhaustive matching & `?` propagation (Interpreter, `mora build`, `--hybrid`, and `--native`): `enum Action { Reply(str), Empty }` (recursive ASTs via `list[Self]`/`map[K, Self]`), `match val { Action::Reply(s) => s, Action::Empty => "none" }`; Option/Result methods `.is_some()`, `.is_none()`, `.is_ok()`, `.is_err()`, `.unwrap_or(default)`, `.ok()`, `.err()`; postfix `expr?` propagates `None`/`Err` from `Option[T]`/`Result[T, E]` functions (bypasses `try/catch`). Missing variants fail statically (`E0310`); recursive schemas and direct by-value enum cycles fail (`E0306` / `E0501`). Stage 2b self-hosting compiler `morac` lives in `compiler/` (13 `.mr` modules supporting `check`, `run`, `test`, `fmt`, `emit-c`, `build` with `mora.toml`/`mora.lock` package resolution, `f32[...]` symbolic shape checking `E0301`-`E0305`, NN/Transformer ops, autograd, and `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K`/`Q6_K` GGUF loading).
 
 Variables and mutability (value semantics / copy-on-write):
@@ -36,7 +36,7 @@ Control flow:
 - `for item in list_val { ... }`
 - `for i in 0..50 { ... }` (half-open range `0` to `49`)
 - `break`, `continue`, `return expr`
-- `try { ... } catch e { ... }` (`e.kind`: `"llm"`, `"http"`, `"json"`, `"shape"`, `"python"`, `"autograd"`, `"assertion"`, `"db"`, `"mcp"`, `"proc"`, `"runtime"`; `os.exit(code)` bypasses `try/catch`).
+- `try { ... } catch e { ... }` (`e.kind`: `"llm"`, `"http"`, `"json"`, `"shape"`, `"python"`, `"autograd"`, `"assertion"`, `"db"`, `"mcp"`, `"proc"`, `"chan"`, `"runtime"`; `os.exit(code)` bypasses `try/catch`).
 
 ## 3. Tensor Types & Shape Checking Rules (CRITICAL)
 1. **Literal dims** (`f32[4, 512]`): `zeros(4, 512)` and `rand(512, 256)` produce compile-time known shapes.
@@ -83,9 +83,10 @@ Control flow:
   - `llm.stream(prompt, [on_chunk_fn]) -> str` (SSE streaming to stdout or `fn(str)` callback; works in `try/catch` and `spawn`/`join`).
   - `llm.embed(texts: list[str])` -> annotate `let m: f32[?N, 1536] = llm.embed(texts)`.
   - `llm.embed_one(text: str)` -> annotate `let v: f32[1536] = llm.embed_one(text)`.
-- Concurrency (single-threaded async `LocalSet`, no `async/await` keywords):
-  - `let h = spawn worker(i)` returns `Task[T]` (`worker` can be any user `fn` or `llm.*`/`http.*` call).
-  - `let res = join(h)` returns `T`; errors inside spawned tasks surface at `join` (catchable via `try/catch`).
+- Concurrency (single-threaded async `LocalSet`, no `async/await` keywords, Interpreter/bundler):
+  - `let h = spawn worker(i)` returns `Task[T]`; `let res = join(h)` returns `T` (errors surface at `join`, catchable via `try/catch`).
+  - Typed channels `chan[T]`: `chan([cap])` (inferred from annotation) or `chan.new(T, [cap])`; methods `.send(v) -> bool`, `.try_send(v) -> bool`, `.recv([timeout_ms]) -> Option[T]` (`timeout_ms` raises `e.kind == "chan"`), `.try_recv() -> Option[T]`, `.close()`, `.is_closed() -> bool`, `.len() -> i64` (`len(ch)`).
+  - Multiplexed `select`: `select { ch.recv() => msg { ... }, let v = ch.recv() => expr, p.read_line() => line { ... }, p.read_stderr_line() => err { ... }, timeout(ms) => { ... }, default => { ... } }` (round-robin fair, `Option[T]`/`Option[str]` bindings, `E0501` under `--vm`/`--native`).
 
 ## 5. Short Examples
 

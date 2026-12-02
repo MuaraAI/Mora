@@ -540,6 +540,26 @@ pub(super) async fn call_namespace_eval(
             };
             Err(RuntimeError::exit(*code as i32))
         }
+        ("chan", "new") => {
+            let cap = if args.is_empty() {
+                None
+            } else {
+                let Value::Int(c) = args[0] else {
+                    return Err(
+                        RuntimeError::new("chan", "kapasitas 'chan.new' harus i64").with_span(span)
+                    );
+                };
+                if c <= 0 {
+                    return Err(RuntimeError::new(
+                        "chan",
+                        format!("kapasitas 'chan.new' harus > 0, ditemukan {}", c),
+                    )
+                    .with_span(span));
+                }
+                Some(c as usize)
+            };
+            Ok(Value::Chan(crate::value::ChanInner::new(cap)))
+        }
         ("proc", "run") => {
             let mut command = build_proc_command(&args, "proc.run", span)?;
             let cmd = command.get_program().to_string_lossy().into_owned();
