@@ -307,6 +307,7 @@ pub enum ExprKind {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
     },
+    TryOp(Box<Expr>),
     Spawn(Box<Expr>),
 }
 

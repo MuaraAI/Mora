@@ -77,6 +77,9 @@ fn var_needs_arena(ty: &IrType) -> bool {
             | IrType::Map(_, _)
             | IrType::Schema(_)
             | IrType::ProcResult
+            | IrType::Option(_)
+            | IrType::Result(_, _)
+            | IrType::Enum(_)
     )
 }
 

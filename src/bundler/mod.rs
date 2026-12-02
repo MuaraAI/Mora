@@ -88,7 +88,9 @@ fn expr_uses_db(expr: &Expr) -> bool {
         ExprKind::Call { callee, args } => {
             expr_uses_db(callee) || args.iter().any(expr_uses_db)
         }
-        ExprKind::Unary { expr, .. } | ExprKind::Spawn(expr) => expr_uses_db(expr),
+        ExprKind::Unary { expr, .. } | ExprKind::Spawn(expr) | ExprKind::TryOp(expr) => {
+            expr_uses_db(expr)
+        }
         ExprKind::Binary { left, right, .. } => expr_uses_db(left) || expr_uses_db(right),
         ExprKind::Index { object, index } => expr_uses_db(object) || expr_uses_db(index),
         ExprKind::ListLit(items) => items.iter().any(expr_uses_db),
@@ -163,7 +165,9 @@ pub fn program_uses_db(program: &Program) -> bool {
 fn expr_uses_https(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::StrLit(s) => s.to_ascii_lowercase().contains("https://"),
-        ExprKind::Unary { expr, .. } | ExprKind::Spawn(expr) => expr_uses_https(expr),
+        ExprKind::Unary { expr, .. } | ExprKind::Spawn(expr) | ExprKind::TryOp(expr) => {
+            expr_uses_https(expr)
+        }
         ExprKind::Binary { left, right, .. } => expr_uses_https(left) || expr_uses_https(right),
         ExprKind::Call { callee, args } => expr_uses_https(callee) || args.iter().any(expr_uses_https),
         ExprKind::Field { object, .. } => expr_uses_https(object),

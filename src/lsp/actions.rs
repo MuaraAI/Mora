@@ -146,7 +146,9 @@ pub(super) fn walk_exprs_collect<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
                 walk_exprs_collect(fe, out);
             }
         }
-        ExprKind::Unary { expr: inner, .. } | ExprKind::Spawn(inner) => {
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Spawn(inner)
+        | ExprKind::TryOp(inner) => {
             walk_exprs_collect(inner, out);
         }
         ExprKind::Binary { left, right, .. } => {

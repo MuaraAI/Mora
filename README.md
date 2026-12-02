@@ -6,7 +6,7 @@
 
 > Language: **English** | [Bahasa Indonesia](README_ID.md)
 
-Mora is a programming language by MuaraAI (`v0.2.0`, Apache-2.0) built for writing AI agents, MCP servers, and CPU/GPU tensor programs in plain `.mr` files. It catches matrix shape mismatches before your code runs, builds structured LLM outputs (`schema` and `llm.ask` / `llm.stream`), exhaustive `enum` / `Option[T]` / `Result[T, E]` sum types with `match`, concurrency (`spawn` and `join`), embedded SQLite + vector store (`db.*`), MCP servers (`mcp.*`), and `mora.toml`/`mora.lock` `path` + `git` dependencies directly into the language, compiling either to a standalone `mora-rt` binary AST bundle (`1.20–3.74 MiB`) or a `~49 KiB` native C99 executable (`--native`).
+Mora is a programming language by MuaraAI (`v0.2.0`, Apache-2.0) built for writing AI agents, MCP servers, and CPU/GPU tensor programs in plain `.mr` files. It catches matrix shape mismatches before your code runs, builds structured LLM outputs (`schema` and `llm.ask` / `llm.stream`), exhaustive `enum` / `Option[T]` / `Result[T, E]` sum types with `match` and `?` propagation, concurrency (`spawn` and `join`), embedded SQLite + vector store (`db.*`), MCP servers (`mcp.*`), and `mora.toml`/`mora.lock` `path` + `git` dependencies directly into the language, compiling either to a standalone `mora-rt` binary AST bundle (`1.20-3.74 MiB`) or a `~49 KiB` native C99 executable (`--native`).
 
 ## Why Mora Exists: Problem and Solution
 
@@ -87,7 +87,7 @@ Mora v0.2 fits well if you are building:
 Keep these v0.2 limits in mind before picking Mora for a workload:
 
 - `--gpu=vulkan` runs live Vulkan 1.0 SPIR-V compute kernels (with automatic `MORA_GPU=0` CPU fallback), and `--gpu=cuda`/`--gpu=metal` emit standalone `.cu`/`.mm` host+kernel code (compiling CUDA or Metal binaries requires `nvcc` or macOS Xcode SDK). Distributed multi-GPU training and high-throughput LLM GPU serving still belong in PyTorch, JAX, or dedicated inference engines.
-- `list[T]`, `map[K, V]`, `for-in`, full `schema`, `str.*`, `fs.*`, `os.{args, exit}`, `proc.run`/`ProcResult`, and `io.{eprint, read_line}` compile directly under `--native` (`E0501` under `--vm`), while network/agent/DB modules (`llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, non-literal `json.*`, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`) run in the Interpreter and `mora build` bundler (`mora build` appends a pre-checked, checksummed, stream-masked binary AST `MORA_BUNDLE_V02!` onto `mora-rt` and executes directly without re-parsing source or leaking raw `.mr` text via `strings`, though encoding/masking is not cryptographic DRM; calling those modules directly under `--vm`, `--native`, or `--shared` stops cleanly with `E0501`). For mixed agent + compute apps, `mora build --hybrid` / `mora run --hybrid` automatically extracts pure tensor functions into a native C99 worker process over zero-`unsafe` binary IPC (`MORA_HYBRID=0` to disable, `MORA_HYBRID_TRACE=1` to trace).
+- `list[T]`, `map[K, V]`, `for-in`, full `schema`, `enum` (including recursive ASTs via `list[Self]` / `map[K, Self]`), `Option[T]`, `Result[T, E]`, exhaustive `match`, postfix `?`, `str.*`, `fs.*`, `os.{args, exit}`, `proc.run`/`ProcResult`, and `io.{eprint, read_line}` compile directly under `--native` (`E0501` under `--vm`), while network/agent/DB modules (`llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, non-literal `json.*`, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`) run in the Interpreter and `mora build` bundler (`mora build` appends a pre-checked, checksummed, stream-masked binary AST `MORA_BUNDLE_V02!` onto `mora-rt` and executes directly without re-parsing source or leaking raw `.mr` text via `strings`, though encoding/masking is not cryptographic DRM; calling those modules directly under `--vm`, `--native`, or `--shared` stops cleanly with `E0501`). For mixed agent + compute apps, `mora build --hybrid` / `mora run --hybrid` automatically extracts pure tensor functions into a native C99 worker process over zero-`unsafe` binary IPC (`MORA_HYBRID=0` to disable, `MORA_HYBRID_TRACE=1` to trace).
 - `mora.toml` / `mora.lock` supports local `path` dependencies and `git` dependencies (`git`, `rev`, `branch`, `tag`, `subdir`, `entry`) with commit-pinned `mora.lock` and local checkout cache (`MORA_PKG_CACHE` / `~/.mora/git`); a central package registry remains planned in `v0.3`.
 - On Windows `x86_64`, the `mora.exe` CLI and runtime work natively, while C99 native compilation (`--native` / `--shared`) currently needs MinGW-w64, MSYS2, or WSL because emitted C code uses `<pthread.h>` and POSIX APIs for `os`/`proc`.
 
@@ -117,7 +117,7 @@ One frontend parser, transitive module resolver (`import "./path.mr"` with `file
 [Frontend]         lexer.rs -> parser.rs -> module_loader.rs (source map: file:line)
   |
   v
-[Static Checker]   checker/ + types.rs (symbolic shapes, dim arithmetic, ?N bounds, E0101..E0309)
+[Static Checker]   checker/ + types.rs (symbolic shapes, dim arithmetic, ?N bounds, E0101..E0311)
   |
   +--> [1. Interpreter & Bundler]  `mora run` / `mora build`
   |      interpreter/ + runtime.rs + autograd.rs + py_bridge.rs + gguf.rs + bundler/
@@ -161,7 +161,7 @@ Mora/
 |   |-- vm.rs, codegen_native/    Register Bytecode VM and multi-core SIMD/GPU C99 code generator + `.c` runtimes
 |   |-- bundler/, bin/mora_rt.rs  V2/V3 binary AST packer (`MORA_BUNDLE_V02!`, `--hybrid`, `--slim`) and stripped `mora-rt` runner
 |   `-- cli.rs, fmt.rs, lsp/      Zero-clap hot CLI dispatch (`init`, `pkg`), canonical formatter, LSP 3.17 server
-|-- tests/integration.rs          40 end-to-end compiler, VM, C99 AOT, hybrid offload, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, pkg, and LSP 3.17 tests
+|-- tests/integration.rs          42 end-to-end compiler, VM, C99 AOT, sum types + `?`, hybrid offload, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, pkg, and LSP 3.17 tests
 |-- docs/                         Bilingual guides (`*.md` EN and `*_ID.md` ID, 9 pairs)
 |-- examples/                     Verified `.mr` programs, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, and `compare/` suites
 |-- editors/                      Extensions and setups for VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs

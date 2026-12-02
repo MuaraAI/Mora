@@ -211,7 +211,7 @@ fn eval_stmt<'a>(
                 match try_res {
                     Ok(flow) => Ok(flow),
                     Err(err) => {
-                        if err.exit_code.is_some() {
+                        if err.exit_code.is_some() || env.early_return.is_some() {
                             return Err(err);
                         }
                         env.push_scope();
@@ -770,6 +770,26 @@ pub(super) fn eval_expr<'a>(
                     MatchOutcome::Flow(_) => Err(RuntimeError::new(
                         "runtime",
                         "return/break/continue keluar dari ekspresi 'match' bersarang",
+                    )
+                    .with_span(expr.span)),
+                }
+            }
+            ExprKind::TryOp(inner) => {
+                let val = eval_expr(shared, inner, env).await?;
+                match val {
+                    Value::Option(Some(v)) => Ok(*v),
+                    Value::Option(None) => {
+                        env.early_return = Some(Value::Option(None));
+                        Err(RuntimeError::new("__early_return", ""))
+                    }
+                    Value::Result(Ok(v)) => Ok(*v),
+                    Value::Result(Err(e)) => {
+                        env.early_return = Some(Value::Result(Err(e)));
+                        Err(RuntimeError::new("__early_return", ""))
+                    }
+                    _ => Err(RuntimeError::new(
+                        "runtime",
+                        "operator '?' membutuhkan nilai Option atau Result",
                     )
                     .with_span(expr.span)),
                 }

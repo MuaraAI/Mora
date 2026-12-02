@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
-use crate::ir::{IrFn, IrInstr, IrLValueStep, IrProgram, IrSchema, IrType};
+use crate::ir::{IrEnum, IrFn, IrInstr, IrLValueStep, IrProgram, IrSchema, IrType};
 
 pub(super) fn c_type_mode(ty: &IrType, uses_autograd: bool) -> String {
     match ty {
@@ -21,6 +21,11 @@ pub(super) fn c_type_mode(ty: &IrType, uses_autograd: bool) -> String {
         IrType::Map(_, _) => "MoraMap".to_string(),
         IrType::Schema(name) => format!("MoraSchema_{}", name),
         IrType::ProcResult => "MoraProcResult".to_string(),
+        IrType::Option(inner) => format!("MoraOpt_{}", ir_type_mangle(inner)),
+        IrType::Result(ok, err) => {
+            format!("MoraRes_{}_V_{}", ir_type_mangle(ok), ir_type_mangle(err))
+        }
+        IrType::Enum(name) => format!("MoraEnum_{}", name),
     }
 }
 
@@ -36,7 +41,13 @@ pub(super) fn c_zero_init_mode(ty: &IrType, uses_autograd: bool) -> &'static str
         IrType::Str => "\"\"",
         IrType::Void => "",
         IrType::Tensor { .. } => if uses_autograd { "{{{0}}, -1, 0u}" } else { "{0}" },
-        IrType::ShapeList | IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_) => "{0}",
+        IrType::ShapeList
+        | IrType::List(_)
+        | IrType::Map(_, _)
+        | IrType::Schema(_)
+        | IrType::Option(_)
+        | IrType::Result(_, _)
+        | IrType::Enum(_) => "{0}",
         IrType::ProcResult => "{0, \"\", \"\"}",
     }
 }
@@ -175,6 +186,32 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::IoReadLine { dst, .. } => {
                 types[dst.0] = IrType::Str;
             }
+            IrInstr::OptionSome { dst, inner_ty, .. } | IrInstr::OptionNone { dst, inner_ty } => {
+                types[dst.0] = IrType::Option(Box::new(inner_ty.clone()));
+            }
+            IrInstr::ResultOk {
+                dst,
+                ok_ty,
+                err_ty,
+                ..
+            }
+            | IrInstr::ResultErr {
+                dst,
+                ok_ty,
+                err_ty,
+                ..
+            } => {
+                types[dst.0] = IrType::Result(Box::new(ok_ty.clone()), Box::new(err_ty.clone()));
+            }
+            IrInstr::EnumInit { dst, enum_name, .. } => {
+                types[dst.0] = IrType::Enum(enum_name.clone());
+            }
+            IrInstr::SumTag { dst, .. } => {
+                types[dst.0] = IrType::I64;
+            }
+            IrInstr::SumField { dst, field_ty, .. } => {
+                types[dst.0] = field_ty.clone();
+            }
             IrInstr::Call {
                 dst,
                 ret_ty,
@@ -215,6 +252,11 @@ pub(super) fn ir_type_mangle(ty: &IrType) -> String {
         IrType::Map(k, v) => format!("M_{}_V_{}_E", ir_type_mangle(k), ir_type_mangle(v)),
         IrType::Schema(name) => format!("S{}_{}", name.len(), name),
         IrType::ProcResult => "proc_result".to_string(),
+        IrType::Option(inner) => format!("O_{}_E", ir_type_mangle(inner)),
+        IrType::Result(ok, err) => {
+            format!("R_{}_V_{}_E", ir_type_mangle(ok), ir_type_mangle(err))
+        }
+        IrType::Enum(name) => format!("E{}_{}", name.len(), name),
     }
 }
 
@@ -229,36 +271,63 @@ pub(super) fn map_key_kind_c(ty: &IrType) -> &'static str {
 fn type_contains_cow_rec(
     ty: &IrType,
     schema_map: &BTreeMap<String, &IrSchema>,
+    enum_map: &BTreeMap<String, &IrEnum>,
     visiting: &mut HashSet<String>,
 ) -> bool {
     match ty {
         IrType::List(_) | IrType::Map(_, _) => true,
+        IrType::Option(inner) => type_contains_cow_rec(inner, schema_map, enum_map, visiting),
+        IrType::Result(ok, err) => {
+            type_contains_cow_rec(ok, schema_map, enum_map, visiting)
+                || type_contains_cow_rec(err, schema_map, enum_map, visiting)
+        }
         IrType::Schema(name) => {
-            if !visiting.insert(name.clone()) {
+            let key = format!("S:{}", name);
+            if !visiting.insert(key.clone()) {
                 return false;
             }
             let found = schema_map.get(name).is_some_and(|s| {
                 s.fields
                     .iter()
-                    .any(|(_, ft)| type_contains_cow_rec(ft, schema_map, visiting))
+                    .any(|(_, ft)| type_contains_cow_rec(ft, schema_map, enum_map, visiting))
             });
-            visiting.remove(name);
+            visiting.remove(&key);
+            found
+        }
+        IrType::Enum(name) => {
+            let key = format!("E:{}", name);
+            if !visiting.insert(key.clone()) {
+                return false;
+            }
+            let found = enum_map.get(name).is_some_and(|e| {
+                e.variants.iter().any(|(_, fts)| {
+                    fts.iter()
+                        .any(|ft| type_contains_cow_rec(ft, schema_map, enum_map, visiting))
+                })
+            });
+            visiting.remove(&key);
             found
         }
         _ => false,
     }
 }
 
-pub(super) fn type_contains_cow(ty: &IrType, schema_map: &BTreeMap<String, &IrSchema>) -> bool {
+pub(super) fn type_contains_cow(
+    ty: &IrType,
+    schema_map: &BTreeMap<String, &IrSchema>,
+    enum_map: &BTreeMap<String, &IrEnum>,
+) -> bool {
     let mut visiting = HashSet::new();
-    type_contains_cow_rec(ty, schema_map, &mut visiting)
+    type_contains_cow_rec(ty, schema_map, enum_map, &mut visiting)
 }
 
 pub(super) fn ir_type_uses_proc_result(ty: &IrType) -> bool {
     match ty {
         IrType::ProcResult => true,
-        IrType::List(inner) => ir_type_uses_proc_result(inner),
-        IrType::Map(k, v) => ir_type_uses_proc_result(k) || ir_type_uses_proc_result(v),
+        IrType::List(inner) | IrType::Option(inner) => ir_type_uses_proc_result(inner),
+        IrType::Map(k, v) | IrType::Result(k, v) => {
+            ir_type_uses_proc_result(k) || ir_type_uses_proc_result(v)
+        }
         _ => false,
     }
 }
@@ -268,6 +337,15 @@ pub(super) fn program_uses_os(program: &IrProgram) -> bool {
         for (_, ft) in &s.fields {
             if ir_type_uses_proc_result(ft) {
                 return true;
+            }
+        }
+    }
+    for e in &program.enums {
+        for (_, fts) in &e.variants {
+            for ft in fts {
+                if ir_type_uses_proc_result(ft) {
+                    return true;
+                }
             }
         }
     }
@@ -294,27 +372,34 @@ pub(super) fn program_uses_os(program: &IrProgram) -> bool {
     false
 }
 
+fn ir_type_is_sys_composite(ty: &IrType) -> bool {
+    matches!(
+        ty,
+        IrType::List(_)
+            | IrType::Map(_, _)
+            | IrType::Option(_)
+            | IrType::Result(_, _)
+            | IrType::Enum(_)
+    )
+}
+
 pub(super) fn program_uses_sys(program: &IrProgram) -> bool {
-    if program_uses_os(program) {
+    if program_uses_os(program) || !program.enums.is_empty() {
         return true;
     }
     for s in &program.schemas {
         for (_, ft) in &s.fields {
-            if matches!(ft, IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_)) {
+            if ir_type_is_sys_composite(ft)
+                || matches!(ft, IrType::Schema(_) | IrType::Tensor { .. })
+            {
                 return true;
             }
         }
     }
     for func in &program.functions {
-        if matches!(func.ret_ty, IrType::List(_) | IrType::Map(_, _))
-            || func
-                .params
-                .iter()
-                .any(|(_, t)| matches!(t, IrType::List(_) | IrType::Map(_, _)))
-            || func
-                .locals
-                .iter()
-                .any(|v| matches!(v.ty, IrType::List(_) | IrType::Map(_, _)))
+        if ir_type_is_sys_composite(&func.ret_ty)
+            || func.params.iter().any(|(_, t)| ir_type_is_sys_composite(t))
+            || func.locals.iter().any(|v| ir_type_is_sys_composite(&v.ty))
         {
             return true;
         }
@@ -337,7 +422,14 @@ pub(super) fn program_uses_sys(program: &IrProgram) -> bool {
                 | IrInstr::MapSet { .. }
                 | IrInstr::MapRemove { .. }
                 | IrInstr::MapKeys { .. }
-                | IrInstr::MapValues { .. } => return true,
+                | IrInstr::MapValues { .. }
+                | IrInstr::OptionSome { .. }
+                | IrInstr::OptionNone { .. }
+                | IrInstr::ResultOk { .. }
+                | IrInstr::ResultErr { .. }
+                | IrInstr::EnumInit { .. }
+                | IrInstr::SumTag { .. }
+                | IrInstr::SumField { .. } => return true,
                 IrInstr::FieldSet { path, .. }
                     if path
                         .iter()
@@ -345,18 +437,21 @@ pub(super) fn program_uses_sys(program: &IrProgram) -> bool {
                 {
                     return true;
                 }
-                IrInstr::Binary {
-                    lhs_ty: IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_),
-                    ..
-                } => return true,
-                IrInstr::Print {
-                    ty: IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_),
-                    ..
-                } => return true,
-                IrInstr::ToStr {
-                    src_ty: IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_),
-                    ..
-                } => return true,
+                IrInstr::Binary { lhs_ty, .. }
+                    if ir_type_is_sys_composite(lhs_ty) || matches!(lhs_ty, IrType::Schema(_)) =>
+                {
+                    return true;
+                }
+                IrInstr::Print { ty, .. }
+                    if ir_type_is_sys_composite(ty) || matches!(ty, IrType::Schema(_)) =>
+                {
+                    return true;
+                }
+                IrInstr::ToStr { src_ty, .. }
+                    if ir_type_is_sys_composite(src_ty) || matches!(src_ty, IrType::Schema(_)) =>
+                {
+                    return true;
+                }
                 IrInstr::CastInt { src_ty, .. } | IrInstr::CastFloat { src_ty, .. }
                     if *src_ty == IrType::Str =>
                 {
@@ -369,63 +464,384 @@ pub(super) fn program_uses_sys(program: &IrProgram) -> bool {
     false
 }
 
-fn collect_schema_deps_rec(
+fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
+    let mut roots = Vec::new();
+    for s in &program.schemas {
+        roots.push(IrType::Schema(s.name.clone()));
+    }
+    for e in &program.enums {
+        roots.push(IrType::Enum(e.name.clone()));
+    }
+    for func in &program.functions {
+        roots.push(func.ret_ty.clone());
+        for (_, pty) in &func.params {
+            roots.push(pty.clone());
+        }
+        for v in &func.locals {
+            roots.push(v.ty.clone());
+        }
+        for instr in &func.instrs {
+            match instr {
+                IrInstr::LoadVar { ty, .. } | IrInstr::StoreVar { ty, .. } => {
+                    roots.push(ty.clone());
+                }
+                IrInstr::StructInit { schema, fields, .. } => {
+                    roots.push(IrType::Schema(schema.clone()));
+                    for (_, _, ft) in fields {
+                        roots.push(ft.clone());
+                    }
+                }
+                IrInstr::FieldGet { ty, .. } | IrInstr::FieldSet { ty, .. } => {
+                    roots.push(ty.clone());
+                }
+                IrInstr::ListNew { elem_ty, .. }
+                | IrInstr::ListGet { elem_ty, .. }
+                | IrInstr::ListSet { elem_ty, .. }
+                | IrInstr::ListPush { elem_ty, .. }
+                | IrInstr::ListAppend { elem_ty, .. } => {
+                    roots.push(IrType::List(Box::new(elem_ty.clone())));
+                }
+                IrInstr::MapNew { key_ty, val_ty, .. }
+                | IrInstr::MapGet { key_ty, val_ty, .. }
+                | IrInstr::MapGetOr { key_ty, val_ty, .. }
+                | IrInstr::MapSet { key_ty, val_ty, .. }
+                | IrInstr::MapRemove { key_ty, val_ty, .. } => {
+                    roots.push(IrType::Map(Box::new(key_ty.clone()), Box::new(val_ty.clone())));
+                }
+                IrInstr::MapHas { key_ty, .. } => {
+                    roots.push(key_ty.clone());
+                }
+                IrInstr::MapKeys { key_ty, .. } => {
+                    roots.push(IrType::List(Box::new(key_ty.clone())));
+                }
+                IrInstr::MapValues { val_ty, .. } => {
+                    roots.push(IrType::List(Box::new(val_ty.clone())));
+                }
+                IrInstr::ShapeToList { .. } => {
+                    roots.push(IrType::List(Box::new(IrType::I64)));
+                }
+                IrInstr::StrOp { out_ty, .. } | IrInstr::FsOp { out_ty, .. } => {
+                    roots.push(out_ty.clone());
+                }
+                IrInstr::OsArgs { .. } => {
+                    roots.push(IrType::List(Box::new(IrType::Str)));
+                }
+                IrInstr::ProcRun { .. } => {
+                    roots.push(IrType::ProcResult);
+                }
+                IrInstr::OptionSome { inner_ty, .. } | IrInstr::OptionNone { inner_ty, .. } => {
+                    roots.push(IrType::Option(Box::new(inner_ty.clone())));
+                }
+                IrInstr::ResultOk { ok_ty, err_ty, .. }
+                | IrInstr::ResultErr { ok_ty, err_ty, .. } => {
+                    roots.push(IrType::Result(
+                        Box::new(ok_ty.clone()),
+                        Box::new(err_ty.clone()),
+                    ));
+                }
+                IrInstr::EnumInit {
+                    enum_name, fields, ..
+                } => {
+                    roots.push(IrType::Enum(enum_name.clone()));
+                    for (_, ft) in fields {
+                        roots.push(ft.clone());
+                    }
+                }
+                IrInstr::SumTag { sum_ty, .. } => {
+                    roots.push(sum_ty.clone());
+                }
+                IrInstr::SumField {
+                    sum_ty, field_ty, ..
+                } => {
+                    roots.push(sum_ty.clone());
+                    roots.push(field_ty.clone());
+                }
+                IrInstr::Call { args, ret_ty, .. } | IrInstr::ExternCall { args, ret_ty, .. } => {
+                    for (_, at) in args {
+                        roots.push(at.clone());
+                    }
+                    roots.push(ret_ty.clone());
+                }
+                IrInstr::Binary {
+                    lhs_ty,
+                    rhs_ty,
+                    out_ty,
+                    ..
+                } => {
+                    roots.push(lhs_ty.clone());
+                    roots.push(rhs_ty.clone());
+                    roots.push(out_ty.clone());
+                }
+                IrInstr::Print { ty, .. } | IrInstr::Eprint { ty, .. } => {
+                    roots.push(ty.clone());
+                }
+                IrInstr::ToStr { src_ty, .. } => {
+                    roots.push(src_ty.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    roots
+}
+
+fn can_reach_hard(
     ty: &IrType,
+    targets: &HashSet<String>,
     schema_map: &BTreeMap<String, &IrSchema>,
-    visiting: &mut HashSet<String>,
-    visited: &mut HashSet<String>,
-    out: &mut Vec<String>,
-) {
+    enum_map: &BTreeMap<String, &IrEnum>,
+    seen: &mut HashSet<String>,
+) -> bool {
     match ty {
-        IrType::List(inner) => collect_schema_deps_rec(inner, schema_map, visiting, visited, out),
-        IrType::Map(k, v) => {
-            collect_schema_deps_rec(k, schema_map, visiting, visited, out);
-            collect_schema_deps_rec(v, schema_map, visiting, visited, out);
+        IrType::List(_) | IrType::Map(_, _) => false,
+        IrType::Option(inner) => {
+            let m = ir_type_mangle(ty);
+            if targets.contains(&m) {
+                return true;
+            }
+            if !seen.insert(m) {
+                return false;
+            }
+            can_reach_hard(inner, targets, schema_map, enum_map, seen)
+        }
+        IrType::Result(ok, err) => {
+            let m = ir_type_mangle(ty);
+            if targets.contains(&m) {
+                return true;
+            }
+            if !seen.insert(m) {
+                return false;
+            }
+            can_reach_hard(ok, targets, schema_map, enum_map, seen)
+                || can_reach_hard(err, targets, schema_map, enum_map, seen)
         }
         IrType::Schema(name) => {
-            if visited.contains(name) || !visiting.insert(name.clone()) {
+            let m = ir_type_mangle(ty);
+            if targets.contains(&m) {
+                return true;
+            }
+            if !seen.insert(m) {
+                return false;
+            }
+            schema_map.get(name).is_some_and(|s| {
+                s.fields
+                    .iter()
+                    .any(|(_, ft)| can_reach_hard(ft, targets, schema_map, enum_map, seen))
+            })
+        }
+        IrType::Enum(name) => {
+            let m = ir_type_mangle(ty);
+            if targets.contains(&m) {
+                return true;
+            }
+            if !seen.insert(m) {
+                return false;
+            }
+            enum_map.get(name).is_some_and(|e| {
+                e.variants.iter().any(|(_, fts)| {
+                    fts.iter()
+                        .any(|ft| can_reach_hard(ft, targets, schema_map, enum_map, seen))
+                })
+            })
+        }
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_typedef_order_rec(
+    ty: &IrType,
+    schema_map: &BTreeMap<String, &IrSchema>,
+    enum_map: &BTreeMap<String, &IrEnum>,
+    visiting: &mut HashSet<String>,
+    emitted: &mut HashSet<String>,
+    deferred: &mut std::collections::VecDeque<IrType>,
+    out: &mut Vec<IrType>,
+) {
+    match ty {
+        IrType::List(inner) => {
+            if can_reach_hard(inner, visiting, schema_map, enum_map, &mut HashSet::new()) {
+                deferred.push_back((**inner).clone());
+            } else {
+                collect_typedef_order_rec(
+                    inner, schema_map, enum_map, visiting, emitted, deferred, out,
+                );
+            }
+        }
+        IrType::Map(k, v) => {
+            for part in [k.as_ref(), v.as_ref()] {
+                if can_reach_hard(part, visiting, schema_map, enum_map, &mut HashSet::new()) {
+                    deferred.push_back(part.clone());
+                } else {
+                    collect_typedef_order_rec(
+                        part, schema_map, enum_map, visiting, emitted, deferred, out,
+                    );
+                }
+            }
+        }
+        IrType::Option(inner) => {
+            let m = ir_type_mangle(ty);
+            if emitted.contains(&m) || !visiting.insert(m.clone()) {
+                return;
+            }
+            collect_typedef_order_rec(
+                inner, schema_map, enum_map, visiting, emitted, deferred, out,
+            );
+            visiting.remove(&m);
+            if emitted.insert(m) {
+                out.push(ty.clone());
+            }
+        }
+        IrType::Result(ok, err) => {
+            let m = ir_type_mangle(ty);
+            if emitted.contains(&m) || !visiting.insert(m.clone()) {
+                return;
+            }
+            collect_typedef_order_rec(ok, schema_map, enum_map, visiting, emitted, deferred, out);
+            collect_typedef_order_rec(err, schema_map, enum_map, visiting, emitted, deferred, out);
+            visiting.remove(&m);
+            if emitted.insert(m) {
+                out.push(ty.clone());
+            }
+        }
+        IrType::Schema(name) => {
+            let m = ir_type_mangle(ty);
+            if emitted.contains(&m) || !visiting.insert(m.clone()) {
                 return;
             }
             if let Some(s) = schema_map.get(name) {
                 for (_, ft) in &s.fields {
-                    collect_schema_deps_rec(ft, schema_map, visiting, visited, out);
+                    collect_typedef_order_rec(
+                        ft, schema_map, enum_map, visiting, emitted, deferred, out,
+                    );
                 }
             }
-            visiting.remove(name);
-            if visited.insert(name.clone()) {
-                out.push(name.clone());
+            visiting.remove(&m);
+            if emitted.insert(m) {
+                out.push(ty.clone());
+            }
+        }
+        IrType::Enum(name) => {
+            let m = ir_type_mangle(ty);
+            if emitted.contains(&m) || !visiting.insert(m.clone()) {
+                return;
+            }
+            if let Some(e) = enum_map.get(name) {
+                for (_, fts) in &e.variants {
+                    for ft in fts {
+                        collect_typedef_order_rec(
+                            ft, schema_map, enum_map, visiting, emitted, deferred, out,
+                        );
+                    }
+                }
+            }
+            visiting.remove(&m);
+            if emitted.insert(m) {
+                out.push(ty.clone());
             }
         }
         _ => {}
     }
 }
 
-pub(super) fn topo_sort_schemas(schemas: &[IrSchema]) -> Vec<&IrSchema> {
-    let mut schema_map = BTreeMap::new();
-    for s in schemas {
-        schema_map.insert(s.name.clone(), s);
-    }
+pub(super) fn emit_composite_typedefs(
+    out: &mut String,
+    program: &IrProgram,
+    schema_map: &BTreeMap<String, &IrSchema>,
+    enum_map: &BTreeMap<String, &IrEnum>,
+    uses_autograd: bool,
+) {
+    let mut worklist: std::collections::VecDeque<IrType> =
+        collect_program_root_types(program).into();
     let mut visiting = HashSet::new();
-    let mut visited = HashSet::new();
-    let mut names = Vec::new();
-    for s in schemas {
-        collect_schema_deps_rec(
-            &IrType::Schema(s.name.clone()),
-            &schema_map,
+    let mut emitted = HashSet::new();
+    let mut ordered = Vec::new();
+
+    while let Some(ty) = worklist.pop_front() {
+        collect_typedef_order_rec(
+            &ty,
+            schema_map,
+            enum_map,
             &mut visiting,
-            &mut visited,
-            &mut names,
+            &mut emitted,
+            &mut worklist,
+            &mut ordered,
         );
     }
-    names
-        .into_iter()
-        .filter_map(|n| schema_map.get(&n).copied())
-        .collect()
+
+    for ty in &ordered {
+        match ty {
+            IrType::Schema(name) => {
+                if let Some(s) = schema_map.get(name) {
+                    let _ = writeln!(out, "typedef struct MoraSchema_{} {{", s.name);
+                    if s.fields.is_empty() {
+                        let _ = writeln!(out, "    int _empty;");
+                    } else {
+                        for (fname, fty) in &s.fields {
+                            let _ = writeln!(
+                                out,
+                                "    {} f_{};",
+                                c_type_mode(fty, uses_autograd),
+                                fname
+                            );
+                        }
+                    }
+                    let _ = writeln!(out, "}} MoraSchema_{};\n", s.name);
+                }
+            }
+            IrType::Enum(name) => {
+                if let Some(e) = enum_map.get(name) {
+                    let _ = writeln!(out, "typedef struct MoraEnum_{} {{", e.name);
+                    let _ = writeln!(out, "    int64_t tag;");
+                    let _ = writeln!(out, "    union {{");
+                    let _ = writeln!(out, "        int _dummy;");
+                    for (v_idx, (_, fts)) in e.variants.iter().enumerate() {
+                        if !fts.is_empty() {
+                            let _ = writeln!(out, "        struct {{");
+                            for (f_idx, ft) in fts.iter().enumerate() {
+                                let _ = writeln!(
+                                    out,
+                                    "            {} f{};",
+                                    c_type_mode(ft, uses_autograd),
+                                    f_idx
+                                );
+                            }
+                            let _ = writeln!(out, "        }} v{};", v_idx);
+                        }
+                    }
+                    let _ = writeln!(out, "    }} u;");
+                    let _ = writeln!(out, "}} MoraEnum_{};\n", e.name);
+                }
+            }
+            IrType::Option(inner) => {
+                let ct = c_type_mode(ty, uses_autograd);
+                let ci = c_type_mode(inner, uses_autograd);
+                let _ = writeln!(out, "typedef struct {} {{", ct);
+                let _ = writeln!(out, "    uint8_t tag;");
+                let _ = writeln!(out, "    {} val;", ci);
+                let _ = writeln!(out, "}} {};\n", ct);
+            }
+            IrType::Result(ok, err) => {
+                let ct = c_type_mode(ty, uses_autograd);
+                let cok = c_type_mode(ok, uses_autograd);
+                let cerr = c_type_mode(err, uses_autograd);
+                let _ = writeln!(out, "typedef struct {} {{", ct);
+                let _ = writeln!(out, "    uint8_t tag;");
+                let _ = writeln!(out, "    union {{");
+                let _ = writeln!(out, "        {} ok;", cok);
+                let _ = writeln!(out, "        {} err;", cerr);
+                let _ = writeln!(out, "    }} u;");
+                let _ = writeln!(out, "}} {};\n", ct);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn collect_ir_type_rec(
     ty: &IrType,
     schema_map: &BTreeMap<String, &IrSchema>,
+    enum_map: &BTreeMap<String, &IrEnum>,
     seen: &mut HashSet<String>,
     visiting: &mut HashSet<String>,
     out: &mut Vec<IrType>,
@@ -438,17 +854,26 @@ fn collect_ir_type_rec(
         return;
     }
     match ty {
-        IrType::List(inner) => {
-            collect_ir_type_rec(inner, schema_map, seen, visiting, out);
+        IrType::List(inner) | IrType::Option(inner) => {
+            collect_ir_type_rec(inner, schema_map, enum_map, seen, visiting, out);
         }
-        IrType::Map(k, v) => {
-            collect_ir_type_rec(k, schema_map, seen, visiting, out);
-            collect_ir_type_rec(v, schema_map, seen, visiting, out);
+        IrType::Map(k, v) | IrType::Result(k, v) => {
+            collect_ir_type_rec(k, schema_map, enum_map, seen, visiting, out);
+            collect_ir_type_rec(v, schema_map, enum_map, seen, visiting, out);
         }
         IrType::Schema(name) => {
             if let Some(s) = schema_map.get(name) {
                 for (_, ft) in &s.fields {
-                    collect_ir_type_rec(ft, schema_map, seen, visiting, out);
+                    collect_ir_type_rec(ft, schema_map, enum_map, seen, visiting, out);
+                }
+            }
+        }
+        IrType::Enum(name) => {
+            if let Some(e) = enum_map.get(name) {
+                for (_, fts) in &e.variants {
+                    for ft in fts {
+                        collect_ir_type_rec(ft, schema_map, enum_map, seen, visiting, out);
+                    }
                 }
             }
         }
@@ -464,98 +889,22 @@ pub(super) fn emit_sys_type_helpers(
     out: &mut String,
     program: &IrProgram,
     schema_map: &BTreeMap<String, &IrSchema>,
+    enum_map: &BTreeMap<String, &IrEnum>,
     uses_autograd: bool,
 ) {
     let mut seen = HashSet::new();
     let mut visiting = HashSet::new();
     let mut order = Vec::new();
 
-    for s in &program.schemas {
-        collect_ir_type_rec(
-            &IrType::Schema(s.name.clone()),
-            schema_map,
-            &mut seen,
-            &mut visiting,
-            &mut order,
-        );
-    }
-    for func in &program.functions {
-        collect_ir_type_rec(&func.ret_ty, schema_map, &mut seen, &mut visiting, &mut order);
-        for (_, pty) in &func.params {
-            collect_ir_type_rec(pty, schema_map, &mut seen, &mut visiting, &mut order);
-        }
-        for v in &func.locals {
-            collect_ir_type_rec(&v.ty, schema_map, &mut seen, &mut visiting, &mut order);
-        }
-        for instr in &func.instrs {
-            match instr {
-                IrInstr::ListNew { elem_ty, .. }
-                | IrInstr::ListGet { elem_ty, .. }
-                | IrInstr::ListSet { elem_ty, .. }
-                | IrInstr::ListPush { elem_ty, .. }
-                | IrInstr::ListAppend { elem_ty, .. } => {
-                    let list_ty = IrType::List(Box::new(elem_ty.clone()));
-                    collect_ir_type_rec(&list_ty, schema_map, &mut seen, &mut visiting, &mut order);
-                }
-                IrInstr::MapNew { key_ty, val_ty, .. }
-                | IrInstr::MapGet { key_ty, val_ty, .. }
-                | IrInstr::MapGetOr { key_ty, val_ty, .. }
-                | IrInstr::MapSet { key_ty, val_ty, .. }
-                | IrInstr::MapRemove { key_ty, val_ty, .. } => {
-                    let map_ty = IrType::Map(Box::new(key_ty.clone()), Box::new(val_ty.clone()));
-                    collect_ir_type_rec(&map_ty, schema_map, &mut seen, &mut visiting, &mut order);
-                }
-                IrInstr::MapHas { key_ty, .. } => {
-                    collect_ir_type_rec(key_ty, schema_map, &mut seen, &mut visiting, &mut order);
-                }
-                IrInstr::MapKeys { key_ty, .. } => {
-                    let list_ty = IrType::List(Box::new(key_ty.clone()));
-                    collect_ir_type_rec(&list_ty, schema_map, &mut seen, &mut visiting, &mut order);
-                }
-                IrInstr::MapValues { val_ty, .. } => {
-                    let list_ty = IrType::List(Box::new(val_ty.clone()));
-                    collect_ir_type_rec(&list_ty, schema_map, &mut seen, &mut visiting, &mut order);
-                }
-                IrInstr::ShapeToList { .. } => {
-                    let list_ty = IrType::List(Box::new(IrType::I64));
-                    collect_ir_type_rec(&list_ty, schema_map, &mut seen, &mut visiting, &mut order);
-                }
-                IrInstr::StrOp { out_ty, .. } | IrInstr::FsOp { out_ty, .. } => {
-                    collect_ir_type_rec(out_ty, schema_map, &mut seen, &mut visiting, &mut order);
-                }
-                IrInstr::OsArgs { .. } => {
-                    let list_ty = IrType::List(Box::new(IrType::Str));
-                    collect_ir_type_rec(&list_ty, schema_map, &mut seen, &mut visiting, &mut order);
-                }
-                IrInstr::ProcRun { .. } => {
-                    collect_ir_type_rec(
-                        &IrType::ProcResult,
-                        schema_map,
-                        &mut seen,
-                        &mut visiting,
-                        &mut order,
-                    );
-                }
-                IrInstr::Binary { lhs_ty, rhs_ty, .. } => {
-                    collect_ir_type_rec(lhs_ty, schema_map, &mut seen, &mut visiting, &mut order);
-                    collect_ir_type_rec(rhs_ty, schema_map, &mut seen, &mut visiting, &mut order);
-                }
-                IrInstr::Print { ty, .. } | IrInstr::Eprint { ty, .. } => {
-                    collect_ir_type_rec(ty, schema_map, &mut seen, &mut visiting, &mut order);
-                }
-                IrInstr::ToStr { src_ty, .. } => {
-                    collect_ir_type_rec(src_ty, schema_map, &mut seen, &mut visiting, &mut order);
-                }
-                _ => {}
-            }
-        }
+    for ty in collect_program_root_types(program) {
+        collect_ir_type_rec(&ty, schema_map, enum_map, &mut seen, &mut visiting, &mut order);
     }
 
     // Forward declarations for mark_shared, eq, fmt
     for ty in &order {
         let m = ir_type_mangle(ty);
         let ct = c_type_mode(ty, uses_autograd);
-        if type_contains_cow(ty, schema_map) {
+        if type_contains_cow(ty, schema_map, enum_map) {
             let _ = writeln!(out, "static void mora_mark_shared_{}({} *v);", m, ct);
             let _ = writeln!(out, "static void mora_mark_raw_{}(void *p);", m);
         }
@@ -572,7 +921,7 @@ pub(super) fn emit_sys_type_helpers(
     for ty in &order {
         let m = ir_type_mangle(ty);
         let ct = c_type_mode(ty, uses_autograd);
-        if type_contains_cow(ty, schema_map) {
+        if type_contains_cow(ty, schema_map, enum_map) {
             let _ = writeln!(out, "static void mora_mark_shared_{}({} *v) {{", m, ct);
             match ty {
                 IrType::List(_) => {
@@ -581,10 +930,38 @@ pub(super) fn emit_sys_type_helpers(
                 IrType::Map(_, _) => {
                     let _ = writeln!(out, "    if (v && v->buf) v->buf->shared = true;");
                 }
+                IrType::Option(inner) => {
+                    if type_contains_cow(inner, schema_map, enum_map) {
+                        let im = ir_type_mangle(inner);
+                        let _ = writeln!(
+                            out,
+                            "    if (v && v->tag == 1u) mora_mark_shared_{}(&v->val);",
+                            im
+                        );
+                    }
+                }
+                IrType::Result(ok, err) => {
+                    if type_contains_cow(ok, schema_map, enum_map) {
+                        let okm = ir_type_mangle(ok);
+                        let _ = writeln!(
+                            out,
+                            "    if (v && v->tag == 0u) mora_mark_shared_{}(&v->u.ok);",
+                            okm
+                        );
+                    }
+                    if type_contains_cow(err, schema_map, enum_map) {
+                        let errm = ir_type_mangle(err);
+                        let _ = writeln!(
+                            out,
+                            "    if (v && v->tag == 1u) mora_mark_shared_{}(&v->u.err);",
+                            errm
+                        );
+                    }
+                }
                 IrType::Schema(sname) => {
                     if let Some(s) = schema_map.get(sname) {
                         for (fname, ft) in &s.fields {
-                            if type_contains_cow(ft, schema_map) {
+                            if type_contains_cow(ft, schema_map, enum_map) {
                                 let fm = ir_type_mangle(ft);
                                 let _ = writeln!(
                                     out,
@@ -593,6 +970,33 @@ pub(super) fn emit_sys_type_helpers(
                                 );
                             }
                         }
+                    }
+                }
+                IrType::Enum(ename) => {
+                    if let Some(e) = enum_map.get(ename) {
+                        let _ = writeln!(out, "    if (!v) return;");
+                        let _ = writeln!(out, "    switch (v->tag) {{");
+                        for (v_idx, (_, fts)) in e.variants.iter().enumerate() {
+                            if fts
+                                .iter()
+                                .any(|ft| type_contains_cow(ft, schema_map, enum_map))
+                            {
+                                let _ = writeln!(out, "        case {}LL:", v_idx);
+                                for (f_idx, ft) in fts.iter().enumerate() {
+                                    if type_contains_cow(ft, schema_map, enum_map) {
+                                        let fm = ir_type_mangle(ft);
+                                        let _ = writeln!(
+                                            out,
+                                            "            mora_mark_shared_{}(&v->u.v{}.f{});",
+                                            fm, v_idx, f_idx
+                                        );
+                                    }
+                                }
+                                let _ = writeln!(out, "            break;");
+                            }
+                        }
+                        let _ = writeln!(out, "        default: break;");
+                        let _ = writeln!(out, "    }}");
                     }
                 }
                 _ => {}
@@ -665,6 +1069,23 @@ pub(super) fn emit_sys_type_helpers(
                     "    return a.status == b.status && strcmp(a.f_stdout ? a.f_stdout : \"\", b.f_stdout ? b.f_stdout : \"\") == 0 && strcmp(a.f_stderr ? a.f_stderr : \"\", b.f_stderr ? b.f_stderr : \"\") == 0;"
                 );
             }
+            IrType::Option(inner) => {
+                let im = ir_type_mangle(inner);
+                let _ = writeln!(
+                    out,
+                    "    if (a.tag != b.tag) return false;\n    if (a.tag == 0u) return true;\n    return mora_eq_{}(a.val, b.val);",
+                    im
+                );
+            }
+            IrType::Result(ok, err) => {
+                let okm = ir_type_mangle(ok);
+                let errm = ir_type_mangle(err);
+                let _ = writeln!(
+                    out,
+                    "    if (a.tag != b.tag) return false;\n    if (a.tag == 0u) return mora_eq_{}(a.u.ok, b.u.ok);\n    return mora_eq_{}(a.u.err, b.u.err);",
+                    okm, errm
+                );
+            }
             IrType::Schema(sname) => {
                 if let Some(s) = schema_map.get(sname) {
                     for (fname, ft) in &s.fields {
@@ -677,6 +1098,30 @@ pub(super) fn emit_sys_type_helpers(
                     }
                 }
                 let _ = writeln!(out, "    return true;");
+            }
+            IrType::Enum(ename) => {
+                let _ = writeln!(out, "    if (a.tag != b.tag) return false;");
+                if let Some(e) = enum_map.get(ename) {
+                    let _ = writeln!(out, "    switch (a.tag) {{");
+                    for (v_idx, (_, fts)) in e.variants.iter().enumerate() {
+                        if !fts.is_empty() {
+                            let _ = writeln!(out, "        case {}LL:", v_idx);
+                            for (f_idx, ft) in fts.iter().enumerate() {
+                                let fm = ir_type_mangle(ft);
+                                let _ = writeln!(
+                                    out,
+                                    "            if (!mora_eq_{}(a.u.v{}.f{}, b.u.v{}.f{})) return false;",
+                                    fm, v_idx, f_idx, v_idx, f_idx
+                                );
+                            }
+                            let _ = writeln!(out, "            return true;");
+                        }
+                    }
+                    let _ = writeln!(out, "        default: return true;");
+                    let _ = writeln!(out, "    }}");
+                } else {
+                    let _ = writeln!(out, "    return true;");
+                }
             }
             IrType::Void => {
                 let _ = writeln!(out, "    (void)a; (void)b; return true;");
@@ -758,6 +1203,23 @@ pub(super) fn emit_sys_type_helpers(
                     "    char tmp[64]; snprintf(tmp, sizeof(tmp), \"ProcResult(status=%lld)\", (long long)v.status); mora_sb_push_str(sb, tmp);"
                 );
             }
+            IrType::Option(inner) => {
+                let im = ir_type_mangle(inner);
+                let _ = writeln!(
+                    out,
+                    "    if (v.tag == 0u) {{\n        mora_sb_push_str(sb, \"None\");\n    }} else {{\n        mora_sb_push_str(sb, \"Some(\");\n        mora_fmt_{}(sb, v.val, true);\n        mora_sb_push_bytes(sb, \")\", 1);\n    }}",
+                    im
+                );
+            }
+            IrType::Result(ok, err) => {
+                let okm = ir_type_mangle(ok);
+                let errm = ir_type_mangle(err);
+                let _ = writeln!(
+                    out,
+                    "    if (v.tag == 0u) {{\n        mora_sb_push_str(sb, \"Ok(\");\n        mora_fmt_{}(sb, v.u.ok, true);\n        mora_sb_push_bytes(sb, \")\", 1);\n    }} else {{\n        mora_sb_push_str(sb, \"Err(\");\n        mora_fmt_{}(sb, v.u.err, true);\n        mora_sb_push_bytes(sb, \")\", 1);\n    }}",
+                    okm, errm
+                );
+            }
             IrType::Schema(sname) => {
                 let _ = writeln!(out, "    mora_sb_push_str(sb, \"{} {{ \");", sname);
                 if let Some(s) = schema_map.get(sname) {
@@ -774,6 +1236,45 @@ pub(super) fn emit_sys_type_helpers(
                 }
                 let _ = writeln!(out, "    mora_sb_push_str(sb, \" }}\");");
             }
+            IrType::Enum(ename) => {
+                if let Some(e) = enum_map.get(ename) {
+                    let _ = writeln!(out, "    switch (v.tag) {{");
+                    for (v_idx, (vname, fts)) in e.variants.iter().enumerate() {
+                        let _ = writeln!(out, "        case {}LL:", v_idx);
+                        if fts.is_empty() {
+                            let _ = writeln!(
+                                out,
+                                "            mora_sb_push_str(sb, \"{}::{}\");",
+                                ename, vname
+                            );
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "            mora_sb_push_str(sb, \"{}::{}(\");",
+                                ename, vname
+                            );
+                            for (f_idx, ft) in fts.iter().enumerate() {
+                                if f_idx > 0 {
+                                    let _ = writeln!(
+                                        out,
+                                        "            mora_sb_push_bytes(sb, \", \", 2);"
+                                    );
+                                }
+                                let fm = ir_type_mangle(ft);
+                                let _ = writeln!(
+                                    out,
+                                    "            mora_fmt_{}(sb, v.u.v{}.f{}, true);",
+                                    fm, v_idx, f_idx
+                                );
+                            }
+                            let _ = writeln!(out, "            mora_sb_push_bytes(sb, \")\", 1);");
+                        }
+                        let _ = writeln!(out, "            break;");
+                    }
+                    let _ = writeln!(out, "        default: break;");
+                    let _ = writeln!(out, "    }}");
+                }
+            }
             IrType::Void => {}
         }
         let _ = writeln!(out, "}}\n");
@@ -785,6 +1286,7 @@ pub(super) fn lvalue_target_c_expr(
     root_ty: &IrType,
     path: &[IrLValueStep],
     schema_map: &BTreeMap<String, &IrSchema>,
+    enum_map: &BTreeMap<String, &IrEnum>,
     uses_autograd: bool,
 ) -> (String, IrType) {
     let mut expr = format!("(&v{})", var.0);
@@ -801,7 +1303,7 @@ pub(super) fn lvalue_target_c_expr(
             }
             IrLValueStep::Index { idx, elem_ty } => {
                 let c_elem = c_type_mode(elem_ty, uses_autograd);
-                let mark_fn = if type_contains_cow(elem_ty, schema_map) {
+                let mark_fn = if type_contains_cow(elem_ty, schema_map, enum_map) {
                     format!("mora_mark_raw_{}", ir_type_mangle(elem_ty))
                 } else {
                     "NULL".to_string()
@@ -820,7 +1322,7 @@ pub(super) fn lvalue_target_c_expr(
                 let ck = c_type_mode(key_ty, uses_autograd);
                 let cv = c_type_mode(val_ty, uses_autograd);
                 let kind = map_key_kind_c(key_ty);
-                let mark_fn = if type_contains_cow(val_ty, schema_map) {
+                let mark_fn = if type_contains_cow(val_ty, schema_map, enum_map) {
                     format!("mora_mark_raw_{}", ir_type_mangle(val_ty))
                 } else {
                     "NULL".to_string()

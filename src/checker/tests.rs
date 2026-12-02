@@ -905,3 +905,85 @@ fn f(o: Option[i64]) -> i64 {
             codes::E0306_TYPE_MISMATCH
         );
     }
+
+    #[test]
+    fn try_op_type_checking_and_errors() {
+        let valid = r#"
+fn get_opt(flag: bool) -> Option[i64] {
+    if flag {
+        return Some(10)
+    }
+    return None
+}
+
+fn add_opts(a: bool, b: bool) -> Option[str] {
+    let sum = get_opt(a)? + get_opt(b)?
+    return Some(str(sum))
+}
+
+fn parse_pos(n: i64) -> Result[i64, str] {
+    if n < 0 {
+        return Err("neg")
+    }
+    return Ok(n)
+}
+
+fn combine_res(a: i64, b: i64) -> Result[str, str] {
+    let total = parse_pos(a)? + parse_pos(b)?
+    return Ok(str(total))
+}
+
+fn main() {
+    print(add_opts(true, true))
+    print(combine_res(3, 4))
+}
+"#;
+        check_code(valid).expect("valid try op program should typecheck");
+
+        // Using ? on Option inside Result function -> E0306
+        let opt_in_res = r#"
+fn f(o: Option[i64]) -> Result[i64, str] {
+    let x = o?
+    return Ok(x)
+}
+"#;
+        assert_eq!(
+            check_code(opt_in_res).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        // Using ? with mismatched Result error type -> E0306
+        let mismatched_err = r#"
+fn f(r: Result[i64, i64]) -> Result[i64, str] {
+    let x = r?
+    return Ok(x)
+}
+"#;
+        assert_eq!(
+            check_code(mismatched_err).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        // Using ? in void fn -> E0306
+        let in_void = r#"
+fn main() {
+    let o: Option[i64] = Some(1)
+    let _x = o?
+}
+"#;
+        assert_eq!(
+            check_code(in_void).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        // Using ? on non-Option/Result -> E0306
+        let on_int = r#"
+fn f(x: i64) -> Option[i64] {
+    return Some(x?)
+}
+"#;
+        assert_eq!(
+            check_code(on_int).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }

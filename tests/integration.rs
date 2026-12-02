@@ -5116,17 +5116,398 @@ fn main() {
         String::from_utf8_lossy(&run_hyb.stderr)
     );
 
-    // 6. `--native` cleanly rejects enum/match with E0501
+    // 6. `--vm` cleanly rejects enum/match with E0501
+    let run_vm = Command::new(mora_bin())
+        .args(["run", "--vm"])
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(!run_vm.status.success());
+    assert!(
+        String::from_utf8_lossy(&run_vm.stderr).contains("E0501"),
+        "expected E0501 from --vm, got: {}",
+        String::from_utf8_lossy(&run_vm.stderr)
+    );
+    let _ = &native_bin;
+}
+
+#[test]
+fn p19_native_enums_option_result_match_and_try_op() {
+    let dir = TempDirGuard::new("p19_native_sum_try");
+    let app_mr = dir.file("compiler_ast.mr");
+    let try_catch_mr = dir.file("try_catch_q.mr");
+    let cycle_mr = dir.file("cycle_enum.mr");
+    let bundle_bin = dir.file("compiler_ast_v2");
+    let hybrid_bin = dir.file("compiler_ast_hybrid");
+    let native_bin = dir.file("compiler_ast_native");
+
+    let app_src = r#"enum Expr {
+    Num(i64)
+    Add(list[Expr])
+    Named(str, i64)
+    Unit
+}
+
+enum Payload {
+    TensorBox(f32[2, 2])
+    Empty
+}
+
+schema AstNode {
+    label: str
+    expr: Option[Expr]
+    status: Result[i64, str]
+}
+
+fn scale_t(x: f32[2, 2]) -> f32[2, 2] {
+    return relu(x) * 2.0
+}
+
+fn make_tensor_opt(flag: bool) -> Option[f32[2, 2]] {
+    if flag {
+        let t = ones(2, 2)
+        return Some(t * 3.0)
+    }
+    return None
+}
+
+fn make_tensor_payload(flag: bool) -> Payload {
+    if flag {
+        let t = ones(2, 2)
+        return Payload::TensorBox(t * 2.0)
+    }
+    return Payload::Empty
+}
+
+fn eval_expr(e: Expr) -> i64 {
+    return match e {
+        Expr::Num(n) => n
+        Expr::Add(kids) => {
+            var total: i64 = 0
+            for k in kids {
+                total = total + eval_expr(k)
+            }
+            return total
+        }
+        Expr::Named(_, v) => v * 10
+        Expr::Unit => 0
+    }
+}
+
+fn get_opt(flag: bool, val: i64) -> Option[i64] {
+    if flag {
+        return Some(val)
+    }
+    return None
+}
+
+fn side_opt(tag: str) -> Option[i64] {
+    print("SIDE:" + tag)
+    return Some(5)
+}
+
+fn add_opts(a_ok: bool, b_ok: bool) -> Option[i64] {
+    let x = get_opt(a_ok, 10)?
+    let y = side_opt("opt")?
+    let z = get_opt(b_ok, 20)?
+    return Some(x + y + z)
+}
+
+fn div_res(a: i64, b: i64) -> Result[i64, str] {
+    if b == 0 {
+        return Err("div0")
+    }
+    return Ok(a / b)
+}
+
+fn side_res(tag: str) -> Result[i64, str] {
+    print("SIDE:" + tag)
+    return Ok(1)
+}
+
+fn chain_res(a: i64, b: i64) -> Result[i64, str] {
+    let x = div_res(a, b)?
+    let y = side_res("res")?
+    return Ok(x + y)
+}
+
+fn loop_try(n: i64) -> Result[i64, str] {
+    var acc: i64 = 0
+    for i in 0..n {
+        let v = div_res(10, i + 1)?
+        acc = acc + v
+        if i == 2 {
+            let _ = div_res(1, 0)?
+        }
+    }
+    return Ok(acc)
+}
+
+fn classify_int(x: i64) -> str {
+    return match x {
+        -1 => "neg1"
+        0 => "zero"
+        _ => "other"
+    }
+}
+
+fn classify_str(s: str) -> i64 {
+    return match s {
+        "ok" => 1
+        "err" => 2
+        _ => 9
+    }
+}
+
+fn diverge_first_arm(opt: Option[i64]) -> i64 {
+    let v = match opt {
+        None => {
+            return -99
+        }
+        Some(n) => n + 1
+    }
+    return v
+}
+
+fn main() {
+    let tree = Expr::Add([Expr::Num(3), Expr::Named("k", 4), Expr::Add([Expr::Num(5), Expr::Unit])])
+    print("EVAL=" + str(eval_expr(tree)))
+    print(Expr::Named("tok", 7))
+    print(Expr::Unit)
+
+    let node = AstNode { label: "n0", expr: Some(Expr::Num(42)), status: Ok(7) }
+    print(node)
+
+    let o_none: Option[i64] = None
+    let o_some: Option[i64] = Some(12)
+    print(o_none)
+    print(o_some)
+    print(Some("hi"))
+    print(o_none == None)
+    print(None == o_none)
+    print(o_some == Some(12))
+    print(o_some != Some(13))
+    print(o_some.is_some())
+    print(o_none.is_none())
+    print(o_none.unwrap_or(99))
+    print(o_some.unwrap_or(99))
+
+    let r_ok: Result[str, str] = Ok("good")
+    let r_err: Result[str, str] = Err("bad")
+    print(r_ok)
+    print(r_err)
+    print(Ok("good") == r_ok)
+    print(r_err == Err("bad"))
+    print(r_ok.is_ok())
+    print(r_err.is_err())
+    print(r_err.unwrap_or("fb"))
+    print(r_ok.ok())
+    print(r_ok.err())
+    print(r_err.ok())
+    print(r_err.err())
+
+    var xs: list[i64] = [1, 2]
+    let opt_xs: Option[list[i64]] = Some(xs)
+    xs.push(3)
+    print("COW_OPT=" + str(opt_xs) + " XS=" + str(xs))
+
+    let t_opt = make_tensor_opt(true)
+    match t_opt {
+        Some(t) => {
+            print("TOPT=" + str(sum(scale_t(t))))
+        }
+        None => {
+            print("TOPT=none")
+        }
+    }
+    let p_t = make_tensor_payload(true)
+    match p_t {
+        Payload::TensorBox(t) => {
+            print("TBOX=" + str(sum(t)))
+        }
+        Payload::Empty => {
+            print("TBOX=empty")
+        }
+    }
+
+    print(add_opts(true, true))
+    print(add_opts(false, true))
+    print(add_opts(true, false))
+    print(chain_res(20, 4))
+    print(chain_res(20, 0))
+    print(loop_try(2))
+    print(loop_try(5))
+    print(classify_int(-1) + ":" + classify_int(0) + ":" + classify_int(5))
+    print(str(classify_str("ok")) + ":" + str(classify_str("other")))
+    print(diverge_first_arm(None))
+    print(diverge_first_arm(Some(10)))
+    let b_str = match true {
+        true => "T"
+        false => "F"
+    }
+    print(b_str)
+}
+"#;
+    fs::write(&app_mr, app_src).unwrap();
+
+    // 1. Format check passes cleanly
+    let fmt_out = Command::new(mora_bin())
+        .args(["fmt", "--check"])
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(
+        fmt_out.status.success(),
+        "fmt --check failed: {}",
+        String::from_utf8_lossy(&fmt_out.stderr)
+    );
+
+    // 2. Interpreter `mora run`
+    let run_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "mora run failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let interp_stdout = String::from_utf8_lossy(&run_out.stdout).to_string();
+    assert!(interp_stdout.contains("EVAL=48\n"), "stdout:\n{}", interp_stdout);
+    assert!(
+        interp_stdout.contains("COW_OPT=Some([1, 2]) XS=[1, 2, 3]\n"),
+        "stdout:\n{}",
+        interp_stdout
+    );
+    assert!(interp_stdout.contains("TOPT=24\n"), "stdout:\n{}", interp_stdout);
+    assert!(interp_stdout.contains("TBOX=8\n"), "stdout:\n{}", interp_stdout);
+    assert!(
+        interp_stdout.contains("Err(\"div0\")\n"),
+        "stdout:\n{}",
+        interp_stdout
+    );
+
+    // 3. V2 bundle `mora build`
+    let bld_v2 = Command::new(mora_bin())
+        .args(["build", "-o"])
+        .arg(&bundle_bin)
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(
+        bld_v2.status.success(),
+        "mora build failed: {}",
+        String::from_utf8_lossy(&bld_v2.stderr)
+    );
+    let run_v2 = Command::new(&bundle_bin).output().unwrap();
+    assert!(run_v2.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_v2.stdout), interp_stdout);
+
+    // 4. Hybrid bundle `mora build --hybrid`
+    let bld_hyb = Command::new(mora_bin())
+        .args(["build", "--hybrid", "-o"])
+        .arg(&hybrid_bin)
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(
+        bld_hyb.status.success(),
+        "mora build --hybrid failed: {}",
+        String::from_utf8_lossy(&bld_hyb.stderr)
+    );
+    let run_hyb = Command::new(&hybrid_bin)
+        .env("MORA_HYBRID_TRACE", "1")
+        .output()
+        .unwrap();
+    assert!(run_hyb.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_hyb.stdout), interp_stdout);
+    assert!(
+        String::from_utf8_lossy(&run_hyb.stderr).contains("[mora-hybrid] offload scale_t -> native"),
+        "expected scale_t offload trace, got: {}",
+        String::from_utf8_lossy(&run_hyb.stderr)
+    );
+
+    // 5. Native C99 AOT `mora build --native` (100% stdout parity with interpreter!)
     let bld_nat = Command::new(mora_bin())
         .args(["build", "--native", "-o"])
         .arg(&native_bin)
         .arg(&app_mr)
         .output()
         .unwrap();
-    assert!(!bld_nat.status.success());
     assert!(
-        String::from_utf8_lossy(&bld_nat.stderr).contains("E0501"),
-        "expected E0501, got: {}",
+        bld_nat.status.success(),
+        "mora build --native failed: {}",
         String::from_utf8_lossy(&bld_nat.stderr)
     );
+    let run_nat = Command::new(&native_bin).output().unwrap();
+    assert!(
+        run_nat.status.success(),
+        "native binary failed: {}",
+        String::from_utf8_lossy(&run_nat.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_nat.stdout),
+        interp_stdout,
+        "native vs interpreter stdout mismatch"
+    );
+
+    // 6. `--vm` rejects sum types with E0501
+    let run_vm = Command::new(mora_bin())
+        .args(["run", "--vm"])
+        .arg(&app_mr)
+        .output()
+        .unwrap();
+    assert!(!run_vm.status.success());
+    assert!(
+        String::from_utf8_lossy(&run_vm.stderr).contains("E0501"),
+        "expected E0501 from --vm, got: {}",
+        String::from_utf8_lossy(&run_vm.stderr)
+    );
+
+    // 7. `--native` rejects direct by-value cyclic enum with E0501
+    fs::write(
+        &cycle_mr,
+        "enum Bad {\n    Wrap(Bad)\n    End\n}\nfn main() {\n    let x = Bad::End\n    print(x)\n}\n",
+    )
+    .unwrap();
+    let cyc_nat = Command::new(mora_bin())
+        .args(["build", "--native", "-o"])
+        .arg(dir.file("cycle_bin"))
+        .arg(&cycle_mr)
+        .output()
+        .unwrap();
+    assert!(!cyc_nat.status.success());
+    assert!(
+        String::from_utf8_lossy(&cyc_nat.stderr).contains("E0501"),
+        "expected E0501 for direct by-value cyclic enum, got: {}",
+        String::from_utf8_lossy(&cyc_nat.stderr)
+    );
+
+    // 8. Interpreter & V2: `?` early return is NOT swallowed by try/catch
+    let tc_src = r#"fn fail() -> Result[i64, str] {
+    return Err("propagated")
+}
+
+fn inside_try() -> Result[i64, str] {
+    try {
+        let v = fail()?
+        return Ok(v)
+    } catch e {
+        return Ok(-1)
+    }
+}
+
+fn main() {
+    print(inside_try())
+}
+"#;
+    fs::write(&try_catch_mr, tc_src).unwrap();
+    let tc_run = Command::new(mora_bin())
+        .arg("run")
+        .arg(&try_catch_mr)
+        .output()
+        .unwrap();
+    assert!(tc_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&tc_run.stdout), "Err(\"propagated\")\n");
 }

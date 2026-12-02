@@ -845,6 +845,18 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                         "fitur list[T] / map[K, V] / str.* / fs.* / os.* / proc.* / io.* belum didukung di --vm; gunakan interpreter atau --native",
                     ));
                 }
+                IrInstr::OptionSome { .. }
+                | IrInstr::OptionNone { .. }
+                | IrInstr::ResultOk { .. }
+                | IrInstr::ResultErr { .. }
+                | IrInstr::EnumInit { .. }
+                | IrInstr::SumTag { .. }
+                | IrInstr::SumField { .. } => {
+                    return Err(RuntimeError::new(
+                        "native",
+                        "fitur enum / Option / Result / match / '?' belum didukung di --vm; gunakan interpreter atau --native",
+                    ));
+                }
                 IrInstr::Call {
                     dst,
                     func: callee,

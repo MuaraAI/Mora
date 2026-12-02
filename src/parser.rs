@@ -1030,6 +1030,12 @@ impl<'a> Parser<'a> {
                     lhs = self.parse_field_postfix(lhs)?;
                     continue;
                 }
+                TokenKind::Question => {
+                    let q_tok = self.advance();
+                    let span = lhs.span.merge(q_tok.span);
+                    lhs = Expr::new(ExprKind::TryOp(Box::new(lhs)), span);
+                    continue;
+                }
                 _ => {}
             }
 
@@ -1801,5 +1807,45 @@ fn handle(r: Result[Option[Reply], str], code: i64) -> str {
         assert_eq!(en.name, "Reply");
         assert_eq!(en.variants.len(), 3);
         assert_eq!(en.variants[1].fields.len(), 2);
+    }
+
+    #[test]
+    fn parse_postfix_try_operator() {
+        let code = r#"
+fn calc(a: Result[i64, str], b: Result[i64, str], c: Option[Option[i64]]) -> Result[i64, str] {
+    let x = a? + b?
+    let y = -a?
+    let _z = c?.unwrap_or(0)
+    return Ok(x + y)
+}
+"#;
+        let src = SourceFile::new("try_op.mr", code);
+        let tokens = lex(&src).expect("lex ok");
+        let prog = parse(&src, &tokens).expect("parse ok");
+        assert_eq!(prog.items.len(), 1);
+        let Item::Fn(f) = &prog.items[0] else {
+            panic!("expected fn");
+        };
+        let Stmt::Let { value, .. } = &f.body.stmts[0] else {
+            panic!("expected let");
+        };
+        assert!(matches!(
+            &value.kind,
+            ExprKind::Binary {
+                op: BinaryOp::Add,
+                left,
+                right,
+            } if matches!(left.kind, ExprKind::TryOp(_)) && matches!(right.kind, ExprKind::TryOp(_))
+        ));
+        let Stmt::Let { value: neg_val, .. } = &f.body.stmts[1] else {
+            panic!("expected let");
+        };
+        assert!(matches!(
+            &neg_val.kind,
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr,
+            } if matches!(expr.kind, ExprKind::TryOp(_))
+        ));
     }
 }
