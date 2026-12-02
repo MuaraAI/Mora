@@ -16,15 +16,15 @@ use std::sync::atomic::AtomicUsize;
 use crate::gpu::{
     emit_c99_vulkan_runtime, emit_cuda_gpu_runtime, emit_metal_gpu_runtime, GpuTarget,
 };
-use crate::ir::{IrInstr, IrProgram, IrSchema, IrType};
+use crate::ir::{IrInstr, IrProgram, IrType};
 
 pub use driver::compile_native;
 pub use hybrid::{compile_hybrid_worker, emit_c99_hybrid_worker};
 
 use emit_fn::emit_fn;
 use sys_types::{
-    c_type, c_type_mode, emit_sys_type_helpers, is_c_abi_type, program_uses_os, program_uses_sys,
-    topo_sort_schemas,
+    c_type, c_type_mode, emit_composite_typedefs, emit_sys_type_helpers, is_c_abi_type,
+    program_uses_os, program_uses_sys,
 };
 
 pub(super) static TMP_C_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -118,27 +118,16 @@ pub(super) fn emit_c99_definitions(
     for s in &program.schemas {
         schema_map.insert(s.name.clone(), s);
     }
-
-    // Struct typedefs (topologically sorted when sys features are active)
-    let ordered_schemas: Vec<&IrSchema> = if uses_sys {
-        topo_sort_schemas(&program.schemas)
-    } else {
-        program.schemas.iter().collect()
-    };
-    for s in ordered_schemas {
-        let _ = writeln!(out, "typedef struct MoraSchema_{} {{", s.name);
-        if s.fields.is_empty() {
-            let _ = writeln!(out, "    int _empty;");
-        } else {
-            for (fname, fty) in &s.fields {
-                let _ = writeln!(out, "    {} f_{};", c_type_mode(fty, uses_autograd), fname);
-            }
-        }
-        let _ = writeln!(out, "}} MoraSchema_{};\n", s.name);
+    let mut enum_map = BTreeMap::new();
+    for e in &program.enums {
+        enum_map.insert(e.name.clone(), e);
     }
 
+    // Unified post-order composite typedefs (Schema, Enum, Option, Result)
+    emit_composite_typedefs(out, program, &schema_map, &enum_map, uses_autograd);
+
     if uses_sys {
-        emit_sys_type_helpers(out, program, &schema_map, uses_autograd);
+        emit_sys_type_helpers(out, program, &schema_map, &enum_map, uses_autograd);
     }
 
     // Extern C FFI declarations always use plain C ABI types
@@ -176,7 +165,7 @@ pub(super) fn emit_c99_definitions(
 
     // Function definitions
     for func in &program.functions {
-        emit_fn(out, func, uses_autograd, uses_sys, &schema_map, gpu);
+        emit_fn(out, func, uses_autograd, uses_sys, &schema_map, &enum_map, gpu);
     }
 
     (uses_autograd, uses_sys, uses_os)

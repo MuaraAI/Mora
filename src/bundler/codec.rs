@@ -648,6 +648,10 @@ impl Encoder {
                     self.write_span(arm.span);
                 }
             }
+            ExprKind::TryOp(inner) => {
+                self.write_u8(17);
+                self.write_expr(inner)?;
+            }
         }
         Ok(())
     }
@@ -1343,6 +1347,7 @@ impl<'a> Decoder<'a> {
                 }
                 ExprKind::Match { scrutinee, arms }
             }
+            17 => ExprKind::TryOp(Box::new(self.read_expr(depth + 1)?)),
             tag => return Err(format!("tag ExprKind bundle V2 tidak valid: {}", tag)),
         };
         Ok(Expr { kind, span })

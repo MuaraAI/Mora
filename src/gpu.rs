@@ -323,6 +323,16 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                 }
             }
             IrInstr::Eprint { src, .. } => bump(*src),
+            IrInstr::OptionSome { val, .. }
+            | IrInstr::ResultOk { val, .. }
+            | IrInstr::ResultErr { val, .. } => bump(*val),
+            IrInstr::OptionNone { .. } => {}
+            IrInstr::EnumInit { fields, .. } => {
+                for (r, _) in fields {
+                    bump(*r);
+                }
+            }
+            IrInstr::SumTag { src, .. } | IrInstr::SumField { src, .. } => bump(*src),
             IrInstr::Call { args, .. } | IrInstr::ExternCall { args, .. } => {
                 for (r, _) in args {
                     bump(*r);

@@ -276,3 +276,61 @@ fn main() {
         assert!(c.contains("mora_fn_mlp_block("));
         assert!(!c.contains("mora_fn_main("));
     }
+
+    #[test]
+    fn emit_c99_enums_recursive_ast_option_result_match_and_try_op() {
+        let code = r#"
+enum Expr {
+    Num(i64)
+    Call(str, list[Expr])
+}
+
+schema Node {
+    label: str
+    expr: Option[Expr]
+}
+
+fn eval_opt(x: Option[i64]) -> Option[i64] {
+    let v = x?
+    return Some(v + 1)
+}
+
+fn eval_res(r: Result[i64, str]) -> Result[i64, str] {
+    let v = r?
+    return Ok(v * 2)
+}
+
+fn main() {
+    let e = Expr::Call("add", [Expr::Num(1), Expr::Num(2)])
+    let n = Node { label: "root", expr: Some(e) }
+    match n.expr {
+        Some(inner) => {
+            match inner {
+                Expr::Num(v) => { print(v) }
+                Expr::Call(name, args) => { print(name + ":" + str(args.len())) }
+            }
+        }
+        None => { print("none") }
+    }
+    print(eval_opt(Some(5)))
+    let r: Result[i64, str] = Ok(3)
+    print(eval_res(r))
+}
+"#;
+        let src = SourceFile::new("sum_c_test.mr", code);
+        let chk = check_source("sum_c_test.mr", code).unwrap();
+        let mut ir = lower_program(&src, &chk).unwrap();
+        let _ = plan_arenas(&mut ir);
+        let c = emit_c99(&ir);
+        assert!(c.contains("typedef struct MoraEnum_Expr"));
+        assert!(c.contains("typedef struct MoraOpt_E4_Expr"));
+        assert!(c.contains("typedef struct MoraOpt_i64"));
+        assert!(c.contains("typedef struct MoraRes_i64_V_str"));
+        let pos_enum = c.find("typedef struct MoraEnum_Expr").unwrap();
+        let pos_opt = c.find("typedef struct MoraOpt_E4_Expr").unwrap();
+        let pos_node = c.find("typedef struct MoraSchema_Node").unwrap();
+        assert!(pos_enum < pos_opt && pos_opt < pos_node);
+        assert!(c.contains("mora_fmt_E4_Expr"));
+        assert!(c.contains("mora_eq_O_i64_E"));
+        assert!(c.contains("mora_mark_shared_E4_Expr"));
+    }

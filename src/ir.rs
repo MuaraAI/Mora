@@ -99,6 +99,9 @@ pub enum IrType {
     Map(Box<IrType>, Box<IrType>),
     Schema(String),
     ProcResult,
+    Option(Box<IrType>),
+    Result(Box<IrType>, Box<IrType>),
+    Enum(String),
 }
 
 impl fmt::Display for IrType {
@@ -115,6 +118,9 @@ impl fmt::Display for IrType {
             IrType::Map(k, v) => write!(f, "map<{}, {}>", k, v),
             IrType::Schema(name) => write!(f, "schema<{}>", name),
             IrType::ProcResult => write!(f, "proc_result"),
+            IrType::Option(inner) => write!(f, "option<{}>", inner),
+            IrType::Result(ok, err) => write!(f, "result<{}, {}>", ok, err),
+            IrType::Enum(name) => write!(f, "enum<{}>", name),
         }
     }
 }
@@ -203,6 +209,12 @@ pub struct IrSchema {
 }
 
 #[derive(Debug, Clone)]
+pub struct IrEnum {
+    pub name: String,
+    pub variants: Vec<(String, Vec<IrType>)>,
+}
+
+#[derive(Debug, Clone)]
 pub struct IrVar {
     pub id: VarId,
     pub name: String,
@@ -229,6 +241,7 @@ pub struct IrExternFn {
 #[derive(Debug, Clone)]
 pub struct IrProgram {
     pub schemas: Vec<IrSchema>,
+    pub enums: Vec<IrEnum>,
     pub extern_fns: Vec<IrExternFn>,
     pub functions: Vec<IrFn>,
 }
@@ -655,6 +668,46 @@ pub enum IrInstr {
         dst: Reg,
         region: ArenaRegion,
     },
+    OptionSome {
+        dst: Reg,
+        val: Reg,
+        inner_ty: IrType,
+    },
+    OptionNone {
+        dst: Reg,
+        inner_ty: IrType,
+    },
+    ResultOk {
+        dst: Reg,
+        val: Reg,
+        ok_ty: IrType,
+        err_ty: IrType,
+    },
+    ResultErr {
+        dst: Reg,
+        val: Reg,
+        ok_ty: IrType,
+        err_ty: IrType,
+    },
+    EnumInit {
+        dst: Reg,
+        enum_name: String,
+        tag: usize,
+        fields: Vec<(Reg, IrType)>,
+    },
+    SumTag {
+        dst: Reg,
+        src: Reg,
+        sum_ty: IrType,
+    },
+    SumField {
+        dst: Reg,
+        src: Reg,
+        sum_ty: IrType,
+        tag: usize,
+        field_idx: usize,
+        field_ty: IrType,
+    },
     Call {
         dst: Reg,
         func: String,
@@ -696,6 +749,18 @@ impl fmt::Display for IrProgram {
             writeln!(f, "schema {} {{", s.name)?;
             for (fname, fty) in &s.fields {
                 writeln!(f, "    {}: {}", fname, fty)?;
+            }
+            writeln!(f, "}}\n")?;
+        }
+        for e in &self.enums {
+            writeln!(f, "enum {} {{", e.name)?;
+            for (vname, fts) in &e.variants {
+                if fts.is_empty() {
+                    writeln!(f, "    {}", vname)?;
+                } else {
+                    let ps: Vec<String> = fts.iter().map(|t| t.to_string()).collect();
+                    writeln!(f, "    {}({})", vname, ps.join(", "))?;
+                }
             }
             writeln!(f, "}}\n")?;
         }
@@ -1189,6 +1254,46 @@ impl fmt::Display for IrInstr {
             IrInstr::IoReadLine { dst, region } => {
                 write!(f, "{} = IO_READ_LINE() [{}]", dst, region)
             }
+            IrInstr::OptionSome { dst, val, inner_ty } => {
+                write!(f, "{} = OPTION_SOME<{}>({})", dst, inner_ty, val)
+            }
+            IrInstr::OptionNone { dst, inner_ty } => {
+                write!(f, "{} = OPTION_NONE<{}>", dst, inner_ty)
+            }
+            IrInstr::ResultOk {
+                dst,
+                val,
+                ok_ty,
+                err_ty,
+            } => write!(f, "{} = RESULT_OK<{}, {}>({})", dst, ok_ty, err_ty, val),
+            IrInstr::ResultErr {
+                dst,
+                val,
+                ok_ty,
+                err_ty,
+            } => write!(f, "{} = RESULT_ERR<{}, {}>({})", dst, ok_ty, err_ty, val),
+            IrInstr::EnumInit {
+                dst,
+                enum_name,
+                tag,
+                fields,
+            } => {
+                let fs: Vec<String> = fields.iter().map(|(r, _)| r.to_string()).collect();
+                write!(f, "{} = ENUM_INIT {}#{}({})", dst, enum_name, tag, fs.join(", "))
+            }
+            IrInstr::SumTag { dst, src, sum_ty } => {
+                write!(f, "{} = SUM_TAG<{}>({})", dst, sum_ty, src)
+            }
+            IrInstr::SumField {
+                dst,
+                src,
+                sum_ty,
+                tag,
+                field_idx,
+                ..
+            } => {
+                write!(f, "{} = SUM_FIELD<{}>({}#{}[{}])", dst, sum_ty, src, tag, field_idx)
+            }
             IrInstr::Call {
                 dst,
                 func,
@@ -1331,6 +1436,7 @@ pub fn lower_hybrid_subset(
         errors: Vec::new(),
     };
     let schemas = lowerer.collect_native_schemas();
+    let enums = lowerer.collect_native_enums();
     lowerer.errors.clear();
 
     let mut candidates: HashMap<String, IrFn> = HashMap::new();
@@ -1447,6 +1553,7 @@ pub fn lower_hybrid_subset(
     Some((
         IrProgram {
             schemas,
+            enums,
             extern_fns: Vec::new(),
             functions,
         },
@@ -1475,6 +1582,45 @@ impl<'a> Lowerer<'a> {
         ));
     }
 
+    fn has_direct_value_cycle(&self, ty: &Type, visiting: &mut HashSet<String>) -> bool {
+        match ty {
+            Type::List(_) | Type::Map(_, _) => false,
+            Type::Option(inner) => self.has_direct_value_cycle(inner, visiting),
+            Type::Result(ok, err) => {
+                self.has_direct_value_cycle(ok, visiting)
+                    || self.has_direct_value_cycle(err, visiting)
+            }
+            Type::Schema(name) => {
+                let key = format!("S:{}", name);
+                if !visiting.insert(key.clone()) {
+                    return true;
+                }
+                let cyclic = self.checked.schemas.get(name).is_some_and(|d| {
+                    d.fields
+                        .iter()
+                        .any(|(_, ft)| self.has_direct_value_cycle(ft, visiting))
+                });
+                visiting.remove(&key);
+                cyclic
+            }
+            Type::Enum(name) => {
+                let key = format!("E:{}", name);
+                if !visiting.insert(key.clone()) {
+                    return true;
+                }
+                let cyclic = self.checked.enums.get(name).is_some_and(|d| {
+                    d.variants.iter().any(|(_, fts)| {
+                        fts.iter()
+                            .any(|ft| self.has_direct_value_cycle(ft, visiting))
+                    })
+                });
+                visiting.remove(&key);
+                cyclic
+            }
+            _ => false,
+        }
+    }
+
     fn type_to_ir(&mut self, ty: &Type, span: Span) -> IrType {
         match ty {
             Type::I64 => IrType::I64,
@@ -1488,7 +1634,37 @@ impl<'a> Lowerer<'a> {
                 Box::new(self.type_to_ir(k, span)),
                 Box::new(self.type_to_ir(v, span)),
             ),
-            Type::Schema(name) => IrType::Schema(name.clone()),
+            Type::Option(inner) => IrType::Option(Box::new(self.type_to_ir(inner, span))),
+            Type::Result(ok, err) => IrType::Result(
+                Box::new(self.type_to_ir(ok, span)),
+                Box::new(self.type_to_ir(err, span)),
+            ),
+            Type::Schema(name) => {
+                if self.has_direct_value_cycle(ty, &mut HashSet::new()) {
+                    self.unsupported(
+                        span,
+                        &format!(
+                            "schema rekursif langsung by-value '{}' (bungkus dengan list[{}])",
+                            name, name
+                        ),
+                    );
+                    return IrType::Void;
+                }
+                IrType::Schema(name.clone())
+            }
+            Type::Enum(name) => {
+                if self.has_direct_value_cycle(ty, &mut HashSet::new()) {
+                    self.unsupported(
+                        span,
+                        &format!(
+                            "enum rekursif langsung by-value '{}' (bungkus dengan list[{}])",
+                            name, name
+                        ),
+                    );
+                    return IrType::Void;
+                }
+                IrType::Enum(name.clone())
+            }
             Type::ProcResult => IrType::ProcResult,
             other => {
                 self.unsupported(span, &format!("tipe {}", other));
@@ -1497,25 +1673,39 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn schema_is_native(&self, ty: &Type, visiting: &mut HashSet<String>) -> bool {
+    fn type_is_native(&self, ty: &Type, visiting: &mut HashSet<String>) -> bool {
         match ty {
             Type::I64 | Type::F32 | Type::Bool | Type::Str | Type::Tensor(_) | Type::ProcResult => {
                 true
             }
-            Type::List(inner) => self.schema_is_native(inner, visiting),
-            Type::Map(k, v) => {
-                self.schema_is_native(k, visiting) && self.schema_is_native(v, visiting)
+            Type::List(inner) | Type::Option(inner) => self.type_is_native(inner, visiting),
+            Type::Map(k, v) | Type::Result(k, v) => {
+                self.type_is_native(k, visiting) && self.type_is_native(v, visiting)
             }
             Type::Schema(name) => {
-                if !visiting.insert(name.clone()) {
+                let key = format!("S:{}", name);
+                if !visiting.insert(key.clone()) {
                     return true;
                 }
                 let ok = self.checked.schemas.get(name).is_some_and(|d| {
                     d.fields
                         .iter()
-                        .all(|(_, ft)| self.schema_is_native(ft, visiting))
+                        .all(|(_, ft)| self.type_is_native(ft, visiting))
                 });
-                visiting.remove(name);
+                visiting.remove(&key);
+                ok
+            }
+            Type::Enum(name) => {
+                let key = format!("E:{}", name);
+                if !visiting.insert(key.clone()) {
+                    return true;
+                }
+                let ok = self.checked.enums.get(name).is_some_and(|d| {
+                    d.variants.iter().all(|(_, fts)| {
+                        fts.iter().all(|ft| self.type_is_native(ft, visiting))
+                    })
+                });
+                visiting.remove(&key);
                 ok
             }
             _ => false,
@@ -1526,12 +1716,16 @@ impl<'a> Lowerer<'a> {
         let mut schemas = Vec::new();
         for item in &self.checked.program.items {
             if let Item::Schema(sd) = item {
+                if self.has_direct_value_cycle(&Type::Schema(sd.name.clone()), &mut HashSet::new())
+                {
+                    continue;
+                }
                 if let Some(def) = self.checked.schemas.get(&sd.name) {
                     let mut fields = Vec::with_capacity(def.fields.len());
                     let mut supported = true;
                     let mut visiting = HashSet::new();
                     for (fname, fty) in &def.fields {
-                        if !self.schema_is_native(fty, &mut visiting) {
+                        if !self.type_is_native(fty, &mut visiting) {
                             supported = false;
                             break;
                         }
@@ -1549,8 +1743,46 @@ impl<'a> Lowerer<'a> {
         schemas
     }
 
+    fn collect_native_enums(&mut self) -> Vec<IrEnum> {
+        let mut enums = Vec::new();
+        for item in &self.checked.program.items {
+            if let Item::Enum(ed) = item {
+                if self.has_direct_value_cycle(&Type::Enum(ed.name.clone()), &mut HashSet::new()) {
+                    continue;
+                }
+                if let Some(def) = self.checked.enums.get(&ed.name) {
+                    let mut variants = Vec::with_capacity(def.variants.len());
+                    let mut supported = true;
+                    let mut visiting = HashSet::new();
+                    for (vname, fts) in &def.variants {
+                        let mut ir_fts = Vec::with_capacity(fts.len());
+                        for ft in fts {
+                            if !self.type_is_native(ft, &mut visiting) {
+                                supported = false;
+                                break;
+                            }
+                            ir_fts.push(self.type_to_ir(ft, ed.span));
+                        }
+                        if !supported {
+                            break;
+                        }
+                        variants.push((vname.clone(), ir_fts));
+                    }
+                    if supported {
+                        enums.push(IrEnum {
+                            name: ed.name.clone(),
+                            variants,
+                        });
+                    }
+                }
+            }
+        }
+        enums
+    }
+
     fn lower(&mut self) -> IrProgram {
         let schemas = self.collect_native_schemas();
+        let enums = self.collect_native_enums();
 
         let mut extern_fns = Vec::new();
         for item in &self.checked.program.items {
@@ -1583,6 +1815,7 @@ impl<'a> Lowerer<'a> {
 
         IrProgram {
             schemas,
+            enums,
             extern_fns,
             functions,
         }
@@ -2369,6 +2602,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         ty: info.ir_ty,
                     });
                     (r, info.semantic_ty)
+                } else if name == "None" {
+                    self.lower_option_none(expr.span, expected)
                 } else {
                     (self.alloc_reg(), Type::Void)
                 }
@@ -2469,11 +2704,16 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 self.parent.unsupported(expr.span, "spawn / Task");
                 (self.alloc_reg(), Type::Void)
             }
-            ExprKind::EnumCtor { .. } | ExprKind::Match { .. } => {
-                self.parent
-                    .unsupported(expr.span, "enum / Option / Result / match");
-                (self.alloc_reg(), Type::Void)
+            ExprKind::EnumCtor {
+                enum_name,
+                variant,
+                args,
+                ..
+            } => self.lower_enum_ctor(enum_name, variant, args, expr.span, expected),
+            ExprKind::Match { scrutinee, arms } => {
+                self.lower_match(scrutinee, arms, expr.span, expected)
             }
+            ExprKind::TryOp(inner) => self.lower_try_op(inner, expr.span, expected),
             ExprKind::StructLit { name, fields, .. } => {
                 let schema_fields = self
                     .parent
@@ -2551,9 +2791,11 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 }
 
                 let (mut lhs, lt, mut rhs, rt) = if matches!(*op, BinaryOp::Eq | BinaryOp::NotEq) {
-                    let left_empty = matches!(&left.kind, ExprKind::ListLit(items) if items.is_empty())
-                        || matches!(&left.kind, ExprKind::MapLit(entries) if entries.is_empty());
-                    if left_empty {
+                    let left_needs_ctx =
+                        matches!(&left.kind, ExprKind::ListLit(items) if items.is_empty())
+                            || matches!(&left.kind, ExprKind::MapLit(entries) if entries.is_empty())
+                            || is_untyped_variant_ctor(left);
+                    if left_needs_ctx {
                         let (rr, rt) = self.lower_expr(right);
                         let (lr, lt) = self.lower_expr_expected(left, Some(&rt));
                         (lr, lt, rr, rt)
@@ -2719,11 +2961,17 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 self.parent.unsupported(expr.span, "indexing non-list/non-map");
                 (self.alloc_reg(), Type::Void)
             }
-            ExprKind::Call { callee, args } => self.lower_call(callee, args, expr.span),
+            ExprKind::Call { callee, args } => self.lower_call(callee, args, expr.span, expected),
         }
     }
 
-    fn lower_call(&mut self, callee: &Expr, args: &[Expr], span: Span) -> (Reg, Type) {
+    fn lower_call(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        span: Span,
+        expected: Option<&Type>,
+    ) -> (Reg, Type) {
         if let ExprKind::Field { object, field, .. } = &callee.kind {
             if let ExprKind::Ident(ns) = &object.kind {
                 if self.lookup_var(ns).is_none() {
@@ -3160,6 +3408,196 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     return (dst, Type::List(v_sem));
                 }
             }
+            if matches!(
+                field.as_str(),
+                "is_some" | "is_none" | "is_ok" | "is_err"
+            ) {
+                let (obj_reg, obj_ty) = self.lower_expr(object);
+                let expected_tag = match (field.as_str(), &obj_ty) {
+                    ("is_some", Type::Option(_)) => Some(1i64),
+                    ("is_none", Type::Option(_)) => Some(0i64),
+                    ("is_ok", Type::Result(_, _)) => Some(0i64),
+                    ("is_err", Type::Result(_, _)) => Some(1i64),
+                    _ => None,
+                };
+                if let Some(target_tag) = expected_tag {
+                    let sum_ir = self.parent.type_to_ir(&obj_ty, span);
+                    let tag_r = self.alloc_reg();
+                    self.instrs.push(IrInstr::SumTag {
+                        dst: tag_r,
+                        src: obj_reg,
+                        sum_ty: sum_ir,
+                    });
+                    let lit_r = self.alloc_reg();
+                    self.instrs.push(IrInstr::ConstInt {
+                        dst: lit_r,
+                        val: target_tag,
+                    });
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::Binary {
+                        dst,
+                        op: BinaryOp::Eq,
+                        lhs: tag_r,
+                        rhs: lit_r,
+                        lhs_ty: IrType::I64,
+                        rhs_ty: IrType::I64,
+                        out_ty: IrType::Bool,
+                        region: ArenaRegion::Frame,
+                    });
+                    return (dst, Type::Bool);
+                }
+            }
+            if field == "unwrap_or" {
+                let (obj_reg, obj_ty) = self.lower_expr(object);
+                let unwrap_info = match &obj_ty {
+                    Type::Option(inner) => Some((inner.as_ref().clone(), 1usize)),
+                    Type::Result(ok, _) => Some((ok.as_ref().clone(), 0usize)),
+                    _ => None,
+                };
+                if let Some((ok_sem, ok_tag)) = unwrap_info {
+                    let (mut def_r, _) = self.lower_expr_expected(&args[0], Some(&ok_sem));
+                    def_r = self.coerce_shape_to_list(def_r);
+                    let sum_ir = self.parent.type_to_ir(&obj_ty, span);
+                    let ok_ir = self.parent.type_to_ir(&ok_sem, span);
+                    let res_var = self.alloc_temp_var("__unwrap_or", ok_ir.clone());
+                    self.instrs.push(IrInstr::StoreVar {
+                        var: res_var,
+                        src: def_r,
+                        ty: ok_ir.clone(),
+                    });
+                    let tag_r = self.alloc_reg();
+                    self.instrs.push(IrInstr::SumTag {
+                        dst: tag_r,
+                        src: obj_reg,
+                        sum_ty: sum_ir.clone(),
+                    });
+                    let lit_r = self.alloc_reg();
+                    self.instrs.push(IrInstr::ConstInt {
+                        dst: lit_r,
+                        val: ok_tag as i64,
+                    });
+                    let cmp_r = self.alloc_reg();
+                    self.instrs.push(IrInstr::Binary {
+                        dst: cmp_r,
+                        op: BinaryOp::Eq,
+                        lhs: tag_r,
+                        rhs: lit_r,
+                        lhs_ty: IrType::I64,
+                        rhs_ty: IrType::I64,
+                        out_ty: IrType::Bool,
+                        region: ArenaRegion::Frame,
+                    });
+                    let done_lbl = self.alloc_label();
+                    self.instrs.push(IrInstr::JumpIfFalse {
+                        cond: cmp_r,
+                        target: done_lbl,
+                    });
+                    let val_r = self.alloc_reg();
+                    self.instrs.push(IrInstr::SumField {
+                        dst: val_r,
+                        src: obj_reg,
+                        sum_ty: sum_ir,
+                        tag: ok_tag,
+                        field_idx: 0,
+                        field_ty: ok_ir.clone(),
+                    });
+                    self.instrs.push(IrInstr::StoreVar {
+                        var: res_var,
+                        src: val_r,
+                        ty: ok_ir.clone(),
+                    });
+                    self.instrs.push(IrInstr::Label(done_lbl));
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::LoadVar {
+                        dst,
+                        var: res_var,
+                        ty: ok_ir,
+                    });
+                    return (dst, ok_sem);
+                }
+            }
+            if field == "ok" || field == "err" {
+                let (obj_reg, obj_ty) = self.lower_expr(object);
+                if let Type::Result(ok_sem, err_sem) = &obj_ty {
+                    let (target_tag, out_sem) = if field == "ok" {
+                        (0usize, ok_sem.as_ref().clone())
+                    } else {
+                        (1usize, err_sem.as_ref().clone())
+                    };
+                    let sum_ir = self.parent.type_to_ir(&obj_ty, span);
+                    let out_ir = self.parent.type_to_ir(&out_sem, span);
+                    let opt_ir = IrType::Option(Box::new(out_ir.clone()));
+                    let res_var = self.alloc_temp_var("__res_opt", opt_ir.clone());
+                    let tag_r = self.alloc_reg();
+                    self.instrs.push(IrInstr::SumTag {
+                        dst: tag_r,
+                        src: obj_reg,
+                        sum_ty: sum_ir.clone(),
+                    });
+                    let lit_r = self.alloc_reg();
+                    self.instrs.push(IrInstr::ConstInt {
+                        dst: lit_r,
+                        val: target_tag as i64,
+                    });
+                    let cmp_r = self.alloc_reg();
+                    self.instrs.push(IrInstr::Binary {
+                        dst: cmp_r,
+                        op: BinaryOp::Eq,
+                        lhs: tag_r,
+                        rhs: lit_r,
+                        lhs_ty: IrType::I64,
+                        rhs_ty: IrType::I64,
+                        out_ty: IrType::Bool,
+                        region: ArenaRegion::Frame,
+                    });
+                    let none_lbl = self.alloc_label();
+                    let done_lbl = self.alloc_label();
+                    self.instrs.push(IrInstr::JumpIfFalse {
+                        cond: cmp_r,
+                        target: none_lbl,
+                    });
+                    let val_r = self.alloc_reg();
+                    self.instrs.push(IrInstr::SumField {
+                        dst: val_r,
+                        src: obj_reg,
+                        sum_ty: sum_ir,
+                        tag: target_tag,
+                        field_idx: 0,
+                        field_ty: out_ir.clone(),
+                    });
+                    let some_r = self.alloc_reg();
+                    self.instrs.push(IrInstr::OptionSome {
+                        dst: some_r,
+                        val: val_r,
+                        inner_ty: out_ir.clone(),
+                    });
+                    self.instrs.push(IrInstr::StoreVar {
+                        var: res_var,
+                        src: some_r,
+                        ty: opt_ir.clone(),
+                    });
+                    self.instrs.push(IrInstr::Jump(done_lbl));
+                    self.instrs.push(IrInstr::Label(none_lbl));
+                    let none_r = self.alloc_reg();
+                    self.instrs.push(IrInstr::OptionNone {
+                        dst: none_r,
+                        inner_ty: out_ir,
+                    });
+                    self.instrs.push(IrInstr::StoreVar {
+                        var: res_var,
+                        src: none_r,
+                        ty: opt_ir.clone(),
+                    });
+                    self.instrs.push(IrInstr::Label(done_lbl));
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::LoadVar {
+                        dst,
+                        var: res_var,
+                        ty: opt_ir,
+                    });
+                    return (dst, Type::Option(Box::new(out_sem)));
+                }
+            }
             self.parent.unsupported(span, &format!("method .{}()", field));
             return (self.alloc_reg(), Type::Void);
         }
@@ -3170,6 +3608,9 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         };
 
         match fn_name.as_str() {
+            "Some" => self.lower_option_some(&args[0], span, expected),
+            "Ok" => self.lower_result_ok(&args[0], span, expected),
+            "Err" => self.lower_result_err(&args[0], span, expected),
             "print" => {
                 let (src, ty) = self.lower_expr(&args[0]);
                 let ir_ty = if self.reg_is_shape_list.contains(&src) {
@@ -3564,6 +4005,569 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             }
         }
     }
+
+    fn alloc_temp_var(&mut self, name: &str, ir_ty: IrType) -> VarId {
+        let id = VarId(self.next_var);
+        self.next_var += 1;
+        self.locals.push(IrVar {
+            id,
+            name: name.to_string(),
+            ty: ir_ty,
+        });
+        id
+    }
+
+    fn lower_option_some(
+        &mut self,
+        arg: &Expr,
+        span: Span,
+        expected: Option<&Type>,
+    ) -> (Reg, Type) {
+        let expected_inner = match expected {
+            Some(Type::Option(inner)) => Some(inner.as_ref()),
+            _ => None,
+        };
+        let (mut val_r, val_ty) = self.lower_expr_expected(arg, expected_inner);
+        val_r = self.coerce_shape_to_list(val_r);
+        let inner_sem = expected_inner.cloned().unwrap_or(val_ty);
+        let inner_ir = self.parent.type_to_ir(&inner_sem, span);
+        let dst = self.alloc_reg();
+        self.instrs.push(IrInstr::OptionSome {
+            dst,
+            val: val_r,
+            inner_ty: inner_ir,
+        });
+        (dst, Type::Option(Box::new(inner_sem)))
+    }
+
+    fn lower_option_none(&mut self, span: Span, expected: Option<&Type>) -> (Reg, Type) {
+        let Some(Type::Option(inner_sem)) = expected else {
+            self.parent
+                .unsupported(span, "None tanpa konteks tipe Option[T]");
+            return (self.alloc_reg(), Type::Void);
+        };
+        let inner_ir = self.parent.type_to_ir(inner_sem, span);
+        let dst = self.alloc_reg();
+        self.instrs.push(IrInstr::OptionNone {
+            dst,
+            inner_ty: inner_ir,
+        });
+        (dst, Type::Option(inner_sem.clone()))
+    }
+
+    fn lower_result_ok(
+        &mut self,
+        arg: &Expr,
+        span: Span,
+        expected: Option<&Type>,
+    ) -> (Reg, Type) {
+        let Some(Type::Result(ok_sem, err_sem)) = expected else {
+            self.parent
+                .unsupported(span, "Ok tanpa konteks tipe Result[T, E]");
+            return (self.alloc_reg(), Type::Void);
+        };
+        let (mut val_r, _) = self.lower_expr_expected(arg, Some(ok_sem));
+        val_r = self.coerce_shape_to_list(val_r);
+        let ok_ir = self.parent.type_to_ir(ok_sem, span);
+        let err_ir = self.parent.type_to_ir(err_sem, span);
+        let dst = self.alloc_reg();
+        self.instrs.push(IrInstr::ResultOk {
+            dst,
+            val: val_r,
+            ok_ty: ok_ir,
+            err_ty: err_ir,
+        });
+        (dst, Type::Result(ok_sem.clone(), err_sem.clone()))
+    }
+
+    fn lower_result_err(
+        &mut self,
+        arg: &Expr,
+        span: Span,
+        expected: Option<&Type>,
+    ) -> (Reg, Type) {
+        let Some(Type::Result(ok_sem, err_sem)) = expected else {
+            self.parent
+                .unsupported(span, "Err tanpa konteks tipe Result[T, E]");
+            return (self.alloc_reg(), Type::Void);
+        };
+        let (mut val_r, _) = self.lower_expr_expected(arg, Some(err_sem));
+        val_r = self.coerce_shape_to_list(val_r);
+        let ok_ir = self.parent.type_to_ir(ok_sem, span);
+        let err_ir = self.parent.type_to_ir(err_sem, span);
+        let dst = self.alloc_reg();
+        self.instrs.push(IrInstr::ResultErr {
+            dst,
+            val: val_r,
+            ok_ty: ok_ir,
+            err_ty: err_ir,
+        });
+        (dst, Type::Result(ok_sem.clone(), err_sem.clone()))
+    }
+
+    fn lower_enum_ctor(
+        &mut self,
+        enum_name: &str,
+        variant: &str,
+        args: &[Expr],
+        span: Span,
+        expected: Option<&Type>,
+    ) -> (Reg, Type) {
+        if enum_name == "Option" {
+            return match variant {
+                "Some" => self.lower_option_some(&args[0], span, expected),
+                "None" => self.lower_option_none(span, expected),
+                _ => {
+                    self.parent
+                        .unsupported(span, &format!("Option::{}", variant));
+                    (self.alloc_reg(), Type::Void)
+                }
+            };
+        }
+        if enum_name == "Result" {
+            return match variant {
+                "Ok" => self.lower_result_ok(&args[0], span, expected),
+                "Err" => self.lower_result_err(&args[0], span, expected),
+                _ => {
+                    self.parent
+                        .unsupported(span, &format!("Result::{}", variant));
+                    (self.alloc_reg(), Type::Void)
+                }
+            };
+        }
+        let enum_sem = Type::Enum(enum_name.to_string());
+        let _ = self.parent.type_to_ir(&enum_sem, span);
+        let Some(enum_def) = self.parent.checked.enums.get(enum_name).cloned() else {
+            self.parent.unsupported(span, enum_name);
+            return (self.alloc_reg(), Type::Void);
+        };
+        let Some((tag, (_, field_tys))) = enum_def
+            .variants
+            .iter()
+            .enumerate()
+            .find(|(_, (vn, _))| vn == variant)
+        else {
+            self.parent
+                .unsupported(span, &format!("{}::{}", enum_name, variant));
+            return (self.alloc_reg(), Type::Void);
+        };
+        let mut lowered_fields = Vec::with_capacity(args.len());
+        for (arg, expected_ft) in args.iter().zip(field_tys.iter()) {
+            let (mut r, _) = self.lower_expr_expected(arg, Some(expected_ft));
+            r = self.coerce_shape_to_list(r);
+            let f_ir_ty = self.parent.type_to_ir(expected_ft, arg.span);
+            lowered_fields.push((r, f_ir_ty));
+        }
+        let dst = self.alloc_reg();
+        self.instrs.push(IrInstr::EnumInit {
+            dst,
+            enum_name: enum_name.to_string(),
+            tag,
+            fields: lowered_fields,
+        });
+        (dst, enum_sem)
+    }
+
+    fn lower_try_op(
+        &mut self,
+        inner: &Expr,
+        span: Span,
+        expected: Option<&Type>,
+    ) -> (Reg, Type) {
+        let ret_sem_ty = self.ret_sem_ty.clone();
+        let inner_expected = match (expected, &ret_sem_ty) {
+            (Some(t), Type::Option(_)) => Some(Type::Option(Box::new(t.clone()))),
+            (Some(t), Type::Result(_, e)) => Some(Type::Result(Box::new(t.clone()), e.clone())),
+            _ => None,
+        };
+        let (src_r, src_ty) = self.lower_expr_expected(inner, inner_expected.as_ref());
+        match (&src_ty, &ret_sem_ty) {
+            (Type::Option(ok_sem), Type::Option(ret_inner_sem)) => {
+                let sum_ir = self.parent.type_to_ir(&src_ty, span);
+                let ok_ir = self.parent.type_to_ir(ok_sem, span);
+                let ret_inner_ir = self.parent.type_to_ir(ret_inner_sem, span);
+                let ret_opt_ir = IrType::Option(Box::new(ret_inner_ir.clone()));
+                let tag_r = self.alloc_reg();
+                self.instrs.push(IrInstr::SumTag {
+                    dst: tag_r,
+                    src: src_r,
+                    sum_ty: sum_ir.clone(),
+                });
+                let zero_r = self.alloc_reg();
+                self.instrs.push(IrInstr::ConstInt {
+                    dst: zero_r,
+                    val: 0,
+                });
+                let is_none_r = self.alloc_reg();
+                self.instrs.push(IrInstr::Binary {
+                    dst: is_none_r,
+                    op: BinaryOp::Eq,
+                    lhs: tag_r,
+                    rhs: zero_r,
+                    lhs_ty: IrType::I64,
+                    rhs_ty: IrType::I64,
+                    out_ty: IrType::Bool,
+                    region: ArenaRegion::Frame,
+                });
+                let ok_lbl = self.alloc_label();
+                self.instrs.push(IrInstr::JumpIfFalse {
+                    cond: is_none_r,
+                    target: ok_lbl,
+                });
+                let none_r = self.alloc_reg();
+                self.instrs.push(IrInstr::OptionNone {
+                    dst: none_r,
+                    inner_ty: ret_inner_ir,
+                });
+                self.instrs
+                    .push(IrInstr::Return(Some((none_r, ret_opt_ir))));
+                self.instrs.push(IrInstr::Label(ok_lbl));
+                let val_r = self.alloc_reg();
+                self.instrs.push(IrInstr::SumField {
+                    dst: val_r,
+                    src: src_r,
+                    sum_ty: sum_ir,
+                    tag: 1,
+                    field_idx: 0,
+                    field_ty: ok_ir,
+                });
+                (val_r, ok_sem.as_ref().clone())
+            }
+            (Type::Result(ok_sem, err_sem), Type::Result(ret_ok_sem, ret_err_sem)) => {
+                let sum_ir = self.parent.type_to_ir(&src_ty, span);
+                let ok_ir = self.parent.type_to_ir(ok_sem, span);
+                let err_ir = self.parent.type_to_ir(err_sem, span);
+                let ret_ok_ir = self.parent.type_to_ir(ret_ok_sem, span);
+                let ret_err_ir = self.parent.type_to_ir(ret_err_sem, span);
+                let ret_res_ir =
+                    IrType::Result(Box::new(ret_ok_ir.clone()), Box::new(ret_err_ir.clone()));
+                let tag_r = self.alloc_reg();
+                self.instrs.push(IrInstr::SumTag {
+                    dst: tag_r,
+                    src: src_r,
+                    sum_ty: sum_ir.clone(),
+                });
+                let one_r = self.alloc_reg();
+                self.instrs.push(IrInstr::ConstInt { dst: one_r, val: 1 });
+                let is_err_r = self.alloc_reg();
+                self.instrs.push(IrInstr::Binary {
+                    dst: is_err_r,
+                    op: BinaryOp::Eq,
+                    lhs: tag_r,
+                    rhs: one_r,
+                    lhs_ty: IrType::I64,
+                    rhs_ty: IrType::I64,
+                    out_ty: IrType::Bool,
+                    region: ArenaRegion::Frame,
+                });
+                let ok_lbl = self.alloc_label();
+                self.instrs.push(IrInstr::JumpIfFalse {
+                    cond: is_err_r,
+                    target: ok_lbl,
+                });
+                let err_val_r = self.alloc_reg();
+                self.instrs.push(IrInstr::SumField {
+                    dst: err_val_r,
+                    src: src_r,
+                    sum_ty: sum_ir.clone(),
+                    tag: 1,
+                    field_idx: 0,
+                    field_ty: err_ir,
+                });
+                let ret_err_r = self.alloc_reg();
+                self.instrs.push(IrInstr::ResultErr {
+                    dst: ret_err_r,
+                    val: err_val_r,
+                    ok_ty: ret_ok_ir,
+                    err_ty: ret_err_ir,
+                });
+                self.instrs
+                    .push(IrInstr::Return(Some((ret_err_r, ret_res_ir))));
+                self.instrs.push(IrInstr::Label(ok_lbl));
+                let val_r = self.alloc_reg();
+                self.instrs.push(IrInstr::SumField {
+                    dst: val_r,
+                    src: src_r,
+                    sum_ty: sum_ir,
+                    tag: 0,
+                    field_idx: 0,
+                    field_ty: ok_ir,
+                });
+                (val_r, ok_sem.as_ref().clone())
+            }
+            _ => {
+                self.parent.unsupported(span, "operator '?'");
+                (self.alloc_reg(), Type::Void)
+            }
+        }
+    }
+
+    fn lower_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        span: Span,
+        expected: Option<&Type>,
+    ) -> (Reg, Type) {
+        let (scrut_r, scrut_ty) = self.lower_expr(scrutinee);
+        let scrut_ir = self.parent.type_to_ir(&scrut_ty, scrutinee.span);
+        let scrut_tag_r = if matches!(
+            scrut_ty,
+            Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
+        ) {
+            let tr = self.alloc_reg();
+            self.instrs.push(IrInstr::SumTag {
+                dst: tr,
+                src: scrut_r,
+                sum_ty: scrut_ir.clone(),
+            });
+            Some(tr)
+        } else {
+            None
+        };
+
+        let end_lbl = self.alloc_label();
+        let mut res_slot: Option<(VarId, IrType, Type)> =
+            expected.filter(|t| **t != Type::Void).map(|t| {
+                let ir_ty = self.parent.type_to_ir(t, span);
+                let vid = self.alloc_temp_var("__match_res", ir_ty.clone());
+                (vid, ir_ty, t.clone())
+            });
+
+        for arm in arms {
+            let next_lbl = if matches!(arm.pattern, MatchPattern::Wildcard(_)) {
+                None
+            } else {
+                Some(self.alloc_label())
+            };
+            let mut variant_bindings: Option<(usize, Vec<VariantFieldBinding>)> = None;
+
+            match &arm.pattern {
+                MatchPattern::Wildcard(_) => {}
+                MatchPattern::IntLit(v, _) => {
+                    if let Some(nl) = next_lbl {
+                        let lit_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::ConstInt { dst: lit_r, val: *v });
+                        let cmp_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::Binary {
+                            dst: cmp_r,
+                            op: BinaryOp::Eq,
+                            lhs: scrut_r,
+                            rhs: lit_r,
+                            lhs_ty: IrType::I64,
+                            rhs_ty: IrType::I64,
+                            out_ty: IrType::Bool,
+                            region: ArenaRegion::Frame,
+                        });
+                        self.instrs.push(IrInstr::JumpIfFalse {
+                            cond: cmp_r,
+                            target: nl,
+                        });
+                    }
+                }
+                MatchPattern::BoolLit(b, _) => {
+                    if let Some(nl) = next_lbl {
+                        let lit_r = self.alloc_reg();
+                        self.instrs
+                            .push(IrInstr::ConstBool { dst: lit_r, val: *b });
+                        let cmp_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::Binary {
+                            dst: cmp_r,
+                            op: BinaryOp::Eq,
+                            lhs: scrut_r,
+                            rhs: lit_r,
+                            lhs_ty: IrType::Bool,
+                            rhs_ty: IrType::Bool,
+                            out_ty: IrType::Bool,
+                            region: ArenaRegion::Frame,
+                        });
+                        self.instrs.push(IrInstr::JumpIfFalse {
+                            cond: cmp_r,
+                            target: nl,
+                        });
+                    }
+                }
+                MatchPattern::StrLit(s, _) => {
+                    if let Some(nl) = next_lbl {
+                        let lit_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::ConstStr {
+                            dst: lit_r,
+                            val: s.clone(),
+                        });
+                        let cmp_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::Binary {
+                            dst: cmp_r,
+                            op: BinaryOp::Eq,
+                            lhs: scrut_r,
+                            rhs: lit_r,
+                            lhs_ty: IrType::Str,
+                            rhs_ty: IrType::Str,
+                            out_ty: IrType::Bool,
+                            region: ArenaRegion::Frame,
+                        });
+                        self.instrs.push(IrInstr::JumpIfFalse {
+                            cond: cmp_r,
+                            target: nl,
+                        });
+                    }
+                }
+                MatchPattern::Variant {
+                    variant, bindings, ..
+                } => {
+                    let resolved: Option<(usize, Vec<Type>)> = match &scrut_ty {
+                        Type::Option(inner) => match variant.as_str() {
+                            "None" => Some((0, Vec::new())),
+                            "Some" => Some((1, vec![inner.as_ref().clone()])),
+                            _ => None,
+                        },
+                        Type::Result(ok, err) => match variant.as_str() {
+                            "Ok" => Some((0, vec![ok.as_ref().clone()])),
+                            "Err" => Some((1, vec![err.as_ref().clone()])),
+                            _ => None,
+                        },
+                        Type::Enum(ename) => self.parent.checked.enums.get(ename).and_then(|ed| {
+                            ed.variants
+                                .iter()
+                                .enumerate()
+                                .find(|(_, (vn, _))| vn == variant)
+                                .map(|(idx, (_, fts))| (idx, fts.clone()))
+                        }),
+                        _ => None,
+                    };
+                    if let (Some((tag, field_tys)), Some(tag_r), Some(nl)) =
+                        (resolved, scrut_tag_r, next_lbl)
+                    {
+                        let lit_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::ConstInt {
+                            dst: lit_r,
+                            val: tag as i64,
+                        });
+                        let cmp_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::Binary {
+                            dst: cmp_r,
+                            op: BinaryOp::Eq,
+                            lhs: tag_r,
+                            rhs: lit_r,
+                            lhs_ty: IrType::I64,
+                            rhs_ty: IrType::I64,
+                            out_ty: IrType::Bool,
+                            region: ArenaRegion::Frame,
+                        });
+                        self.instrs.push(IrInstr::JumpIfFalse {
+                            cond: cmp_r,
+                            target: nl,
+                        });
+                        let mut binds = Vec::new();
+                        for (f_idx, ((bname, _), fty)) in
+                            bindings.iter().zip(field_tys).enumerate()
+                        {
+                            if bname != "_" {
+                                binds.push(VariantFieldBinding {
+                                    name: bname.clone(),
+                                    field_idx: f_idx,
+                                    ty: fty,
+                                });
+                            }
+                        }
+                        variant_bindings = Some((tag, binds));
+                    }
+                }
+            }
+
+            self.scopes.push(HashMap::new());
+            if let Some((tag, binds)) = variant_bindings {
+                for bind in binds {
+                    let f_ir_ty = self.parent.type_to_ir(&bind.ty, arm.span);
+                    let fr = self.alloc_reg();
+                    self.instrs.push(IrInstr::SumField {
+                        dst: fr,
+                        src: scrut_r,
+                        sum_ty: scrut_ir.clone(),
+                        tag,
+                        field_idx: bind.field_idx,
+                        field_ty: f_ir_ty.clone(),
+                    });
+                    let vid = self.alloc_var(&bind.name, f_ir_ty.clone(), bind.ty);
+                    self.instrs.push(IrInstr::StoreVar {
+                        var: vid,
+                        src: fr,
+                        ty: f_ir_ty,
+                    });
+                }
+            }
+
+            match &arm.body {
+                MatchArmBody::Block(block) => {
+                    self.lower_block(block, false);
+                }
+                MatchArmBody::Expr(expr) => {
+                    let hint_ty = res_slot.as_ref().map(|(_, _, st)| st.clone());
+                    let (mut arm_r, arm_ty) =
+                        self.lower_expr_expected(expr, hint_ty.as_ref().or(expected));
+                    arm_r = self.coerce_shape_to_list(arm_r);
+                    if arm_ty != Type::Void {
+                        let (vid, ir_ty) = match &res_slot {
+                            Some((vid, ir_ty, _)) => (*vid, ir_ty.clone()),
+                            None => {
+                                let ir_ty = self.parent.type_to_ir(&arm_ty, expr.span);
+                                let vid = self.alloc_temp_var("__match_res", ir_ty.clone());
+                                res_slot = Some((vid, ir_ty.clone(), arm_ty));
+                                (vid, ir_ty)
+                            }
+                        };
+                        self.instrs.push(IrInstr::StoreVar {
+                            var: vid,
+                            src: arm_r,
+                            ty: ir_ty,
+                        });
+                    }
+                }
+            }
+
+            self.scopes.pop();
+            self.instrs.push(IrInstr::Jump(end_lbl));
+            if let Some(nl) = next_lbl {
+                self.instrs.push(IrInstr::Label(nl));
+            }
+        }
+
+        self.instrs.push(IrInstr::Label(end_lbl));
+        if let Some((vid, ir_ty, sem_ty)) = res_slot {
+            let dst = self.alloc_reg();
+            self.instrs.push(IrInstr::LoadVar {
+                dst,
+                var: vid,
+                ty: ir_ty,
+            });
+            (dst, sem_ty)
+        } else {
+            (self.alloc_reg(), Type::Void)
+        }
+    }
+}
+
+struct VariantFieldBinding {
+    name: String,
+    field_idx: usize,
+    ty: Type,
+}
+
+fn is_untyped_variant_ctor(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Ident(s) if s == "None" => true,
+        ExprKind::EnumCtor {
+            enum_name, variant, ..
+        } if (enum_name == "Option" && variant == "None")
+            || (enum_name == "Result" && (variant == "Ok" || variant == "Err")) =>
+        {
+            true
+        }
+        ExprKind::Call { callee, .. } => matches!(
+            &callee.kind,
+            ExprKind::Ident(name) if name == "Ok" || name == "Err"
+        ),
+        _ => false,
+    }
 }
 
 fn dim_ann_to_dim(ann: &DimAnn) -> Dim {
@@ -3580,6 +4584,16 @@ fn dim_ann_to_dim(ann: &DimAnn) -> Dim {
 fn substitute_dims(ty: &Type, map: &HashMap<String, Dim>) -> Type {
     match ty {
         Type::Tensor(dims) => Type::Tensor(dims.iter().map(|d| d.substitute(map)).collect()),
+        Type::List(inner) => Type::List(Box::new(substitute_dims(inner, map))),
+        Type::Map(k, v) => Type::Map(
+            Box::new(substitute_dims(k, map)),
+            Box::new(substitute_dims(v, map)),
+        ),
+        Type::Option(inner) => Type::Option(Box::new(substitute_dims(inner, map))),
+        Type::Result(ok, err) => Type::Result(
+            Box::new(substitute_dims(ok, map)),
+            Box::new(substitute_dims(err, map)),
+        ),
         other => other.clone(),
     }
 }
@@ -3745,5 +4759,94 @@ fn main() {
         assert_eq!(export_names, vec!["act_fn", "mlp_block"]);
         let fn_names: Vec<&str> = ir_prog.functions.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(fn_names, vec!["act_fn", "mlp_block"]);
+    }
+
+    #[test]
+    fn lower_enums_option_result_match_and_try_op() {
+        let code = r#"
+enum Expr {
+    Num(i64)
+    Add(list[Expr])
+}
+
+fn safe_div(a: i64, b: i64) -> Result[i64, str] {
+    if b == 0 {
+        return Err("zero")
+    }
+    return Ok(a / b)
+}
+
+fn pipeline(a: i64, b: i64) -> Result[i64, str] {
+    let q = safe_div(a, b)?
+    return Ok(q + 1)
+}
+
+fn opt_chain(x: Option[i64]) -> Option[i64] {
+    let v = x?
+    return Some(v * 2)
+}
+
+fn eval(e: Expr) -> i64 {
+    return match e {
+        Expr::Num(n) => n
+        Expr::Add(kids) => {
+            var acc = 0
+            for k in kids {
+                acc = acc + eval(k)
+            }
+            return acc
+        }
+    }
+}
+
+fn main() {
+    let e = Expr::Add([Expr::Num(3), Expr::Num(4)])
+    print(eval(e))
+    let o: Option[i64] = None
+    print(opt_chain(o).is_none())
+    print(pipeline(10, 2).unwrap_or(-1))
+}
+"#;
+        let src = SourceFile::new("ir_sum.mr", code);
+        let checked = check_source("ir_sum.mr", code).unwrap();
+        let ir = lower_program(&src, &checked).unwrap();
+        let rendered = format!("{}", ir);
+        for needle in [
+            "enum Expr",
+            "ENUM_INIT Expr#",
+            "OPTION_SOME<i64>",
+            "OPTION_NONE<i64>",
+            "RESULT_OK<i64, str>",
+            "RESULT_ERR<i64, str>",
+            "SUM_TAG<",
+            "SUM_FIELD<",
+        ] {
+            assert!(
+                rendered.contains(needle),
+                "missing {} in:\n{}",
+                needle,
+                rendered
+            );
+        }
+
+        // Direct by-value recursive enum must fail lowering with E0501
+        let bad = r#"
+enum BadCycle {
+    Leaf
+    Wrap(BadCycle)
+}
+fn main() {
+    let x = BadCycle::Leaf
+    print(x)
+}
+"#;
+        let bad_src = SourceFile::new("bad_cycle.mr", bad);
+        let bad_checked = check_source("bad_cycle.mr", bad).unwrap();
+        let err = lower_program(&bad_src, &bad_checked).unwrap_err();
+        assert!(
+            err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for direct by-value cycle, got {:?}",
+            err
+        );
     }
 }

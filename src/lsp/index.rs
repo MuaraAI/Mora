@@ -134,7 +134,9 @@ fn walk_expr_for_index(
             }
         }
         ExprKind::TypeArg(ty) => collect_type_ann_info(ty, out),
-        ExprKind::Unary { expr: inner, .. } | ExprKind::Spawn(inner) => {
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Spawn(inner)
+        | ExprKind::TryOp(inner) => {
             walk_expr_for_index(inner, scopes, out);
         }
         ExprKind::Binary { left, right, .. } => {

@@ -622,9 +622,11 @@ impl<'a> Formatter<'a> {
                 | FmtKind::LBracket
                 | FmtKind::Dot
                 | FmtKind::DotDot
-                | FmtKind::Question
                 | FmtKind::ColonColon
         ) {
+            return false;
+        }
+        if matches!(prev, FmtKind::Question) && matches!(curr, FmtKind::Word(_)) {
             return false;
         }
 
@@ -639,6 +641,18 @@ impl<'a> Formatter<'a> {
                 | FmtKind::DotDot
                 | FmtKind::ColonColon
         ) {
+            return false;
+        }
+        if matches!(curr, FmtKind::Question)
+            && matches!(
+                prev,
+                FmtKind::Word(_)
+                    | FmtKind::RParen
+                    | FmtKind::RBracket
+                    | FmtKind::RBrace
+                    | FmtKind::Question
+            )
+        {
             return false;
         }
 
@@ -662,7 +676,7 @@ impl<'a> Formatter<'a> {
                         "if" | "while" | "for" | "return" | "catch" | "spawn" | "in" | "match"
                     )
                 }
-                FmtKind::RParen | FmtKind::RBracket => false,
+                FmtKind::RParen | FmtKind::RBracket | FmtKind::Question => false,
                 _ => true,
             };
         }
@@ -672,7 +686,7 @@ impl<'a> Formatter<'a> {
                 FmtKind::Word(w) => {
                     matches!(w.as_str(), "return" | "in" | "if" | "while")
                 }
-                FmtKind::RParen | FmtKind::RBracket => false,
+                FmtKind::RParen | FmtKind::RBracket | FmtKind::Question => false,
                 _ => true,
             };
         }
@@ -929,5 +943,14 @@ return http.json(200,Ping{ok:true})
         assert!(formatted.contains("Reply::Pair(k, v) => k + str(v)"));
         assert!(formatted.contains("-1 => {"));
         assert_eq!(format_source("enum.mr", &formatted).unwrap(), formatted);
+    }
+
+    #[test]
+    fn format_preserves_try_op_and_runtime_dims() {
+        let code = "fn calc(a:Result[i64,str],b:Result[i64,str],xs:Result[list[i64],str])->Result[i64,str]{\nlet v:f32[?N,?D]=zeros(2,3)\nlet s=a?+b?+xs?[0]\nreturn Ok(s)\n}\n";
+        let formatted = format_source("try_op.mr", code).expect("format ok");
+        assert!(formatted.contains("f32[?N, ?D]"));
+        assert!(formatted.contains("let s = a? + b? + xs?[0]"));
+        assert_eq!(format_source("try_op.mr", &formatted).unwrap(), formatted);
     }
 }

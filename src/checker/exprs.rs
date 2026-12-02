@@ -482,6 +482,71 @@ impl<'a> Checker<'a> {
             ExprKind::Match { scrutinee, arms } => {
                 self.check_match_expr(scrutinee, arms, expr.span, expected, ctx)
             }
+            ExprKind::TryOp(inner) => {
+                let inner_expected = match (expected, &ctx.sig.return_type) {
+                    (Some(t), Type::Option(_)) => Some(Type::Option(Box::new(t.clone()))),
+                    (Some(t), Type::Result(_, e)) => {
+                        Some(Type::Result(Box::new(t.clone()), e.clone()))
+                    }
+                    _ => None,
+                };
+                let inner_ty = self.check_expr(inner, inner_expected.as_ref(), ctx)?;
+                match (&inner_ty, &ctx.sig.return_type) {
+                    (Type::Option(ok_t), Type::Option(_)) => Some(ok_t.as_ref().clone()),
+                    (Type::Result(ok_t, err_t), Type::Result(_, ret_err_t)) => {
+                        if err_t == ret_err_t {
+                            Some(ok_t.as_ref().clone())
+                        } else {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                expr.span,
+                                format!(
+                                    "operator '?' tidak dapat mempropagasi error bertipe {} ke fungsi bertipe return {}",
+                                    err_t, ctx.sig.return_type
+                                ),
+                                Some("pastikan tipe error E pada Result[T, E] cocok dengan tipe return fungsi".to_string()),
+                            );
+                            None
+                        }
+                    }
+                    (Type::Option(_), ret_ty) => {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            expr.span,
+                            format!(
+                                "operator '?' pada {} hanya boleh digunakan di dalam fungsi yang mengembalikan Option[...], bukan {}",
+                                inner_ty, ret_ty
+                            ),
+                            None,
+                        );
+                        None
+                    }
+                    (Type::Result(_, _), ret_ty) => {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            expr.span,
+                            format!(
+                                "operator '?' pada {} hanya boleh digunakan di dalam fungsi yang mengembalikan Result[..., E], bukan {}",
+                                inner_ty, ret_ty
+                            ),
+                            None,
+                        );
+                        None
+                    }
+                    (other, _) => {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            expr.span,
+                            format!(
+                                "operator '?' hanya berlaku pada tipe Option[T] atau Result[T, E], ditemukan {}",
+                                other
+                            ),
+                            None,
+                        );
+                        None
+                    }
+                }
+            }
             ExprKind::Call { callee, args } => {
                 self.check_call(callee, args, expr.span, expected, ctx)
             }

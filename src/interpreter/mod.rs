@@ -149,6 +149,7 @@ struct Env {
     scopes: Vec<HashMap<String, Value>>,
     runtime_dims: HashMap<String, usize>,
     sig_dims: HashMap<String, usize>,
+    early_return: Option<Value>,
 }
 
 impl Env {
@@ -157,6 +158,7 @@ impl Env {
             scopes: vec![HashMap::new()],
             runtime_dims: HashMap::new(),
             sig_dims: HashMap::new(),
+            early_return: None,
         }
     }
 
@@ -336,13 +338,20 @@ pub(crate) fn call_user_fn(
             env.define(&param.name, arg_val);
         }
 
-        match eval_block(shared, &decl.body, &mut env).await? {
-            Flow::Return(v) => Ok(v),
-            Flow::Normal => Ok(Value::Void),
-            Flow::Break | Flow::Continue => Err(RuntimeError::new(
+        match eval_block(shared, &decl.body, &mut env).await {
+            Ok(Flow::Return(v)) => Ok(v),
+            Ok(Flow::Normal) => Ok(Value::Void),
+            Ok(Flow::Break | Flow::Continue) => Err(RuntimeError::new(
                 "runtime",
                 "break/continue keluar dari batas fungsi",
             )),
+            Err(err) => {
+                if let Some(early) = env.early_return.take() {
+                    Ok(early)
+                } else {
+                    Err(err)
+                }
+            }
         }
     })
 }

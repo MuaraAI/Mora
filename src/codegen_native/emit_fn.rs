@@ -6,19 +6,21 @@ use std::fmt::Write as _;
 
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::gpu::GpuTarget;
-use crate::ir::{ArenaRegion, FsOpKind, IrFn, IrInstr, IrSchema, IrType, StrOpKind};
+use crate::ir::{ArenaRegion, FsOpKind, IrEnum, IrFn, IrInstr, IrSchema, IrType, StrOpKind};
 
 use super::sys_types::{
     c_type_mode, c_zero_init_mode, collect_reg_types, escape_c_str, ir_type_mangle,
     lvalue_target_c_expr, map_key_kind_c, type_contains_cow,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_fn(
     out: &mut String,
     func: &IrFn,
     uses_autograd: bool,
     uses_sys: bool,
     schema_map: &BTreeMap<String, &IrSchema>,
+    enum_map: &BTreeMap<String, &IrEnum>,
     gpu: GpuTarget,
 ) {
     let mut sig = format!(
@@ -168,7 +170,7 @@ pub(super) fn emit_fn(
                 let _ = writeln!(out, "    r{} = v{};", dst.0, var.0);
             }
             IrInstr::StoreVar { var, src, ty } => {
-                if uses_sys && type_contains_cow(ty, schema_map) {
+                if uses_sys && type_contains_cow(ty, schema_map, enum_map) {
                     let _ = writeln!(
                         out,
                         "    mora_mark_shared_{}(&r{});",
@@ -722,7 +724,13 @@ pub(super) fn emit_fn(
                             dst.0, a, src.0
                         );
                     }
-                    IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_) | IrType::ProcResult => {
+                    IrType::List(_)
+                    | IrType::Map(_, _)
+                    | IrType::Schema(_)
+                    | IrType::ProcResult
+                    | IrType::Option(_)
+                    | IrType::Result(_, _)
+                    | IrType::Enum(_) => {
                         let m = ir_type_mangle(src_ty);
                         let _ = writeln!(
                             out,
@@ -740,12 +748,24 @@ pub(super) fn emit_fn(
             } => {
                 let _ = writeln!(out, "    {{ MoraSchema_{} tmp = {{0}};", schema);
                 for (fname, reg, fty) in fields {
-                    if uses_sys && type_contains_cow(fty, schema_map) {
+                    if uses_sys && type_contains_cow(fty, schema_map, enum_map) {
                         let _ = writeln!(
                             out,
                             "      mora_mark_shared_{}(&r{});",
                             ir_type_mangle(fty),
                             reg.0
+                        );
+                    }
+                    if uses_sys && matches!(fty, IrType::Tensor { .. }) {
+                        let pfn = if uses_autograd {
+                            "mora_ag_tensor_promote"
+                        } else {
+                            "mora_tensor_promote"
+                        };
+                        let _ = writeln!(
+                            out,
+                            "      r{} = {}(&g_mora_sys_arena, r{});",
+                            reg.0, pfn, reg.0
                         );
                     }
                     let _ = writeln!(out, "      tmp.f_{} = r{};", fname, reg.0);
@@ -770,7 +790,7 @@ pub(super) fn emit_fn(
             IrInstr::FieldSet {
                 var, path, val, ty, ..
             } => {
-                if uses_sys && type_contains_cow(ty, schema_map) {
+                if uses_sys && type_contains_cow(ty, schema_map, enum_map) {
                     let _ = writeln!(
                         out,
                         "    mora_mark_shared_{}(&r{});",
@@ -778,9 +798,27 @@ pub(super) fn emit_fn(
                         val.0
                     );
                 }
+                if uses_sys && matches!(ty, IrType::Tensor { .. }) {
+                    let pfn = if uses_autograd {
+                        "mora_ag_tensor_promote"
+                    } else {
+                        "mora_tensor_promote"
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    r{} = {}(&g_mora_sys_arena, r{});",
+                        val.0, pfn, val.0
+                    );
+                }
                 let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
-                let (ptr_expr, _) =
-                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, uses_autograd);
+                let (ptr_expr, _) = lvalue_target_c_expr(
+                    *var,
+                    &root_ty,
+                    path,
+                    schema_map,
+                    enum_map,
+                    uses_autograd,
+                );
                 let _ = writeln!(out, "    *{} = r{};", ptr_expr, val.0);
             }
             IrInstr::ListNew {
@@ -790,12 +828,24 @@ pub(super) fn emit_fn(
             } => {
                 let ce = c_type_mode(elem_ty, uses_autograd);
                 for r in items {
-                    if type_contains_cow(elem_ty, schema_map) {
+                    if type_contains_cow(elem_ty, schema_map, enum_map) {
                         let _ = writeln!(
                             out,
                             "    mora_mark_shared_{}(&r{});",
                             ir_type_mangle(elem_ty),
                             r.0
+                        );
+                    }
+                    if uses_sys && matches!(elem_ty, IrType::Tensor { .. }) {
+                        let pfn = if uses_autograd {
+                            "mora_ag_tensor_promote"
+                        } else {
+                            "mora_tensor_promote"
+                        };
+                        let _ = writeln!(
+                            out,
+                            "    r{} = {}(&g_mora_sys_arena, r{});",
+                            r.0, pfn, r.0
                         );
                     }
                 }
@@ -842,7 +892,7 @@ pub(super) fn emit_fn(
                 elem_ty,
             } => {
                 let ce = c_type_mode(elem_ty, uses_autograd);
-                let elem_has_cow = type_contains_cow(elem_ty, schema_map);
+                let elem_has_cow = type_contains_cow(elem_ty, schema_map, enum_map);
                 if elem_has_cow {
                     let _ = writeln!(
                         out,
@@ -851,14 +901,32 @@ pub(super) fn emit_fn(
                         val.0
                     );
                 }
+                if uses_sys && matches!(elem_ty, IrType::Tensor { .. }) {
+                    let pfn = if uses_autograd {
+                        "mora_ag_tensor_promote"
+                    } else {
+                        "mora_tensor_promote"
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    r{} = {}(&g_mora_sys_arena, r{});",
+                        val.0, pfn, val.0
+                    );
+                }
                 let mark_fn = if elem_has_cow {
                     format!("mora_mark_raw_{}", ir_type_mangle(elem_ty))
                 } else {
                     "NULL".to_string()
                 };
                 let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
-                let (list_ptr, _) =
-                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, uses_autograd);
+                let (list_ptr, _) = lvalue_target_c_expr(
+                    *var,
+                    &root_ty,
+                    path,
+                    schema_map,
+                    enum_map,
+                    uses_autograd,
+                );
                 let _ = writeln!(
                     out,
                     "    *(({} *)mora_list_get_mut_ptr((MoraList *){}, r{}, sizeof({}), {})) = r{};",
@@ -872,7 +940,7 @@ pub(super) fn emit_fn(
                 elem_ty,
             } => {
                 let ce = c_type_mode(elem_ty, uses_autograd);
-                let elem_has_cow = type_contains_cow(elem_ty, schema_map);
+                let elem_has_cow = type_contains_cow(elem_ty, schema_map, enum_map);
                 if elem_has_cow {
                     let _ = writeln!(
                         out,
@@ -881,14 +949,32 @@ pub(super) fn emit_fn(
                         val.0
                     );
                 }
+                if uses_sys && matches!(elem_ty, IrType::Tensor { .. }) {
+                    let pfn = if uses_autograd {
+                        "mora_ag_tensor_promote"
+                    } else {
+                        "mora_tensor_promote"
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    r{} = {}(&g_mora_sys_arena, r{});",
+                        val.0, pfn, val.0
+                    );
+                }
                 let mark_fn = if elem_has_cow {
                     format!("mora_mark_raw_{}", ir_type_mangle(elem_ty))
                 } else {
                     "NULL".to_string()
                 };
                 let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
-                let (list_ptr, _) =
-                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, uses_autograd);
+                let (list_ptr, _) = lvalue_target_c_expr(
+                    *var,
+                    &root_ty,
+                    path,
+                    schema_map,
+                    enum_map,
+                    uses_autograd,
+                );
                 let _ = writeln!(
                     out,
                     "    mora_list_push_raw((MoraList *){}, &r{}, sizeof({}), {});",
@@ -902,13 +988,25 @@ pub(super) fn emit_fn(
                 elem_ty,
             } => {
                 let ce = c_type_mode(elem_ty, uses_autograd);
-                let elem_has_cow = type_contains_cow(elem_ty, schema_map);
+                let elem_has_cow = type_contains_cow(elem_ty, schema_map, enum_map);
                 if elem_has_cow {
                     let _ = writeln!(
                         out,
                         "    mora_mark_shared_{}(&r{});",
                         ir_type_mangle(elem_ty),
                         val.0
+                    );
+                }
+                if uses_sys && matches!(elem_ty, IrType::Tensor { .. }) {
+                    let pfn = if uses_autograd {
+                        "mora_ag_tensor_promote"
+                    } else {
+                        "mora_tensor_promote"
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    r{} = {}(&g_mora_sys_arena, r{});",
+                        val.0, pfn, val.0
                     );
                 }
                 let mark_fn = if elem_has_cow {
@@ -1020,7 +1118,7 @@ pub(super) fn emit_fn(
                 let ck = c_type_mode(key_ty, uses_autograd);
                 let cv = c_type_mode(val_ty, uses_autograd);
                 let kind = map_key_kind_c(key_ty);
-                let val_has_cow = type_contains_cow(val_ty, schema_map);
+                let val_has_cow = type_contains_cow(val_ty, schema_map, enum_map);
                 let mark_fn = if val_has_cow {
                     format!("mora_mark_raw_{}", ir_type_mangle(val_ty))
                 } else {
@@ -1038,6 +1136,18 @@ pub(super) fn emit_fn(
                             "    mora_mark_shared_{}(&r{});",
                             ir_type_mangle(val_ty),
                             vr.0
+                        );
+                    }
+                    if uses_sys && matches!(val_ty, IrType::Tensor { .. }) {
+                        let pfn = if uses_autograd {
+                            "mora_ag_tensor_promote"
+                        } else {
+                            "mora_tensor_promote"
+                        };
+                        let _ = writeln!(
+                            out,
+                            "    r{} = {}(&g_mora_sys_arena, r{});",
+                            vr.0, pfn, vr.0
                         );
                     }
                     let _ = writeln!(
@@ -1098,7 +1208,7 @@ pub(super) fn emit_fn(
                 let ck = c_type_mode(key_ty, uses_autograd);
                 let cv = c_type_mode(val_ty, uses_autograd);
                 let kind = map_key_kind_c(key_ty);
-                let val_has_cow = type_contains_cow(val_ty, schema_map);
+                let val_has_cow = type_contains_cow(val_ty, schema_map, enum_map);
                 if val_has_cow {
                     let _ = writeln!(
                         out,
@@ -1107,14 +1217,32 @@ pub(super) fn emit_fn(
                         val.0
                     );
                 }
+                if uses_sys && matches!(val_ty, IrType::Tensor { .. }) {
+                    let pfn = if uses_autograd {
+                        "mora_ag_tensor_promote"
+                    } else {
+                        "mora_tensor_promote"
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    r{} = {}(&g_mora_sys_arena, r{});",
+                        val.0, pfn, val.0
+                    );
+                }
                 let mark_fn = if val_has_cow {
                     format!("mora_mark_raw_{}", ir_type_mangle(val_ty))
                 } else {
                     "NULL".to_string()
                 };
                 let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
-                let (map_ptr, _) =
-                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, uses_autograd);
+                let (map_ptr, _) = lvalue_target_c_expr(
+                    *var,
+                    &root_ty,
+                    path,
+                    schema_map,
+                    enum_map,
+                    uses_autograd,
+                );
                 let _ = writeln!(
                     out,
                     "    mora_map_set_raw((MoraMap *){}, {}, sizeof({}), sizeof({}), &r{}, &r{}, {});",
@@ -1132,14 +1260,20 @@ pub(super) fn emit_fn(
                 let ck = c_type_mode(key_ty, uses_autograd);
                 let cv = c_type_mode(val_ty, uses_autograd);
                 let kind = map_key_kind_c(key_ty);
-                let mark_fn = if type_contains_cow(val_ty, schema_map) {
+                let mark_fn = if type_contains_cow(val_ty, schema_map, enum_map) {
                     format!("mora_mark_raw_{}", ir_type_mangle(val_ty))
                 } else {
                     "NULL".to_string()
                 };
                 let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
-                let (map_ptr, _) =
-                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, uses_autograd);
+                let (map_ptr, _) = lvalue_target_c_expr(
+                    *var,
+                    &root_ty,
+                    path,
+                    schema_map,
+                    enum_map,
+                    uses_autograd,
+                );
                 let _ = writeln!(
                     out,
                     "    r{} = mora_map_remove_raw((MoraMap *){}, {}, sizeof({}), sizeof({}), &r{}, {});",
@@ -1156,7 +1290,7 @@ pub(super) fn emit_fn(
             }
             IrInstr::MapValues { dst, map, val_ty } => {
                 let cv = c_type_mode(val_ty, uses_autograd);
-                let mark_fn = if type_contains_cow(val_ty, schema_map) {
+                let mark_fn = if type_contains_cow(val_ty, schema_map, enum_map) {
                     format!("mora_mark_raw_{}", ir_type_mangle(val_ty))
                 } else {
                     "NULL".to_string()
@@ -1265,7 +1399,13 @@ pub(super) fn emit_fn(
                         ir_type_mangle(ty), src.0
                     );
                 }
-                IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_) | IrType::ProcResult => {
+                IrType::List(_)
+                | IrType::Map(_, _)
+                | IrType::Schema(_)
+                | IrType::ProcResult
+                | IrType::Option(_)
+                | IrType::Result(_, _)
+                | IrType::Enum(_) => {
                     let m = ir_type_mangle(ty);
                     let _ = writeln!(
                         out,
@@ -1281,6 +1421,178 @@ pub(super) fn emit_fn(
                     dst.0
                 );
             }
+            IrInstr::OptionSome { dst, val, inner_ty } => {
+                let opt_ty = IrType::Option(Box::new(inner_ty.clone()));
+                let ct = c_type_mode(&opt_ty, uses_autograd);
+                if uses_sys && type_contains_cow(inner_ty, schema_map, enum_map) {
+                    let _ = writeln!(
+                        out,
+                        "    mora_mark_shared_{}(&r{});",
+                        ir_type_mangle(inner_ty),
+                        val.0
+                    );
+                }
+                if uses_sys && matches!(inner_ty, IrType::Tensor { .. }) {
+                    let pfn = if uses_autograd {
+                        "mora_ag_tensor_promote"
+                    } else {
+                        "mora_tensor_promote"
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    r{} = {}(&g_mora_sys_arena, r{});",
+                        val.0, pfn, val.0
+                    );
+                }
+                let _ = writeln!(
+                    out,
+                    "    {{ {} _opt = {{0}}; _opt.tag = 1u; _opt.val = r{}; r{} = _opt; }}",
+                    ct, val.0, dst.0
+                );
+            }
+            IrInstr::OptionNone { dst, inner_ty } => {
+                let opt_ty = IrType::Option(Box::new(inner_ty.clone()));
+                let ct = c_type_mode(&opt_ty, uses_autograd);
+                let _ = writeln!(
+                    out,
+                    "    {{ {} _opt = {{0}}; _opt.tag = 0u; r{} = _opt; }}",
+                    ct, dst.0
+                );
+            }
+            IrInstr::ResultOk {
+                dst,
+                val,
+                ok_ty,
+                err_ty,
+            } => {
+                let res_ty = IrType::Result(Box::new(ok_ty.clone()), Box::new(err_ty.clone()));
+                let ct = c_type_mode(&res_ty, uses_autograd);
+                if uses_sys && type_contains_cow(ok_ty, schema_map, enum_map) {
+                    let _ = writeln!(
+                        out,
+                        "    mora_mark_shared_{}(&r{});",
+                        ir_type_mangle(ok_ty),
+                        val.0
+                    );
+                }
+                if uses_sys && matches!(ok_ty, IrType::Tensor { .. }) {
+                    let pfn = if uses_autograd {
+                        "mora_ag_tensor_promote"
+                    } else {
+                        "mora_tensor_promote"
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    r{} = {}(&g_mora_sys_arena, r{});",
+                        val.0, pfn, val.0
+                    );
+                }
+                let _ = writeln!(
+                    out,
+                    "    {{ {} _res = {{0}}; _res.tag = 0u; _res.u.ok = r{}; r{} = _res; }}",
+                    ct, val.0, dst.0
+                );
+            }
+            IrInstr::ResultErr {
+                dst,
+                val,
+                ok_ty,
+                err_ty,
+            } => {
+                let res_ty = IrType::Result(Box::new(ok_ty.clone()), Box::new(err_ty.clone()));
+                let ct = c_type_mode(&res_ty, uses_autograd);
+                if uses_sys && type_contains_cow(err_ty, schema_map, enum_map) {
+                    let _ = writeln!(
+                        out,
+                        "    mora_mark_shared_{}(&r{});",
+                        ir_type_mangle(err_ty),
+                        val.0
+                    );
+                }
+                if uses_sys && matches!(err_ty, IrType::Tensor { .. }) {
+                    let pfn = if uses_autograd {
+                        "mora_ag_tensor_promote"
+                    } else {
+                        "mora_tensor_promote"
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    r{} = {}(&g_mora_sys_arena, r{});",
+                        val.0, pfn, val.0
+                    );
+                }
+                let _ = writeln!(
+                    out,
+                    "    {{ {} _res = {{0}}; _res.tag = 1u; _res.u.err = r{}; r{} = _res; }}",
+                    ct, val.0, dst.0
+                );
+            }
+            IrInstr::EnumInit {
+                dst,
+                enum_name,
+                tag,
+                fields,
+            } => {
+                let _ = writeln!(
+                    out,
+                    "    {{ MoraEnum_{} _ev = {{0}}; _ev.tag = (int64_t){}LL;",
+                    enum_name, tag
+                );
+                for (f_idx, (reg, fty)) in fields.iter().enumerate() {
+                    if uses_sys && type_contains_cow(fty, schema_map, enum_map) {
+                        let _ = writeln!(
+                            out,
+                            "      mora_mark_shared_{}(&r{});",
+                            ir_type_mangle(fty),
+                            reg.0
+                        );
+                    }
+                    if uses_sys && matches!(fty, IrType::Tensor { .. }) {
+                        let pfn = if uses_autograd {
+                            "mora_ag_tensor_promote"
+                        } else {
+                            "mora_tensor_promote"
+                        };
+                        let _ = writeln!(
+                            out,
+                            "      r{} = {}(&g_mora_sys_arena, r{});",
+                            reg.0, pfn, reg.0
+                        );
+                    }
+                    let _ = writeln!(out, "      _ev.u.v{}.f{} = r{};", tag, f_idx, reg.0);
+                }
+                let _ = writeln!(out, "      r{} = _ev; }}", dst.0);
+            }
+            IrInstr::SumTag { dst, src, .. } => {
+                let _ = writeln!(out, "    r{} = (int64_t)r{}.tag;", dst.0, src.0);
+            }
+            IrInstr::SumField {
+                dst,
+                src,
+                sum_ty,
+                tag,
+                field_idx,
+                ..
+            } => match sum_ty {
+                IrType::Option(_) => {
+                    let _ = writeln!(out, "    r{} = r{}.val;", dst.0, src.0);
+                }
+                IrType::Result(_, _) => {
+                    if *tag == 0 {
+                        let _ = writeln!(out, "    r{} = r{}.u.ok;", dst.0, src.0);
+                    } else {
+                        let _ = writeln!(out, "    r{} = r{}.u.err;", dst.0, src.0);
+                    }
+                }
+                IrType::Enum(_) => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = r{}.u.v{}.f{};",
+                        dst.0, src.0, tag, field_idx
+                    );
+                }
+                _ => {}
+            },
             IrInstr::Call {
                 dst,
                 func: callee_name,
@@ -1290,7 +1602,7 @@ pub(super) fn emit_fn(
             } => {
                 let mut call_args = vec!["pool".to_string(), "depth + 1".to_string()];
                 for (r, aty) in args {
-                    if uses_sys && type_contains_cow(aty, schema_map) {
+                    if uses_sys && type_contains_cow(aty, schema_map, enum_map) {
                         let _ = writeln!(
                             out,
                             "    mora_mark_shared_{}(&r{});",
@@ -1380,7 +1692,13 @@ pub(super) fn emit_fn(
                 IrType::Tensor { .. } => {
                     let _ = writeln!(out, "    mora_print_tensor({});", t_arg(*src));
                 }
-                IrType::List(_) | IrType::Map(_, _) | IrType::Schema(_) | IrType::ProcResult => {
+                IrType::List(_)
+                | IrType::Map(_, _)
+                | IrType::Schema(_)
+                | IrType::ProcResult
+                | IrType::Option(_)
+                | IrType::Result(_, _)
+                | IrType::Enum(_) => {
                     let m = ir_type_mangle(ty);
                     let _ = writeln!(
                         out,
@@ -1407,6 +1725,15 @@ pub(super) fn emit_fn(
                 let _ = writeln!(out, "    return;");
             }
         }
+    }
+
+    if func.ret_ty != IrType::Void && !matches!(func.instrs.last(), Some(IrInstr::Return(_))) {
+        let _ = writeln!(
+            out,
+            "    {{ {} _mora_fallback_ret = {}; return _mora_fallback_ret; }}",
+            c_type_mode(&func.ret_ty, uses_autograd),
+            c_zero_init_mode(&func.ret_ty, uses_autograd)
+        );
     }
 
     let _ = writeln!(out, "}}\n");
@@ -1547,6 +1874,9 @@ pub(super) fn emit_binary_c(
         | (BinaryOp::Eq, IrType::Map(_, _), IrType::Map(_, _), _)
         | (BinaryOp::Eq, IrType::Schema(_), IrType::Schema(_), _)
         | (BinaryOp::Eq, IrType::ProcResult, IrType::ProcResult, _)
+        | (BinaryOp::Eq, IrType::Option(_), IrType::Option(_), _)
+        | (BinaryOp::Eq, IrType::Result(_, _), IrType::Result(_, _), _)
+        | (BinaryOp::Eq, IrType::Enum(_), IrType::Enum(_), _)
             if uses_sys =>
         {
             let m = ir_type_mangle(lhs_ty);
@@ -1556,6 +1886,9 @@ pub(super) fn emit_binary_c(
         | (BinaryOp::NotEq, IrType::Map(_, _), IrType::Map(_, _), _)
         | (BinaryOp::NotEq, IrType::Schema(_), IrType::Schema(_), _)
         | (BinaryOp::NotEq, IrType::ProcResult, IrType::ProcResult, _)
+        | (BinaryOp::NotEq, IrType::Option(_), IrType::Option(_), _)
+        | (BinaryOp::NotEq, IrType::Result(_, _), IrType::Result(_, _), _)
+        | (BinaryOp::NotEq, IrType::Enum(_), IrType::Enum(_), _)
             if uses_sys =>
         {
             let m = ir_type_mangle(lhs_ty);

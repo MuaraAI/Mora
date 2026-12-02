@@ -483,3 +483,66 @@ fn main() {
             ]
         );
     }
+
+    #[test]
+    fn try_op_propagation_short_circuit_and_try_catch() {
+        let code = r#"
+fn step_res(tag: str, fail: bool) -> Result[i64, str] {
+    print("run:" + tag)
+    if fail {
+        return Err("boom:" + tag)
+    }
+    return Ok(10)
+}
+
+fn pipeline_res(fail_first: bool) -> Result[i64, str] {
+    var total = 0
+    try {
+        total = step_res("a", fail_first)? + step_res("b", false)?
+    } catch e {
+        print("CAUGHT:" + e.message)
+    }
+    return Ok(total)
+}
+
+fn step_opt(tag: str, none: bool) -> Option[i64] {
+    print("opt:" + tag)
+    if none {
+        return None
+    }
+    return Some(7)
+}
+
+fn pipeline_opt(none_first: bool) -> Option[i64] {
+    let v = step_opt("x", none_first)? + step_opt("y", false)?
+    return Some(v)
+}
+
+fn main() {
+    print(str(pipeline_res(false)))
+    print(str(pipeline_res(true)))
+    print(str(pipeline_opt(false)))
+    print(str(pipeline_opt(true)))
+}
+"#;
+        let src = SourceFile::new("try_op_rt.mr", code);
+        let tokens = lex(&src).expect("lex ok");
+        let prog = parse(&src, &tokens).expect("parse ok");
+        let checked = check(&src, prog).expect("check ok");
+        let out = run_program_capturing(&checked, RuntimeConfig::default()).expect("run ok");
+        assert_eq!(
+            out,
+            vec![
+                "run:a",
+                "run:b",
+                "Ok(20)",
+                "run:a",
+                "Err(\"boom:a\")",
+                "opt:x",
+                "opt:y",
+                "Some(14)",
+                "opt:x",
+                "None",
+            ]
+        );
+    }
