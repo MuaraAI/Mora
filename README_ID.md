@@ -87,7 +87,7 @@ Mora v0.2 cocok dipilih jika Anda sedang membangun:
 Pertimbangkan juga batasan v0.2 berikut sebelum memakai Mora di produksi:
 
 - `--gpu=vulkan` mengeksekusi kernel SPIR-V Vulkan 1.0 secara live (dengan fallback CPU otomatis saat `MORA_GPU=0`), sedangkan `--gpu=cuda` dan `--gpu=metal` memancarkan kode `.cu`/`.mm` (kompilasi ke binary membutuhkan `nvcc` atau macOS Xcode SDK). Training multi-GPU terdistribusi dan serving GPU throughput tinggi masih lebih tepat di PyTorch, JAX, atau engine inferensi khusus.
-- `list[T]`, `map[K, V]`, `for-in`, `schema` penuh, `str.*`, `fs.*`, `os.{args, exit}`, `proc.run`/`ProcResult`, dan `io.{eprint, read_line}` sudah dikompilasi langsung lewat `--native` (`E0501` di `--vm`), sedangkan modul jaringan/agent/DB (`llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, `json.*` non-literal, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`) berjalan di mode Interpreter dan bundler `mora build` (`mora build` menyematkan binary AST tercek `MORA_BUNDLE_V02!` dengan checksum serta stream masking di atas `mora-rt`, sehingga eksekusi berjalan langsung tanpa parsing ulang source dan teks `.mr` mentah tidak bocor lewat `strings`, walau masking biner ini bukan DRM kriptografis; memakainya dengan `--vm`, `--native`, atau `--shared` ditolak bersih dengan kode `E0501`).
+- `list[T]`, `map[K, V]`, `for-in`, `schema` penuh, `str.*`, `fs.*`, `os.{args, exit}`, `proc.run`/`ProcResult`, dan `io.{eprint, read_line}` sudah dikompilasi langsung lewat `--native` (`E0501` di `--vm`), sedangkan modul jaringan/agent/DB (`llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, `json.*` non-literal, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`) berjalan di mode Interpreter dan bundler `mora build` (`mora build` menyematkan binary AST tercek `MORA_BUNDLE_V02!` dengan checksum serta stream masking di atas `mora-rt`, sehingga eksekusi berjalan langsung tanpa parsing ulang source dan teks `.mr` mentah tidak bocor lewat `strings`, walau masking biner ini bukan DRM kriptografis; memakainya dengan `--vm`, `--native`, atau `--shared` ditolak bersih dengan kode `E0501`). Untuk program agent + komputasi campuran, `mora build --hybrid` dan `mora run --hybrid` otomatis meng-offload fungsi tensor murni ke worker C99 native lewat IPC biner tanpa `unsafe` (`MORA_HYBRID=0` untuk menonaktifkan, `MORA_HYBRID_TRACE=1` untuk melacak).
 - `mora.toml` / `mora.lock` mendukung dependensi `path` lokal dan dependensi `git` (`git`, `rev`, `branch`, `tag`, `subdir`, `entry`) lengkap dengan pinning commit di `mora.lock` serta cache checkout lokal (`MORA_PKG_CACHE` / `~/.mora/git`); registry paket terpusat dijadwalkan di `v0.3`.
 - Di Windows `x86_64`, CLI dan runtime `mora.exe` berjalan native penuh, sementara kompilasi C99 `--native` / `--shared` saat ini memerlukan MinGW-w64, MSYS2, atau WSL karena kode C hasil emisi memakai `<pthread.h>` dan API POSIX untuk `os`/`proc`.
 
@@ -156,12 +156,12 @@ Mora/
 |   |-- db.rs, mcp.rs             SQLite WAL tersemat + vektor BLOB `f32` (`db.*`) & server MCP stdio/HTTP (`mcp.*`)
 |   |-- tensor.rs, autograd.rs    Kernel tensor CPU f32, cosine/Top-K, 7 op Transformer, autograd reverse-mode
 |   |-- gguf.rs, py_bridge.rs     Loader/checkpoint GGUF v2/v3 (`F32/F16/BF16/Q8_0/Q4_0/Q4_K/Q6_K`) & bridge Python
-|   |-- ir.rs, arena_planner.rs   Lowering ke Mora IR dan manajemen memori arena O(1) aman-loop
-|   |-- gpu.rs                    Pass fusi subgraf GPU (`GPU_MATMUL_FUSED`), runtime Vulkan SPIR-V 1.0, kodegen CUDA/Metal
+|   |-- ir.rs, arena_planner.rs   Lowering ke Mora IR (`lower_hybrid_subset`) dan manajemen memori arena O(1) aman-loop
+|   |-- gpu.rs, hybrid.rs         Fusi subgraf GPU (`GPU_MATMUL_FUSED`), Vulkan SPIR-V, dan offload IPC C99 hybrid tanpa `unsafe`
 |   |-- vm.rs, codegen_native/    Register Bytecode VM dan generator C99 SIMD/GPU multi-core + runtime `.c`
-|   |-- bundler/, bin/mora_rt.rs  Pembungkus AST biner V2 (`MORA_BUNDLE_V02!`, `--slim`, `--runtime`) & binary runner `mora-rt`
+|   |-- bundler/, bin/mora_rt.rs  Pembungkus AST biner V2/V3 (`MORA_BUNDLE_V02!`, `--hybrid`, `--slim`) & binary runner `mora-rt`
 |   `-- cli.rs, fmt.rs, lsp/      Dispatch CLI (`init`, `pkg`) tanpa `clap` di jalur cepat, formatter, LSP 3.17
-|-- tests/integration.rs          39 integration test end-to-end (checker, VM, AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, paket, LSP 3.17)
+|-- tests/integration.rs          40 integration test end-to-end (checker, VM, AOT, offload hybrid, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, paket, LSP 3.17)
 |-- docs/                         Panduan dwibahasa lengkap (`*.md` EN dan `*_ID.md` ID, 9 pasang)
 |-- examples/                     Program `.mr`, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, & `compare/`
 |-- editors/                      Paket ekstensi & setup VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs

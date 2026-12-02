@@ -366,6 +366,7 @@ fn main() {
             RuntimeConfig {
                 trace: false,
                 args: vec!["one".to_string(), "--flag".to_string()],
+                ..Default::default()
             },
         )
         .expect("tahap0_1 run ok");

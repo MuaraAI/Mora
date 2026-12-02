@@ -87,7 +87,7 @@ Mora v0.2 fits well if you are building:
 Keep these v0.2 limits in mind before picking Mora for a workload:
 
 - `--gpu=vulkan` runs live Vulkan 1.0 SPIR-V compute kernels (with automatic `MORA_GPU=0` CPU fallback), and `--gpu=cuda`/`--gpu=metal` emit standalone `.cu`/`.mm` host+kernel code (compiling CUDA or Metal binaries requires `nvcc` or macOS Xcode SDK). Distributed multi-GPU training and high-throughput LLM GPU serving still belong in PyTorch, JAX, or dedicated inference engines.
-- `list[T]`, `map[K, V]`, `for-in`, full `schema`, `str.*`, `fs.*`, `os.{args, exit}`, `proc.run`/`ProcResult`, and `io.{eprint, read_line}` compile directly under `--native` (`E0501` under `--vm`), while network/agent/DB modules (`llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, non-literal `json.*`, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`) run in the Interpreter and `mora build` bundler (`mora build` appends a pre-checked, checksummed, stream-masked binary AST `MORA_BUNDLE_V02!` onto `mora-rt` and executes directly without re-parsing source or leaking raw `.mr` text via `strings`, though encoding/masking is not cryptographic DRM; calling those modules under `--vm`, `--native`, or `--shared` stops cleanly with `E0501`).
+- `list[T]`, `map[K, V]`, `for-in`, full `schema`, `str.*`, `fs.*`, `os.{args, exit}`, `proc.run`/`ProcResult`, and `io.{eprint, read_line}` compile directly under `--native` (`E0501` under `--vm`), while network/agent/DB modules (`llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, non-literal `json.*`, `py.*`, `gguf.save`, `spawn`/`join`, `try/catch`) run in the Interpreter and `mora build` bundler (`mora build` appends a pre-checked, checksummed, stream-masked binary AST `MORA_BUNDLE_V02!` onto `mora-rt` and executes directly without re-parsing source or leaking raw `.mr` text via `strings`, though encoding/masking is not cryptographic DRM; calling those modules directly under `--vm`, `--native`, or `--shared` stops cleanly with `E0501`). For mixed agent + compute apps, `mora build --hybrid` / `mora run --hybrid` automatically extracts pure tensor functions into a native C99 worker process over zero-`unsafe` binary IPC (`MORA_HYBRID=0` to disable, `MORA_HYBRID_TRACE=1` to trace).
 - `mora.toml` / `mora.lock` supports local `path` dependencies and `git` dependencies (`git`, `rev`, `branch`, `tag`, `subdir`, `entry`) with commit-pinned `mora.lock` and local checkout cache (`MORA_PKG_CACHE` / `~/.mora/git`); a central package registry remains planned in `v0.3`.
 - On Windows `x86_64`, the `mora.exe` CLI and runtime work natively, while C99 native compilation (`--native` / `--shared`) currently needs MinGW-w64, MSYS2, or WSL because emitted C code uses `<pthread.h>` and POSIX APIs for `os`/`proc`.
 
@@ -156,12 +156,12 @@ Mora/
 |   |-- db.rs, mcp.rs             Embedded WAL SQLite + `f32` vector BLOBs (`db.*`) and stdio/HTTP MCP server (`mcp.*`)
 |   |-- tensor.rs, autograd.rs    CPU f32 kernels, cosine/Top-K, 7 Transformer ops, reverse-mode autograd
 |   |-- gguf.rs, py_bridge.rs     GGUF v2/v3 loader/saver (`F32/F16/BF16/Q8_0/Q4_0/Q4_K/Q6_K`) and Python bridge
-|   |-- ir.rs, arena_planner.rs   Register Mora IR lowering and O(1) loop-safe arena lifetimes
-|   |-- gpu.rs                    GPU subgraph fusion pass (`GPU_MATMUL_FUSED`), SPIR-V 1.0 Vulkan runtime, CUDA/Metal emitters
+|   |-- ir.rs, arena_planner.rs   Register Mora IR lowering (`lower_hybrid_subset`) and O(1) loop-safe arena lifetimes
+|   |-- gpu.rs, hybrid.rs         GPU subgraph fusion (`GPU_MATMUL_FUSED`), SPIR-V Vulkan, and zero-`unsafe` hybrid C99 IPC offload
 |   |-- vm.rs, codegen_native/    Register Bytecode VM and multi-core SIMD/GPU C99 code generator + `.c` runtimes
-|   |-- bundler/, bin/mora_rt.rs  V2 binary AST packer (`MORA_BUNDLE_V02!`, `--slim`, `--runtime`) and stripped `mora-rt` bundle runner
+|   |-- bundler/, bin/mora_rt.rs  V2/V3 binary AST packer (`MORA_BUNDLE_V02!`, `--hybrid`, `--slim`) and stripped `mora-rt` runner
 |   `-- cli.rs, fmt.rs, lsp/      Zero-clap hot CLI dispatch (`init`, `pkg`), canonical formatter, LSP 3.17 server
-|-- tests/integration.rs          39 end-to-end compiler, VM, C99 AOT, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, pkg, and LSP 3.17 tests
+|-- tests/integration.rs          40 end-to-end compiler, VM, C99 AOT, hybrid offload, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, pkg, and LSP 3.17 tests
 |-- docs/                         Bilingual guides (`*.md` EN and `*_ID.md` ID, 9 pairs)
 |-- examples/                     Verified `.mr` programs, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, and `compare/` suites
 |-- editors/                      Extensions and setups for VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs

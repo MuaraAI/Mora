@@ -116,8 +116,19 @@ pub fn compile_native(
         return Ok(());
     }
 
+    invoke_c_compiler(&c_code, output_path, opts.shared, opts.portable, &opts.links, opts.gpu)
+}
+
+pub(super) fn invoke_c_compiler(
+    c_code: &str,
+    output_path: &Path,
+    shared: bool,
+    portable: bool,
+    links: &[String],
+    gpu: GpuTarget,
+) -> Result<(), BuildError> {
     let seq = TMP_C_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let ext = match opts.gpu {
+    let ext = match gpu {
         GpuTarget::Cuda => "cu",
         GpuTarget::Metal => "mm",
         _ => "c",
@@ -127,11 +138,11 @@ pub fn compile_native(
     fs::write(&tmp_c, c_code)
         .map_err(|e| BuildError::Io(format!("gagal menulis file C sementara: {}", e)))?;
 
-    let mut cmd = match opts.gpu {
+    let mut cmd = match gpu {
         GpuTarget::Cuda => {
             let mut c = Command::new("nvcc");
             c.arg("-O3");
-            if opts.shared {
+            if shared {
                 c.arg("-Xcompiler").arg("-fPIC").arg("-shared");
             }
             c
@@ -144,7 +155,7 @@ pub fn compile_native(
                 .arg("Metal")
                 .arg("-framework")
                 .arg("Foundation");
-            if opts.shared {
+            if shared {
                 c.arg("-shared").arg("-fPIC");
             }
             c
@@ -152,17 +163,17 @@ pub fn compile_native(
         _ => {
             let mut c = Command::new("cc");
             c.arg("-std=c99").arg("-O3").arg("-pthread");
-            if !opts.portable {
+            if !portable {
                 c.arg("-march=native");
             }
-            if opts.shared {
+            if shared {
                 c.arg("-shared").arg("-fPIC");
             }
             c
         }
     };
     cmd.arg("-o").arg(output_path).arg(&tmp_c);
-    for link in &opts.links {
+    for link in links {
         if link.starts_with('-')
             || link.ends_with(".c")
             || link.ends_with(".o")
@@ -176,7 +187,7 @@ pub fn compile_native(
     }
     cmd.arg("-lm");
     #[cfg(not(target_os = "windows"))]
-    if matches!(opts.gpu, GpuTarget::Auto | GpuTarget::Vulkan) {
+    if matches!(gpu, GpuTarget::Auto | GpuTarget::Vulkan) {
         cmd.arg("-ldl");
     }
     let status = cmd.output();
@@ -187,9 +198,9 @@ pub fn compile_native(
         Ok(out) if out.status.success() => Ok(()),
         Ok(out) => Err(BuildError::Io(format!(
             "kompilasi {} gagal (exit {:?}): {}",
-            if matches!(opts.gpu, GpuTarget::Cuda) {
+            if matches!(gpu, GpuTarget::Cuda) {
                 "CUDA"
-            } else if matches!(opts.gpu, GpuTarget::Metal) {
+            } else if matches!(gpu, GpuTarget::Metal) {
                 "Metal"
             } else {
                 "C99"
@@ -198,7 +209,7 @@ pub fn compile_native(
             String::from_utf8_lossy(&out.stderr)
         ))),
         Err(e) => {
-            let hint = match opts.gpu {
+            let hint = match gpu {
                 GpuTarget::Cuda => {
                     "gagal menjalankan `nvcc` (gunakan `--emit-c --gpu=cuda` / `--emit-gpu out.cu` atau `--gpu=vulkan`)"
                 }

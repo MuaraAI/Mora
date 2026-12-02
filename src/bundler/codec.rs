@@ -8,20 +8,24 @@ use crate::ast::{
     ImportDecl, Item, Param, Program, SchemaDecl, SchemaField, Stmt, TestDecl, TypeAnn, UnaryOp,
 };
 use crate::checker::{CheckedProgram, FnSig, SchemaDef};
+use crate::hybrid::{HybridExportDesc, HybridNativeArtifact, HybridValKind};
 use crate::span::{SourceFile, SourceSegment, Span};
 use crate::types::{Dim, Type};
 
 const V2_FORMAT_VERSION: u32 = 2;
+const V2_HYBRID_FORMAT_VERSION: u32 = 3;
 const V2_HEADER_LEN: usize = 12;
 const V2_MASK_SEED: u64 = 0x4D4F_5241_5630_3221;
 const MAX_AST_DEPTH: usize = 256;
 const MAX_COLLECTION_LEN: usize = 1_000_000;
+const MAX_HYBRID_WORKER_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub(super) struct V2CheckedBundle {
     pub(super) filename: String,
     pub(super) segments: Vec<SourceSegment>,
     pub(super) checked: CheckedProgram,
+    pub(super) hybrid: Option<HybridNativeArtifact>,
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -1246,9 +1250,10 @@ impl<'a> Decoder<'a> {
     }
 }
 
-pub(super) fn encode_v2_payload(
+pub(super) fn encode_v2_payload_with_hybrid(
     source_file: &SourceFile,
     checked: &CheckedProgram,
+    hybrid: Option<&HybridNativeArtifact>,
 ) -> Result<Vec<u8>, String> {
     let mut enc = Encoder::new();
     enc.write_str(&source_file.name)?;
@@ -1302,6 +1307,24 @@ pub(super) fn encode_v2_payload(
         enc.write_item(item)?;
     }
 
+    if let Some(hyb) = hybrid {
+        if hyb.worker_bytes.len() > MAX_HYBRID_WORKER_BYTES {
+            return Err("ukuran binary worker hybrid melebihi batas 32 MiB".to_string());
+        }
+        enc.write_usize(hyb.exports.len());
+        for exp in &hyb.exports {
+            enc.write_varint(exp.id as u64);
+            enc.write_str(&exp.name)?;
+            enc.write_usize(exp.params.len());
+            for p in &exp.params {
+                enc.write_u8(p.to_tag());
+            }
+            enc.write_u8(exp.ret.to_tag());
+        }
+        enc.write_usize(hyb.worker_bytes.len());
+        enc.body.extend_from_slice(&hyb.worker_bytes);
+    }
+
     let mut unmasked = Vec::with_capacity(enc.strings.len() * 16 + enc.body.len() + 16);
     write_varint_to(&mut unmasked, enc.strings.len() as u64);
     for s in &enc.strings {
@@ -1313,8 +1336,13 @@ pub(super) fn encode_v2_payload(
     let checksum = fnv1a_64(&unmasked);
     xor_mask_in_place(&mut unmasked, checksum ^ V2_MASK_SEED);
 
+    let format_ver = if hybrid.is_some() {
+        V2_HYBRID_FORMAT_VERSION
+    } else {
+        V2_FORMAT_VERSION
+    };
     let mut out = Vec::with_capacity(V2_HEADER_LEN + unmasked.len());
-    out.extend_from_slice(&V2_FORMAT_VERSION.to_le_bytes());
+    out.extend_from_slice(&format_ver.to_le_bytes());
     out.extend_from_slice(&checksum.to_le_bytes());
     out.extend_from_slice(&unmasked);
     Ok(out)
@@ -1328,7 +1356,7 @@ pub(super) fn decode_v2_payload(bytes: &[u8]) -> Result<V2CheckedBundle, String>
         .try_into()
         .map_err(|_| "header versi bundle V2 tidak valid".to_string())?;
     let version = u32::from_le_bytes(ver_arr);
-    if version != V2_FORMAT_VERSION {
+    if version != V2_FORMAT_VERSION && version != V2_HYBRID_FORMAT_VERSION {
         return Err(format!("versi format bundle V2 tidak didukung: {}", version));
     }
 
@@ -1417,6 +1445,49 @@ pub(super) fn decode_v2_payload(bytes: &[u8]) -> Result<V2CheckedBundle, String>
         items.push(dec.read_item()?);
     }
 
+    let hybrid = if version == V2_HYBRID_FORMAT_VERSION {
+        let exp_count = dec.read_count()?;
+        let mut exports = Vec::with_capacity(exp_count.min(256));
+        for _ in 0..exp_count {
+            let id_u64 = dec.read_varint()?;
+            let id = u32::try_from(id_u64)
+                .map_err(|_| "id fungsi hybrid melebihi batas u32".to_string())?;
+            let name = dec.read_str()?;
+            let pcount = dec.read_count()?;
+            let mut params = Vec::with_capacity(pcount.min(64));
+            for _ in 0..pcount {
+                params.push(HybridValKind::from_tag(dec.read_u8()?)?);
+            }
+            let ret = HybridValKind::from_tag(dec.read_u8()?)?;
+            exports.push(HybridExportDesc {
+                id,
+                name,
+                params,
+                ret,
+            });
+        }
+        let wlen = dec.read_usize()?;
+        if wlen > MAX_HYBRID_WORKER_BYTES || wlen > dec.remaining() {
+            return Err(format!("ukuran worker hybrid V3 tidak valid: {}", wlen));
+        }
+        let end = dec
+            .pos
+            .checked_add(wlen)
+            .ok_or_else(|| "offset worker hybrid overflow".to_string())?;
+        let worker_bytes = dec
+            .data
+            .get(dec.pos..end)
+            .ok_or_else(|| "data worker hybrid terpotong".to_string())?
+            .to_vec();
+        dec.pos = end;
+        Some(HybridNativeArtifact {
+            worker_bytes,
+            exports,
+        })
+    } else {
+        None
+    };
+
     if dec.pos != unmasked.len() {
         return Err("data berlebih di akhir payload bundle V2".to_string());
     }
@@ -1432,5 +1503,6 @@ pub(super) fn decode_v2_payload(bytes: &[u8]) -> Result<V2CheckedBundle, String>
             ident_types: HashMap::new(),
             ident_defs: HashMap::new(),
         },
+        hybrid,
     })
 }

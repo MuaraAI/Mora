@@ -49,12 +49,17 @@ fn main() -> ExitCode {
     let (trace, json, program_args) = split_bundled_runtime_args(std::env::args().skip(1));
 
     load_dotenv_for_target(None);
-    let (src_file, checked) = match bundle {
+    let (src_file, checked, hybrid) = match bundle {
         EmbeddedBundle::V2Checked {
             filename,
             segments,
             checked,
-        } => (SourceFile::with_segments(filename, String::new(), segments), *checked),
+            hybrid,
+        } => (
+            SourceFile::with_segments(filename, String::new(), segments),
+            *checked,
+            hybrid,
+        ),
         EmbeddedBundle::V1Source { filename, source } => {
             let src_file = SourceFile::new(&filename, &source);
             let checked = match mora::check_loaded(&src_file) {
@@ -64,7 +69,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            (src_file, checked)
+            (src_file, checked, None)
         }
     };
     if let Err(err) = run_program(
@@ -72,6 +77,7 @@ fn main() -> ExitCode {
         RuntimeConfig {
             trace,
             args: program_args,
+            hybrid,
         },
     ) {
         if let Some(code) = err.exit_code {

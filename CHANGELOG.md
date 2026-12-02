@@ -8,6 +8,9 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ## [Unreleased]
 
+### Added (Audit P2.1: Hybrid Native Tensor Offload for Mixed Agent Programs)
+- **Zero-`unsafe` Hybrid Native Offload (`src/hybrid.rs`, `src/ir.rs`, `src/codegen_native/hybrid.rs`, `src/bundler/codec.rs`, `src/bundler/mod.rs`, `src/interpreter/mod.rs`, `src/runtime.rs`, `src/bin/mora_rt.rs`, `src/cli.rs`):** Added `--hybrid` to `mora build` and `mora run` so pure native-compatible tensor functions inside mixed AI agent programs (`llm.*`, `http.*`, `db.*`, `mcp.*`, `spawn`/`join`, `try/catch`) are automatically isolated by `lower_hybrid_subset`, compiled into a persistent C99 Arena/AVX2/NEON/GPU worker, embedded in V3 `MORA_BUNDLE_V02!` trailers (`codec.rs`), and transparently offloaded over persistent length-prefixed stdin/stdout binary IPC (`MORA_HYBRID=0` opt-out, `MORA_HYBRID_TRACE=1` trace, automatic bypass when autograd tracks inputs).
+
 ### Added (Audit P2.2: `git` Dependency Support in `mora.toml` & `mora.lock`)
 - **`git` Dependencies & Deterministic Lockfile Pinning (`src/manifest.rs`, `src/cli.rs`, `tests/integration.rs`):** Added `DependencySource::Git` (`git`, `rev`, `branch`, `tag`, `subdir`, `entry`) alongside local `path` dependencies in `mora.toml`, `mora pkg add <name> --git <url> [--rev|--branch|--tag] [--subdir]`, bare-repo + checkout cache (`MORA_PKG_CACHE`, `MORA_HOME/git`, `~/.mora/git`), `mora.lock` commit SHA + SHA-256 pinning (`parse_lockfile`, `write_lockfile`), transitive git/path lock traversal, and strict validation against option/flag injection (`-` prefixes, path traversal in `subdir`, conflicting refs).
 

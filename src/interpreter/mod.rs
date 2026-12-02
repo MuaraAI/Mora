@@ -21,6 +21,7 @@ use crate::ast::*;
 use crate::autograd::AutogradTape;
 use crate::checker::{CheckedProgram, FnSig, SchemaDef};
 use crate::diagnostic::RuntimeError;
+use crate::hybrid::{HybridNativeArtifact, HybridWorkerClient};
 use crate::py_bridge::PythonBridge;
 use crate::runtime::{RuntimeClient, RuntimeConfig};
 use crate::span::Span;
@@ -83,6 +84,7 @@ pub(crate) struct WorkerTemplate {
     pub(crate) mcp_tools: Vec<crate::mcp::McpToolDef>,
     pub(crate) trace: bool,
     pub(crate) cli_args: Vec<String>,
+    pub(crate) hybrid_artifact: Option<HybridNativeArtifact>,
 }
 
 impl SharedState {
@@ -96,6 +98,7 @@ impl SharedState {
             mcp_tools: self.mcp_tools.borrow().clone(),
             trace: self.client.trace,
             cli_args: self.cli_args.clone(),
+            hybrid_artifact: self.hybrid_artifact.clone(),
         }
     }
 
@@ -103,7 +106,9 @@ impl SharedState {
         let client = RuntimeClient::new(&RuntimeConfig {
             trace: tpl.trace,
             args: tpl.cli_args.clone(),
+            hybrid: None,
         })?;
+        let hybrid_worker = tpl.hybrid_artifact.clone().map(HybridWorkerClient::new);
         Ok(Rc::new(SharedState {
             fn_decls: tpl.fn_decls.clone(),
             extern_fns: tpl.extern_fns.clone(),
@@ -117,6 +122,8 @@ impl SharedState {
             db_pool: RefCell::new(crate::db::DbPool::new()),
             mcp_tools: RefCell::new(tpl.mcp_tools.clone()),
             cli_args: tpl.cli_args.clone(),
+            hybrid_artifact: tpl.hybrid_artifact.clone(),
+            hybrid_worker: RefCell::new(hybrid_worker),
         }))
     }
 }
@@ -134,6 +141,8 @@ pub(crate) struct SharedState {
     pub(crate) db_pool: RefCell<crate::db::DbPool>,
     pub(crate) mcp_tools: RefCell<Vec<crate::mcp::McpToolDef>>,
     pub(crate) cli_args: Vec<String>,
+    pub(crate) hybrid_artifact: Option<HybridNativeArtifact>,
+    pub(crate) hybrid_worker: RefCell<Option<HybridWorkerClient>>,
 }
 
 struct Env {
@@ -259,6 +268,8 @@ pub(crate) fn build_shared_state(
     }
 
     let client = RuntimeClient::new(config)?;
+    let hybrid_artifact = config.hybrid.clone();
+    let hybrid_worker = hybrid_artifact.clone().map(HybridWorkerClient::new);
     Ok(Rc::new(SharedState {
         fn_decls,
         extern_fns,
@@ -272,6 +283,8 @@ pub(crate) fn build_shared_state(
         db_pool: RefCell::new(crate::db::DbPool::new()),
         mcp_tools: RefCell::new(Vec::new()),
         cli_args: config.args.clone(),
+        hybrid_artifact,
+        hybrid_worker: RefCell::new(hybrid_worker),
     }))
 }
 
@@ -306,6 +319,17 @@ pub(crate) fn call_user_fn(
             }
             for ((_, pty), arg_val) in s.params.iter().zip(args.iter()) {
                 bind_sig_binop_dims(pty, arg_val, &mut env.sig_dims)?;
+            }
+        }
+        let can_offload = shared
+            .hybrid_worker
+            .borrow()
+            .as_ref()
+            .is_some_and(|w| w.can_offload(&fn_name, &args));
+        if can_offload {
+            let mut guard = shared.hybrid_worker.borrow_mut();
+            if let Some(worker) = guard.as_mut() {
+                return worker.call(&fn_name, &args);
             }
         }
         for (param, arg_val) in decl.params.iter().zip(args) {

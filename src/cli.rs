@@ -11,14 +11,15 @@ use clap::{Parser, Subcommand};
 use crate::arena_planner::plan_arenas;
 use crate::ast::Item;
 use crate::bundler::{
-    build_bundle_with_options, read_embedded_bundle, split_bundled_runtime_args, BuildError,
-    BundleOptions, EmbeddedBundle,
+    build_bundle_with_options_report, read_embedded_bundle, split_bundled_runtime_args,
+    BuildError, BundleOptions, EmbeddedBundle,
 };
 use crate::checker::CheckedProgram;
-use crate::codegen_native::{compile_native, NativeBuildOptions};
+use crate::codegen_native::{compile_hybrid_worker, compile_native, NativeBuildOptions};
 use crate::diagnostic::{codes, Diagnostic, Severity};
 use crate::fmt::format_source;
 use crate::gpu::{plan_gpu_offload, GpuTarget};
+use crate::hybrid::HybridNativeArtifact;
 use crate::interpreter::{run_program, run_tests_for_file};
 use crate::ir::lower_program;
 use crate::lexer::lex;
@@ -62,6 +63,9 @@ pub enum Command {
         /// Execute via Mora Bytecode VM (Mora IR + Arena Planner) instead of the AST interpreter
         #[arg(long)]
         vm: bool,
+        /// Offload pure tensor functions to compiled native C99 kernels via IPC
+        #[arg(long, conflicts_with = "vm")]
+        hybrid: bool,
         /// Emit diagnostics as one JSON object per line on stderr
         #[arg(long)]
         json: bool,
@@ -82,6 +86,9 @@ pub enum Command {
         /// Explicit runtime stub executable path for bundle mode (overrides MORA_RT_BIN / sibling lookup)
         #[arg(long = "runtime")]
         runtime_bin: Option<PathBuf>,
+        /// Embed compiled native C99 tensor kernels inside the bundle and offload automatically
+        #[arg(long, conflicts_with_all = ["native", "shared", "emit_c"])]
+        hybrid: bool,
         /// Lower to Mora IR, plan arenas, emit C99, and compile to a native machine binary via cc
         #[arg(long)]
         native: bool,
@@ -317,8 +324,16 @@ fn run_prechecked_program(
     trace: bool,
     json: bool,
     args: Vec<String>,
+    hybrid: Option<HybridNativeArtifact>,
 ) -> ExitCode {
-    if let Err(err) = run_program(checked, RuntimeConfig { trace, args }) {
+    if let Err(err) = run_program(
+        checked,
+        RuntimeConfig {
+            trace,
+            args,
+            hybrid,
+        },
+    ) {
         if let Some(code) = err.exit_code {
             return ExitCode::from((code & 0xff) as u8);
         }
@@ -344,7 +359,7 @@ fn run_checked_source(
         }
     };
 
-    run_prechecked_program(&checked, src_file, trace, json, args)
+    run_prechecked_program(&checked, src_file, trace, json, args, None)
 }
 
 fn run_source_text(
@@ -433,10 +448,12 @@ fn execute_run(
     file: PathBuf,
     trace: bool,
     vm: bool,
+    hybrid: bool,
     json: bool,
     args: Vec<String>,
 ) -> ExitCode {
     load_dotenv_for_target(Some(&file));
+    let filename = file.to_string_lossy().into_owned();
     let (src_file, checked) = match crate::check_file(&file) {
         Ok(v) => v,
         Err(diags) => {
@@ -446,18 +463,39 @@ fn execute_run(
     };
     if vm {
         execute_run_vm_cold(&src_file, &checked, json)
-    } else if let Err(err) = run_program(
-        &checked,
-        RuntimeConfig { trace, args },
-    ) {
-        if let Some(code) = err.exit_code {
-            return ExitCode::from((code & 0xff) as u8);
-        }
-        let diag = err.to_diagnostic(Some(&src_file));
-        emit_diagnostics(&[diag], json);
-        ExitCode::from(1)
     } else {
-        ExitCode::SUCCESS
+        let hybrid_art = if hybrid {
+            match compile_hybrid_worker(&src_file, &checked, false, GpuTarget::None) {
+                Ok(art) => art,
+                Err(BuildError::Diagnostics(diags)) => {
+                    emit_diagnostics(&diags, json);
+                    return ExitCode::from(1);
+                }
+                Err(BuildError::Io(msg)) => {
+                    emit_simple_error(codes::E0401_RUNTIME, "io", &filename, msg, json);
+                    return ExitCode::from(1);
+                }
+            }
+        } else {
+            None
+        };
+        if let Err(err) = run_program(
+            &checked,
+            RuntimeConfig {
+                trace,
+                args,
+                hybrid: hybrid_art,
+            },
+        ) {
+            if let Some(code) = err.exit_code {
+                return ExitCode::from((code & 0xff) as u8);
+            }
+            let diag = err.to_diagnostic(Some(&src_file));
+            emit_diagnostics(&[diag], json);
+            ExitCode::from(1)
+        } else {
+            ExitCode::SUCCESS
+        }
     }
 }
 
@@ -468,12 +506,13 @@ pub fn execute_cli() -> ExitCode {
             filename,
             segments,
             checked,
+            hybrid,
         })) => {
             let (trace, json, program_args) =
                 split_bundled_runtime_args(std::env::args().skip(1));
             load_dotenv_for_target(None);
             let src_file = SourceFile::with_segments(filename, String::new(), segments);
-            return run_prechecked_program(&checked, &src_file, trace, json, program_args);
+            return run_prechecked_program(&checked, &src_file, trace, json, program_args, hybrid);
         }
         Ok(Some(EmbeddedBundle::V1Source { filename, source })) => {
             let (trace, json, program_args) =
@@ -489,7 +528,7 @@ pub fn execute_cli() -> ExitCode {
     }
 
     if let Some((file, trace, vm, json)) = try_parse_fast_run_args(std::env::args().skip(1)) {
-        return execute_run(file, trace, vm, json, Vec::new());
+        return execute_run(file, trace, vm, false, json, Vec::new());
     }
 
     execute_clap_cli()
@@ -523,6 +562,7 @@ fn execute_clap_cli() -> ExitCode {
             file,
             trace,
             vm,
+            hybrid,
             json,
             args,
         } => {
@@ -530,13 +570,14 @@ fn execute_clap_cli() -> ExitCode {
                 Ok(f) => f,
                 Err(code) => return code,
             };
-            execute_run(file, trace, vm, json, args)
+            execute_run(file, trace, vm, hybrid, json, args)
         }
         Command::Build {
             file,
             output,
             slim,
             runtime_bin,
+            hybrid,
             native,
             emit_c,
             shared,
@@ -557,14 +598,15 @@ fn execute_clap_cli() -> ExitCode {
                 (None, Some(path)) => GpuTarget::from_output_path(path),
                 (None, None) => GpuTarget::None,
             };
-            let use_native = native
-                || emit_c
-                || shared
-                || emit_header.is_some()
-                || !link.is_empty()
-                || gpu.is_some()
-                || emit_gpu.is_some();
-            let res = if use_native {
+            let use_native = !hybrid
+                && (native
+                    || emit_c
+                    || shared
+                    || emit_header.is_some()
+                    || !link.is_empty()
+                    || gpu.is_some()
+                    || emit_gpu.is_some());
+            let res: Result<usize, BuildError> = if use_native {
                 if slim || runtime_bin.is_some() {
                     Err(BuildError::Io(
                         "`--slim` dan `--runtime` hanya berlaku untuk bundle runtime `mora-rt`, bukan mode `--native`/`--shared`".to_string(),
@@ -579,14 +621,20 @@ fn execute_clap_cli() -> ExitCode {
                         gpu: resolved_gpu,
                         emit_gpu,
                     };
-                    compile_native(&file, &output, &opts)
+                    compile_native(&file, &output, &opts).map(|()| 0)
                 }
             } else {
-                let b_opts = BundleOptions { runtime_bin, slim };
-                build_bundle_with_options(&file, &output, &b_opts)
+                let b_opts = BundleOptions {
+                    runtime_bin,
+                    slim,
+                    hybrid,
+                    portable,
+                    gpu: resolved_gpu,
+                };
+                build_bundle_with_options_report(&file, &output, &b_opts)
             };
             match res {
-                Ok(()) => {
+                Ok(hybrid_kernels) => {
                     if !json {
                         let gpu_tag = if resolved_gpu.is_enabled() {
                             format!(" (gpu={})", resolved_gpu)
@@ -599,6 +647,13 @@ fn execute_clap_cli() -> ExitCode {
                             println!("Built shared library{}: {}", gpu_tag, output.display());
                         } else if use_native {
                             println!("Built native{}: {}", gpu_tag, output.display());
+                        } else if hybrid {
+                            println!(
+                                "Built hybrid bundle ({} native kernel(s)){}: {}",
+                                hybrid_kernels,
+                                gpu_tag,
+                                output.display()
+                            );
                         } else if slim {
                             println!("Built slim bundle: {}", output.display());
                         } else {

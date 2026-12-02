@@ -8,6 +8,9 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ## [Unreleased]
 
+### Ditambahkan (Audit P2.1: Offload Tensor Native Hybrid untuk Program Agent Campuran)
+- **Hybrid Native Offload Tanpa `unsafe` (`src/hybrid.rs`, `src/ir.rs`, `src/codegen_native/hybrid.rs`, `src/bundler/codec.rs`, `src/bundler/mod.rs`, `src/interpreter/mod.rs`, `src/runtime.rs`, `src/bin/mora_rt.rs`, `src/cli.rs`):** Menambahkan flag `--hybrid` pada `mora build` dan `mora run` sehingga fungsi tensor murni di dalam program AI agent campuran (`llm.*`, `http.*`, `db.*`, `mcp.*`, `spawn`/`join`, `try/catch`) otomatis diisolasi lewat `lower_hybrid_subset`, dikompilasi menjadi worker native C99 Arena/AVX2/NEON/GPU persisten, disematkan dalam trailer V3 `MORA_BUNDLE_V02!`, serta dijalankan melalui IPC biner stdin/stdout tanpa `unsafe` Rust (`MORA_HYBRID=0` untuk opt-out, `MORA_HYBRID_TRACE=1` untuk trace, dan bypass otomatis jika tensor sedang dilacak autograd).
+
 ### Ditambahkan (Audit P2.2: Dukungan Dependensi `git` di `mora.toml` & `mora.lock`)
 - **Dependensi `git` & Pinning Lockfile Deterministik (`src/manifest.rs`, `src/cli.rs`, `tests/integration.rs`):** Menambahkan `DependencySource::Git` (`git`, `rev`, `branch`, `tag`, `subdir`, `entry`) di samping dependensi `path` lokal pada `mora.toml`, perintah `mora pkg add <name> --git <url> [--rev|--branch|--tag] [--subdir]`, cache bare-repo dan checkout terisolasi (`MORA_PKG_CACHE`, `MORA_HOME/git`, `~/.mora/git`), pinning commit SHA + SHA-256 di `mora.lock` (`parse_lockfile`, `write_lockfile`), penelusuran dependensi transitif path/git, serta validasi ketat terhadap injeksi argumen/path (awalan `-`, `..` pada `subdir`, dan kombinasi ref yang saling bertentangan).
 

@@ -14,6 +14,7 @@ use tokio::net::TcpStream;
 
 use crate::checker::SchemaDef;
 use crate::diagnostic::RuntimeError;
+use crate::hybrid::HybridNativeArtifact;
 use crate::tensor::Tensor;
 use crate::types::{Dim, Type};
 use crate::value::{HttpRequest, HttpResponse, MapKey, Value};
@@ -27,6 +28,7 @@ const IDLE_POOL_TTL: Duration = Duration::from_secs(30);
 pub struct RuntimeConfig {
     pub trace: bool,
     pub args: Vec<String>,
+    pub hybrid: Option<HybridNativeArtifact>,
 }
 
 type HttpPoolMap = HashMap<(String, u16), Vec<(TcpStream, Instant)>>;
