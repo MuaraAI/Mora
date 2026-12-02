@@ -34,6 +34,7 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "enum" => Some("```mora\nenum Name { Variant, Payload(T1, T2) }\n```\nDeclares a tagged union (sum type) matched exhaustively via `match`."),
         "match" => Some("```mora\nmatch expr { Pattern => body }\n```\nExhaustive pattern matching over `enum`, `Option`, `Result`, `bool`, `i64`, and `str`."),
         "ProcResult" => Some("```mora\nschema ProcResult { status: i64, stdout: str, stderr: str }\n```\nCaptured exit status, stdout, and stderr returned by `proc.run(...)`."),
+        "ChildProc" => Some("```mora\nChildProc\n```\nBidirectional subprocess handle returned by `proc.spawn(...)` with `.write_line()`, `.read_line()`, `.read_stderr_line()`, `.try_read_line()`, `.close_stdin()`, `.wait()`, `.kill()`, `.pid()`, `.is_alive()`."),
         "llm" => Some("`llm` namespace: `llm.ask`, `llm.stream`, `llm.embed`, `llm.embed_one`."),
         "http" => Some("`http` namespace: `http.get`, `http.post`, `http.get_json`, `http.serve`, `http.text`, `http.json`, `http.response`."),
         "json" => Some("`json` namespace: `json.parse(raw, Type)`, `json.stringify(val)`."),
@@ -48,7 +49,7 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "time" => Some("`time` namespace: `time.now_ms`, `time.sleep_ms`."),
         "io" => Some("`io` namespace: `io.eprint`, `io.read_line`."),
         "os" => Some("`os` namespace: `os.args`, `os.exit`."),
-        "proc" => Some("`proc` namespace: `proc.run`."),
+        "proc" => Some("`proc` namespace: `proc.run`, `proc.spawn`."),
         _ => None,
     }
 }
@@ -86,6 +87,7 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("os", "args") => Some("```mora\nos.args() -> list[str]\n```"),
         ("os", "exit") => Some("```mora\nos.exit(code: i64) -> void\n```"),
         ("proc", "run") => Some("```mora\nproc.run(cmd: str, args: list[str], [env: map[str, str]]) -> ProcResult\n```"),
+        ("proc", "spawn") => Some("```mora\nproc.spawn(cmd: str, args: list[str], [env: map[str, str]]) -> ChildProc\n```"),
         ("time", "now_ms") => Some("```mora\ntime.now_ms() -> i64\n```"),
         ("time", "sleep_ms") => Some("```mora\ntime.sleep_ms(ms: i64) -> void\n```"),
         ("io", "eprint") => Some("```mora\nio.eprint(value: any) -> void\n```"),
@@ -174,6 +176,7 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
         ],
         "proc" => vec![
             ("run", "proc.run(cmd, args, [env]) -> ProcResult"),
+            ("spawn", "proc.spawn(cmd, args, [env]) -> ChildProc"),
         ],
         "time" => vec![
             ("now_ms", "time.now_ms() -> i64"),
@@ -278,6 +281,7 @@ pub(super) fn is_keyword_or_primitive(name: &str) -> bool {
             | "Request"
             | "Response"
             | "ProcResult"
+            | "ChildProc"
             | "error"
             | "void"
     )

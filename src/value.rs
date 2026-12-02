@@ -37,6 +37,43 @@ pub struct ProcOutput {
     pub stderr: String,
 }
 
+pub fn kill_child_process_group(pid: i64, child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if pid > 0 {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", pid)])
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub struct ChildProcInner {
+    pub pid: i64,
+    pub child: RefCell<Option<std::process::Child>>,
+    pub stdin: RefCell<Option<std::process::ChildStdin>>,
+    pub stdout_rx: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<String>>,
+    pub stderr_rx: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<String>>,
+    pub exit_status: RefCell<Option<i64>>,
+}
+
+impl Drop for ChildProcInner {
+    fn drop(&mut self) {
+        if let Ok(mut sin) = self.stdin.try_borrow_mut() {
+            let _ = sin.take();
+        }
+        if let Ok(mut ch) = self.child.try_borrow_mut() {
+            if let Some(ref mut c) = *ch {
+                if matches!(c.try_wait(), Ok(None)) {
+                    kill_child_process_group(self.pid, c);
+                }
+            }
+        }
+    }
+}
+
+pub type ChildProcHandle = Rc<ChildProcInner>;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MapKey {
     Str(String),
@@ -81,6 +118,7 @@ pub enum Value {
     Request(Rc<HttpRequest>),
     Response(Rc<HttpResponse>),
     ProcResult(Rc<ProcOutput>),
+    ChildProc(ChildProcHandle),
     Task(TaskHandle),
     Void,
 }
@@ -113,6 +151,7 @@ impl fmt::Debug for Value {
             Value::Request(r) => write!(f, "Request({} {})", r.method, r.path),
             Value::Response(r) => write!(f, "Response({} {})", r.status, r.content_type),
             Value::ProcResult(p) => write!(f, "ProcResult(status={})", p.status),
+            Value::ChildProc(p) => write!(f, "ChildProc(pid={})", p.pid),
             Value::Task(_) => write!(f, "<Task>"),
             Value::Void => write!(f, "Void"),
         }
@@ -227,6 +266,7 @@ impl fmt::Display for Value {
             Value::Request(r) => write!(f, "Request({} {})", r.method, r.path),
             Value::Response(r) => write!(f, "Response({}: {})", r.status, r.body),
             Value::ProcResult(p) => write!(f, "ProcResult(status={})", p.status),
+            Value::ChildProc(p) => write!(f, "ChildProc(pid={})", p.pid),
             Value::Task(_) => write!(f, "<Task>"),
             Value::Void => write!(f, "()"),
         }
@@ -280,6 +320,7 @@ impl PartialEq for Value {
             (Value::Request(a), Value::Request(b)) => a == b,
             (Value::Response(a), Value::Response(b)) => a == b,
             (Value::ProcResult(a), Value::ProcResult(b)) => a == b,
+            (Value::ChildProc(a), Value::ChildProc(b)) => Rc::ptr_eq(a, b),
             (Value::Void, Value::Void) => true,
             _ => false,
         }

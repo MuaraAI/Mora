@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -10,7 +11,7 @@ use crate::py_bridge::PythonBridge;
 use crate::runtime::{json_value_to_mora_value, mora_value_to_json_value};
 use crate::span::Span;
 use crate::types::Type;
-use crate::value::{HttpResponse, MapKey, ProcOutput, Value};
+use crate::value::{ChildProcInner, HttpResponse, MapKey, ProcOutput, Value};
 
 use super::eval::eval_expr;
 use super::{call_user_fn, Env, SharedState};
@@ -540,35 +541,8 @@ pub(super) async fn call_namespace_eval(
             Err(RuntimeError::exit(*code as i32))
         }
         ("proc", "run") => {
-            let (Value::Str(cmd), args_val) = (&args[0], &args[1]) else {
-                return Err(RuntimeError::new(
-                    "proc",
-                    "argumen proc.run harus (str, list[str], [map[str, str]])",
-                )
-                .with_span(span));
-            };
-            let cmd_args = extract_str_list(args_val, "proc.run", span)?;
-            let mut command = std::process::Command::new(cmd.as_str());
-            command.args(&cmd_args);
-            if args.len() == 3 {
-                let Value::Map(env_map) = &args[2] else {
-                    return Err(RuntimeError::new(
-                        "proc",
-                        "argumen env proc.run harus map[str, str]",
-                    )
-                    .with_span(span));
-                };
-                for (k, v) in env_map.iter() {
-                    let (MapKey::Str(k_str), Value::Str(v_str)) = (k, v) else {
-                        return Err(RuntimeError::new(
-                            "proc",
-                            "env proc.run harus map[str, str]",
-                        )
-                        .with_span(span));
-                    };
-                    command.env(k_str, v_str.as_str());
-                }
-            }
+            let mut command = build_proc_command(&args, "proc.run", span)?;
+            let cmd = command.get_program().to_string_lossy().into_owned();
             let out = command.output().map_err(|e| {
                 RuntimeError::new("proc", format!("gagal menjalankan '{}': {}", cmd, e))
                     .with_span(span)
@@ -577,6 +551,43 @@ pub(super) async fn call_namespace_eval(
                 status: out.status.code().unwrap_or(-1) as i64,
                 stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            })))
+        }
+        ("proc", "spawn") => {
+            let mut command = build_proc_command(&args, "proc.spawn", span)?;
+            command
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                command.process_group(0);
+            }
+            let cmd = command.get_program().to_string_lossy().into_owned();
+            let mut child = command.spawn().map_err(|e| {
+                RuntimeError::new("proc", format!("gagal menjalankan '{}': {}", cmd, e))
+                    .with_span(span)
+            })?;
+            let pid = child.id() as i64;
+            let stdin = child.stdin.take();
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            let (tx_out, rx_out) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let (tx_err, rx_err) = tokio::sync::mpsc::unbounded_channel::<String>();
+            if let Some(out) = stdout {
+                spawn_pipe_reader(out, tx_out);
+            }
+            if let Some(err) = stderr {
+                spawn_pipe_reader(err, tx_err);
+            }
+            Ok(Value::ChildProc(Rc::new(ChildProcInner {
+                pid,
+                child: RefCell::new(Some(child)),
+                stdin: RefCell::new(stdin),
+                stdout_rx: tokio::sync::Mutex::new(rx_out),
+                stderr_rx: tokio::sync::Mutex::new(rx_err),
+                exit_status: RefCell::new(None),
             })))
         }
         ("time", "now_ms") => {
@@ -929,5 +940,64 @@ pub(super) async fn run_llm_stream(
         .await
         .map_err(|e| e.with_span(span))?;
     Ok(Value::Str(Rc::new(full)))
+}
+
+fn build_proc_command(
+    args: &[Value],
+    ctx_name: &str,
+    span: Span,
+) -> Result<std::process::Command, RuntimeError> {
+    let (Value::Str(cmd), args_val) = (&args[0], &args[1]) else {
+        return Err(RuntimeError::new(
+            "proc",
+            format!("argumen {} harus (str, list[str], [map[str, str]])", ctx_name),
+        )
+        .with_span(span));
+    };
+    let cmd_args = extract_str_list(args_val, ctx_name, span)?;
+    let mut command = std::process::Command::new(cmd.as_str());
+    command.args(&cmd_args);
+    if args.len() == 3 {
+        let Value::Map(env_map) = &args[2] else {
+            return Err(
+                RuntimeError::new("proc", format!("argumen env {} harus map[str, str]", ctx_name))
+                    .with_span(span),
+            );
+        };
+        for (k, v) in env_map.iter() {
+            let (MapKey::Str(k_str), Value::Str(v_str)) = (k, v) else {
+                return Err(
+                    RuntimeError::new("proc", format!("env {} harus map[str, str]", ctx_name))
+                        .with_span(span),
+                );
+            };
+            command.env(k_str, v_str.as_str());
+        }
+    }
+    Ok(command)
+}
+
+fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
+    pipe: R,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+) {
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(pipe);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match std::io::BufRead::read_line(&mut reader, &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    while line.ends_with('\n') || line.ends_with('\r') {
+                        line.pop();
+                    }
+                    if tx.send(std::mem::take(&mut line)).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
 }
 

@@ -820,4 +820,33 @@ fn main() {
         assert!(dec_checked.enums.contains_key("Reply"));
         assert_eq!(dec_checked.enums["Reply"].variants.len(), 3);
     }
+
+    #[test]
+    fn v2_bundle_child_proc_roundtrip() {
+        let code = r#"
+fn helper(p: ChildProc) -> i64 {
+    return p.pid()
+}
+fn main() {
+    print("ok")
+}
+"#;
+        let src = SourceFile::new("child_v2.mr", code);
+        let checked = check_source("child_v2.mr", code).unwrap();
+        let fake_exe = b"ELF_FAKE_BINARY_CONTENT";
+        let bundled = encode_checked_bundle(fake_exe, &src, &checked).unwrap();
+        let decoded = decode_bundle_from_bytes(&bundled).unwrap().unwrap();
+        let EmbeddedBundle::V2Checked {
+            checked: dec_checked,
+            ..
+        } = decoded
+        else {
+            panic!("expected V2Checked");
+        };
+        assert!(dec_checked.functions.contains_key("helper"));
+        assert_eq!(
+            dec_checked.functions["helper"].params,
+            vec![("p".to_string(), crate::types::Type::ChildProc)]
+        );
+    }
 }

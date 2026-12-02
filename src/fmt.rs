@@ -572,7 +572,9 @@ impl<'a> Formatter<'a> {
             let (ref curr, curr_unary) = self.line_buf[idx];
             if idx > 0 {
                 let (ref prev, prev_unary) = self.line_buf[idx - 1];
-                if Self::needs_space(prev, prev_unary, curr, curr_unary) {
+                let prev_is_member =
+                    idx >= 2 && matches!(self.line_buf[idx - 2].0, FmtKind::Dot);
+                if Self::needs_space(prev, prev_unary, prev_is_member, curr, curr_unary) {
                     self.out.push(' ');
                 }
             }
@@ -604,7 +606,13 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    fn needs_space(prev: &FmtKind, prev_unary: bool, curr: &FmtKind, curr_unary: bool) -> bool {
+    fn needs_space(
+        prev: &FmtKind,
+        prev_unary: bool,
+        prev_is_member: bool,
+        curr: &FmtKind,
+        curr_unary: bool,
+    ) -> bool {
         if curr.is_comment() {
             return true;
         }
@@ -671,10 +679,11 @@ impl<'a> Formatter<'a> {
         if matches!(curr, FmtKind::LParen) {
             return match prev {
                 FmtKind::Word(w) => {
-                    matches!(
-                        w.as_str(),
-                        "if" | "while" | "for" | "return" | "catch" | "spawn" | "in" | "match"
-                    )
+                    !prev_is_member
+                        && matches!(
+                            w.as_str(),
+                            "if" | "while" | "for" | "return" | "catch" | "spawn" | "in" | "match"
+                        )
                 }
                 FmtKind::RParen | FmtKind::RBracket | FmtKind::Question => false,
                 _ => true,
@@ -952,5 +961,13 @@ return http.json(200,Ping{ok:true})
         assert!(formatted.contains("f32[?N, ?D]"));
         assert!(formatted.contains("let s = a? + b? + xs?[0]"));
         assert_eq!(format_source("try_op.mr", &formatted).unwrap(), formatted);
+    }
+
+    #[test]
+    fn format_preserves_proc_spawn_without_space() {
+        let code = "fn main() {\nlet p:ChildProc=proc.spawn(\"sh\",[\"-c\",\"cat\"])\nlet x=p.pid()\n}\n";
+        let formatted = format_source("proc_spawn.mr", code).expect("format ok");
+        assert!(formatted.contains("let p: ChildProc = proc.spawn(\"sh\", [\"-c\", \"cat\"])"));
+        assert_eq!(format_source("proc_spawn.mr", &formatted).unwrap(), formatted);
     }
 }

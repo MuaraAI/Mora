@@ -209,6 +209,7 @@ impl Encoder {
                 self.write_u8(17);
                 self.write_str(name)?;
             }
+            Type::ChildProc => self.write_u8(18),
         }
         Ok(())
     }
@@ -309,6 +310,10 @@ impl Encoder {
                 self.write_u8(13);
                 self.write_type_ann(ok)?;
                 self.write_type_ann(err)?;
+                self.write_span(*sp);
+            }
+            TypeAnn::ChildProc(sp) => {
+                self.write_u8(14);
                 self.write_span(*sp);
             }
         }
@@ -1002,6 +1007,7 @@ impl<'a> Decoder<'a> {
                 Box::new(self.read_type(depth + 1)?),
             )),
             17 => Ok(Type::Enum(self.read_str()?)),
+            18 => Ok(Type::ChildProc),
             tag => Err(format!("tag Type bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1067,6 +1073,7 @@ impl<'a> Decoder<'a> {
                 Box::new(self.read_type_ann(depth + 1)?),
                 self.read_span()?,
             )),
+            14 => Ok(TypeAnn::ChildProc(self.read_span()?)),
             tag => Err(format!("tag TypeAnn bundle V2 tidak valid: {}", tag)),
         }
     }
