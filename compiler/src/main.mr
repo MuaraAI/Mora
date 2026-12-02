@@ -1,0 +1,122 @@
+import "./loader.mr"
+import "./checker.mr"
+import "./codegen_c.mr"
+fn compile_to_c(entry_path: str) -> Result[str, str] {
+    let prog = load_program(entry_path)?
+    let checked = check_program(prog)?
+    return emit_c99(checked)
+}
+
+fn print_usage() {
+    print("morac 0.3.0 (Stage 1 Self-Hosting Mora Compiler)")
+    print("Usage:")
+    print("  morac check <file.mr>")
+    print("  morac emit-c <file.mr> -o <out.c>")
+    print("  morac build <file.mr> -o <out_bin>")
+    print("  morac version")
+}
+
+fn run_cli(args: list[str]) -> i64 {
+    if args.len() == 0 {
+        print_usage()
+        return 1
+    }
+    let cmd = args[0]
+    if cmd == "version" || cmd == "--version" || cmd == "-V" {
+        print("morac 0.3.0")
+        return 0
+    }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        print_usage()
+        return 0
+    }
+
+    if cmd == "check" {
+        if args.len() < 2 {
+            io.eprint("error: morac check expects <file.mr>")
+            return 1
+        }
+        let path = args[1]
+        let prog_res = load_program(path)
+        return match prog_res {
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                return 1
+            }
+            Ok(prog) => {
+                let chk_res = check_program(prog)
+                return match chk_res {
+                    Err(msg) => {
+                        io.eprint("error: " + msg)
+                        return 1
+                    }
+                    Ok(_) => {
+                        print("OK: " + path)
+                        return 0
+                    }
+                }
+            }
+        }
+    }
+
+    if cmd == "emit-c" {
+        if args.len() < 4 || args[2] != "-o" {
+            io.eprint("error: morac emit-c expects <file.mr> -o <out.c>")
+            return 1
+        }
+        let in_path = args[1]
+        let out_c = args[3]
+        let c_res = compile_to_c(in_path)
+        return match c_res {
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                return 1
+            }
+            Ok(c_src) => {
+                fs.write(out_c, c_src)
+                return 0
+            }
+        }
+    }
+
+    if cmd == "build" {
+        if args.len() < 4 || args[2] != "-o" {
+            io.eprint("error: morac build expects <file.mr> -o <out_bin>")
+            return 1
+        }
+        let in_path = args[1]
+        let out_bin = args[3]
+        let c_res = compile_to_c(in_path)
+        return match c_res {
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                return 1
+            }
+            Ok(c_src) => {
+                let c_tmp = out_bin + ".morac.c"
+                fs.write(c_tmp, c_src)
+                let cc = env.get_or("CC", "cc")
+                let pr = proc.run(cc, ["-std=c99", "-O2", c_tmp, "-o", out_bin, "-lm"])
+                if fs.exists(c_tmp) {
+                    fs.remove(c_tmp)
+                }
+                if pr.status != 0 {
+                    io.eprint("error: C compiler failed:\n" + pr.stderr)
+                    return 1
+                }
+                return 0
+            }
+        }
+    }
+
+    io.eprint("error: unknown command '" + cmd + "'")
+    return 1
+}
+
+fn main() {
+    let args = os.args()
+    let code = run_cli(args)
+    if code != 0 {
+        os.exit(code)
+    }
+}

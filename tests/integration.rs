@@ -5511,3 +5511,242 @@ fn main() {
     assert!(tc_run.status.success());
     assert_eq!(String::from_utf8_lossy(&tc_run.stdout), "Err(\"propagated\")\n");
 }
+
+#[test]
+fn p20_stage1_self_hosting_morac_fixed_point_bootstrap() {
+    let dir = TempDirGuard::new("stage1_self_host");
+    let entry_mr = repo_path("compiler/src/main.mr");
+    let compiler_files = [
+        "compiler/src/token.mr",
+        "compiler/src/lexer.mr",
+        "compiler/src/ast.mr",
+        "compiler/src/parser.mr",
+        "compiler/src/loader.mr",
+        "compiler/src/checker.mr",
+        "compiler/src/runtime_c.mr",
+        "compiler/src/codegen_c.mr",
+        "compiler/src/main.mr",
+    ];
+
+    // 1. Canonical format check across all compiler modules
+    let mut fmt_cmd = Command::new(mora_bin());
+    fmt_cmd.args(["fmt", "--check"]);
+    for rel in compiler_files {
+        fmt_cmd.arg(repo_path(rel));
+    }
+    let fmt_out = fmt_cmd.output().expect("mora fmt --check compiler");
+    assert!(
+        fmt_out.status.success(),
+        "compiler fmt --check failed: {}",
+        String::from_utf8_lossy(&fmt_out.stderr)
+    );
+
+    // 2. Stage 0 -> Stage 1: compile compiler/src/main.mr with Rust `mora --native`
+    let stage1_bin = dir.file("morac_stage1");
+    let bld_s1 = Command::new(mora_bin())
+        .args(["build", "--native", "-o"])
+        .arg(&stage1_bin)
+        .arg(&entry_mr)
+        .output()
+        .expect("build morac stage1");
+    assert!(
+        bld_s1.status.success(),
+        "stage 1 build failed: {}",
+        String::from_utf8_lossy(&bld_s1.stderr)
+    );
+
+    // 3. Stage 1 -> Stage 2: emit stage2.c and build morac_stage2
+    let stage2_c_path = dir.file("stage2.c");
+    let stage2_bin = dir.file("morac_stage2");
+    let emit_s2 = Command::new(&stage1_bin)
+        .arg("emit-c")
+        .arg(&entry_mr)
+        .arg("-o")
+        .arg(&stage2_c_path)
+        .output()
+        .expect("emit stage2.c");
+    assert!(
+        emit_s2.status.success(),
+        "stage1 emit-c failed: {}",
+        String::from_utf8_lossy(&emit_s2.stderr)
+    );
+    let bld_s2 = Command::new(&stage1_bin)
+        .arg("build")
+        .arg(&entry_mr)
+        .arg("-o")
+        .arg(&stage2_bin)
+        .output()
+        .expect("build morac stage2");
+    assert!(
+        bld_s2.status.success(),
+        "stage1 build failed: {}",
+        String::from_utf8_lossy(&bld_s2.stderr)
+    );
+
+    // 4. Stage 2 -> Stage 3: emit stage3.c and build morac_stage3
+    let stage3_c_path = dir.file("stage3.c");
+    let stage3_bin = dir.file("morac_stage3");
+    let emit_s3 = Command::new(&stage2_bin)
+        .arg("emit-c")
+        .arg(&entry_mr)
+        .arg("-o")
+        .arg(&stage3_c_path)
+        .output()
+        .expect("emit stage3.c");
+    assert!(
+        emit_s3.status.success(),
+        "stage2 emit-c failed: {}",
+        String::from_utf8_lossy(&emit_s3.stderr)
+    );
+    let bld_s3 = Command::new(&stage2_bin)
+        .arg("build")
+        .arg(&entry_mr)
+        .arg("-o")
+        .arg(&stage3_bin)
+        .output()
+        .expect("build morac stage3");
+    assert!(
+        bld_s3.status.success(),
+        "stage2 build failed: {}",
+        String::from_utf8_lossy(&bld_s3.stderr)
+    );
+
+    // 5. Fixed-point guarantee: stage2.c and stage3.c are byte-for-byte identical
+    let stage2_c = fs::read_to_string(&stage2_c_path).expect("read stage2.c");
+    let stage3_c = fs::read_to_string(&stage3_c_path).expect("read stage3.c");
+    assert!(!stage2_c.is_empty());
+    assert_eq!(
+        stage2_c, stage3_c,
+        "fixed-point mismatch: stage2.c ({} B) != stage3.c ({} B)",
+        stage2_c.len(),
+        stage3_c.len()
+    );
+
+    // 6. Independent program parity: morac_stage3 compiled binary matches `mora run`
+    let app_mr = dir.file("self_host_probe.mr");
+    let app_bin = dir.file("self_host_probe_bin");
+    let work_txt = dir.file("probe_io.txt");
+    let probe_src = format!(
+        r#"enum Expr {{
+    Num(i64)
+    Add(list[Expr])
+    Neg(list[Expr])
+}}
+
+schema Cfg {{
+    label: str
+    items: list[i64]
+    tag: Option[Expr]
+}}
+
+fn eval_expr(e: Expr) -> i64 {{
+    return match e {{
+        Expr::Num(n) => n
+        Expr::Neg(xs) => -eval_expr(xs[0])
+        Expr::Add(kids) => {{
+            var acc = 0
+            for k in kids {{
+                acc = acc + eval_expr(k)
+            }}
+            return acc
+        }}
+    }}
+}}
+
+fn div_checked(a: i64, b: i64) -> Result[i64, str] {{
+    if b == 0 {{
+        return Err("div-by-zero")
+    }}
+    return Ok(a / b)
+}}
+
+fn chain_q(a: i64, b: i64) -> Result[i64, str] {{
+    let q = div_checked(a, b)?
+    return Ok(q + 5)
+}}
+
+fn main() {{
+    let tree = Expr::Add([Expr::Num(10), Expr::Neg([Expr::Num(3)]), Expr::Add([Expr::Num(4), Expr::Num(5)])])
+    print(eval_expr(tree))
+    var cfg = Cfg {{ label: "v1", items: [1, 2], tag: Some(Expr::Num(7)) }}
+    let snap = cfg
+    cfg.items.push(99)
+    print(str(snap.items) + "|" + str(cfg.items))
+    print(cfg.tag.is_some())
+    print(str(chain_q(20, 4)) + "|" + str(chain_q(20, 0)))
+    var m: map[str, i64] = {{ "b": 2, "a": 1 }}
+    m["c"] = 3
+    print(str(m.keys()) + "|" + str(m.get("z", -1)))
+    fs.write({io_lit}, "stage3-fs")
+    print(fs.read({io_lit}))
+    print(os.args())
+    let p = proc.run("echo", ["hello-morac"])
+    print(str(p.status) + ":" + str.trim(p.stdout))
+}}
+"#,
+        io_lit = serde_json::to_string(&work_txt.to_string_lossy().as_ref()).unwrap()
+    );
+    fs::write(&app_mr, probe_src).unwrap();
+
+    let ref_run = Command::new(mora_bin())
+        .arg("run")
+        .arg(&app_mr)
+        .args(["--", "arg1", "arg2"])
+        .output()
+        .expect("mora run probe");
+    assert!(
+        ref_run.status.success(),
+        "mora run probe failed: {}",
+        String::from_utf8_lossy(&ref_run.stderr)
+    );
+
+    let m3_chk = Command::new(&stage3_bin)
+        .arg("check")
+        .arg(&app_mr)
+        .output()
+        .expect("stage3 check probe");
+    assert!(
+        m3_chk.status.success(),
+        "stage3 check failed: {}",
+        String::from_utf8_lossy(&m3_chk.stderr)
+    );
+
+    let m3_bld = Command::new(&stage3_bin)
+        .arg("build")
+        .arg(&app_mr)
+        .arg("-o")
+        .arg(&app_bin)
+        .output()
+        .expect("stage3 build probe");
+    assert!(
+        m3_bld.status.success(),
+        "stage3 build failed: {}",
+        String::from_utf8_lossy(&m3_bld.stderr)
+    );
+
+    let m3_run = Command::new(&app_bin)
+        .args(["arg1", "arg2"])
+        .output()
+        .expect("run stage3 compiled probe");
+    assert!(m3_run.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&m3_run.stdout),
+        String::from_utf8_lossy(&ref_run.stdout),
+        "stage3 binary output differed from mora run"
+    );
+
+    // 7. Negative test: morac_stage3 check rejects non-exhaustive match with non-zero exit
+    let bad_mr = dir.file("bad_non_exhaustive.mr");
+    fs::write(
+        &bad_mr,
+        "fn main() {\n    let x: Option[i64] = Some(1)\n    print(match x {\n        Some(n) => n\n    })\n}\n",
+    )
+    .unwrap();
+    let bad_chk = Command::new(&stage3_bin)
+        .arg("check")
+        .arg(&bad_mr)
+        .output()
+        .expect("stage3 check invalid");
+    assert!(!bad_chk.status.success());
+    assert!(String::from_utf8_lossy(&bad_chk.stderr).contains("non-exhaustive"));
+}

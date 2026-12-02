@@ -1,0 +1,2771 @@
+import "./checker.mr"
+import "./runtime_c.mr"
+schema CgCtx {
+    schemas: map[str, SchemaInfo]
+    enums: map[str, EnumInfo]
+    fns: map[str, FnSigInfo]
+    ret_ty: MType
+    scopes: list[map[str, MType]]
+    c_names: list[map[str, str]]
+    loop_id: i64
+}
+
+schema CgExprRes {
+    c_expr: str
+    ty: MType
+    next_tmp: i64
+    next_var: i64
+    next_lbl: i64
+    next_loop: i64
+    stmts: list[str]
+    types: list[MType]
+}
+
+schema CgStmtRes {
+    next_tmp: i64
+    next_var: i64
+    next_lbl: i64
+    next_loop: i64
+    stmts: list[str]
+    types: list[MType]
+}
+
+schema CgPtrRes {
+    ptr_expr: str
+    elem_ty: MType
+    is_map_index: bool
+    map_base_ptr: str
+    map_key_expr: str
+    map_key_ty: MType
+    map_val_ty: MType
+    next_tmp: i64
+    stmts: list[str]
+    types: list[MType]
+}
+
+fn cg_mangle(t: MType) -> str {
+    return match t {
+        MType::TI64 => "i64"
+        MType::TF32 => "f32"
+        MType::TBool => "bool"
+        MType::TStr => "str"
+        MType::TVoid => "void"
+        MType::TProcResult => "proc_result"
+        MType::TList(xs) => "L_" + cg_mangle(xs[0]) + "_E"
+        MType::TMap(kv) => "M_" + cg_mangle(kv[0]) + "_V_" + cg_mangle(kv[1]) + "_E"
+        MType::TOption(xs) => "O_" + cg_mangle(xs[0]) + "_E"
+        MType::TResult(kv) => "R_" + cg_mangle(kv[0]) + "_V_" + cg_mangle(kv[1]) + "_E"
+        MType::TSchema(n) => "S" + str(len(n)) + "_" + n
+        MType::TEnum(n) => "E" + str(len(n)) + "_" + n
+    }
+}
+
+fn cg_c_type(t: MType) -> str {
+    return match t {
+        MType::TI64 => "int64_t"
+        MType::TF32 => "float"
+        MType::TBool => "bool"
+        MType::TStr => "const char *"
+        MType::TVoid => "void"
+        MType::TProcResult => "McProcResult"
+        MType::TList(_) => "McList"
+        MType::TMap(_) => "McMap"
+        MType::TOption(_) => "McOpt_" + cg_mangle(t)
+        MType::TResult(_) => "McRes_" + cg_mangle(t)
+        MType::TSchema(n) => "McSchema_" + n
+        MType::TEnum(n) => "McEnum_" + n
+    }
+}
+
+fn cg_zero_init(t: MType) -> str {
+    return match t {
+        MType::TI64 => "0LL"
+        MType::TF32 => "0.0f"
+        MType::TBool => "false"
+        MType::TStr => "\"\""
+        _ => "{0}"
+    }
+}
+
+fn cg_map_key_kind(t: MType) -> str {
+    if t == MType::TI64 {
+        return "MC_KEY_I64"
+    }
+    if t == MType::TBool {
+        return "MC_KEY_BOOL"
+    }
+    return "MC_KEY_STR"
+}
+
+fn cg_contains_cow(t: MType, schemas: map[str, SchemaInfo], enums: map[str, EnumInfo], visiting: map[str, bool]) -> bool {
+    return match t {
+        MType::TList(_) => true
+        MType::TMap(_) => true
+        MType::TOption(xs) => cg_contains_cow(xs[0], schemas, enums, visiting)
+        MType::TResult(kv) => cg_contains_cow(kv[0], schemas, enums, visiting) || cg_contains_cow(kv[1], schemas, enums, visiting)
+        MType::TSchema(n) => {
+            let key = "S:" + n
+            if visiting.has(key) {
+                return false
+            }
+            var nv = visiting
+            nv[key] = true
+            let ef: list[str] = []
+            let et: list[MType] = []
+            let si = schemas.get(n, SchemaInfo { name: n, field_names: ef, field_types: et })
+            for ft in si.field_types {
+                if cg_contains_cow(ft, schemas, enums, nv) {
+                    return true
+                }
+            }
+            return false
+        }
+        MType::TEnum(n) => {
+            let key = "E:" + n
+            if visiting.has(key) {
+                return false
+            }
+            var nv = visiting
+            nv[key] = true
+            let ev: list[VariantInfo] = []
+            let ei = enums.get(n, EnumInfo { name: n, variants: ev })
+            for v in ei.variants {
+                for ft in v.fields {
+                    if cg_contains_cow(ft, schemas, enums, nv) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+        _ => false
+    }
+}
+
+fn cg_is_cow(t: MType, schemas: map[str, SchemaInfo], enums: map[str, EnumInfo]) -> bool {
+    let vis: map[str, bool] = {}
+    return cg_contains_cow(t, schemas, enums, vis)
+}
+
+fn cg_mark_raw_fn(t: MType, schemas: map[str, SchemaInfo], enums: map[str, EnumInfo]) -> str {
+    if cg_is_cow(t, schemas, enums) {
+        return "mc_mark_raw_" + cg_mangle(t)
+    }
+    return "NULL"
+}
+
+fn cg_escape_c_str(s: str) -> str {
+    let char_len = len(s)
+    var out: list[str] = ["\""]
+    var bpos = 0
+    var cidx = 0
+    while cidx < char_len {
+        let b = str.byte_at(s, bpos)
+        if b < 128 {
+            if b == 34 {
+                out.push("\\\"")
+            } else if b == 92 {
+                out.push("\\\\")
+            } else if b == 10 {
+                out.push("\\n")
+            } else if b == 9 {
+                out.push("\\t")
+            } else if b == 13 {
+                out.push("\\r")
+            } else if b >= 32 && b <= 126 {
+                out.push(str.from_byte(b))
+            } else {
+                let d2 = b / 64
+                let r1 = b % 64
+                let d1 = r1 / 8
+                let d0 = r1 % 8
+                out.push("\\" + str(d2) + str(d1) + str(d0))
+            }
+            bpos = bpos + 1
+            cidx = cidx + 1
+        } else {
+            var seq = 2
+            if b >= 240 {
+                seq = 4
+            } else if b >= 224 {
+                seq = 3
+            }
+            for k in 0..seq {
+                let kb = str.byte_at(s, bpos + k)
+                let d2 = kb / 64
+                let r1 = kb % 64
+                let d1 = r1 / 8
+                let d0 = r1 % 8
+                out.push("\\" + str(d2) + str(d1) + str(d0))
+            }
+            bpos = bpos + seq
+            cidx = cidx + 1
+        }
+    }
+    out.push("\"")
+    return str.join(out, "")
+}
+
+fn cg_lookup_var(ctx: CgCtx, name: str) -> Option[MType] {
+    var i = ctx.scopes.len() - 1
+    while i >= 0 {
+        let sc = ctx.scopes[i]
+        if sc.has(name) {
+            return Some(sc.get(name, MType::TVoid))
+        }
+        i = i - 1
+    }
+    let no_t: Option[MType] = None
+    return no_t
+}
+
+fn cg_lookup_cname(ctx: CgCtx, name: str) -> str {
+    var i = ctx.c_names.len() - 1
+    while i >= 0 {
+        let sc = ctx.c_names[i]
+        if sc.has(name) {
+            return sc.get(name, name)
+        }
+        i = i - 1
+    }
+    return name
+}
+
+fn cg_expr_res(c_expr: str, ty: MType, nt: i64, nv: i64, nl: i64, nlp: i64, stmts: list[str], types: list[MType]) -> CgExprRes {
+    var ts = types
+    ts.push(ty)
+    return CgExprRes { c_expr: c_expr, ty: ty, next_tmp: nt, next_var: nv, next_lbl: nl, next_loop: nlp, stmts: stmts, types: ts }
+}
+
+fn cg_emit_lvalue_ptr(ctx: CgCtx, target: Expr, next_tmp: i64, next_var: i64, next_lbl: i64, next_loop: i64) -> Result[CgPtrRes, str] {
+    var stmts: list[str] = []
+    var types: list[MType] = []
+    let empty_m: map[str, bool] = {}
+    return match target {
+        Expr::Ident(vname) => {
+            let vty_opt = cg_lookup_var(ctx, vname)
+            let vty = vty_opt.unwrap_or(MType::TVoid)
+            let cn = cg_lookup_cname(ctx, vname)
+            types.push(vty)
+            return Ok(CgPtrRes {
+                    ptr_expr: "(&" + cn + ")",
+                    elem_ty: vty,
+                    is_map_index: false,
+                    map_base_ptr: "",
+                    map_key_expr: "",
+                    map_key_ty: MType::TVoid,
+                    map_val_ty: MType::TVoid,
+                    next_tmp: next_tmp,
+                    stmts: stmts,
+                    types: types
+                }
+            )
+        }
+        Expr::Field(objs, fname) => {
+            let base = cg_emit_lvalue_ptr(ctx, objs[0], next_tmp, next_var, next_lbl, next_loop)?
+            for s in base.stmts {
+                stmts.push(s)
+            }
+            for t in base.types {
+                types.push(t)
+            }
+            var fty = MType::TVoid
+            match base.elem_ty {
+                MType::TSchema(sname) => {
+                    let ft_opt = c_schema_field_ty(ctx.schemas, sname, fname)
+                    fty = ft_opt.unwrap_or(MType::TVoid)
+                }
+                _ => {}
+            }
+            types.push(fty)
+            let pexpr = "(&(" + base.ptr_expr + ")->f_" + fname + ")"
+            return Ok(CgPtrRes {
+                    ptr_expr: pexpr,
+                    elem_ty: fty,
+                    is_map_index: false,
+                    map_base_ptr: "",
+                    map_key_expr: "",
+                    map_key_ty: MType::TVoid,
+                    map_val_ty: MType::TVoid,
+                    next_tmp: base.next_tmp,
+                    stmts: stmts,
+                    types: types
+                }
+            )
+        }
+        Expr::Index(objs, idxs) => {
+            let base = cg_emit_lvalue_ptr(ctx, objs[0], next_tmp, next_var, next_lbl, next_loop)?
+            for s in base.stmts {
+                stmts.push(s)
+            }
+            for t in base.types {
+                types.push(t)
+            }
+            return match base.elem_ty {
+                MType::TList(elems) => {
+                    let et = elems[0]
+                    let ir = cg_emit_expr(ctx, idxs[0], Some(MType::TI64), base.next_tmp, next_var, next_lbl, next_loop)?
+                    for s in ir.stmts {
+                        stmts.push(s)
+                    }
+                    for t in ir.types {
+                        types.push(t)
+                    }
+                    types.push(et)
+                    let ce = cg_c_type(et)
+                    let mk = cg_mark_raw_fn(et, ctx.schemas, ctx.enums)
+                    let pexpr = "((" + ce + " *)mc_list_get_mut_ptr(" + base.ptr_expr + ", " + ir.c_expr + ", sizeof(" + ce + "), " + mk + "))"
+                    return Ok(CgPtrRes {
+                            ptr_expr: pexpr,
+                            elem_ty: et,
+                            is_map_index: false,
+                            map_base_ptr: "",
+                            map_key_expr: "",
+                            map_key_ty: MType::TVoid,
+                            map_val_ty: MType::TVoid,
+                            next_tmp: ir.next_tmp,
+                            stmts: stmts,
+                            types: types
+                        }
+                    )
+                }
+                MType::TMap(kv) => {
+                    let kt = kv[0]
+                    let vt = kv[1]
+                    let kr = cg_emit_expr(ctx, idxs[0], Some(kt), base.next_tmp, next_var, next_lbl, next_loop)?
+                    for s in kr.stmts {
+                        stmts.push(s)
+                    }
+                    for t in kr.types {
+                        types.push(t)
+                    }
+                    types.push(vt)
+                    let ck = cg_c_type(kt)
+                    let cv = cg_c_type(vt)
+                    let kkind = cg_map_key_kind(kt)
+                    let mk = cg_mark_raw_fn(vt, ctx.schemas, ctx.enums)
+                    let ktmp = "_t" + str(kr.next_tmp)
+                    stmts.push("    " + ck + " " + ktmp + " = " + kr.c_expr + ";")
+                    let pexpr = "((" + cv + " *)mc_map_get_mut_ptr(" + base.ptr_expr + ", &" + ktmp + ", " + kkind + ", sizeof(" + ck + "), sizeof(" + cv + "), " + mk + "))"
+                    return Ok(CgPtrRes {
+                            ptr_expr: pexpr,
+                            elem_ty: vt,
+                            is_map_index: true,
+                            map_base_ptr: base.ptr_expr,
+                            map_key_expr: ktmp,
+                            map_key_ty: kt,
+                            map_val_ty: vt,
+                            next_tmp: kr.next_tmp + 1,
+                            stmts: stmts,
+                            types: types
+                        }
+                    )
+                }
+                _ => Err("codegen invalid index lvalue")
+            }
+        }
+        _ => Err("codegen invalid lvalue target")
+    }
+}
+
+fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, nv: i64, nl: i64, nlp: i64) -> Result[CgExprRes, str] {
+    var stmts: list[str] = []
+    var types: list[MType] = []
+    var cur_t = nt
+    var cur_v = nv
+    var cur_l = nl
+    var cur_lp = nlp
+    var c_args: list[str] = []
+    var a_tys: list[MType] = []
+
+    for i in 0..args.len() {
+        var exp_a: Option[MType] = None
+        if ns == "proc" && method == "run" && i == 1 {
+            let sl: list[MType] = [MType::TStr]
+            exp_a = Some(MType::TList(sl))
+        } else if ns == "proc" && method == "run" && i == 2 {
+            let sm: list[MType] = [MType::TStr, MType::TStr]
+            exp_a = Some(MType::TMap(sm))
+        } else if ns == "str" && method == "join" && i == 0 {
+            let sl: list[MType] = [MType::TStr]
+            exp_a = Some(MType::TList(sl))
+        }
+        let ar = cg_emit_expr(ctx, args[i], exp_a, cur_t, cur_v, cur_l, cur_lp)?
+        for s in ar.stmts {
+            stmts.push(s)
+        }
+        for t in ar.types {
+            types.push(t)
+        }
+        c_args.push(ar.c_expr)
+        a_tys.push(ar.ty)
+        cur_t = ar.next_tmp
+        cur_v = ar.next_var
+        cur_l = ar.next_lbl
+        cur_lp = ar.next_loop
+    }
+
+    if ns == "str" {
+        if method == "split" {
+            let dst = "_t" + str(cur_t)
+            let sl: list[MType] = [MType::TStr]
+            let rty = MType::TList(sl)
+            stmts.push("    McList " + dst + " = mc_str_split(&g_mc_arena, " + c_args[0] + ", " + c_args[1] + ");")
+            return Ok(cg_expr_res(dst, rty, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "contains" || method == "starts_with" || method == "ends_with" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    bool " + dst + " = mc_str_" + method + "(" + c_args[0] + ", " + c_args[1] + ");")
+            return Ok(cg_expr_res(dst, MType::TBool, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "lower" || method == "upper" || method == "trim" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    const char *" + dst + " = mc_str_" + method + "(&g_mc_arena, " + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "replace" || method == "slice" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    const char *" + dst + " = mc_str_" + method + "(&g_mc_arena, " + c_args[0] + ", " + c_args[1] + ", " + c_args[2] + ");")
+            return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "join" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    const char *" + dst + " = mc_str_join(&g_mc_arena, " + c_args[0] + ", " + c_args[1] + ");")
+            return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "byte_at" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    int64_t " + dst + " = mc_str_byte_at(" + c_args[0] + ", " + c_args[1] + ");")
+            return Ok(cg_expr_res(dst, MType::TI64, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "from_byte" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    const char *" + dst + " = mc_str_from_byte(&g_mc_arena, " + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+    }
+
+    if ns == "fs" {
+        if method == "read" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    const char *" + dst + " = mc_fs_read(&g_mc_arena, " + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "write" {
+            stmts.push("    mc_fs_write(" + c_args[0] + ", " + c_args[1] + ");")
+            return Ok(cg_expr_res("", MType::TVoid, cur_t, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "exists" || method == "is_dir" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    bool " + dst + " = mc_fs_" + method + "(" + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TBool, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "mkdir" || method == "remove" {
+            stmts.push("    mc_fs_" + method + "(" + c_args[0] + ");")
+            return Ok(cg_expr_res("", MType::TVoid, cur_t, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "list_dir" {
+            let dst = "_t" + str(cur_t)
+            let sl: list[MType] = [MType::TStr]
+            let rty = MType::TList(sl)
+            stmts.push("    McList " + dst + " = mc_fs_list_dir(&g_mc_arena, " + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, rty, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+    }
+
+    if ns == "os" {
+        if method == "args" {
+            let dst = "_t" + str(cur_t)
+            let sl: list[MType] = [MType::TStr]
+            let rty = MType::TList(sl)
+            stmts.push("    McList " + dst + " = mc_os_args();")
+            return Ok(cg_expr_res(dst, rty, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "exit" {
+            stmts.push("    mc_os_exit(" + c_args[0] + ");")
+            return Ok(cg_expr_res("", MType::TVoid, cur_t, cur_v, cur_l, cur_lp, stmts, types))
+        }
+    }
+
+    if ns == "io" {
+        if method == "eprint" {
+            let at = a_tys[0]
+            let ac = c_args[0]
+            if at == MType::TI64 {
+                stmts.push("    fprintf(stderr, \"%lld\\n\", (long long)" + ac + ");")
+            } else if at == MType::TF32 {
+                stmts.push("    fprintf(stderr, \"%.7g\\n\", (double)" + ac + ");")
+            } else if at == MType::TBool {
+                stmts.push("    fprintf(stderr, \"%s\\n\", " + ac + " ? \"true\" : \"false\");")
+            } else if at == MType::TStr {
+                stmts.push("    fprintf(stderr, \"%s\\n\", " + ac + ");")
+            } else {
+                stmts.push("    { McStrBuf _sb; mc_sb_init(&_sb); mc_fmt_" + cg_mangle(at) + "(&_sb, " + ac + ", false); fprintf(stderr, \"%s\\n\", mc_sb_finish(&g_mc_arena, &_sb)); }")
+            }
+            return Ok(cg_expr_res("", MType::TVoid, cur_t, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "read_line" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    const char *" + dst + " = mc_io_read_line(&g_mc_arena);")
+            return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+    }
+
+    if ns == "proc" && method == "run" {
+        let dst = "_t" + str(cur_t)
+        if c_args.len() == 3 {
+            stmts.push("    McProcResult " + dst + " = mc_proc_run(&g_mc_arena, " + c_args[0] + ", " + c_args[1] + ", true, " + c_args[2] + ");")
+        } else {
+            stmts.push("    McProcResult " + dst + "; { McMap _ee = {NULL}; " + dst + " = mc_proc_run(&g_mc_arena, " + c_args[0] + ", " + c_args[1] + ", false, _ee); }")
+        }
+        return Ok(cg_expr_res(dst, MType::TProcResult, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+    }
+
+    if ns == "env" {
+        let dst = "_t" + str(cur_t)
+        if method == "get" {
+            stmts.push("    const char *" + dst + " = mc_env_get(&g_mc_arena, " + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "get_or" {
+            stmts.push("    const char *" + dst + " = mc_env_get_or(&g_mc_arena, " + c_args[0] + ", " + c_args[1] + ");")
+            return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+    }
+
+    return Err("codegen unsupported ns call " + ns + "." + method)
+}
+
+fn cg_emit_call(ctx: CgCtx, callee: Expr, args: list[Expr], expected: Option[MType], nt: i64, nv: i64, nl: i64, nlp: i64) -> Result[CgExprRes, str] {
+    var stmts: list[str] = []
+    var types: list[MType] = []
+
+    match callee {
+        Expr::Field(objs, method) => {
+            let obj_expr = objs[0]
+            match obj_expr {
+                Expr::Ident(ns) => {
+                    if cg_lookup_var(ctx, ns).is_none() {
+                        return cg_emit_ns_call(ctx, ns, method, args, nt, nv, nl, nlp)
+                    }
+                }
+                _ => {}
+            }
+
+            let no_exp: Option[MType] = None
+            if method == "push" {
+                let ptr = cg_emit_lvalue_ptr(ctx, obj_expr, nt, nv, nl, nlp)?
+                for s in ptr.stmts {
+                    stmts.push(s)
+                }
+                for t in ptr.types {
+                    types.push(t)
+                }
+                let et = match ptr.elem_ty {
+                    MType::TList(xs) => xs[0]
+                    _ => MType::TVoid
+                }
+                let vr = cg_emit_expr(ctx, args[0], Some(et), ptr.next_tmp, nv, nl, nlp)?
+                for s in vr.stmts {
+                    stmts.push(s)
+                }
+                for t in vr.types {
+                    types.push(t)
+                }
+                var cur_t = vr.next_tmp
+                let val_tmp = "_t" + str(cur_t)
+                cur_t = cur_t + 1
+                stmts.push("    " + cg_c_type(et) + " " + val_tmp + " = " + vr.c_expr + ";")
+                if cg_is_cow(et, ctx.schemas, ctx.enums) {
+                    stmts.push("    mc_mark_shared_" + cg_mangle(et) + "(&" + val_tmp + ");")
+                }
+                let mk = cg_mark_raw_fn(et, ctx.schemas, ctx.enums)
+                stmts.push("    mc_list_push_raw(" + ptr.ptr_expr + ", &" + val_tmp + ", sizeof(" + cg_c_type(et) + "), " + mk + ");")
+                return Ok(cg_expr_res("", MType::TVoid, cur_t, vr.next_var, vr.next_lbl, vr.next_loop, stmts, types))
+            }
+
+            if method == "remove" {
+                let ptr = cg_emit_lvalue_ptr(ctx, obj_expr, nt, nv, nl, nlp)?
+                for s in ptr.stmts {
+                    stmts.push(s)
+                }
+                for t in ptr.types {
+                    types.push(t)
+                }
+                var kt = MType::TVoid
+                var vt = MType::TVoid
+                match ptr.elem_ty {
+                    MType::TMap(kv) => {
+                        kt = kv[0]
+                        vt = kv[1]
+                    }
+                    _ => {}
+                }
+                let kr = cg_emit_expr(ctx, args[0], Some(kt), ptr.next_tmp, nv, nl, nlp)?
+                for s in kr.stmts {
+                    stmts.push(s)
+                }
+                for t in kr.types {
+                    types.push(t)
+                }
+                var cur_t = kr.next_tmp
+                let ktmp = "_t" + str(cur_t)
+                cur_t = cur_t + 1
+                let dst = "_t" + str(cur_t)
+                cur_t = cur_t + 1
+                let ck = cg_c_type(kt)
+                let cv = cg_c_type(vt)
+                let mk = cg_mark_raw_fn(vt, ctx.schemas, ctx.enums)
+                stmts.push("    " + ck + " " + ktmp + " = " + kr.c_expr + ";")
+                stmts.push("    bool " + dst + " = mc_map_remove_raw(" + ptr.ptr_expr + ", " + cg_map_key_kind(kt) + ", sizeof(" + ck + "), sizeof(" + cv + "), &" + ktmp + ", " + mk + ");")
+                return Ok(cg_expr_res(dst, MType::TBool, cur_t, kr.next_var, kr.next_lbl, kr.next_loop, stmts, types))
+            }
+
+            let objr = cg_emit_expr(ctx, obj_expr, no_exp, nt, nv, nl, nlp)?
+            for s in objr.stmts {
+                stmts.push(s)
+            }
+            for t in objr.types {
+                types.push(t)
+            }
+            var cur_t = objr.next_tmp
+            var cur_v = objr.next_var
+            var cur_l = objr.next_lbl
+            var cur_lp = objr.next_loop
+
+            return match objr.ty {
+                MType::TList(_) => {
+                    let dst = "_t" + str(cur_t)
+                    stmts.push("    int64_t " + dst + " = mc_list_len(" + objr.c_expr + ");")
+                    return Ok(cg_expr_res(dst, MType::TI64, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+                }
+                MType::TStr => {
+                    let dst = "_t" + str(cur_t)
+                    stmts.push("    int64_t " + dst + " = mc_str_char_len(" + objr.c_expr + ");")
+                    return Ok(cg_expr_res(dst, MType::TI64, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+                }
+                MType::TMap(kv) => {
+                    let kt = kv[0]
+                    let vt = kv[1]
+                    if method == "len" {
+                        let dst = "_t" + str(cur_t)
+                        stmts.push("    int64_t " + dst + " = mc_map_len(" + objr.c_expr + ");")
+                        return Ok(cg_expr_res(dst, MType::TI64, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+                    }
+                    if method == "get" {
+                        let kr = cg_emit_expr(ctx, args[0], Some(kt), cur_t, cur_v, cur_l, cur_lp)?
+                        for s in kr.stmts {
+                            stmts.push(s)
+                        }
+                        for t in kr.types {
+                            types.push(t)
+                        }
+                        let dr = cg_emit_expr(ctx, args[1], Some(vt), kr.next_tmp, kr.next_var, kr.next_lbl, kr.next_loop)?
+                        for s in dr.stmts {
+                            stmts.push(s)
+                        }
+                        for t in dr.types {
+                            types.push(t)
+                        }
+                        var nt2 = dr.next_tmp
+                        let ktmp = "_t" + str(nt2)
+                        let pt = "_t" + str(nt2 + 1)
+                        let dst = "_t" + str(nt2 + 2)
+                        let ck = cg_c_type(kt)
+                        let cv = cg_c_type(vt)
+                        stmts.push("    " + ck + " " + ktmp + " = " + kr.c_expr + ";")
+                        stmts.push("    const void *" + pt + " = mc_map_find_ptr(" + objr.c_expr + ", &" + ktmp + ");")
+                        stmts.push("    " + cv + " " + dst + " = " + pt + " ? *(const " + cv + " *)" + pt + " : " + dr.c_expr + ";")
+                        return Ok(cg_expr_res(dst, vt, nt2 + 3, dr.next_var, dr.next_lbl, dr.next_loop, stmts, types))
+                    }
+                    if method == "has" {
+                        let kr = cg_emit_expr(ctx, args[0], Some(kt), cur_t, cur_v, cur_l, cur_lp)?
+                        for s in kr.stmts {
+                            stmts.push(s)
+                        }
+                        for t in kr.types {
+                            types.push(t)
+                        }
+                        let nt2 = kr.next_tmp
+                        let ktmp = "_t" + str(nt2)
+                        let dst = "_t" + str(nt2 + 1)
+                        stmts.push("    " + cg_c_type(kt) + " " + ktmp + " = " + kr.c_expr + ";")
+                        stmts.push("    bool " + dst + " = mc_map_has_raw(" + objr.c_expr + ", &" + ktmp + ");")
+                        return Ok(cg_expr_res(dst, MType::TBool, nt2 + 2, kr.next_var, kr.next_lbl, kr.next_loop, stmts, types))
+                    }
+                    if method == "keys" {
+                        let dst = "_t" + str(cur_t)
+                        let list_k: list[MType] = [kt]
+                        let rty = MType::TList(list_k)
+                        stmts.push("    McList " + dst + " = mc_map_keys(" + objr.c_expr + ", sizeof(" + cg_c_type(kt) + "));")
+                        return Ok(cg_expr_res(dst, rty, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+                    }
+                    if method == "values" {
+                        let dst = "_t" + str(cur_t)
+                        let list_v: list[MType] = [vt]
+                        let rty = MType::TList(list_v)
+                        let mk = cg_mark_raw_fn(vt, ctx.schemas, ctx.enums)
+                        stmts.push("    McList " + dst + " = mc_map_values(" + objr.c_expr + ", sizeof(" + cg_c_type(vt) + "), " + mk + ");")
+                        return Ok(cg_expr_res(dst, rty, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+                    }
+                    return Err("codegen unsupported map method " + method)
+                }
+                MType::TOption(inners) => {
+                    let inner = inners[0]
+                    if method == "is_some" || method == "is_none" {
+                        let dst = "_t" + str(cur_t)
+                        var want = "0u"
+                        if method == "is_some" {
+                            want = "1u"
+                        }
+                        stmts.push("    bool " + dst + " = (" + objr.c_expr + ".tag == " + want + ");")
+                        return Ok(cg_expr_res(dst, MType::TBool, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+                    }
+                    let dr = cg_emit_expr(ctx, args[0], Some(inner), cur_t, cur_v, cur_l, cur_lp)?
+                    for s in dr.stmts {
+                        stmts.push(s)
+                    }
+                    for t in dr.types {
+                        types.push(t)
+                    }
+                    let dst = "_t" + str(dr.next_tmp)
+                    stmts.push("    " + cg_c_type(inner) + " " + dst + " = (" + objr.c_expr + ".tag == 1u) ? " + objr.c_expr + ".val : " + dr.c_expr + ";")
+                    return Ok(cg_expr_res(dst, inner, dr.next_tmp + 1, dr.next_var, dr.next_lbl, dr.next_loop, stmts, types))
+                }
+                MType::TResult(kv) => {
+                    let ok_t = kv[0]
+                    let err_t = kv[1]
+                    if method == "is_ok" || method == "is_err" {
+                        let dst = "_t" + str(cur_t)
+                        var want = "1u"
+                        if method == "is_ok" {
+                            want = "0u"
+                        }
+                        stmts.push("    bool " + dst + " = (" + objr.c_expr + ".tag == " + want + ");")
+                        return Ok(cg_expr_res(dst, MType::TBool, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+                    }
+                    if method == "ok" || method == "err" {
+                        var inner = err_t
+                        if method == "ok" {
+                            inner = ok_t
+                        }
+                        let box: list[MType] = [inner]
+                        let oty = MType::TOption(box)
+                        let dst = "_t" + str(cur_t)
+                        let oct = cg_c_type(oty)
+                        if method == "ok" {
+                            stmts.push("    " + oct + " " + dst + " = {0}; if (" + objr.c_expr + ".tag == 0u) { " + dst + ".tag = 1u; " + dst + ".val = " + objr.c_expr + ".u.ok; }")
+                        } else {
+                            stmts.push("    " + oct + " " + dst + " = {0}; if (" + objr.c_expr + ".tag == 1u) { " + dst + ".tag = 1u; " + dst + ".val = " + objr.c_expr + ".u.err; }")
+                        }
+                        return Ok(cg_expr_res(dst, oty, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+                    }
+                    let dr = cg_emit_expr(ctx, args[0], Some(ok_t), cur_t, cur_v, cur_l, cur_lp)?
+                    for s in dr.stmts {
+                        stmts.push(s)
+                    }
+                    for t in dr.types {
+                        types.push(t)
+                    }
+                    let dst = "_t" + str(dr.next_tmp)
+                    stmts.push("    " + cg_c_type(ok_t) + " " + dst + " = (" + objr.c_expr + ".tag == 0u) ? " + objr.c_expr + ".u.ok : " + dr.c_expr + ";")
+                    return Ok(cg_expr_res(dst, ok_t, dr.next_tmp + 1, dr.next_var, dr.next_lbl, dr.next_loop, stmts, types))
+                }
+                _ => Err("codegen unsupported method ." + method)
+            }
+        }
+        Expr::Ident(fn_name) => {
+            if fn_name == "Some" {
+                var exp_in: Option[MType] = None
+                match expected {
+                    Some(et) => {
+                        match et {
+                            MType::TOption(xs) => {
+                                exp_in = Some(xs[0])
+                            }
+                            _ => {}
+                        }
+                    }
+                    None => {}
+                }
+                let vr = cg_emit_expr(ctx, args[0], exp_in, nt, nv, nl, nlp)?
+                for s in vr.stmts {
+                    stmts.push(s)
+                }
+                for t in vr.types {
+                    types.push(t)
+                }
+                let box: list[MType] = [vr.ty]
+                let oty = MType::TOption(box)
+                var cur_t = vr.next_tmp
+                let vt = "_t" + str(cur_t)
+                let dst = "_t" + str(cur_t + 1)
+                stmts.push("    " + cg_c_type(vr.ty) + " " + vt + " = " + vr.c_expr + ";")
+                if cg_is_cow(vr.ty, ctx.schemas, ctx.enums) {
+                    stmts.push("    mc_mark_shared_" + cg_mangle(vr.ty) + "(&" + vt + ");")
+                }
+                stmts.push("    " + cg_c_type(oty) + " " + dst + " = {0}; " + dst + ".tag = 1u; " + dst + ".val = " + vt + ";")
+                return Ok(cg_expr_res(dst, oty, cur_t + 2, vr.next_var, vr.next_lbl, vr.next_loop, stmts, types))
+            }
+            if fn_name == "Ok" || fn_name == "Err" {
+                let rty = expected.unwrap_or(MType::TVoid)
+                var ok_t = MType::TVoid
+                var err_t = MType::TVoid
+                match rty {
+                    MType::TResult(kv) => {
+                        ok_t = kv[0]
+                        err_t = kv[1]
+                    }
+                    _ => {}
+                }
+                var target_t = err_t
+                if fn_name == "Ok" {
+                    target_t = ok_t
+                }
+                let vr = cg_emit_expr(ctx, args[0], Some(target_t), nt, nv, nl, nlp)?
+                for s in vr.stmts {
+                    stmts.push(s)
+                }
+                for t in vr.types {
+                    types.push(t)
+                }
+                let cur_t = vr.next_tmp
+                let vt = "_t" + str(cur_t)
+                let dst = "_t" + str(cur_t + 1)
+                stmts.push("    " + cg_c_type(target_t) + " " + vt + " = " + vr.c_expr + ";")
+                if cg_is_cow(target_t, ctx.schemas, ctx.enums) {
+                    stmts.push("    mc_mark_shared_" + cg_mangle(target_t) + "(&" + vt + ");")
+                }
+                if fn_name == "Ok" {
+                    stmts.push("    " + cg_c_type(rty) + " " + dst + " = {0}; " + dst + ".tag = 0u; " + dst + ".u.ok = " + vt + ";")
+                } else {
+                    stmts.push("    " + cg_c_type(rty) + " " + dst + " = {0}; " + dst + ".tag = 1u; " + dst + ".u.err = " + vt + ";")
+                }
+                return Ok(cg_expr_res(dst, rty, cur_t + 2, vr.next_var, vr.next_lbl, vr.next_loop, stmts, types))
+            }
+
+            let no_exp: Option[MType] = None
+            if fn_name == "print" {
+                let ar = cg_emit_expr(ctx, args[0], no_exp, nt, nv, nl, nlp)?
+                for s in ar.stmts {
+                    stmts.push(s)
+                }
+                for t in ar.types {
+                    types.push(t)
+                }
+                if ar.ty == MType::TI64 {
+                    stmts.push("    printf(\"%lld\\n\", (long long)" + ar.c_expr + ");")
+                } else if ar.ty == MType::TF32 {
+                    stmts.push("    printf(\"%.7g\\n\", (double)" + ar.c_expr + ");")
+                } else if ar.ty == MType::TBool {
+                    stmts.push("    puts(" + ar.c_expr + " ? \"true\" : \"false\");")
+                } else if ar.ty == MType::TStr {
+                    stmts.push("    puts(" + ar.c_expr + ");")
+                } else {
+                    stmts.push("    { McStrBuf _sb; mc_sb_init(&_sb); mc_fmt_" + cg_mangle(ar.ty) + "(&_sb, " + ar.c_expr + ", false); puts(mc_sb_finish(&g_mc_arena, &_sb)); }")
+                }
+                return Ok(cg_expr_res("", MType::TVoid, ar.next_tmp, ar.next_var, ar.next_lbl, ar.next_loop, stmts, types))
+            }
+            if fn_name == "len" {
+                let ar = cg_emit_expr(ctx, args[0], no_exp, nt, nv, nl, nlp)?
+                for s in ar.stmts {
+                    stmts.push(s)
+                }
+                for t in ar.types {
+                    types.push(t)
+                }
+                let dst = "_t" + str(ar.next_tmp)
+                match ar.ty {
+                    MType::TStr => {
+                        stmts.push("    int64_t " + dst + " = mc_str_char_len(" + ar.c_expr + ");")
+                    }
+                    MType::TList(_) => {
+                        stmts.push("    int64_t " + dst + " = mc_list_len(" + ar.c_expr + ");")
+                    }
+                    MType::TMap(_) => {
+                        stmts.push("    int64_t " + dst + " = mc_map_len(" + ar.c_expr + ");")
+                    }
+                    _ => {}
+                }
+                return Ok(cg_expr_res(dst, MType::TI64, ar.next_tmp + 1, ar.next_var, ar.next_lbl, ar.next_loop, stmts, types))
+            }
+            if fn_name == "str" {
+                let ar = cg_emit_expr(ctx, args[0], no_exp, nt, nv, nl, nlp)?
+                for s in ar.stmts {
+                    stmts.push(s)
+                }
+                for t in ar.types {
+                    types.push(t)
+                }
+                let dst = "_t" + str(ar.next_tmp)
+                if ar.ty == MType::TStr {
+                    stmts.push("    const char *" + dst + " = " + ar.c_expr + ";")
+                } else if ar.ty == MType::TI64 {
+                    stmts.push("    const char *" + dst + " = mc_i64_to_str(&g_mc_arena, " + ar.c_expr + ");")
+                } else if ar.ty == MType::TF32 {
+                    stmts.push("    const char *" + dst + " = mc_f32_to_str(&g_mc_arena, " + ar.c_expr + ");")
+                } else if ar.ty == MType::TBool {
+                    stmts.push("    const char *" + dst + " = " + ar.c_expr + " ? \"true\" : \"false\";")
+                } else {
+                    stmts.push("    const char *" + dst + "; { McStrBuf _sb; mc_sb_init(&_sb); mc_fmt_" + cg_mangle(ar.ty) + "(&_sb, " + ar.c_expr + ", false); " + dst + " = mc_sb_finish(&g_mc_arena, &_sb); }")
+                }
+                return Ok(cg_expr_res(dst, MType::TStr, ar.next_tmp + 1, ar.next_var, ar.next_lbl, ar.next_loop, stmts, types))
+            }
+            if fn_name == "int" {
+                let ar = cg_emit_expr(ctx, args[0], no_exp, nt, nv, nl, nlp)?
+                for s in ar.stmts {
+                    stmts.push(s)
+                }
+                for t in ar.types {
+                    types.push(t)
+                }
+                let dst = "_t" + str(ar.next_tmp)
+                if ar.ty == MType::TI64 {
+                    stmts.push("    int64_t " + dst + " = " + ar.c_expr + ";")
+                } else if ar.ty == MType::TF32 {
+                    stmts.push("    int64_t " + dst + " = (int64_t)" + ar.c_expr + ";")
+                } else if ar.ty == MType::TBool {
+                    stmts.push("    int64_t " + dst + " = " + ar.c_expr + " ? 1LL : 0LL;")
+                } else {
+                    stmts.push("    int64_t " + dst + " = mc_str_to_i64(" + ar.c_expr + ");")
+                }
+                return Ok(cg_expr_res(dst, MType::TI64, ar.next_tmp + 1, ar.next_var, ar.next_lbl, ar.next_loop, stmts, types))
+            }
+            if fn_name == "float" {
+                let ar = cg_emit_expr(ctx, args[0], no_exp, nt, nv, nl, nlp)?
+                for s in ar.stmts {
+                    stmts.push(s)
+                }
+                for t in ar.types {
+                    types.push(t)
+                }
+                let dst = "_t" + str(ar.next_tmp)
+                if ar.ty == MType::TF32 {
+                    stmts.push("    float " + dst + " = " + ar.c_expr + ";")
+                } else if ar.ty == MType::TI64 {
+                    stmts.push("    float " + dst + " = (float)" + ar.c_expr + ";")
+                } else {
+                    stmts.push("    float " + dst + " = mc_str_to_f32(" + ar.c_expr + ");")
+                }
+                return Ok(cg_expr_res(dst, MType::TF32, ar.next_tmp + 1, ar.next_var, ar.next_lbl, ar.next_loop, stmts, types))
+            }
+            if fn_name == "append" {
+                let lr = cg_emit_expr(ctx, args[0], no_exp, nt, nv, nl, nlp)?
+                for s in lr.stmts {
+                    stmts.push(s)
+                }
+                for t in lr.types {
+                    types.push(t)
+                }
+                let et = match lr.ty {
+                    MType::TList(xs) => xs[0]
+                    _ => MType::TVoid
+                }
+                let vr = cg_emit_expr(ctx, args[1], Some(et), lr.next_tmp, lr.next_var, lr.next_lbl, lr.next_loop)?
+                for s in vr.stmts {
+                    stmts.push(s)
+                }
+                for t in vr.types {
+                    types.push(t)
+                }
+                let cur_t = vr.next_tmp
+                let vtmp = "_t" + str(cur_t)
+                let dst = "_t" + str(cur_t + 1)
+                let ce = cg_c_type(et)
+                stmts.push("    " + ce + " " + vtmp + " = " + vr.c_expr + ";")
+                if cg_is_cow(et, ctx.schemas, ctx.enums) {
+                    stmts.push("    mc_mark_shared_" + cg_mangle(et) + "(&" + vtmp + ");")
+                }
+                let mk = cg_mark_raw_fn(et, ctx.schemas, ctx.enums)
+                stmts.push("    McList " + dst + " = mc_list_append_raw(" + lr.c_expr + ", &" + vtmp + ", sizeof(" + ce + "), " + mk + ");")
+                return Ok(cg_expr_res(dst, lr.ty, cur_t + 2, vr.next_var, vr.next_lbl, vr.next_loop, stmts, types))
+            }
+            if fn_name == "env" {
+                let kr = cg_emit_expr(ctx, args[0], Some(MType::TStr), nt, nv, nl, nlp)?
+                for s in kr.stmts {
+                    stmts.push(s)
+                }
+                for t in kr.types {
+                    types.push(t)
+                }
+                let dst = "_t" + str(kr.next_tmp)
+                stmts.push("    const char *" + dst + " = mc_env_get(&g_mc_arena, " + kr.c_expr + ");")
+                return Ok(cg_expr_res(dst, MType::TStr, kr.next_tmp + 1, kr.next_var, kr.next_lbl, kr.next_loop, stmts, types))
+            }
+
+            let empty_p: list[str] = []
+            let empty_t: list[MType] = []
+            let sig = ctx.fns.get(fn_name, FnSigInfo { name: fn_name, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid })
+            var cur_t = nt
+            var cur_v = nv
+            var cur_l = nl
+            var cur_lp = nlp
+            var c_args: list[str] = []
+            for i in 0..args.len() {
+                let pt = sig.param_types[i]
+                let ar = cg_emit_expr(ctx, args[i], Some(pt), cur_t, cur_v, cur_l, cur_lp)?
+                for s in ar.stmts {
+                    stmts.push(s)
+                }
+                for t in ar.types {
+                    types.push(t)
+                }
+                cur_t = ar.next_tmp
+                cur_v = ar.next_var
+                cur_l = ar.next_lbl
+                cur_lp = ar.next_loop
+                if cg_is_cow(pt, ctx.schemas, ctx.enums) {
+                    let pt_tmp = "_t" + str(cur_t)
+                    cur_t = cur_t + 1
+                    stmts.push("    " + cg_c_type(pt) + " " + pt_tmp + " = " + ar.c_expr + ";")
+                    stmts.push("    mc_mark_shared_" + cg_mangle(pt) + "(&" + pt_tmp + ");")
+                    c_args.push(pt_tmp)
+                } else {
+                    c_args.push(ar.c_expr)
+                }
+            }
+            let call_str = "mc_fn_" + fn_name + "(" + str.join(c_args, ", ") + ")"
+            if sig.ret_ty == MType::TVoid {
+                stmts.push("    " + call_str + ";")
+                return Ok(cg_expr_res("", MType::TVoid, cur_t, cur_v, cur_l, cur_lp, stmts, types))
+            }
+            let dst = "_t" + str(cur_t)
+            stmts.push("    " + cg_c_type(sig.ret_ty) + " " + dst + " = " + call_str + ";")
+            return Ok(cg_expr_res(dst, sig.ret_ty, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        _ => {
+            return Err("codegen invalid callee")
+        }
+    }
+}
+
+fn cg_emit_match(ctx: CgCtx, scrut_e: Expr, arms: list[MatchArm], expected: Option[MType], nt: i64, nv: i64, nl: i64, nlp: i64) -> Result[CgExprRes, str] {
+    var stmts: list[str] = []
+    var types: list[MType] = []
+    let no_exp: Option[MType] = None
+    let sr = cg_emit_expr(ctx, scrut_e, no_exp, nt, nv, nl, nlp)?
+    for s in sr.stmts {
+        stmts.push(s)
+    }
+    for t in sr.types {
+        types.push(t)
+    }
+
+    var cur_t = sr.next_tmp
+    var cur_v = sr.next_var
+    var cur_l = sr.next_lbl
+    var cur_lp = sr.next_loop
+
+    let scr_tmp = "_t" + str(cur_t)
+    cur_t = cur_t + 1
+    stmts.push("    " + cg_c_type(sr.ty) + " " + scr_tmp + " = " + sr.c_expr + ";")
+
+    let end_lbl = "_L" + str(cur_l)
+    cur_l = cur_l + 1
+
+    var res_var = ""
+    var res_ty: Option[MType] = None
+    match expected {
+        Some(et) => {
+            if et != MType::TVoid {
+                res_var = "_t" + str(cur_t)
+                cur_t = cur_t + 1
+                res_ty = Some(et)
+                types.push(et)
+                stmts.push("    " + cg_c_type(et) + " " + res_var + " = " + cg_zero_init(et) + ";")
+            }
+        }
+        None => {}
+    }
+
+    for arm in arms {
+        var next_lbl = ""
+        let pat = match arm {
+            MatchArm::ArmExpr(p, _) => p
+            MatchArm::ArmBlock(p, _) => p
+        }
+        match pat {
+            MatchPat::PatWild => {}
+            MatchPat::PatInt(iv) => {
+                next_lbl = "_L" + str(cur_l)
+                cur_l = cur_l + 1
+                stmts.push("    if (" + scr_tmp + " != " + str(iv) + "LL) goto " + next_lbl + ";")
+            }
+            MatchPat::PatBool(bv) => {
+                next_lbl = "_L" + str(cur_l)
+                cur_l = cur_l + 1
+                var bl = "false"
+                if bv {
+                    bl = "true"
+                }
+                stmts.push("    if (" + scr_tmp + " != " + bl + ") goto " + next_lbl + ";")
+            }
+            MatchPat::PatStr(sv) => {
+                next_lbl = "_L" + str(cur_l)
+                cur_l = cur_l + 1
+                stmts.push("    if (!mc_eq_str(" + scr_tmp + ", " + cg_escape_c_str(sv) + ")) goto " + next_lbl + ";")
+            }
+            MatchPat::PatVariant(_, pat_vn, binds) => {
+                next_lbl = "_L" + str(cur_l)
+                cur_l = cur_l + 1
+                match sr.ty {
+                    MType::TOption(inners) => {
+                        var tag = "0u"
+                        if pat_vn == "Some" {
+                            tag = "1u"
+                        }
+                        stmts.push("    if (" + scr_tmp + ".tag != " + tag + ") goto " + next_lbl + ";")
+                    }
+                    MType::TResult(_) => {
+                        var tag = "1u"
+                        if pat_vn == "Ok" {
+                            tag = "0u"
+                        }
+                        stmts.push("    if (" + scr_tmp + ".tag != " + tag + ") goto " + next_lbl + ";")
+                    }
+                    MType::TEnum(ename) => {
+                        let ev: list[VariantInfo] = []
+                        let ei = ctx.enums.get(ename, EnumInfo { name: ename, variants: ev })
+                        var v_tag = 0
+                        for vi in 0..ei.variants.len() {
+                            if ei.variants[vi].name == pat_vn {
+                                v_tag = vi
+                                break
+                            }
+                        }
+                        stmts.push("    if (" + scr_tmp + ".tag != " + str(v_tag) + "LL) goto " + next_lbl + ";")
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        var arm_scopes = ctx.scopes
+        var arm_cnames = ctx.c_names
+        var sc_t: map[str, MType] = {}
+        var sc_c: map[str, str] = {}
+
+        match pat {
+            MatchPat::PatVariant(_, pat_vn, binds) => {
+                if binds.len() > 0 {
+                    match sr.ty {
+                        MType::TOption(inners) => {
+                            let bt = inners[0]
+                            types.push(bt)
+                            if binds[0] != "_" {
+                                let cn = "v" + str(cur_v) + "_" + binds[0]
+                                cur_v = cur_v + 1
+                                sc_t[binds[0]] = bt
+                                sc_c[binds[0]] = cn
+                                stmts.push("    " + cg_c_type(bt) + " " + cn + " = " + scr_tmp + ".val;")
+                            }
+                        }
+                        MType::TResult(kv) => {
+                            var bt = kv[1]
+                            if pat_vn == "Ok" {
+                                bt = kv[0]
+                            }
+                            types.push(bt)
+                            if binds[0] != "_" {
+                                let cn = "v" + str(cur_v) + "_" + binds[0]
+                                cur_v = cur_v + 1
+                                sc_t[binds[0]] = bt
+                                sc_c[binds[0]] = cn
+                                var fld = "err"
+                                if pat_vn == "Ok" {
+                                    fld = "ok"
+                                }
+                                stmts.push("    " + cg_c_type(bt) + " " + cn + " = " + scr_tmp + ".u." + fld + ";")
+                            }
+                        }
+                        MType::TEnum(ename) => {
+                            let ev: list[VariantInfo] = []
+                            let ei = ctx.enums.get(ename, EnumInfo { name: ename, variants: ev })
+                            var v_tag = 0
+                            var fts: list[MType] = []
+                            for vi in 0..ei.variants.len() {
+                                if ei.variants[vi].name == pat_vn {
+                                    v_tag = vi
+                                    fts = ei.variants[vi].fields
+                                    break
+                                }
+                            }
+                            for bi in 0..binds.len() {
+                                let bname = binds[bi]
+                                let bt = fts[bi]
+                                types.push(bt)
+                                if bname != "_" {
+                                    let cn = "v" + str(cur_v) + "_" + bname
+                                    cur_v = cur_v + 1
+                                    sc_t[bname] = bt
+                                    sc_c[bname] = cn
+                                    stmts.push("    " + cg_c_type(bt) + " " + cn + " = " + scr_tmp + ".u.v" + str(v_tag) + ".f" + str(bi) + ";")
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        arm_scopes.push(sc_t)
+        arm_cnames.push(sc_c)
+        let arm_ctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, scopes: arm_scopes, c_names: arm_cnames, loop_id: ctx.loop_id }
+
+        match arm {
+            MatchArm::ArmBlock(_, blk) => {
+                let bres = cg_emit_block(arm_ctx, blk, false, cur_t, cur_v, cur_l, cur_lp)?
+                for s in bres.stmts {
+                    stmts.push(s)
+                }
+                for t in bres.types {
+                    types.push(t)
+                }
+                cur_t = bres.next_tmp
+                cur_v = bres.next_var
+                cur_l = bres.next_lbl
+                cur_lp = bres.next_loop
+            }
+            MatchArm::ArmExpr(_, es) => {
+                var hint = res_ty
+                if hint.is_none() {
+                    hint = expected
+                }
+                let er = cg_emit_expr(arm_ctx, es[0], hint, cur_t, cur_v, cur_l, cur_lp)?
+                for s in er.stmts {
+                    stmts.push(s)
+                }
+                for t in er.types {
+                    types.push(t)
+                }
+                cur_t = er.next_tmp
+                cur_v = er.next_var
+                cur_l = er.next_lbl
+                cur_lp = er.next_loop
+                if er.ty != MType::TVoid {
+                    if res_var == "" {
+                        res_var = "_t" + str(cur_t)
+                        cur_t = cur_t + 1
+                        res_ty = Some(er.ty)
+                        types.push(er.ty)
+                        stmts.push("    " + cg_c_type(er.ty) + " " + res_var + ";")
+                    }
+                    stmts.push("    " + res_var + " = " + er.c_expr + ";")
+                }
+            }
+        }
+
+        stmts.push("    goto " + end_lbl + ";")
+        if next_lbl != "" {
+            stmts.push(next_lbl + ":;")
+        }
+    }
+
+    stmts.push(end_lbl + ":;")
+    return match res_ty {
+        Some(rt) => Ok(cg_expr_res(res_var, rt, cur_t, cur_v, cur_l, cur_lp, stmts, types))
+        None => Ok(cg_expr_res("", MType::TVoid, cur_t, cur_v, cur_l, cur_lp, stmts, types))
+    }
+}
+
+fn cg_emit_expr(ctx: CgCtx, expr: Expr, expected: Option[MType], nt: i64, nv: i64, nl: i64, nlp: i64) -> Result[CgExprRes, str] {
+    var stmts: list[str] = []
+    var types: list[MType] = []
+
+    return match expr {
+        Expr::IntLit(v) => Ok(cg_expr_res(str(v) + "LL", MType::TI64, nt, nv, nl, nlp, stmts, types))
+        Expr::FloatLit(fs) => Ok(cg_expr_res(fs + "f", MType::TF32, nt, nv, nl, nlp, stmts, types))
+        Expr::BoolLit(b) => {
+            var bl = "false"
+            if b {
+                bl = "true"
+            }
+            return Ok(cg_expr_res(bl, MType::TBool, nt, nv, nl, nlp, stmts, types))
+        }
+        Expr::StrLit(s) => Ok(cg_expr_res(cg_escape_c_str(s), MType::TStr, nt, nv, nl, nlp, stmts, types))
+        Expr::Ident(name) => {
+            let v_opt = cg_lookup_var(ctx, name)
+            return match v_opt {
+                Some(t) => Ok(cg_expr_res(cg_lookup_cname(ctx, name), t, nt, nv, nl, nlp, stmts, types))
+                None => {
+                    if name == "None" {
+                        let oty = expected.unwrap_or(MType::TVoid)
+                        let dst = "_t" + str(nt)
+                        stmts.push("    " + cg_c_type(oty) + " " + dst + " = {0};")
+                        return Ok(cg_expr_res(dst, oty, nt + 1, nv, nl, nlp, stmts, types))
+                    }
+                    return Err("codegen unknown ident " + name)
+                }
+            }
+        }
+        Expr::ListLit(items) => {
+            var elem_ty: Option[MType] = None
+            match expected {
+                Some(et) => {
+                    match et {
+                        MType::TList(xs) => {
+                            elem_ty = Some(xs[0])
+                        }
+                        _ => {}
+                    }
+                }
+                None => {}
+            }
+            var cur_t = nt
+            var cur_v = nv
+            var cur_l = nl
+            var cur_lp = nlp
+            var c_items: list[str] = []
+            for it in items {
+                let ir = cg_emit_expr(ctx, it, elem_ty, cur_t, cur_v, cur_l, cur_lp)?
+                for s in ir.stmts {
+                    stmts.push(s)
+                }
+                for t in ir.types {
+                    types.push(t)
+                }
+                cur_t = ir.next_tmp
+                cur_v = ir.next_var
+                cur_l = ir.next_lbl
+                cur_lp = ir.next_loop
+                if elem_ty.is_none() {
+                    elem_ty = Some(ir.ty)
+                }
+                let el = elem_ty.unwrap_or(ir.ty)
+                if cg_is_cow(el, ctx.schemas, ctx.enums) {
+                    let itmp = "_t" + str(cur_t)
+                    cur_t = cur_t + 1
+                    stmts.push("    " + cg_c_type(el) + " " + itmp + " = " + ir.c_expr + ";")
+                    stmts.push("    mc_mark_shared_" + cg_mangle(el) + "(&" + itmp + ");")
+                    c_items.push(itmp)
+                } else {
+                    c_items.push(ir.c_expr)
+                }
+            }
+            let el = elem_ty.unwrap_or(MType::TVoid)
+            let lty = MType::TList([el])
+            let ce = cg_c_type(el)
+            let dst = "_t" + str(cur_t)
+            cur_t = cur_t + 1
+            stmts.push("    McList " + dst + " = mc_list_new(sizeof(" + ce + "), " + str(c_items.len()) + "u);")
+            if c_items.len() > 0 {
+                stmts.push("    { " + ce + " *_lp = (" + ce + " *)" + dst + ".buf->data;")
+                for idx in 0..c_items.len() {
+                    stmts.push("      _lp[" + str(idx) + "u] = " + c_items[idx] + ";")
+                }
+                stmts.push("    }")
+            }
+            return Ok(cg_expr_res(dst, lty, cur_t, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        Expr::MapLit(mkeys, mvals) => {
+            var k_opt: Option[MType] = None
+            var v_opt: Option[MType] = None
+            match expected {
+                Some(et) => {
+                    match et {
+                        MType::TMap(kv) => {
+                            k_opt = Some(kv[0])
+                            v_opt = Some(kv[1])
+                        }
+                        _ => {}
+                    }
+                }
+                None => {}
+            }
+            var cur_t = nt
+            var cur_v = nv
+            var cur_l = nl
+            var cur_lp = nlp
+            var ck_list: list[str] = []
+            var cv_list: list[str] = []
+            for idx in 0..mkeys.len() {
+                let kr = cg_emit_expr(ctx, mkeys[idx], k_opt, cur_t, cur_v, cur_l, cur_lp)?
+                for s in kr.stmts {
+                    stmts.push(s)
+                }
+                for t in kr.types {
+                    types.push(t)
+                }
+                if k_opt.is_none() {
+                    k_opt = Some(kr.ty)
+                }
+                let vr = cg_emit_expr(ctx, mvals[idx], v_opt, kr.next_tmp, kr.next_var, kr.next_lbl, kr.next_loop)?
+                for s in vr.stmts {
+                    stmts.push(s)
+                }
+                for t in vr.types {
+                    types.push(t)
+                }
+                if v_opt.is_none() {
+                    v_opt = Some(vr.ty)
+                }
+                cur_t = vr.next_tmp
+                cur_v = vr.next_var
+                cur_l = vr.next_lbl
+                cur_lp = vr.next_loop
+                ck_list.push(kr.c_expr)
+                cv_list.push(vr.c_expr)
+            }
+            let kt = k_opt.unwrap_or(MType::TStr)
+            let vt = v_opt.unwrap_or(MType::TI64)
+            let mty = MType::TMap([kt, vt])
+            let ck = cg_c_type(kt)
+            let cv = cg_c_type(vt)
+            let dst = "_t" + str(cur_t)
+            cur_t = cur_t + 1
+            stmts.push("    McMap " + dst + " = mc_map_new(" + cg_map_key_kind(kt) + ", sizeof(" + ck + "), sizeof(" + cv + "));")
+            let mk = cg_mark_raw_fn(vt, ctx.schemas, ctx.enums)
+            for idx in 0..ck_list.len() {
+                let kt_tmp = "_t" + str(cur_t)
+                let vt_tmp = "_t" + str(cur_t + 1)
+                cur_t = cur_t + 2
+                stmts.push("    " + ck + " " + kt_tmp + " = " + ck_list[idx] + ";")
+                stmts.push("    " + cv + " " + vt_tmp + " = " + cv_list[idx] + ";")
+                if cg_is_cow(vt, ctx.schemas, ctx.enums) {
+                    stmts.push("    mc_mark_shared_" + cg_mangle(vt) + "(&" + vt_tmp + ");")
+                }
+                stmts.push("    mc_map_set_raw(&" + dst + ", " + cg_map_key_kind(kt) + ", sizeof(" + ck + "), sizeof(" + cv + "), &" + kt_tmp + ", &" + vt_tmp + ", " + mk + ");")
+            }
+            return Ok(cg_expr_res(dst, mty, cur_t, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        Expr::StructLit(sname, fnames, fvals) => {
+            var cur_t = nt
+            var cur_v = nv
+            var cur_l = nl
+            var cur_lp = nlp
+            var f_c: list[str] = []
+            var f_n: list[str] = []
+            var f_t: list[MType] = []
+            for idx in 0..fnames.len() {
+                let fnm = fnames[idx]
+                let fopt = c_schema_field_ty(ctx.schemas, sname, fnm)
+                let vr = cg_emit_expr(ctx, fvals[idx], fopt, cur_t, cur_v, cur_l, cur_lp)?
+                for s in vr.stmts {
+                    stmts.push(s)
+                }
+                for t in vr.types {
+                    types.push(t)
+                }
+                cur_t = vr.next_tmp
+                cur_v = vr.next_var
+                cur_l = vr.next_lbl
+                cur_lp = vr.next_loop
+                let fty = fopt.unwrap_or(vr.ty)
+                if cg_is_cow(fty, ctx.schemas, ctx.enums) {
+                    let ftmp = "_t" + str(cur_t)
+                    cur_t = cur_t + 1
+                    stmts.push("    " + cg_c_type(fty) + " " + ftmp + " = " + vr.c_expr + ";")
+                    stmts.push("    mc_mark_shared_" + cg_mangle(fty) + "(&" + ftmp + ");")
+                    f_c.push(ftmp)
+                } else {
+                    f_c.push(vr.c_expr)
+                }
+                f_n.push(fnm)
+                f_t.push(fty)
+            }
+            let sty = MType::TSchema(sname)
+            let dst = "_t" + str(cur_t)
+            cur_t = cur_t + 1
+            stmts.push("    McSchema_" + sname + " " + dst + " = {0};")
+            for idx in 0..f_n.len() {
+                stmts.push("    " + dst + ".f_" + f_n[idx] + " = " + f_c[idx] + ";")
+            }
+            return Ok(cg_expr_res(dst, sty, cur_t, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        Expr::Unary(op, inners) => {
+            let no_exp: Option[MType] = None
+            let ir = cg_emit_expr(ctx, inners[0], no_exp, nt, nv, nl, nlp)?
+            for s in ir.stmts {
+                stmts.push(s)
+            }
+            for t in ir.types {
+                types.push(t)
+            }
+            let dst = "_t" + str(ir.next_tmp)
+            stmts.push("    " + cg_c_type(ir.ty) + " " + dst + " = " + op + "(" + ir.c_expr + ");")
+            return Ok(cg_expr_res(dst, ir.ty, ir.next_tmp + 1, ir.next_var, ir.next_lbl, ir.next_loop, stmts, types))
+        }
+        Expr::Binary(op, pair) => {
+            let left = pair[0]
+            let right = pair[1]
+            let no_exp: Option[MType] = None
+            if op == "&&" || op == "||" {
+                let lr = cg_emit_expr(ctx, left, Some(MType::TBool), nt, nv, nl, nlp)?
+                for s in lr.stmts {
+                    stmts.push(s)
+                }
+                for t in lr.types {
+                    types.push(t)
+                }
+                let dst = "_t" + str(lr.next_tmp)
+                stmts.push("    bool " + dst + " = " + lr.c_expr + ";")
+                if op == "&&" {
+                    stmts.push("    if (" + dst + ") {")
+                } else {
+                    stmts.push("    if (!" + dst + ") {")
+                }
+                let rr = cg_emit_expr(ctx, right, Some(MType::TBool), lr.next_tmp + 1, lr.next_var, lr.next_lbl, lr.next_loop)?
+                for s in rr.stmts {
+                    stmts.push(s)
+                }
+                for t in rr.types {
+                    types.push(t)
+                }
+                stmts.push("    " + dst + " = " + rr.c_expr + ";")
+                stmts.push("    }")
+                return Ok(cg_expr_res(dst, MType::TBool, rr.next_tmp, rr.next_var, rr.next_lbl, rr.next_loop, stmts, types))
+            }
+
+            if op == "==" || op == "!=" {
+                var lc = ""
+                var rc = ""
+                var cmp_ty = MType::TVoid
+                var cur_t = nt
+                var cur_v = nv
+                var cur_l = nl
+                var cur_lp = nlp
+                if c_is_untyped_ctor(left) {
+                    let rr = cg_emit_expr(ctx, right, no_exp, nt, nv, nl, nlp)?
+                    for s in rr.stmts {
+                        stmts.push(s)
+                    }
+                    for t in rr.types {
+                        types.push(t)
+                    }
+                    let lr = cg_emit_expr(ctx, left, Some(rr.ty), rr.next_tmp, rr.next_var, rr.next_lbl, rr.next_loop)?
+                    for s in lr.stmts {
+                        stmts.push(s)
+                    }
+                    for t in lr.types {
+                        types.push(t)
+                    }
+                    lc = lr.c_expr
+                    rc = rr.c_expr
+                    cmp_ty = rr.ty
+                    cur_t = lr.next_tmp
+                    cur_v = lr.next_var
+                    cur_l = lr.next_lbl
+                    cur_lp = lr.next_loop
+                } else {
+                    let lr = cg_emit_expr(ctx, left, no_exp, nt, nv, nl, nlp)?
+                    for s in lr.stmts {
+                        stmts.push(s)
+                    }
+                    for t in lr.types {
+                        types.push(t)
+                    }
+                    let rr = cg_emit_expr(ctx, right, Some(lr.ty), lr.next_tmp, lr.next_var, lr.next_lbl, lr.next_loop)?
+                    for s in rr.stmts {
+                        stmts.push(s)
+                    }
+                    for t in rr.types {
+                        types.push(t)
+                    }
+                    lc = lr.c_expr
+                    rc = rr.c_expr
+                    cmp_ty = lr.ty
+                    cur_t = rr.next_tmp
+                    cur_v = rr.next_var
+                    cur_l = rr.next_lbl
+                    cur_lp = rr.next_loop
+                }
+                let dst = "_t" + str(cur_t)
+                var neg = ""
+                if op == "!=" {
+                    neg = "!"
+                }
+                stmts.push("    bool " + dst + " = " + neg + "mc_eq_" + cg_mangle(cmp_ty) + "(" + lc + ", " + rc + ");")
+                return Ok(cg_expr_res(dst, MType::TBool, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+            }
+
+            let lr = cg_emit_expr(ctx, left, no_exp, nt, nv, nl, nlp)?
+            for s in lr.stmts {
+                stmts.push(s)
+            }
+            for t in lr.types {
+                types.push(t)
+            }
+            let rr = cg_emit_expr(ctx, right, Some(lr.ty), lr.next_tmp, lr.next_var, lr.next_lbl, lr.next_loop)?
+            for s in rr.stmts {
+                stmts.push(s)
+            }
+            for t in rr.types {
+                types.push(t)
+            }
+            let dst = "_t" + str(rr.next_tmp)
+            if op == "+" && lr.ty == MType::TStr {
+                stmts.push("    const char *" + dst + " = mc_str_concat(&g_mc_arena, " + lr.c_expr + ", " + rr.c_expr + ");")
+                return Ok(cg_expr_res(dst, MType::TStr, rr.next_tmp + 1, rr.next_var, rr.next_lbl, rr.next_loop, stmts, types))
+            }
+            if (op == "<" || op == "<=" || op == ">" || op == ">=") && lr.ty == MType::TStr {
+                stmts.push("    bool " + dst + " = (strcmp(" + lr.c_expr + " ? " + lr.c_expr + " : \"\", " + rr.c_expr + " ? " + rr.c_expr + " : \"\") " + op + " 0);")
+                return Ok(cg_expr_res(dst, MType::TBool, rr.next_tmp + 1, rr.next_var, rr.next_lbl, rr.next_loop, stmts, types))
+            }
+            var rty = lr.ty
+            if op == "<" || op == "<=" || op == ">" || op == ">=" {
+                rty = MType::TBool
+            }
+            stmts.push("    " + cg_c_type(rty) + " " + dst + " = (" + lr.c_expr + " " + op + " " + rr.c_expr + ");")
+            return Ok(cg_expr_res(dst, rty, rr.next_tmp + 1, rr.next_var, rr.next_lbl, rr.next_loop, stmts, types))
+        }
+        Expr::Call(callees, args) => cg_emit_call(ctx, callees[0], args, expected, nt, nv, nl, nlp)
+        Expr::Field(objs, fname) => {
+            let no_exp: Option[MType] = None
+            let or = cg_emit_expr(ctx, objs[0], no_exp, nt, nv, nl, nlp)?
+            for s in or.stmts {
+                stmts.push(s)
+            }
+            for t in or.types {
+                types.push(t)
+            }
+            let fty = match or.ty {
+                MType::TProcResult => {
+                    if fname == "status" {
+                        return Ok(cg_expr_res(or.c_expr + ".status", MType::TI64, or.next_tmp, or.next_var, or.next_lbl, or.next_loop, stmts, types))
+                    }
+                    return Ok(cg_expr_res(or.c_expr + ".f_" + fname, MType::TStr, or.next_tmp, or.next_var, or.next_lbl, or.next_loop, stmts, types))
+                }
+                MType::TSchema(sname) => c_schema_field_ty(ctx.schemas, sname, fname).unwrap_or(MType::TVoid)
+                _ => MType::TVoid
+            }
+            var cf = "f_" + fname
+            if or.ty == MType::TProcResult && fname == "status" {
+                cf = "status"
+            }
+            let dst = "_t" + str(or.next_tmp)
+            stmts.push("    " + cg_c_type(fty) + " " + dst + " = " + or.c_expr + "." + cf + ";")
+            return Ok(cg_expr_res(dst, fty, or.next_tmp + 1, or.next_var, or.next_lbl, or.next_loop, stmts, types))
+        }
+        Expr::Index(objs, idxs) => {
+            let no_exp: Option[MType] = None
+            let or = cg_emit_expr(ctx, objs[0], no_exp, nt, nv, nl, nlp)?
+            for s in or.stmts {
+                stmts.push(s)
+            }
+            for t in or.types {
+                types.push(t)
+            }
+            return match or.ty {
+                MType::TList(elems) => {
+                    let el = elems[0]
+                    let ir = cg_emit_expr(ctx, idxs[0], Some(MType::TI64), or.next_tmp, or.next_var, or.next_lbl, or.next_loop)?
+                    for s in ir.stmts {
+                        stmts.push(s)
+                    }
+                    for t in ir.types {
+                        types.push(t)
+                    }
+                    let ce = cg_c_type(el)
+                    let dst = "_t" + str(ir.next_tmp)
+                    stmts.push("    " + ce + " " + dst + " = *(const " + ce + " *)mc_list_get_ptr(" + or.c_expr + ", " + ir.c_expr + ", sizeof(" + ce + "));")
+                    return Ok(cg_expr_res(dst, el, ir.next_tmp + 1, ir.next_var, ir.next_lbl, ir.next_loop, stmts, types))
+                }
+                MType::TMap(kv) => {
+                    let kt = kv[0]
+                    let vt = kv[1]
+                    let kr = cg_emit_expr(ctx, idxs[0], Some(kt), or.next_tmp, or.next_var, or.next_lbl, or.next_loop)?
+                    for s in kr.stmts {
+                        stmts.push(s)
+                    }
+                    for t in kr.types {
+                        types.push(t)
+                    }
+                    let cur_t = kr.next_tmp
+                    let ktmp = "_t" + str(cur_t)
+                    let dst = "_t" + str(cur_t + 1)
+                    let cv = cg_c_type(vt)
+                    stmts.push("    " + cg_c_type(kt) + " " + ktmp + " = " + kr.c_expr + ";")
+                    stmts.push("    " + cv + " " + dst + " = *(const " + cv + " *)mc_map_get_ptr(" + or.c_expr + ", &" + ktmp + ");")
+                    return Ok(cg_expr_res(dst, vt, cur_t + 2, kr.next_var, kr.next_lbl, kr.next_loop, stmts, types))
+                }
+                _ => Err("codegen invalid index")
+            }
+        }
+        Expr::EnumCtor(en, vn, args) => {
+            if en == "Option" {
+                if vn == "Some" {
+                    return cg_emit_call(ctx, Expr::Ident("Some"), args, expected, nt, nv, nl, nlp)
+                }
+                let oty = expected.unwrap_or(MType::TVoid)
+                let dst = "_t" + str(nt)
+                stmts.push("    " + cg_c_type(oty) + " " + dst + " = {0};")
+                return Ok(cg_expr_res(dst, oty, nt + 1, nv, nl, nlp, stmts, types))
+            }
+            if en == "Result" {
+                return cg_emit_call(ctx, Expr::Ident(vn), args, expected, nt, nv, nl, nlp)
+            }
+            let ev: list[VariantInfo] = []
+            let ei = ctx.enums.get(en, EnumInfo { name: en, variants: ev })
+            var v_tag = 0
+            var fts: list[MType] = []
+            for vi in 0..ei.variants.len() {
+                if ei.variants[vi].name == vn {
+                    v_tag = vi
+                    fts = ei.variants[vi].fields
+                    break
+                }
+            }
+            var cur_t = nt
+            var cur_v = nv
+            var cur_l = nl
+            var cur_lp = nlp
+            var fc: list[str] = []
+            for ai in 0..args.len() {
+                let ft = fts[ai]
+                let ar = cg_emit_expr(ctx, args[ai], Some(ft), cur_t, cur_v, cur_l, cur_lp)?
+                for s in ar.stmts {
+                    stmts.push(s)
+                }
+                for t in ar.types {
+                    types.push(t)
+                }
+                cur_t = ar.next_tmp
+                cur_v = ar.next_var
+                cur_l = ar.next_lbl
+                cur_lp = ar.next_loop
+                if cg_is_cow(ft, ctx.schemas, ctx.enums) {
+                    let ftmp = "_t" + str(cur_t)
+                    cur_t = cur_t + 1
+                    stmts.push("    " + cg_c_type(ft) + " " + ftmp + " = " + ar.c_expr + ";")
+                    stmts.push("    mc_mark_shared_" + cg_mangle(ft) + "(&" + ftmp + ");")
+                    fc.push(ftmp)
+                } else {
+                    fc.push(ar.c_expr)
+                }
+            }
+            let ety = MType::TEnum(en)
+            let dst = "_t" + str(cur_t)
+            cur_t = cur_t + 1
+            stmts.push("    McEnum_" + en + " " + dst + " = {0}; " + dst + ".tag = " + str(v_tag) + "LL;")
+            for fi in 0..fc.len() {
+                stmts.push("    " + dst + ".u.v" + str(v_tag) + ".f" + str(fi) + " = " + fc[fi] + ";")
+            }
+            return Ok(cg_expr_res(dst, ety, cur_t, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        Expr::Match(scrs, arms) => cg_emit_match(ctx, scrs[0], arms, expected, nt, nv, nl, nlp)
+        Expr::TryOp(inners) => {
+            var inner_exp: Option[MType] = None
+            match expected {
+                Some(et) => {
+                    match ctx.ret_ty {
+                        MType::TOption(_) => {
+                            let box: list[MType] = [et]
+                            inner_exp = Some(MType::TOption(box))
+                        }
+                        MType::TResult(rpair) => {
+                            let box: list[MType] = [et, rpair[1]]
+                            inner_exp = Some(MType::TResult(box))
+                        }
+                        _ => {}
+                    }
+                }
+                None => {}
+            }
+            let ir = cg_emit_expr(ctx, inners[0], inner_exp, nt, nv, nl, nlp)?
+            for s in ir.stmts {
+                stmts.push(s)
+            }
+            for t in ir.types {
+                types.push(t)
+            }
+            types.push(ctx.ret_ty)
+            var cur_t = ir.next_tmp
+            let stmp = "_t" + str(cur_t)
+            let dst = "_t" + str(cur_t + 1)
+            cur_t = cur_t + 2
+            stmts.push("    " + cg_c_type(ir.ty) + " " + stmp + " = " + ir.c_expr + ";")
+            return match ir.ty {
+                MType::TOption(xs) => {
+                    let ok_t = xs[0]
+                    types.push(ok_t)
+                    stmts.push("    if (" + stmp + ".tag == 0u) { " + cg_c_type(ctx.ret_ty) + " _ret_none = {0}; return _ret_none; }")
+                    stmts.push("    " + cg_c_type(ok_t) + " " + dst + " = " + stmp + ".val;")
+                    return Ok(cg_expr_res(dst, ok_t, cur_t, ir.next_var, ir.next_lbl, ir.next_loop, stmts, types))
+                }
+                MType::TResult(kv) => {
+                    let ok_t = kv[0]
+                    types.push(ok_t)
+                    stmts.push("    if (" + stmp + ".tag == 1u) { " + cg_c_type(ctx.ret_ty) + " _ret_err = {0}; _ret_err.tag = 1u; _ret_err.u.err = " + stmp + ".u.err; return _ret_err; }")
+                    stmts.push("    " + cg_c_type(ok_t) + " " + dst + " = " + stmp + ".u.ok;")
+                    return Ok(cg_expr_res(dst, ok_t, cur_t, ir.next_var, ir.next_lbl, ir.next_loop, stmts, types))
+                }
+                _ => Err("codegen invalid ? op")
+            }
+        }
+    }
+}
+
+fn cg_emit_block(ctx: CgCtx, block: list[Stmt], push_scope: bool, nt: i64, nv: i64, nl: i64, nlp: i64) -> Result[CgStmtRes, str] {
+    var stmts: list[str] = []
+    var types: list[MType] = []
+    var cur_t = nt
+    var cur_v = nv
+    var cur_l = nl
+    var cur_lp = nlp
+    var cur_scopes = ctx.scopes
+    var cur_cnames = ctx.c_names
+    if push_scope {
+        let es: map[str, MType] = {}
+        let ec: map[str, str] = {}
+        cur_scopes.push(es)
+        cur_cnames.push(ec)
+    }
+
+    for stmt in block {
+        let step_ctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, scopes: cur_scopes, c_names: cur_cnames, loop_id: ctx.loop_id }
+        match stmt {
+            Stmt::LetStmt(_, vname, ann_opt, val_e) => {
+                var exp_t: Option[MType] = None
+                match ann_opt {
+                    Some(ann) => {
+                        let resolved = c_resolve_type(ann, ctx.schemas, ctx.enums)?
+                        exp_t = Some(resolved)
+                    }
+                    None => {}
+                }
+                let vr = cg_emit_expr(step_ctx, val_e, exp_t, cur_t, cur_v, cur_l, cur_lp)?
+                for s in vr.stmts {
+                    stmts.push(s)
+                }
+                for t in vr.types {
+                    types.push(t)
+                }
+                cur_t = vr.next_tmp
+                cur_v = vr.next_var
+                cur_l = vr.next_lbl
+                cur_lp = vr.next_loop
+                let bind_t = exp_t.unwrap_or(vr.ty)
+                types.push(bind_t)
+                let cn = "v" + str(cur_v) + "_" + vname
+                cur_v = cur_v + 1
+                stmts.push("    " + cg_c_type(bind_t) + " " + cn + " = " + vr.c_expr + ";")
+                if cg_is_cow(bind_t, ctx.schemas, ctx.enums) {
+                    stmts.push("    mc_mark_shared_" + cg_mangle(bind_t) + "(&" + cn + ");")
+                }
+                let top = cur_scopes.len() - 1
+                var ts = cur_scopes[top]
+                var tc = cur_cnames[top]
+                ts[vname] = bind_t
+                tc[vname] = cn
+                cur_scopes[top] = ts
+                cur_cnames[top] = tc
+            }
+            Stmt::AssignVar(vname, val_e) => {
+                let vty = cg_lookup_var(step_ctx, vname).unwrap_or(MType::TVoid)
+                let cn = cg_lookup_cname(step_ctx, vname)
+                let vr = cg_emit_expr(step_ctx, val_e, Some(vty), cur_t, cur_v, cur_l, cur_lp)?
+                for s in vr.stmts {
+                    stmts.push(s)
+                }
+                for t in vr.types {
+                    types.push(t)
+                }
+                cur_t = vr.next_tmp
+                cur_v = vr.next_var
+                cur_l = vr.next_lbl
+                cur_lp = vr.next_loop
+                stmts.push("    " + cn + " = " + vr.c_expr + ";")
+                if cg_is_cow(vty, ctx.schemas, ctx.enums) {
+                    stmts.push("    mc_mark_shared_" + cg_mangle(vty) + "(&" + cn + ");")
+                }
+            }
+            Stmt::AssignPath(lhs_e, val_e) => {
+                let ptr = cg_emit_lvalue_ptr(step_ctx, lhs_e, cur_t, cur_v, cur_l, cur_lp)?
+                for s in ptr.stmts {
+                    stmts.push(s)
+                }
+                for t in ptr.types {
+                    types.push(t)
+                }
+                let vr = cg_emit_expr(step_ctx, val_e, Some(ptr.elem_ty), ptr.next_tmp, cur_v, cur_l, cur_lp)?
+                for s in vr.stmts {
+                    stmts.push(s)
+                }
+                for t in vr.types {
+                    types.push(t)
+                }
+                cur_t = vr.next_tmp
+                cur_v = vr.next_var
+                cur_l = vr.next_lbl
+                cur_lp = vr.next_loop
+                let vtmp = "_t" + str(cur_t)
+                cur_t = cur_t + 1
+                stmts.push("    " + cg_c_type(ptr.elem_ty) + " " + vtmp + " = " + vr.c_expr + ";")
+                if cg_is_cow(ptr.elem_ty, ctx.schemas, ctx.enums) {
+                    stmts.push("    mc_mark_shared_" + cg_mangle(ptr.elem_ty) + "(&" + vtmp + ");")
+                }
+                if ptr.is_map_index {
+                    let ck = cg_c_type(ptr.map_key_ty)
+                    let cv = cg_c_type(ptr.map_val_ty)
+                    let mk = cg_mark_raw_fn(ptr.map_val_ty, ctx.schemas, ctx.enums)
+                    stmts.push("    mc_map_set_raw(" + ptr.map_base_ptr + ", " + cg_map_key_kind(ptr.map_key_ty) + ", sizeof(" + ck + "), sizeof(" + cv + "), &" + ptr.map_key_expr + ", &" + vtmp + ", " + mk + ");")
+                } else {
+                    stmts.push("    *(" + ptr.ptr_expr + ") = " + vtmp + ";")
+                }
+            }
+            Stmt::IfStmt(cond_e, then_s, else_s) => {
+                let cr = cg_emit_expr(step_ctx, cond_e, Some(MType::TBool), cur_t, cur_v, cur_l, cur_lp)?
+                for s in cr.stmts {
+                    stmts.push(s)
+                }
+                for t in cr.types {
+                    types.push(t)
+                }
+                cur_t = cr.next_tmp
+                cur_v = cr.next_var
+                cur_l = cr.next_lbl
+                cur_lp = cr.next_loop
+                let else_lbl = "_L" + str(cur_l)
+                let end_lbl = "_L" + str(cur_l + 1)
+                cur_l = cur_l + 2
+                var j_tgt = end_lbl
+                if else_s.len() > 0 {
+                    j_tgt = else_lbl
+                }
+                stmts.push("    if (!(" + cr.c_expr + ")) goto " + j_tgt + ";")
+                let r1 = cg_emit_block(step_ctx, then_s, true, cur_t, cur_v, cur_l, cur_lp)?
+                for s in r1.stmts {
+                    stmts.push(s)
+                }
+                for t in r1.types {
+                    types.push(t)
+                }
+                cur_t = r1.next_tmp
+                cur_v = r1.next_var
+                cur_l = r1.next_lbl
+                cur_lp = r1.next_loop
+                if else_s.len() > 0 {
+                    stmts.push("    goto " + end_lbl + ";")
+                    stmts.push(else_lbl + ":;")
+                    let r2 = cg_emit_block(step_ctx, else_s, true, cur_t, cur_v, cur_l, cur_lp)?
+                    for s in r2.stmts {
+                        stmts.push(s)
+                    }
+                    for t in r2.types {
+                        types.push(t)
+                    }
+                    cur_t = r2.next_tmp
+                    cur_v = r2.next_var
+                    cur_l = r2.next_lbl
+                    cur_lp = r2.next_loop
+                }
+                stmts.push(end_lbl + ":;")
+            }
+            Stmt::WhileStmt(cond_e, body_s) => {
+                let lid = cur_lp
+                cur_lp = cur_lp + 1
+                let hdr = "_W" + str(lid) + "_h"
+                let cnt = "_W" + str(lid) + "_c"
+                let ext = "_W" + str(lid) + "_e"
+                stmts.push(hdr + ":;")
+                stmts.push(cnt + ":;")
+                let cr = cg_emit_expr(step_ctx, cond_e, Some(MType::TBool), cur_t, cur_v, cur_l, cur_lp)?
+                for s in cr.stmts {
+                    stmts.push(s)
+                }
+                for t in cr.types {
+                    types.push(t)
+                }
+                cur_t = cr.next_tmp
+                cur_v = cr.next_var
+                cur_l = cr.next_lbl
+                cur_lp = cr.next_loop
+                stmts.push("    if (!(" + cr.c_expr + ")) goto " + ext + ";")
+                let lctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, scopes: cur_scopes, c_names: cur_cnames, loop_id: lid }
+                let br = cg_emit_block(lctx, body_s, true, cur_t, cur_v, cur_l, cur_lp)?
+                for s in br.stmts {
+                    stmts.push(s)
+                }
+                for t in br.types {
+                    types.push(t)
+                }
+                cur_t = br.next_tmp
+                cur_v = br.next_var
+                cur_l = br.next_lbl
+                cur_lp = br.next_loop
+                stmts.push("    goto " + hdr + ";")
+                stmts.push(ext + ":;")
+            }
+            Stmt::ForRangeStmt(vname, st_e, en_e, body_s) => {
+                let sr = cg_emit_expr(step_ctx, st_e, Some(MType::TI64), cur_t, cur_v, cur_l, cur_lp)?
+                for s in sr.stmts {
+                    stmts.push(s)
+                }
+                for t in sr.types {
+                    types.push(t)
+                }
+                let er = cg_emit_expr(step_ctx, en_e, Some(MType::TI64), sr.next_tmp, sr.next_var, sr.next_lbl, sr.next_loop)?
+                for s in er.stmts {
+                    stmts.push(s)
+                }
+                for t in er.types {
+                    types.push(t)
+                }
+                cur_t = er.next_tmp
+                cur_v = er.next_var
+                cur_l = er.next_lbl
+                cur_lp = er.next_loop
+                let ivar = "v" + str(cur_v) + "_" + vname
+                let evar = "v" + str(cur_v + 1) + "__end"
+                cur_v = cur_v + 2
+                stmts.push("    int64_t " + ivar + " = " + sr.c_expr + ";")
+                stmts.push("    int64_t " + evar + " = " + er.c_expr + ";")
+                let lid = cur_lp
+                cur_lp = cur_lp + 1
+                let hdr = "_W" + str(lid) + "_h"
+                let cnt = "_W" + str(lid) + "_c"
+                let ext = "_W" + str(lid) + "_e"
+                stmts.push(hdr + ":;")
+                stmts.push("    if (!(" + ivar + " < " + evar + ")) goto " + ext + ";")
+                var ns = cur_scopes
+                var nc = cur_cnames
+                var lsc_t: map[str, MType] = {}
+                lsc_t[vname] = MType::TI64
+                var lsc_c: map[str, str] = {}
+                lsc_c[vname] = ivar
+                ns.push(lsc_t)
+                nc.push(lsc_c)
+                let lctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, scopes: ns, c_names: nc, loop_id: lid }
+                let br = cg_emit_block(lctx, body_s, false, cur_t, cur_v, cur_l, cur_lp)?
+                for s in br.stmts {
+                    stmts.push(s)
+                }
+                for t in br.types {
+                    types.push(t)
+                }
+                cur_t = br.next_tmp
+                cur_v = br.next_var
+                cur_l = br.next_lbl
+                cur_lp = br.next_loop
+                stmts.push(cnt + ":;")
+                stmts.push("    " + ivar + " = " + ivar + " + 1LL;")
+                stmts.push("    goto " + hdr + ";")
+                stmts.push(ext + ":;")
+            }
+            Stmt::ForInStmt(vname, iter_e, body_s) => {
+                let no_exp: Option[MType] = None
+                let ir = cg_emit_expr(step_ctx, iter_e, no_exp, cur_t, cur_v, cur_l, cur_lp)?
+                for s in ir.stmts {
+                    stmts.push(s)
+                }
+                for t in ir.types {
+                    types.push(t)
+                }
+                cur_t = ir.next_tmp
+                cur_v = ir.next_var
+                cur_l = ir.next_lbl
+                cur_lp = ir.next_loop
+                let el_ty = match ir.ty {
+                    MType::TList(xs) => xs[0]
+                    _ => MType::TVoid
+                }
+                types.push(el_ty)
+                let list_var = "v" + str(cur_v) + "__list"
+                let idx_var = "v" + str(cur_v + 1) + "__idx"
+                let len_var = "v" + str(cur_v + 2) + "__len"
+                let elem_var = "v" + str(cur_v + 3) + "_" + vname
+                cur_v = cur_v + 4
+                let ce = cg_c_type(el_ty)
+                stmts.push("    McList " + list_var + " = " + ir.c_expr + ";")
+                stmts.push("    int64_t " + len_var + " = mc_list_len(" + list_var + ");")
+                stmts.push("    int64_t " + idx_var + " = 0LL;")
+                let lid = cur_lp
+                cur_lp = cur_lp + 1
+                let hdr = "_W" + str(lid) + "_h"
+                let cnt = "_W" + str(lid) + "_c"
+                let ext = "_W" + str(lid) + "_e"
+                stmts.push(hdr + ":;")
+                stmts.push("    if (!(" + idx_var + " < " + len_var + ")) goto " + ext + ";")
+                stmts.push("    " + ce + " " + elem_var + " = *(const " + ce + " *)mc_list_get_ptr(" + list_var + ", " + idx_var + ", sizeof(" + ce + "));")
+                var ns = cur_scopes
+                var nc = cur_cnames
+                var lsc_t: map[str, MType] = {}
+                lsc_t[vname] = el_ty
+                var lsc_c: map[str, str] = {}
+                lsc_c[vname] = elem_var
+                ns.push(lsc_t)
+                nc.push(lsc_c)
+                let lctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, scopes: ns, c_names: nc, loop_id: lid }
+                let br = cg_emit_block(lctx, body_s, false, cur_t, cur_v, cur_l, cur_lp)?
+                for s in br.stmts {
+                    stmts.push(s)
+                }
+                for t in br.types {
+                    types.push(t)
+                }
+                cur_t = br.next_tmp
+                cur_v = br.next_var
+                cur_l = br.next_lbl
+                cur_lp = br.next_loop
+                stmts.push(cnt + ":;")
+                stmts.push("    " + idx_var + " = " + idx_var + " + 1LL;")
+                stmts.push("    goto " + hdr + ";")
+                stmts.push(ext + ":;")
+            }
+            Stmt::BreakStmt => {
+                stmts.push("    goto _W" + str(ctx.loop_id) + "_e;")
+            }
+            Stmt::ContinueStmt => {
+                stmts.push("    goto _W" + str(ctx.loop_id) + "_c;")
+            }
+            Stmt::ReturnStmt(val_opt) => {
+                match val_opt {
+                    Some(ve) => {
+                        let vr = cg_emit_expr(step_ctx, ve, Some(ctx.ret_ty), cur_t, cur_v, cur_l, cur_lp)?
+                        for s in vr.stmts {
+                            stmts.push(s)
+                        }
+                        for t in vr.types {
+                            types.push(t)
+                        }
+                        cur_t = vr.next_tmp
+                        cur_v = vr.next_var
+                        cur_l = vr.next_lbl
+                        cur_lp = vr.next_loop
+                        if cg_is_cow(ctx.ret_ty, ctx.schemas, ctx.enums) {
+                            let rt_tmp = "_t" + str(cur_t)
+                            cur_t = cur_t + 1
+                            stmts.push("    " + cg_c_type(ctx.ret_ty) + " " + rt_tmp + " = " + vr.c_expr + ";")
+                            stmts.push("    mc_mark_shared_" + cg_mangle(ctx.ret_ty) + "(&" + rt_tmp + ");")
+                            stmts.push("    return " + rt_tmp + ";")
+                        } else {
+                            stmts.push("    return " + vr.c_expr + ";")
+                        }
+                    }
+                    None => {
+                        stmts.push("    return;")
+                    }
+                }
+            }
+            Stmt::ExprStmt(e) => {
+                let no_exp: Option[MType] = None
+                let er = cg_emit_expr(step_ctx, e, no_exp, cur_t, cur_v, cur_l, cur_lp)?
+                for s in er.stmts {
+                    stmts.push(s)
+                }
+                for t in er.types {
+                    types.push(t)
+                }
+                cur_t = er.next_tmp
+                cur_v = er.next_var
+                cur_l = er.next_lbl
+                cur_lp = er.next_loop
+            }
+        }
+    }
+
+    return Ok(CgStmtRes { next_tmp: cur_t, next_var: cur_v, next_lbl: cur_l, next_loop: cur_lp, stmts: stmts, types: types })
+}
+
+fn cg_can_reach_hard(t: MType, targets: map[str, bool], schemas: map[str, SchemaInfo], enums: map[str, EnumInfo], seen: map[str, bool]) -> bool {
+    return match t {
+        MType::TList(_) => false
+        MType::TMap(_) => false
+        MType::TOption(xs) => {
+            let m = cg_mangle(t)
+            if targets.has(m) {
+                return true
+            }
+            if seen.has(m) {
+                return false
+            }
+            var ns = seen
+            ns[m] = true
+            return cg_can_reach_hard(xs[0], targets, schemas, enums, ns)
+        }
+        MType::TResult(kv) => {
+            let m = cg_mangle(t)
+            if targets.has(m) {
+                return true
+            }
+            if seen.has(m) {
+                return false
+            }
+            var ns = seen
+            ns[m] = true
+            return cg_can_reach_hard(kv[0], targets, schemas, enums, ns) || cg_can_reach_hard(kv[1], targets, schemas, enums, ns)
+        }
+        MType::TSchema(n) => {
+            let m = cg_mangle(t)
+            if targets.has(m) {
+                return true
+            }
+            if seen.has(m) {
+                return false
+            }
+            var ns = seen
+            ns[m] = true
+            let ef: list[str] = []
+            let et: list[MType] = []
+            let si = schemas.get(n, SchemaInfo { name: n, field_names: ef, field_types: et })
+            for ft in si.field_types {
+                if cg_can_reach_hard(ft, targets, schemas, enums, ns) {
+                    return true
+                }
+            }
+            return false
+        }
+        MType::TEnum(n) => {
+            let m = cg_mangle(t)
+            if targets.has(m) {
+                return true
+            }
+            if seen.has(m) {
+                return false
+            }
+            var ns = seen
+            ns[m] = true
+            let ev: list[VariantInfo] = []
+            let ei = enums.get(n, EnumInfo { name: n, variants: ev })
+            for v in ei.variants {
+                for ft in v.fields {
+                    if cg_can_reach_hard(ft, targets, schemas, enums, ns) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+        _ => false
+    }
+}
+
+schema CgOrderState {
+    visiting: map[str, bool]
+    emitted: map[str, bool]
+    deferred: list[MType]
+    out: list[MType]
+}
+
+fn cg_typedef_order_rec(t: MType, schemas: map[str, SchemaInfo], enums: map[str, EnumInfo], st: CgOrderState) -> CgOrderState {
+    var cur = st
+    let empty_m: map[str, bool] = {}
+    match t {
+        MType::TList(xs) => {
+            let inner = xs[0]
+            if cg_can_reach_hard(inner, cur.visiting, schemas, enums, empty_m) {
+                cur.deferred.push(inner)
+            } else {
+                cur = cg_typedef_order_rec(inner, schemas, enums, cur)
+            }
+        }
+        MType::TMap(kv) => {
+            for part in kv {
+                if cg_can_reach_hard(part, cur.visiting, schemas, enums, empty_m) {
+                    cur.deferred.push(part)
+                } else {
+                    cur = cg_typedef_order_rec(part, schemas, enums, cur)
+                }
+            }
+        }
+        MType::TOption(xs) => {
+            let m = cg_mangle(t)
+            if cur.emitted.has(m) || cur.visiting.has(m) {
+                return cur
+            }
+            cur.visiting[m] = true
+            cur = cg_typedef_order_rec(xs[0], schemas, enums, cur)
+            cur.visiting.remove(m)
+            if !cur.emitted.has(m) {
+                cur.emitted[m] = true
+                cur.out.push(t)
+            }
+        }
+        MType::TResult(kv) => {
+            let m = cg_mangle(t)
+            if cur.emitted.has(m) || cur.visiting.has(m) {
+                return cur
+            }
+            cur.visiting[m] = true
+            cur = cg_typedef_order_rec(kv[0], schemas, enums, cur)
+            cur = cg_typedef_order_rec(kv[1], schemas, enums, cur)
+            cur.visiting.remove(m)
+            if !cur.emitted.has(m) {
+                cur.emitted[m] = true
+                cur.out.push(t)
+            }
+        }
+        MType::TSchema(n) => {
+            let m = cg_mangle(t)
+            if cur.emitted.has(m) || cur.visiting.has(m) {
+                return cur
+            }
+            cur.visiting[m] = true
+            let ef: list[str] = []
+            let et: list[MType] = []
+            let si = schemas.get(n, SchemaInfo { name: n, field_names: ef, field_types: et })
+            for ft in si.field_types {
+                cur = cg_typedef_order_rec(ft, schemas, enums, cur)
+            }
+            cur.visiting.remove(m)
+            if !cur.emitted.has(m) {
+                cur.emitted[m] = true
+                cur.out.push(t)
+            }
+        }
+        MType::TEnum(n) => {
+            let m = cg_mangle(t)
+            if cur.emitted.has(m) || cur.visiting.has(m) {
+                return cur
+            }
+            cur.visiting[m] = true
+            let ev: list[VariantInfo] = []
+            let ei = enums.get(n, EnumInfo { name: n, variants: ev })
+            for v in ei.variants {
+                for ft in v.fields {
+                    cur = cg_typedef_order_rec(ft, schemas, enums, cur)
+                }
+            }
+            cur.visiting.remove(m)
+            if !cur.emitted.has(m) {
+                cur.emitted[m] = true
+                cur.out.push(t)
+            }
+        }
+        _ => {}
+    }
+    return cur
+}
+
+fn cg_collect_helpers_rec(t: MType, schemas: map[str, SchemaInfo], enums: map[str, EnumInfo], st: CgOrderState) -> CgOrderState {
+    let m = cg_mangle(t)
+    if st.emitted.has(m) || st.visiting.has(m) {
+        return st
+    }
+    var cur = st
+    cur.visiting[m] = true
+    match t {
+        MType::TList(xs) => {
+            cur = cg_collect_helpers_rec(xs[0], schemas, enums, cur)
+        }
+        MType::TMap(kv) => {
+            cur = cg_collect_helpers_rec(kv[0], schemas, enums, cur)
+            cur = cg_collect_helpers_rec(kv[1], schemas, enums, cur)
+        }
+        MType::TOption(xs) => {
+            cur = cg_collect_helpers_rec(xs[0], schemas, enums, cur)
+        }
+        MType::TResult(kv) => {
+            cur = cg_collect_helpers_rec(kv[0], schemas, enums, cur)
+            cur = cg_collect_helpers_rec(kv[1], schemas, enums, cur)
+        }
+        MType::TSchema(n) => {
+            let ef: list[str] = []
+            let et: list[MType] = []
+            let si = schemas.get(n, SchemaInfo { name: n, field_names: ef, field_types: et })
+            for ft in si.field_types {
+                cur = cg_collect_helpers_rec(ft, schemas, enums, cur)
+            }
+        }
+        MType::TEnum(n) => {
+            let ev: list[VariantInfo] = []
+            let ei = enums.get(n, EnumInfo { name: n, variants: ev })
+            for v in ei.variants {
+                for ft in v.fields {
+                    cur = cg_collect_helpers_rec(ft, schemas, enums, cur)
+                }
+            }
+        }
+        _ => {}
+    }
+    cur.visiting.remove(m)
+    cur.emitted[m] = true
+    cur.out.push(t)
+    return cur
+}
+
+fn cg_is_primitive_builtin(t: MType) -> bool {
+    return t == MType::TI64 || t == MType::TF32 || t == MType::TBool || t == MType::TStr || t == MType::TVoid || t == MType::TProcResult
+}
+
+fn emit_c99(checked: CheckedProgram) -> Result[str, str] {
+    var out: list[str] = []
+    out.push(emit_runtime_c())
+
+    var all_types: map[str, MType] = {}
+    for s in checked.prog.schemas {
+        let st = MType::TSchema(s.name)
+        all_types[cg_mangle(st)] = st
+    }
+    for e in checked.prog.enums {
+        let et = MType::TEnum(e.name)
+        all_types[cg_mangle(et)] = et
+    }
+    let empty_p: list[str] = []
+    let empty_pt: list[MType] = []
+    for f in checked.prog.fns {
+        let sig = checked.fns.get(f.name, FnSigInfo { name: f.name, param_names: empty_p, param_types: empty_pt, ret_ty: MType::TVoid })
+        for pt in sig.param_types {
+            all_types[cg_mangle(pt)] = pt
+        }
+        all_types[cg_mangle(sig.ret_ty)] = sig.ret_ty
+    }
+
+    var fn_lines: list[str] = []
+    for f in checked.prog.fns {
+        let sig = checked.fns.get(f.name, FnSigInfo { name: f.name, param_names: empty_p, param_types: empty_pt, ret_ty: MType::TVoid })
+        var p_strs: list[str] = []
+        var sc_t: map[str, MType] = {}
+        var sc_c: map[str, str] = {}
+        for i in 0..sig.param_names.len() {
+            let pname = sig.param_names[i]
+            let pty = sig.param_types[i]
+            let c_param = "p_" + str(i) + "_" + pname
+            p_strs.push(cg_c_type(pty) + " " + c_param)
+            sc_t[pname] = pty
+            sc_c[pname] = c_param
+        }
+        var p_list = "void"
+        if p_strs.len() > 0 {
+            p_list = str.join(p_strs, ", ")
+        }
+        fn_lines.push("static " + cg_c_type(sig.ret_ty) + " mc_fn_" + f.name + "(" + p_list + ") {")
+        let scopes: list[map[str, MType]] = [sc_t]
+        let cnames: list[map[str, str]] = [sc_c]
+        let fctx = CgCtx { schemas: checked.schemas, enums: checked.enums, fns: checked.fns, ret_ty: sig.ret_ty, scopes: scopes, c_names: cnames, loop_id: 0 }
+        let bres = cg_emit_block(fctx, f.body, false, 0, sig.param_names.len(), 0, 0)?
+        for t in bres.types {
+            all_types[cg_mangle(t)] = t
+        }
+        for s in bres.stmts {
+            fn_lines.push(s)
+        }
+        if sig.ret_ty != MType::TVoid {
+            fn_lines.push("    { " + cg_c_type(sig.ret_ty) + " _fb = " + cg_zero_init(sig.ret_ty) + "; return _fb; }")
+        }
+        fn_lines.push("}")
+        fn_lines.push("")
+    }
+
+    // 1. Unified composite typedefs
+    let keys = all_types.keys()
+    let m1: map[str, bool] = {}
+    let m2: map[str, bool] = {}
+    let edef: list[MType] = []
+    let eout: list[MType] = []
+    var ord_st = CgOrderState { visiting: m1, emitted: m2, deferred: edef, out: eout }
+    for k in keys {
+        ord_st.deferred.push(all_types.get(k, MType::TVoid))
+    }
+    var qi = 0
+    while qi < ord_st.deferred.len() {
+        let cur_ty = ord_st.deferred[qi]
+        qi = qi + 1
+        ord_st = cg_typedef_order_rec(cur_ty, checked.schemas, checked.enums, ord_st)
+    }
+
+    for ty in ord_st.out {
+        match ty {
+            MType::TSchema(name) => {
+                let ef: list[str] = []
+                let et: list[MType] = []
+                let si = checked.schemas.get(name, SchemaInfo { name: name, field_names: ef, field_types: et })
+                out.push("typedef struct McSchema_" + name + " {")
+                if si.field_names.len() == 0 {
+                    out.push("    int _empty;")
+                } else {
+                    for fi in 0..si.field_names.len() {
+                        out.push("    " + cg_c_type(si.field_types[fi]) + " f_" + si.field_names[fi] + ";")
+                    }
+                }
+                out.push("} McSchema_" + name + ";")
+                out.push("")
+            }
+            MType::TEnum(name) => {
+                let ev: list[VariantInfo] = []
+                let ei = checked.enums.get(name, EnumInfo { name: name, variants: ev })
+                out.push("typedef struct McEnum_" + name + " {")
+                out.push("    int64_t tag;")
+                out.push("    union {")
+                out.push("        int _dummy;")
+                for vi in 0..ei.variants.len() {
+                    let fts = ei.variants[vi].fields
+                    if fts.len() > 0 {
+                        out.push("        struct {")
+                        for fi in 0..fts.len() {
+                            out.push("            " + cg_c_type(fts[fi]) + " f" + str(fi) + ";")
+                        }
+                        out.push("        } v" + str(vi) + ";")
+                    }
+                }
+                out.push("    } u;")
+                out.push("} McEnum_" + name + ";")
+                out.push("")
+            }
+            MType::TOption(xs) => {
+                let ct = cg_c_type(ty)
+                out.push("typedef struct " + ct + " { uint8_t tag; " + cg_c_type(xs[0]) + " val; } " + ct + ";")
+                out.push("")
+            }
+            MType::TResult(kv) => {
+                let ct = cg_c_type(ty)
+                out.push("typedef struct " + ct + " { uint8_t tag; union { " + cg_c_type(kv[0]) + " ok; " + cg_c_type(kv[1]) + " err; } u; } " + ct + ";")
+                out.push("")
+            }
+            _ => {}
+        }
+    }
+
+    // 2. Helper order & forward declarations
+    let hm1: map[str, bool] = {}
+    let hm2: map[str, bool] = {}
+    let he1: list[MType] = []
+    let he2: list[MType] = []
+    var hst = CgOrderState { visiting: hm1, emitted: hm2, deferred: he1, out: he2 }
+    for k in keys {
+        hst = cg_collect_helpers_rec(all_types.get(k, MType::TVoid), checked.schemas, checked.enums, hst)
+    }
+
+    for ty in hst.out {
+        if cg_is_primitive_builtin(ty) {
+            continue
+        }
+        let m = cg_mangle(ty)
+        let ct = cg_c_type(ty)
+        if cg_is_cow(ty, checked.schemas, checked.enums) {
+            out.push("static void mc_mark_shared_" + m + "(" + ct + " *v);")
+            out.push("static void mc_mark_raw_" + m + "(void *p);")
+        }
+        out.push("static bool mc_eq_" + m + "(" + ct + " a, " + ct + " b);")
+        out.push("static void mc_fmt_" + m + "(McStrBuf *sb, " + ct + " v, bool q);")
+    }
+    out.push("")
+
+    // 3. Helper definitions
+    for ty in hst.out {
+        if cg_is_primitive_builtin(ty) {
+            continue
+        }
+        let m = cg_mangle(ty)
+        let ct = cg_c_type(ty)
+        if cg_is_cow(ty, checked.schemas, checked.enums) {
+            out.push("static void mc_mark_shared_" + m + "(" + ct + " *v) {")
+            match ty {
+                MType::TList(_) => {
+                    out.push("    if (v && v->buf) v->buf->shared = true;")
+                }
+                MType::TMap(_) => {
+                    out.push("    if (v && v->buf) v->buf->shared = true;")
+                }
+                MType::TOption(xs) => {
+                    if cg_is_cow(xs[0], checked.schemas, checked.enums) {
+                        out.push("    if (v && v->tag == 1u) mc_mark_shared_" + cg_mangle(xs[0]) + "(&v->val);")
+                    }
+                }
+                MType::TResult(kv) => {
+                    if cg_is_cow(kv[0], checked.schemas, checked.enums) {
+                        out.push("    if (v && v->tag == 0u) mc_mark_shared_" + cg_mangle(kv[0]) + "(&v->u.ok);")
+                    }
+                    if cg_is_cow(kv[1], checked.schemas, checked.enums) {
+                        out.push("    if (v && v->tag == 1u) mc_mark_shared_" + cg_mangle(kv[1]) + "(&v->u.err);")
+                    }
+                }
+                MType::TSchema(sn) => {
+                    let ef: list[str] = []
+                    let et: list[MType] = []
+                    let si = checked.schemas.get(sn, SchemaInfo { name: sn, field_names: ef, field_types: et })
+                    for fi in 0..si.field_names.len() {
+                        if cg_is_cow(si.field_types[fi], checked.schemas, checked.enums) {
+                            out.push("    mc_mark_shared_" + cg_mangle(si.field_types[fi]) + "(&v->f_" + si.field_names[fi] + ");")
+                        }
+                    }
+                }
+                MType::TEnum(en) => {
+                    let ev: list[VariantInfo] = []
+                    let ei = checked.enums.get(en, EnumInfo { name: en, variants: ev })
+                    out.push("    if (!v) return; switch (v->tag) {")
+                    for vi in 0..ei.variants.len() {
+                        let fts = ei.variants[vi].fields
+                        var any_c = false
+                        for ft in fts {
+                            if cg_is_cow(ft, checked.schemas, checked.enums) {
+                                any_c = true
+                            }
+                        }
+                        if any_c {
+                            out.push("        case " + str(vi) + "LL:")
+                            for fi in 0..fts.len() {
+                                if cg_is_cow(fts[fi], checked.schemas, checked.enums) {
+                                    out.push("            mc_mark_shared_" + cg_mangle(fts[fi]) + "(&v->u.v" + str(vi) + ".f" + str(fi) + ");")
+                                }
+                            }
+                            out.push("            break;")
+                        }
+                    }
+                    out.push("        default: break; }")
+                }
+                _ => {}
+            }
+            out.push("}")
+            out.push("static void mc_mark_raw_" + m + "(void *p) { mc_mark_shared_" + m + "((" + ct + " *)p); }")
+        }
+
+        // mc_eq_*
+        out.push("static bool mc_eq_" + m + "(" + ct + " a, " + ct + " b) {")
+        match ty {
+            MType::TList(xs) => {
+                let ci = cg_c_type(xs[0])
+                let im = cg_mangle(xs[0])
+                out.push("    size_t la = a.buf ? a.buf->len : 0, lb = b.buf ? b.buf->len : 0; if (la != lb) return false;")
+                out.push("    const " + ci + " *pa = a.buf ? (const " + ci + " *)a.buf->data : NULL;")
+                out.push("    const " + ci + " *pb = b.buf ? (const " + ci + " *)b.buf->data : NULL;")
+                out.push("    for (size_t i = 0; i < la; i++) if (!mc_eq_" + im + "(pa[i], pb[i])) return false;")
+                out.push("    return true;")
+            }
+            MType::TMap(kv) => {
+                let ck = cg_c_type(kv[0])
+                let cv = cg_c_type(kv[1])
+                let km = cg_mangle(kv[0])
+                let vm = cg_mangle(kv[1])
+                out.push("    size_t la = a.buf ? a.buf->len : 0, lb = b.buf ? b.buf->len : 0; if (la != lb) return false;")
+                out.push("    const " + ck + " *ka = a.buf ? (const " + ck + " *)a.buf->keys : NULL;")
+                out.push("    const " + ck + " *kb = b.buf ? (const " + ck + " *)b.buf->keys : NULL;")
+                out.push("    const " + cv + " *va = a.buf ? (const " + cv + " *)a.buf->vals : NULL;")
+                out.push("    const " + cv + " *vb = b.buf ? (const " + cv + " *)b.buf->vals : NULL;")
+                out.push("    for (size_t i = 0; i < la; i++) { if (!mc_eq_" + km + "(ka[i], kb[i])) return false; if (!mc_eq_" + vm + "(va[i], vb[i])) return false; }")
+                out.push("    return true;")
+            }
+            MType::TOption(xs) => {
+                out.push("    if (a.tag != b.tag) return false; if (a.tag == 0u) return true;")
+                out.push("    return mc_eq_" + cg_mangle(xs[0]) + "(a.val, b.val);")
+            }
+            MType::TResult(kv) => {
+                out.push("    if (a.tag != b.tag) return false;")
+                out.push("    if (a.tag == 0u) return mc_eq_" + cg_mangle(kv[0]) + "(a.u.ok, b.u.ok);")
+                out.push("    return mc_eq_" + cg_mangle(kv[1]) + "(a.u.err, b.u.err);")
+            }
+            MType::TSchema(sn) => {
+                let ef: list[str] = []
+                let et: list[MType] = []
+                let si = checked.schemas.get(sn, SchemaInfo { name: sn, field_names: ef, field_types: et })
+                for fi in 0..si.field_names.len() {
+                    let fnm = si.field_names[fi]
+                    out.push("    if (!mc_eq_" + cg_mangle(si.field_types[fi]) + "(a.f_" + fnm + ", b.f_" + fnm + ")) return false;")
+                }
+                out.push("    return true;")
+            }
+            MType::TEnum(en) => {
+                let ev: list[VariantInfo] = []
+                let ei = checked.enums.get(en, EnumInfo { name: en, variants: ev })
+                out.push("    if (a.tag != b.tag) return false; switch (a.tag) {")
+                for vi in 0..ei.variants.len() {
+                    let fts = ei.variants[vi].fields
+                    if fts.len() > 0 {
+                        out.push("        case " + str(vi) + "LL:")
+                        for fi in 0..fts.len() {
+                            out.push("            if (!mc_eq_" + cg_mangle(fts[fi]) + "(a.u.v" + str(vi) + ".f" + str(fi) + ", b.u.v" + str(vi) + ".f" + str(fi) + ")) return false;")
+                        }
+                        out.push("            return true;")
+                    }
+                }
+                out.push("        default: return true; }")
+            }
+            _ => {
+                out.push("    (void)a; (void)b; return true;")
+            }
+        }
+        out.push("}")
+
+        // mc_fmt_*
+        out.push("static void mc_fmt_" + m + "(McStrBuf *sb, " + ct + " v, bool q) {")
+        out.push("    (void)q;")
+        match ty {
+            MType::TList(xs) => {
+                let ci = cg_c_type(xs[0])
+                let im = cg_mangle(xs[0])
+                out.push("    mc_sb_push_bytes(sb, \"[\", 1); size_t n = v.buf ? v.buf->len : 0; const " + ci + " *p = v.buf ? (const " + ci + " *)v.buf->data : NULL;")
+                out.push("    for (size_t i = 0; i < n; i++) { if (i > 0) mc_sb_push_bytes(sb, \", \", 2); mc_fmt_" + im + "(sb, p[i], true); }")
+                out.push("    mc_sb_push_bytes(sb, \"]\", 1);")
+            }
+            MType::TMap(kv) => {
+                let ck = cg_c_type(kv[0])
+                let cv = cg_c_type(kv[1])
+                let km = cg_mangle(kv[0])
+                let vm = cg_mangle(kv[1])
+                out.push("    mc_sb_push_bytes(sb, \"{\", 1); size_t n = v.buf ? v.buf->len : 0;")
+                out.push("    const " + ck + " *ks = v.buf ? (const " + ck + " *)v.buf->keys : NULL; const " + cv + " *vs = v.buf ? (const " + cv + " *)v.buf->vals : NULL;")
+                out.push("    for (size_t i = 0; i < n; i++) { if (i > 0) mc_sb_push_bytes(sb, \", \", 2); mc_fmt_" + km + "(sb, ks[i], true); mc_sb_push_bytes(sb, \": \", 2); mc_fmt_" + vm + "(sb, vs[i], true); }")
+                out.push("    mc_sb_push_bytes(sb, \"}\", 1);")
+            }
+            MType::TOption(xs) => {
+                out.push("    if (v.tag == 0u) { mc_sb_push_str(sb, \"None\"); } else { mc_sb_push_str(sb, \"Some(\"); mc_fmt_" + cg_mangle(xs[0]) + "(sb, v.val, true); mc_sb_push_bytes(sb, \")\", 1); }")
+            }
+            MType::TResult(kv) => {
+                out.push("    if (v.tag == 0u) { mc_sb_push_str(sb, \"Ok(\"); mc_fmt_" + cg_mangle(kv[0]) + "(sb, v.u.ok, true); mc_sb_push_bytes(sb, \")\", 1); }")
+                out.push("    else { mc_sb_push_str(sb, \"Err(\"); mc_fmt_" + cg_mangle(kv[1]) + "(sb, v.u.err, true); mc_sb_push_bytes(sb, \")\", 1); }")
+            }
+            MType::TSchema(sn) => {
+                let ef: list[str] = []
+                let et: list[MType] = []
+                let si = checked.schemas.get(sn, SchemaInfo { name: sn, field_names: ef, field_types: et })
+                out.push("    mc_sb_push_str(sb, \"" + sn + " { \");")
+                for fi in 0..si.field_names.len() {
+                    if fi > 0 {
+                        out.push("    mc_sb_push_bytes(sb, \", \", 2);")
+                    }
+                    let fnm = si.field_names[fi]
+                    out.push("    mc_sb_push_str(sb, \"" + fnm + ": \"); mc_fmt_" + cg_mangle(si.field_types[fi]) + "(sb, v.f_" + fnm + ", true);")
+                }
+                out.push("    mc_sb_push_str(sb, \" }\");")
+            }
+            MType::TEnum(en) => {
+                let ev: list[VariantInfo] = []
+                let ei = checked.enums.get(en, EnumInfo { name: en, variants: ev })
+                out.push("    switch (v.tag) {")
+                for vi in 0..ei.variants.len() {
+                    let vinfo = ei.variants[vi]
+                    out.push("        case " + str(vi) + "LL:")
+                    if vinfo.fields.len() == 0 {
+                        out.push("            mc_sb_push_str(sb, \"" + en + "::" + vinfo.name + "\");")
+                    } else {
+                        out.push("            mc_sb_push_str(sb, \"" + en + "::" + vinfo.name + "(\");")
+                        for fi in 0..vinfo.fields.len() {
+                            if fi > 0 {
+                                out.push("            mc_sb_push_bytes(sb, \", \", 2);")
+                            }
+                            out.push("            mc_fmt_" + cg_mangle(vinfo.fields[fi]) + "(sb, v.u.v" + str(vi) + ".f" + str(fi) + ", true);")
+                        }
+                        out.push("            mc_sb_push_bytes(sb, \")\", 1);")
+                    }
+                    out.push("            break;")
+                }
+                out.push("        default: break; }")
+            }
+            _ => {}
+        }
+        out.push("}")
+        out.push("")
+    }
+
+    // 4. Function forward declarations
+    for f in checked.prog.fns {
+        let sig = checked.fns.get(f.name, FnSigInfo { name: f.name, param_names: empty_p, param_types: empty_pt, ret_ty: MType::TVoid })
+        var p_strs: list[str] = []
+        for i in 0..sig.param_types.len() {
+            p_strs.push(cg_c_type(sig.param_types[i]) + " p" + str(i))
+        }
+        var p_list = "void"
+        if p_strs.len() > 0 {
+            p_list = str.join(p_strs, ", ")
+        }
+        out.push("static " + cg_c_type(sig.ret_ty) + " mc_fn_" + f.name + "(" + p_list + ");")
+    }
+    out.push("")
+
+    // 5. Function bodies
+    for fl in fn_lines {
+        out.push(fl)
+    }
+
+    // 6. C main entrypoint
+    out.push("int main(int argc, char **argv) {")
+    out.push("    g_mc_argc = argc;")
+    out.push("    g_mc_argv = argv;")
+    out.push("    mc_fn_main();")
+    out.push("    mc_free_all();")
+    out.push("    return 0;")
+    out.push("}")
+    return Ok(str.join(out, "\n") + "\n")
+}

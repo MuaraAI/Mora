@@ -1,0 +1,756 @@
+import "./token.mr"
+import "./ast.mr"
+schema ParseTypeRes {
+    ty: TypeAnn
+    pos: i64
+}
+
+schema ParseExprRes {
+    expr: Expr
+    pos: i64
+}
+
+schema ParseExprListRes {
+    exprs: list[Expr]
+    pos: i64
+}
+
+schema ParseStmtRes {
+    stmt: Stmt
+    pos: i64
+}
+
+schema ParseBlockRes {
+    stmts: list[Stmt]
+    pos: i64
+}
+
+schema ParsePatRes {
+    pat: MatchPat
+    pos: i64
+}
+
+fn p_tok(tokens: list[Token], pos: i64) -> Token {
+    if pos >= tokens.len() {
+        return tokens[tokens.len() - 1]
+    }
+    return tokens[pos]
+}
+
+fn p_skip_nl(tokens: list[Token], start: i64) -> i64 {
+    var pos = start
+    while pos < tokens.len() && tokens[pos].kind == TokKind::Newline {
+        pos = pos + 1
+    }
+    return pos
+}
+
+fn p_err(filename: str, tok: Token, msg: str) -> str {
+    return filename + ":" + str(tok.line) + ":" + str(tok.col) + ": " + msg + " (found " + tok_kind_name(tok.kind) + ")"
+}
+
+fn p_expect_kind(filename: str, tokens: list[Token], pos: i64, expected: TokKind, skip_before: bool) -> Result[i64, str] {
+    var cur = pos
+    if skip_before {
+        cur = p_skip_nl(tokens, cur)
+    }
+    let tok = p_tok(tokens, cur)
+    if tok.kind != expected {
+        return Err(p_err(filename, tok, "expected " + tok_kind_name(expected)))
+    }
+    return Ok(cur + 1)
+}
+
+fn p_expect_ident(filename: str, tokens: list[Token], pos: i64, what: str, skip_before: bool) -> Result[i64, str] {
+    var cur = pos
+    if skip_before {
+        cur = p_skip_nl(tokens, cur)
+    }
+    let tok = p_tok(tokens, cur)
+    if tok.kind != TokKind::Ident {
+        return Err(p_err(filename, tok, "expected " + what))
+    }
+    return Ok(cur)
+}
+
+fn p_expect_stmt_end(filename: str, tokens: list[Token], pos: i64) -> Result[i64, str] {
+    let tok = p_tok(tokens, pos)
+    if tok.kind == TokKind::Newline || tok.kind == TokKind::RBrace || tok.kind == TokKind::Eof {
+        return Ok(p_skip_nl(tokens, pos))
+    }
+    return Err(p_err(filename, tok, "expected newline or '}' after statement"))
+}
+
+fn p_parse_type_ann(filename: str, tokens: list[Token], start: i64) -> Result[ParseTypeRes, str] {
+    var pos = p_skip_nl(tokens, start)
+    let tok = p_tok(tokens, pos)
+    if tok.kind != TokKind::Ident {
+        return Err(p_err(filename, tok, "expected type name"))
+    }
+    let name = tok.text
+    pos = pos + 1
+
+    if name == "i64" {
+        return Ok(ParseTypeRes { ty: TypeAnn::TI64, pos: pos })
+    }
+    if name == "f32" {
+        return Ok(ParseTypeRes { ty: TypeAnn::TF32, pos: pos })
+    }
+    if name == "bool" {
+        return Ok(ParseTypeRes { ty: TypeAnn::TBool, pos: pos })
+    }
+    if name == "str" {
+        return Ok(ParseTypeRes { ty: TypeAnn::TStr, pos: pos })
+    }
+    if name == "ProcResult" {
+        return Ok(ParseTypeRes { ty: TypeAnn::TProcResult, pos: pos })
+    }
+    if name == "list" {
+        pos = p_expect_kind(filename, tokens, pos, TokKind::LBracket, false)?
+        let inner = p_parse_type_ann(filename, tokens, pos)?
+        pos = p_expect_kind(filename, tokens, inner.pos, TokKind::RBracket, true)?
+        let boxed: list[TypeAnn] = [inner.ty]
+        return Ok(ParseTypeRes { ty: TypeAnn::TList(boxed), pos: pos })
+    }
+    if name == "Option" {
+        pos = p_expect_kind(filename, tokens, pos, TokKind::LBracket, false)?
+        let inner = p_parse_type_ann(filename, tokens, pos)?
+        pos = p_expect_kind(filename, tokens, inner.pos, TokKind::RBracket, true)?
+        let boxed: list[TypeAnn] = [inner.ty]
+        return Ok(ParseTypeRes { ty: TypeAnn::TOption(boxed), pos: pos })
+    }
+    if name == "map" {
+        pos = p_expect_kind(filename, tokens, pos, TokKind::LBracket, false)?
+        let k = p_parse_type_ann(filename, tokens, pos)?
+        pos = p_expect_kind(filename, tokens, k.pos, TokKind::Comma, true)?
+        let v = p_parse_type_ann(filename, tokens, pos)?
+        pos = p_expect_kind(filename, tokens, v.pos, TokKind::RBracket, true)?
+        let pair: list[TypeAnn] = [k.ty, v.ty]
+        return Ok(ParseTypeRes { ty: TypeAnn::TMap(pair), pos: pos })
+    }
+    if name == "Result" {
+        pos = p_expect_kind(filename, tokens, pos, TokKind::LBracket, false)?
+        let ok_t = p_parse_type_ann(filename, tokens, pos)?
+        pos = p_expect_kind(filename, tokens, ok_t.pos, TokKind::Comma, true)?
+        let err_t = p_parse_type_ann(filename, tokens, pos)?
+        pos = p_expect_kind(filename, tokens, err_t.pos, TokKind::RBracket, true)?
+        let pair: list[TypeAnn] = [ok_t.ty, err_t.ty]
+        return Ok(ParseTypeRes { ty: TypeAnn::TResult(pair), pos: pos })
+    }
+    return Ok(ParseTypeRes { ty: TypeAnn::TNamed(name), pos: pos })
+}
+
+fn p_infix_bp(k: TokKind) -> i64 {
+    return match k {
+        TokKind::OrOr => 1
+        TokKind::AndAnd => 3
+        TokKind::EqEq => 5
+        TokKind::BangEq => 5
+        TokKind::Lt => 7
+        TokKind::LtEq => 7
+        TokKind::Gt => 7
+        TokKind::GtEq => 7
+        TokKind::Plus => 9
+        TokKind::Minus => 9
+        TokKind::Star => 11
+        TokKind::Slash => 11
+        TokKind::Percent => 11
+        _ => 0
+    }
+}
+
+fn p_looks_like_map_lit(tokens: list[Token], pos: i64) -> bool {
+    if p_tok(tokens, pos).kind != TokKind::LBrace {
+        return false
+    }
+    let first_idx = p_skip_nl(tokens, pos + 1)
+    let first = p_tok(tokens, first_idx)
+    if first.kind == TokKind::RBrace {
+        return false
+    }
+    var after = first_idx + 1
+    let is_simple = first.kind == TokKind::StrLit || first.kind == TokKind::IntLit || first.kind == TokKind::FloatLit || first.kind == TokKind::KwTrue || first.kind == TokKind::KwFalse || first.kind == TokKind::Ident
+    if !is_simple {
+        return false
+    }
+    after = p_skip_nl(tokens, after)
+    return p_tok(tokens, after).kind == TokKind::Colon
+}
+
+fn p_parse_arg_list(filename: str, tokens: list[Token], start: i64) -> Result[ParseExprListRes, str] {
+    var pos = p_expect_kind(filename, tokens, start, TokKind::LParen, false)?
+    var args: list[Expr] = []
+    while true {
+        pos = p_skip_nl(tokens, pos)
+        if p_tok(tokens, pos).kind == TokKind::RParen {
+            pos = pos + 1
+            break
+        }
+        let arg_res = p_parse_expr_bp(filename, tokens, pos, 0, true)?
+        args.push(arg_res.expr)
+        pos = p_skip_nl(tokens, arg_res.pos)
+        let sep = p_tok(tokens, pos)
+        if sep.kind == TokKind::Comma {
+            pos = pos + 1
+        } else if sep.kind == TokKind::RParen {
+            pos = pos + 1
+            break
+        } else {
+            return Err(p_err(filename, sep, "expected ',' or ')' in argument list"))
+        }
+    }
+    return Ok(ParseExprListRes { exprs: args, pos: pos })
+}
+
+fn p_parse_match_pat(filename: str, tokens: list[Token], start: i64) -> Result[ParsePatRes, str] {
+    var pos = p_skip_nl(tokens, start)
+    let tok = p_tok(tokens, pos)
+    if tok.kind == TokKind::IntLit {
+        return Ok(ParsePatRes { pat: MatchPat::PatInt(int(tok.text)), pos: pos + 1 })
+    }
+    if tok.kind == TokKind::Minus {
+        let nxt = p_tok(tokens, pos + 1)
+        if nxt.kind != TokKind::IntLit {
+            return Err(p_err(filename, nxt, "expected integer after '-' in match pattern"))
+        }
+        return Ok(ParsePatRes { pat: MatchPat::PatInt(-int(nxt.text)), pos: pos + 2 })
+    }
+    if tok.kind == TokKind::KwTrue {
+        return Ok(ParsePatRes { pat: MatchPat::PatBool(true), pos: pos + 1 })
+    }
+    if tok.kind == TokKind::KwFalse {
+        return Ok(ParsePatRes { pat: MatchPat::PatBool(false), pos: pos + 1 })
+    }
+    if tok.kind == TokKind::StrLit {
+        return Ok(ParsePatRes { pat: MatchPat::PatStr(tok.text), pos: pos + 1 })
+    }
+    if tok.kind == TokKind::Ident {
+        let first = tok.text
+        pos = pos + 1
+        if first == "_" && p_tok(tokens, pos).kind != TokKind::ColonColon && p_tok(tokens, pos).kind != TokKind::LParen {
+            return Ok(ParsePatRes { pat: MatchPat::PatWild, pos: pos })
+        }
+        var enum_name = ""
+        var variant = first
+        if p_tok(tokens, pos).kind == TokKind::ColonColon {
+            pos = pos + 1
+            let v_idx = p_expect_ident(filename, tokens, pos, "variant name", false)?
+            enum_name = first
+            variant = tokens[v_idx].text
+            pos = v_idx + 1
+        }
+        var binds: list[str] = []
+        if p_tok(tokens, pos).kind == TokKind::LParen {
+            pos = pos + 1
+            while true {
+                pos = p_skip_nl(tokens, pos)
+                if p_tok(tokens, pos).kind == TokKind::RParen {
+                    pos = pos + 1
+                    break
+                }
+                let b_idx = p_expect_ident(filename, tokens, pos, "match pattern binding", false)?
+                binds.push(tokens[b_idx].text)
+                pos = p_skip_nl(tokens, b_idx + 1)
+                let sep = p_tok(tokens, pos)
+                if sep.kind == TokKind::Comma {
+                    pos = pos + 1
+                } else if sep.kind == TokKind::RParen {
+                    pos = pos + 1
+                    break
+                } else {
+                    return Err(p_err(filename, sep, "expected ',' or ')' in match bindings"))
+                }
+            }
+        }
+        return Ok(ParsePatRes { pat: MatchPat::PatVariant(enum_name, variant, binds), pos: pos })
+    }
+    return Err(p_err(filename, tok, "expected match pattern"))
+}
+
+fn p_parse_match_expr(filename: str, tokens: list[Token], start: i64) -> Result[ParseExprRes, str] {
+    var pos = start + 1
+    pos = p_skip_nl(tokens, pos)
+    let scr_res = p_parse_expr_bp(filename, tokens, pos, 0, false)?
+    pos = p_expect_kind(filename, tokens, scr_res.pos, TokKind::LBrace, true)?
+    var arms: list[MatchArm] = []
+    while true {
+        while pos < tokens.len() && (tokens[pos].kind == TokKind::Newline || tokens[pos].kind == TokKind::Comma) {
+            pos = pos + 1
+        }
+        let cur = p_tok(tokens, pos)
+        if cur.kind == TokKind::RBrace {
+            pos = pos + 1
+            break
+        }
+        if cur.kind == TokKind::Eof {
+            return Err(p_err(filename, cur, "unterminated match block"))
+        }
+        let pat_res = p_parse_match_pat(filename, tokens, pos)?
+        pos = p_expect_kind(filename, tokens, pat_res.pos, TokKind::FatArrow, true)?
+        pos = p_skip_nl(tokens, pos)
+        if p_tok(tokens, pos).kind == TokKind::LBrace && !p_looks_like_map_lit(tokens, pos) {
+            let blk = p_parse_block(filename, tokens, pos)?
+            arms.push(MatchArm::ArmBlock(pat_res.pat, blk.stmts))
+            pos = blk.pos
+        } else {
+            let e_res = p_parse_expr_bp(filename, tokens, pos, 0, true)?
+            let one_e: list[Expr] = [e_res.expr]
+            arms.push(MatchArm::ArmExpr(pat_res.pat, one_e))
+            pos = e_res.pos
+        }
+        let after = p_tok(tokens, pos)
+        if after.kind != TokKind::Newline && after.kind != TokKind::Comma && after.kind != TokKind::RBrace {
+            return Err(p_err(filename, after, "expected newline, ',', or '}' after match arm"))
+        }
+    }
+    let scr_box: list[Expr] = [scr_res.expr]
+    return Ok(ParseExprRes { expr: Expr::Match(scr_box, arms), pos: pos })
+}
+
+fn p_parse_prefix(filename: str, tokens: list[Token], start: i64, allow_struct_lit: bool) -> Result[ParseExprRes, str] {
+    var pos = start
+    let tok = p_tok(tokens, pos)
+    if tok.kind == TokKind::IntLit {
+        return Ok(ParseExprRes { expr: Expr::IntLit(int(tok.text)), pos: pos + 1 })
+    }
+    if tok.kind == TokKind::FloatLit {
+        return Ok(ParseExprRes { expr: Expr::FloatLit(tok.text), pos: pos + 1 })
+    }
+    if tok.kind == TokKind::KwTrue {
+        return Ok(ParseExprRes { expr: Expr::BoolLit(true), pos: pos + 1 })
+    }
+    if tok.kind == TokKind::KwFalse {
+        return Ok(ParseExprRes { expr: Expr::BoolLit(false), pos: pos + 1 })
+    }
+    if tok.kind == TokKind::StrLit {
+        return Ok(ParseExprRes { expr: Expr::StrLit(tok.text), pos: pos + 1 })
+    }
+    if tok.kind == TokKind::Minus || tok.kind == TokKind::Bang {
+        let op = tok.text
+        let rhs_res = p_parse_expr_bp(filename, tokens, pos + 1, 14, allow_struct_lit)?
+        let boxed: list[Expr] = [rhs_res.expr]
+        return Ok(ParseExprRes { expr: Expr::Unary(op, boxed), pos: rhs_res.pos })
+    }
+    if tok.kind == TokKind::KwMatch {
+        return p_parse_match_expr(filename, tokens, pos)
+    }
+    if tok.kind == TokKind::LParen {
+        pos = p_skip_nl(tokens, pos + 1)
+        let inner = p_parse_expr_bp(filename, tokens, pos, 0, true)?
+        pos = p_expect_kind(filename, tokens, inner.pos, TokKind::RParen, true)?
+        return Ok(ParseExprRes { expr: inner.expr, pos: pos })
+    }
+    if tok.kind == TokKind::LBracket {
+        pos = pos + 1
+        var items: list[Expr] = []
+        while true {
+            pos = p_skip_nl(tokens, pos)
+            if p_tok(tokens, pos).kind == TokKind::RBracket {
+                pos = pos + 1
+                break
+            }
+            let item = p_parse_expr_bp(filename, tokens, pos, 0, true)?
+            items.push(item.expr)
+            pos = p_skip_nl(tokens, item.pos)
+            let sep = p_tok(tokens, pos)
+            if sep.kind == TokKind::Comma {
+                pos = pos + 1
+            } else if sep.kind == TokKind::RBracket {
+                pos = pos + 1
+                break
+            } else {
+                return Err(p_err(filename, sep, "expected ',' or ']' in list literal"))
+            }
+        }
+        return Ok(ParseExprRes { expr: Expr::ListLit(items), pos: pos })
+    }
+    if tok.kind == TokKind::LBrace && allow_struct_lit {
+        pos = pos + 1
+        var mkeys: list[Expr] = []
+        var mvals: list[Expr] = []
+        while true {
+            pos = p_skip_nl(tokens, pos)
+            if p_tok(tokens, pos).kind == TokKind::RBrace {
+                pos = pos + 1
+                break
+            }
+            let k_res = p_parse_expr_bp(filename, tokens, pos, 0, true)?
+            pos = p_expect_kind(filename, tokens, k_res.pos, TokKind::Colon, true)?
+            pos = p_skip_nl(tokens, pos)
+            let v_res = p_parse_expr_bp(filename, tokens, pos, 0, true)?
+            mkeys.push(k_res.expr)
+            mvals.push(v_res.expr)
+            pos = p_skip_nl(tokens, v_res.pos)
+            let sep = p_tok(tokens, pos)
+            if sep.kind == TokKind::Comma {
+                pos = pos + 1
+            } else if sep.kind == TokKind::RBrace {
+                pos = pos + 1
+                break
+            } else {
+                return Err(p_err(filename, sep, "expected ',' or '}' in map literal"))
+            }
+        }
+        return Ok(ParseExprRes { expr: Expr::MapLit(mkeys, mvals), pos: pos })
+    }
+    if tok.kind == TokKind::Ident {
+        let name = tok.text
+        pos = pos + 1
+        if p_tok(tokens, pos).kind == TokKind::ColonColon {
+            pos = pos + 1
+            let v_idx = p_expect_ident(filename, tokens, pos, "enum variant name", false)?
+            let variant = tokens[v_idx].text
+            pos = v_idx + 1
+            var args: list[Expr] = []
+            if p_tok(tokens, pos).kind == TokKind::LParen {
+                let arg_res = p_parse_arg_list(filename, tokens, pos)?
+                args = arg_res.exprs
+                pos = arg_res.pos
+            }
+            return Ok(ParseExprRes { expr: Expr::EnumCtor(name, variant, args), pos: pos })
+        }
+        if allow_struct_lit && p_tok(tokens, pos).kind == TokKind::LBrace {
+            pos = pos + 1
+            var fnames: list[str] = []
+            var fvals: list[Expr] = []
+            while true {
+                pos = p_skip_nl(tokens, pos)
+                if p_tok(tokens, pos).kind == TokKind::RBrace {
+                    pos = pos + 1
+                    break
+                }
+                let f_idx = p_expect_ident(filename, tokens, pos, "struct field name", false)?
+                let fname = tokens[f_idx].text
+                pos = p_expect_kind(filename, tokens, f_idx + 1, TokKind::Colon, false)?
+                pos = p_skip_nl(tokens, pos)
+                let fval = p_parse_expr_bp(filename, tokens, pos, 0, true)?
+                fnames.push(fname)
+                fvals.push(fval.expr)
+                pos = p_skip_nl(tokens, fval.pos)
+                let sep = p_tok(tokens, pos)
+                if sep.kind == TokKind::Comma {
+                    pos = pos + 1
+                } else if sep.kind == TokKind::RBrace {
+                    pos = pos + 1
+                    break
+                } else {
+                    return Err(p_err(filename, sep, "expected ',' or '}' in struct literal"))
+                }
+            }
+            return Ok(ParseExprRes { expr: Expr::StructLit(name, fnames, fvals), pos: pos })
+        }
+        return Ok(ParseExprRes { expr: Expr::Ident(name), pos: pos })
+    }
+    return Err(p_err(filename, tok, "expected expression"))
+}
+
+fn p_parse_expr_bp(filename: str, tokens: list[Token], start: i64, min_bp: i64, allow_struct_lit: bool) -> Result[ParseExprRes, str] {
+    let first = p_parse_prefix(filename, tokens, start, allow_struct_lit)?
+    var lhs = first.expr
+    var pos = first.pos
+
+    while true {
+        let cur = p_tok(tokens, pos)
+        if cur.kind == TokKind::LParen {
+            let arg_res = p_parse_arg_list(filename, tokens, pos)?
+            let callee_box: list[Expr] = [lhs]
+            lhs = Expr::Call(callee_box, arg_res.exprs)
+            pos = arg_res.pos
+            continue
+        }
+        if cur.kind == TokKind::LBracket {
+            pos = p_skip_nl(tokens, pos + 1)
+            let idx_res = p_parse_expr_bp(filename, tokens, pos, 0, true)?
+            pos = p_expect_kind(filename, tokens, idx_res.pos, TokKind::RBracket, true)?
+            let obj_box: list[Expr] = [lhs]
+            let idx_box: list[Expr] = [idx_res.expr]
+            lhs = Expr::Index(obj_box, idx_box)
+            continue
+        }
+        if cur.kind == TokKind::Dot {
+            let f_idx = p_expect_ident(filename, tokens, pos + 1, "field or method name", false)?
+            let fname = tokens[f_idx].text
+            let obj_box: list[Expr] = [lhs]
+            lhs = Expr::Field(obj_box, fname)
+            pos = f_idx + 1
+            continue
+        }
+        if cur.kind == TokKind::Question {
+            let inner_box: list[Expr] = [lhs]
+            lhs = Expr::TryOp(inner_box)
+            pos = pos + 1
+            continue
+        }
+
+        let l_bp = p_infix_bp(cur.kind)
+        if l_bp == 0 || l_bp < min_bp {
+            break
+        }
+        let op = cur.text
+        let r_bp = l_bp + 1
+        pos = p_skip_nl(tokens, pos + 1)
+        let rhs_res = p_parse_expr_bp(filename, tokens, pos, r_bp, allow_struct_lit)?
+        let pair: list[Expr] = [lhs, rhs_res.expr]
+        lhs = Expr::Binary(op, pair)
+        pos = rhs_res.pos
+    }
+
+    return Ok(ParseExprRes { expr: lhs, pos: pos })
+}
+
+fn p_parse_block(filename: str, tokens: list[Token], start: i64) -> Result[ParseBlockRes, str] {
+    var pos = p_expect_kind(filename, tokens, start, TokKind::LBrace, true)?
+    var stmts: list[Stmt] = []
+    while true {
+        pos = p_skip_nl(tokens, pos)
+        let cur = p_tok(tokens, pos)
+        if cur.kind == TokKind::RBrace {
+            pos = pos + 1
+            break
+        }
+        if cur.kind == TokKind::Eof {
+            return Err(p_err(filename, cur, "unterminated block '{'"))
+        }
+        let s_res = p_parse_stmt(filename, tokens, pos)?
+        stmts.push(s_res.stmt)
+        pos = s_res.pos
+    }
+    return Ok(ParseBlockRes { stmts: stmts, pos: pos })
+}
+
+fn p_parse_if(filename: str, tokens: list[Token], start: i64) -> Result[ParseStmtRes, str] {
+    var pos = start + 1
+    pos = p_skip_nl(tokens, pos)
+    let cond_res = p_parse_expr_bp(filename, tokens, pos, 0, false)?
+    let then_res = p_parse_block(filename, tokens, cond_res.pos)?
+    pos = then_res.pos
+    var else_stmts: list[Stmt] = []
+    let peek_pos = p_skip_nl(tokens, pos)
+    if p_tok(tokens, peek_pos).kind == TokKind::KwElse {
+        pos = p_skip_nl(tokens, peek_pos + 1)
+        if p_tok(tokens, pos).kind == TokKind::KwIf {
+            let nested = p_parse_if(filename, tokens, pos)?
+            else_stmts.push(nested.stmt)
+            pos = nested.pos
+        } else {
+            let else_blk = p_parse_block(filename, tokens, pos)?
+            else_stmts = else_blk.stmts
+            pos = else_blk.pos
+        }
+    }
+    return Ok(ParseStmtRes { stmt: Stmt::IfStmt(cond_res.expr, then_res.stmts, else_stmts), pos: pos })
+}
+
+fn p_parse_stmt(filename: str, tokens: list[Token], start: i64) -> Result[ParseStmtRes, str] {
+    let pos = p_skip_nl(tokens, start)
+    let tok = p_tok(tokens, pos)
+
+    if tok.kind == TokKind::KwLet || tok.kind == TokKind::KwVar {
+        let is_mut = tok.kind == TokKind::KwVar
+        let name_idx = p_expect_ident(filename, tokens, pos + 1, "variable name", false)?
+        let vname = tokens[name_idx].text
+        var cur = name_idx + 1
+        var ann_opt: Option[TypeAnn] = None
+        if p_tok(tokens, cur).kind == TokKind::Colon {
+            let ty_res = p_parse_type_ann(filename, tokens, cur + 1)?
+            ann_opt = Some(ty_res.ty)
+            cur = ty_res.pos
+        }
+        cur = p_expect_kind(filename, tokens, cur, TokKind::Eq, false)?
+        cur = p_skip_nl(tokens, cur)
+        let val_res = p_parse_expr_bp(filename, tokens, cur, 0, true)?
+        cur = p_expect_stmt_end(filename, tokens, val_res.pos)?
+        return Ok(ParseStmtRes { stmt: Stmt::LetStmt(is_mut, vname, ann_opt, val_res.expr), pos: cur })
+    }
+
+    if tok.kind == TokKind::KwIf {
+        return p_parse_if(filename, tokens, pos)
+    }
+
+    if tok.kind == TokKind::KwWhile {
+        let cond_pos = p_skip_nl(tokens, pos + 1)
+        let cond_res = p_parse_expr_bp(filename, tokens, cond_pos, 0, false)?
+        let body_res = p_parse_block(filename, tokens, cond_res.pos)?
+        return Ok(ParseStmtRes { stmt: Stmt::WhileStmt(cond_res.expr, body_res.stmts), pos: body_res.pos })
+    }
+
+    if tok.kind == TokKind::KwFor {
+        let var_idx = p_expect_ident(filename, tokens, pos + 1, "loop variable", false)?
+        let vname = tokens[var_idx].text
+        var cur = p_expect_kind(filename, tokens, var_idx + 1, TokKind::KwIn, true)?
+        cur = p_skip_nl(tokens, cur)
+        let first_res = p_parse_expr_bp(filename, tokens, cur, 0, false)?
+        if p_tok(tokens, first_res.pos).kind == TokKind::DotDot {
+            cur = p_skip_nl(tokens, first_res.pos + 1)
+            let end_res = p_parse_expr_bp(filename, tokens, cur, 0, false)?
+            let body_res = p_parse_block(filename, tokens, end_res.pos)?
+            return Ok(ParseStmtRes { stmt: Stmt::ForRangeStmt(vname, first_res.expr, end_res.expr, body_res.stmts), pos: body_res.pos })
+        }
+        let body_res = p_parse_block(filename, tokens, first_res.pos)?
+        return Ok(ParseStmtRes { stmt: Stmt::ForInStmt(vname, first_res.expr, body_res.stmts), pos: body_res.pos })
+    }
+
+    if tok.kind == TokKind::KwBreak {
+        let cur = p_expect_stmt_end(filename, tokens, pos + 1)?
+        return Ok(ParseStmtRes { stmt: Stmt::BreakStmt, pos: cur })
+    }
+
+    if tok.kind == TokKind::KwContinue {
+        let cur = p_expect_stmt_end(filename, tokens, pos + 1)?
+        return Ok(ParseStmtRes { stmt: Stmt::ContinueStmt, pos: cur })
+    }
+
+    if tok.kind == TokKind::KwReturn {
+        let after = p_tok(tokens, pos + 1)
+        if after.kind == TokKind::Newline || after.kind == TokKind::RBrace || after.kind == TokKind::Eof {
+            let cur = p_skip_nl(tokens, pos + 1)
+            let no_val: Option[Expr] = None
+            return Ok(ParseStmtRes { stmt: Stmt::ReturnStmt(no_val), pos: cur })
+        }
+        let val_res = p_parse_expr_bp(filename, tokens, pos + 1, 0, true)?
+        let cur = p_expect_stmt_end(filename, tokens, val_res.pos)?
+        return Ok(ParseStmtRes { stmt: Stmt::ReturnStmt(Some(val_res.expr)), pos: cur })
+    }
+
+    let lhs_res = p_parse_expr_bp(filename, tokens, pos, 0, true)?
+    if p_tok(tokens, lhs_res.pos).kind == TokKind::Eq {
+        var cur = p_skip_nl(tokens, lhs_res.pos + 1)
+        let val_res = p_parse_expr_bp(filename, tokens, cur, 0, true)?
+        cur = p_expect_stmt_end(filename, tokens, val_res.pos)?
+        return match lhs_res.expr {
+            Expr::Ident(vname) => Ok(ParseStmtRes { stmt: Stmt::AssignVar(vname, val_res.expr), pos: cur })
+            Expr::Field(_, _) => Ok(ParseStmtRes { stmt: Stmt::AssignPath(lhs_res.expr, val_res.expr), pos: cur })
+            Expr::Index(_, _) => Ok(ParseStmtRes { stmt: Stmt::AssignPath(lhs_res.expr, val_res.expr), pos: cur })
+            _ => Err(p_err(filename, tok, "invalid assignment target"))
+        }
+    }
+
+    let cur = p_expect_stmt_end(filename, tokens, lhs_res.pos)?
+    return Ok(ParseStmtRes { stmt: Stmt::ExprStmt(lhs_res.expr), pos: cur })
+}
+
+fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
+    var imports: list[str] = []
+    var schemas: list[SchemaDecl] = []
+    var enums: list[EnumDecl] = []
+    var fns: list[FnDecl] = []
+
+    var pos = 0
+    while true {
+        pos = p_skip_nl(tokens, pos)
+        let tok = p_tok(tokens, pos)
+        if tok.kind == TokKind::Eof {
+            break
+        }
+        if tok.kind == TokKind::KwImport {
+            let str_tok = p_tok(tokens, pos + 1)
+            if str_tok.kind != TokKind::StrLit {
+                return Err(p_err(filename, str_tok, "expected import path string"))
+            }
+            imports.push(str_tok.text)
+            pos = p_skip_nl(tokens, pos + 2)
+        } else if tok.kind == TokKind::KwSchema {
+            let name_idx = p_expect_ident(filename, tokens, pos + 1, "schema name", false)?
+            let sname = tokens[name_idx].text
+            pos = p_expect_kind(filename, tokens, name_idx + 1, TokKind::LBrace, true)?
+            var fields: list[FieldDecl] = []
+            while true {
+                pos = p_skip_nl(tokens, pos)
+                if p_tok(tokens, pos).kind == TokKind::RBrace {
+                    pos = pos + 1
+                    break
+                }
+                let f_idx = p_expect_ident(filename, tokens, pos, "field name", false)?
+                let fname = tokens[f_idx].text
+                pos = p_expect_kind(filename, tokens, f_idx + 1, TokKind::Colon, false)?
+                let fty = p_parse_type_ann(filename, tokens, pos)?
+                fields.push(FieldDecl { name: fname, ty: fty.ty })
+                pos = fty.pos
+            }
+            schemas.push(SchemaDecl { name: sname, fields: fields })
+        } else if tok.kind == TokKind::KwEnum {
+            let name_idx = p_expect_ident(filename, tokens, pos + 1, "enum name", false)?
+            let ename = tokens[name_idx].text
+            pos = p_expect_kind(filename, tokens, name_idx + 1, TokKind::LBrace, true)?
+            var variants: list[VariantDecl] = []
+            while true {
+                while pos < tokens.len() && (tokens[pos].kind == TokKind::Newline || tokens[pos].kind == TokKind::Comma) {
+                    pos = pos + 1
+                }
+                if p_tok(tokens, pos).kind == TokKind::RBrace {
+                    pos = pos + 1
+                    break
+                }
+                let v_idx = p_expect_ident(filename, tokens, pos, "variant name", false)?
+                let vname = tokens[v_idx].text
+                pos = v_idx + 1
+                var vfields: list[TypeAnn] = []
+                if p_tok(tokens, pos).kind == TokKind::LParen {
+                    pos = pos + 1
+                    while true {
+                        pos = p_skip_nl(tokens, pos)
+                        if p_tok(tokens, pos).kind == TokKind::RParen {
+                            pos = pos + 1
+                            break
+                        }
+                        let vty = p_parse_type_ann(filename, tokens, pos)?
+                        vfields.push(vty.ty)
+                        pos = p_skip_nl(tokens, vty.pos)
+                        let sep = p_tok(tokens, pos)
+                        if sep.kind == TokKind::Comma {
+                            pos = pos + 1
+                        } else if sep.kind == TokKind::RParen {
+                            pos = pos + 1
+                            break
+                        } else {
+                            return Err(p_err(filename, sep, "expected ',' or ')' in enum variant fields"))
+                        }
+                    }
+                }
+                variants.push(VariantDecl { name: vname, fields: vfields })
+            }
+            enums.push(EnumDecl { name: ename, variants: variants })
+        } else if tok.kind == TokKind::KwFn {
+            let name_idx = p_expect_ident(filename, tokens, pos + 1, "function name", false)?
+            let fname = tokens[name_idx].text
+            pos = p_expect_kind(filename, tokens, name_idx + 1, TokKind::LParen, false)?
+            var params: list[ParamDecl] = []
+            while true {
+                pos = p_skip_nl(tokens, pos)
+                if p_tok(tokens, pos).kind == TokKind::RParen {
+                    pos = pos + 1
+                    break
+                }
+                let p_idx = p_expect_ident(filename, tokens, pos, "parameter name", false)?
+                let pname = tokens[p_idx].text
+                pos = p_expect_kind(filename, tokens, p_idx + 1, TokKind::Colon, false)?
+                let pty = p_parse_type_ann(filename, tokens, pos)?
+                params.push(ParamDecl { name: pname, ty: pty.ty })
+                pos = p_skip_nl(tokens, pty.pos)
+                let sep = p_tok(tokens, pos)
+                if sep.kind == TokKind::Comma {
+                    pos = pos + 1
+                } else if sep.kind == TokKind::RParen {
+                    pos = pos + 1
+                    break
+                } else {
+                    return Err(p_err(filename, sep, "expected ',' or ')' in function parameters"))
+                }
+            }
+            pos = p_skip_nl(tokens, pos)
+            var ret_ty = TypeAnn::TVoid
+            if p_tok(tokens, pos).kind == TokKind::Arrow {
+                let rt = p_parse_type_ann(filename, tokens, pos + 1)?
+                ret_ty = rt.ty
+                pos = rt.pos
+            }
+            let body_res = p_parse_block(filename, tokens, pos)?
+            fns.push(FnDecl { name: fname, params: params, ret_ty: ret_ty, body: body_res.stmts })
+            pos = body_res.pos
+        } else {
+            return Err(p_err(filename, tok, "expected top-level item ('import', 'schema', 'enum', 'fn')"))
+        }
+    }
+
+    return Ok(Program { imports: imports, schemas: schemas, enums: enums, fns: fns })
+}

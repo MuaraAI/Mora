@@ -1,0 +1,358 @@
+import "./token.mr"
+fn is_alpha_byte(b: i64) -> bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn is_digit_byte(b: i64) -> bool {
+    return b >= 48 && b <= 57
+}
+
+fn is_alnum_byte(b: i64) -> bool {
+    return is_alpha_byte(b) || is_digit_byte(b)
+}
+
+fn keyword_kind(word: str) -> TokKind {
+    return match word {
+        "fn" => TokKind::KwFn
+        "let" => TokKind::KwLet
+        "var" => TokKind::KwVar
+        "schema" => TokKind::KwSchema
+        "enum" => TokKind::KwEnum
+        "match" => TokKind::KwMatch
+        "if" => TokKind::KwIf
+        "else" => TokKind::KwElse
+        "while" => TokKind::KwWhile
+        "for" => TokKind::KwFor
+        "in" => TokKind::KwIn
+        "break" => TokKind::KwBreak
+        "continue" => TokKind::KwContinue
+        "return" => TokKind::KwReturn
+        "import" => TokKind::KwImport
+        "true" => TokKind::KwTrue
+        "false" => TokKind::KwFalse
+        _ => TokKind::Ident
+    }
+}
+
+fn lex_source(filename: str, src: str) -> Result[list[Token], str] {
+    var toks: list[Token] = []
+    let n = len(src)
+    var pos = 0
+    var line = 1
+    var col = 1
+
+    while pos < n {
+        let b = str.byte_at(src, pos)
+        if b == 32 || b == 9 || b == 13 {
+            pos = pos + 1
+            col = col + 1
+            continue
+        }
+        if b == 10 {
+            toks.push(Token { kind: TokKind::Newline, text: "\n", line: line, col: col })
+            pos = pos + 1
+            line = line + 1
+            col = 1
+            continue
+        }
+
+        // Line and block comments
+        if b == 47 && pos + 1 < n {
+            let b2 = str.byte_at(src, pos + 1)
+            if b2 == 47 {
+                pos = pos + 2
+                col = col + 2
+                while pos < n && str.byte_at(src, pos) != 10 {
+                    pos = pos + 1
+                    col = col + 1
+                }
+                continue
+            }
+            if b2 == 42 {
+                let c_line = line
+                let c_col = col
+                pos = pos + 2
+                col = col + 2
+                var depth = 1
+                while pos < n && depth > 0 {
+                    let cb = str.byte_at(src, pos)
+                    if cb == 10 {
+                        pos = pos + 1
+                        line = line + 1
+                        col = 1
+                    } else if cb == 47 && pos + 1 < n && str.byte_at(src, pos + 1) == 42 {
+                        pos = pos + 2
+                        col = col + 2
+                        depth = depth + 1
+                    } else if cb == 42 && pos + 1 < n && str.byte_at(src, pos + 1) == 47 {
+                        pos = pos + 2
+                        col = col + 2
+                        depth = depth - 1
+                    } else {
+                        pos = pos + 1
+                        col = col + 1
+                    }
+                }
+                if depth > 0 {
+                    return Err(filename + ":" + str(c_line) + ":" + str(c_col) + ": unterminated block comment")
+                }
+                continue
+            }
+        }
+
+        // String literal
+        if b == 34 {
+            let s_line = line
+            let s_col = col
+            pos = pos + 1
+            col = col + 1
+            var chars: list[str] = []
+            var closed = false
+            while pos < n {
+                let sb = str.byte_at(src, pos)
+                if sb == 34 {
+                    pos = pos + 1
+                    col = col + 1
+                    closed = true
+                    break
+                }
+                if sb == 10 {
+                    return Err(filename + ":" + str(s_line) + ":" + str(s_col) + ": unterminated string literal before newline")
+                }
+                if sb == 92 {
+                    let e_col = col
+                    pos = pos + 1
+                    col = col + 1
+                    if pos >= n {
+                        return Err(filename + ":" + str(s_line) + ":" + str(s_col) + ": unterminated string escape")
+                    }
+                    let eb = str.byte_at(src, pos)
+                    pos = pos + 1
+                    col = col + 1
+                    if eb == 34 {
+                        chars.push("\"")
+                    } else if eb == 92 {
+                        chars.push("\\")
+                    } else if eb == 110 {
+                        chars.push("\n")
+                    } else if eb == 116 {
+                        chars.push("\t")
+                    } else if eb == 114 {
+                        chars.push("\r")
+                    } else {
+                        return Err(filename + ":" + str(s_line) + ":" + str(e_col) + ": unsupported escape sequence in morac")
+                    }
+                } else if sb < 128 {
+                    chars.push(str.from_byte(sb))
+                    pos = pos + 1
+                    col = col + 1
+                } else {
+                    return Err(filename + ":" + str(line) + ":" + str(col) + ": non-ASCII byte inside string literal")
+                }
+            }
+            if !closed {
+                return Err(filename + ":" + str(s_line) + ":" + str(s_col) + ": unterminated string literal")
+            }
+            toks.push(Token { kind: TokKind::StrLit, text: str.join(chars, ""), line: s_line, col: s_col })
+            continue
+        }
+
+        // Number literal (int or float, respecting '..' range syntax)
+        if is_digit_byte(b) {
+            let n_col = col
+            var nchars: list[str] = []
+            var is_float = false
+            while pos < n && is_digit_byte(str.byte_at(src, pos)) {
+                nchars.push(str.from_byte(str.byte_at(src, pos)))
+                pos = pos + 1
+                col = col + 1
+            }
+            if pos < n && str.byte_at(src, pos) == 46 {
+                var is_range = false
+                if pos + 1 < n && str.byte_at(src, pos + 1) == 46 {
+                    is_range = true
+                }
+                if !is_range && pos + 1 < n && is_digit_byte(str.byte_at(src, pos + 1)) {
+                    is_float = true
+                    nchars.push(".")
+                    pos = pos + 1
+                    col = col + 1
+                    while pos < n && is_digit_byte(str.byte_at(src, pos)) {
+                        nchars.push(str.from_byte(str.byte_at(src, pos)))
+                        pos = pos + 1
+                        col = col + 1
+                    }
+                }
+            }
+            let num_text = str.join(nchars, "")
+            if is_float {
+                toks.push(Token { kind: TokKind::FloatLit, text: num_text, line: line, col: n_col })
+            } else {
+                toks.push(Token { kind: TokKind::IntLit, text: num_text, line: line, col: n_col })
+            }
+            continue
+        }
+
+        // Identifier or keyword
+        if is_alpha_byte(b) {
+            let i_col = col
+            var ichars: list[str] = []
+            while pos < n && is_alnum_byte(str.byte_at(src, pos)) {
+                ichars.push(str.from_byte(str.byte_at(src, pos)))
+                pos = pos + 1
+                col = col + 1
+            }
+            let word = str.join(ichars, "")
+            let kind = keyword_kind(word)
+            toks.push(Token { kind: kind, text: word, line: line, col: i_col })
+            continue
+        }
+
+        // Operators and delimiters
+        let o_col = col
+        var next_b = -1
+        if pos + 1 < n {
+            next_b = str.byte_at(src, pos + 1)
+        }
+        if b == 43 {
+            toks.push(Token { kind: TokKind::Plus, text: "+", line: line, col: o_col })
+            pos = pos + 1
+            col = col + 1
+        } else if b == 45 {
+            if next_b == 62 {
+                toks.push(Token { kind: TokKind::Arrow, text: "->", line: line, col: o_col })
+                pos = pos + 2
+                col = col + 2
+            } else {
+                toks.push(Token { kind: TokKind::Minus, text: "-", line: line, col: o_col })
+                pos = pos + 1
+                col = col + 1
+            }
+        } else if b == 42 {
+            toks.push(Token { kind: TokKind::Star, text: "*", line: line, col: o_col })
+            pos = pos + 1
+            col = col + 1
+        } else if b == 47 {
+            toks.push(Token { kind: TokKind::Slash, text: "/", line: line, col: o_col })
+            pos = pos + 1
+            col = col + 1
+        } else if b == 37 {
+            toks.push(Token { kind: TokKind::Percent, text: "%", line: line, col: o_col })
+            pos = pos + 1
+            col = col + 1
+        } else if b == 64 {
+            toks.push(Token { kind: TokKind::At, text: "@", line: line, col: o_col })
+            pos = pos + 1
+            col = col + 1
+        } else if b == 61 {
+            if next_b == 61 {
+                toks.push(Token { kind: TokKind::EqEq, text: "==", line: line, col: o_col })
+                pos = pos + 2
+                col = col + 2
+            } else if next_b == 62 {
+                toks.push(Token { kind: TokKind::FatArrow, text: "=>", line: line, col: o_col })
+                pos = pos + 2
+                col = col + 2
+            } else {
+                toks.push(Token { kind: TokKind::Eq, text: "=", line: line, col: o_col })
+                pos = pos + 1
+                col = col + 1
+            }
+        } else if b == 33 {
+            if next_b == 61 {
+                toks.push(Token { kind: TokKind::BangEq, text: "!=", line: line, col: o_col })
+                pos = pos + 2
+                col = col + 2
+            } else {
+                toks.push(Token { kind: TokKind::Bang, text: "!", line: line, col: o_col })
+                pos = pos + 1
+                col = col + 1
+            }
+        } else if b == 60 {
+            if next_b == 61 {
+                toks.push(Token { kind: TokKind::LtEq, text: "<=", line: line, col: o_col })
+                pos = pos + 2
+                col = col + 2
+            } else {
+                toks.push(Token { kind: TokKind::Lt, text: "<", line: line, col: o_col })
+                pos = pos + 1
+                col = col + 1
+            }
+        } else if b == 62 {
+            if next_b == 61 {
+                toks.push(Token { kind: TokKind::GtEq, text: ">=", line: line, col: o_col })
+                pos = pos + 2
+                col = col + 2
+            } else {
+                toks.push(Token { kind: TokKind::Gt, text: ">", line: line, col: o_col })
+                pos = pos + 1
+                col = col + 1
+            }
+        } else if b == 38 && next_b == 38 {
+            toks.push(Token { kind: TokKind::AndAnd, text: "&&", line: line, col: o_col })
+            pos = pos + 2
+            col = col + 2
+        } else if b == 124 && next_b == 124 {
+            toks.push(Token { kind: TokKind::OrOr, text: "||", line: line, col: o_col })
+            pos = pos + 2
+            col = col + 2
+        } else if b == 46 {
+            if next_b == 46 {
+                toks.push(Token { kind: TokKind::DotDot, text: "..", line: line, col: o_col })
+                pos = pos + 2
+                col = col + 2
+            } else {
+                toks.push(Token { kind: TokKind::Dot, text: ".", line: line, col: o_col })
+                pos = pos + 1
+                col = col + 1
+            }
+        } else if b == 44 {
+            toks.push(Token { kind: TokKind::Comma, text: ",", line: line, col: o_col })
+            pos = pos + 1
+            col = col + 1
+        } else if b == 58 {
+            if next_b == 58 {
+                toks.push(Token { kind: TokKind::ColonColon, text: "::", line: line, col: o_col })
+                pos = pos + 2
+                col = col + 2
+            } else {
+                toks.push(Token { kind: TokKind::Colon, text: ":", line: line, col: o_col })
+                pos = pos + 1
+                col = col + 1
+            }
+        } else if b == 63 {
+            toks.push(Token { kind: TokKind::Question, text: "?", line: line, col: o_col })
+            pos = pos + 1
+            col = col + 1
+        } else if b == 40 {
+            toks.push(Token { kind: TokKind::LParen, text: "(", line: line, col: o_col })
+            pos = pos + 1
+            col = col + 1
+        } else if b == 41 {
+            toks.push(Token { kind: TokKind::RParen, text: ")", line: line, col: o_col })
+            pos = pos + 1
+            col = col + 1
+        } else if b == 123 {
+            toks.push(Token { kind: TokKind::LBrace, text: "{", line: line, col: o_col })
+            pos = pos + 1
+            col = col + 1
+        } else if b == 125 {
+            toks.push(Token { kind: TokKind::RBrace, text: "}", line: line, col: o_col })
+            pos = pos + 1
+            col = col + 1
+        } else if b == 91 {
+            toks.push(Token { kind: TokKind::LBracket, text: "[", line: line, col: o_col })
+            pos = pos + 1
+            col = col + 1
+        } else if b == 93 {
+            toks.push(Token { kind: TokKind::RBracket, text: "]", line: line, col: o_col })
+            pos = pos + 1
+            col = col + 1
+        } else {
+            return Err(filename + ":" + str(line) + ":" + str(col) + ": unexpected byte " + str(b))
+        }
+    }
+
+    toks.push(Token { kind: TokKind::Eof, text: "", line: line, col: col })
+    return Ok(toks)
+}

@@ -1,0 +1,120 @@
+enum TokKind {
+    Eof
+    Newline
+    Ident
+    IntLit
+    FloatLit
+    StrLit
+    KwFn
+    KwLet
+    KwVar
+    KwSchema
+    KwEnum
+    KwMatch
+    KwIf
+    KwElse
+    KwWhile
+    KwFor
+    KwIn
+    KwBreak
+    KwContinue
+    KwReturn
+    KwImport
+    KwTrue
+    KwFalse
+    Plus
+    Minus
+    Star
+    Slash
+    Percent
+    At
+    Eq
+    EqEq
+    BangEq
+    Lt
+    LtEq
+    Gt
+    GtEq
+    AndAnd
+    OrOr
+    Bang
+    Arrow
+    FatArrow
+    Dot
+    DotDot
+    Comma
+    Colon
+    ColonColon
+    Question
+    LParen
+    RParen
+    LBrace
+    RBrace
+    LBracket
+    RBracket
+}
+
+schema Token {
+    kind: TokKind
+    text: str
+    line: i64
+    col: i64
+}
+
+fn tok_kind_name(k: TokKind) -> str {
+    return match k {
+        TokKind::Eof => "EOF"
+        TokKind::Newline => "newline"
+        TokKind::Ident => "identifier"
+        TokKind::IntLit => "int"
+        TokKind::FloatLit => "float"
+        TokKind::StrLit => "str"
+        TokKind::KwFn => "'fn'"
+        TokKind::KwLet => "'let'"
+        TokKind::KwVar => "'var'"
+        TokKind::KwSchema => "'schema'"
+        TokKind::KwEnum => "'enum'"
+        TokKind::KwMatch => "'match'"
+        TokKind::KwIf => "'if'"
+        TokKind::KwElse => "'else'"
+        TokKind::KwWhile => "'while'"
+        TokKind::KwFor => "'for'"
+        TokKind::KwIn => "'in'"
+        TokKind::KwBreak => "'break'"
+        TokKind::KwContinue => "'continue'"
+        TokKind::KwReturn => "'return'"
+        TokKind::KwImport => "'import'"
+        TokKind::KwTrue => "'true'"
+        TokKind::KwFalse => "'false'"
+        TokKind::Plus => "'+'"
+        TokKind::Minus => "'-'"
+        TokKind::Star => "'*'"
+        TokKind::Slash => "'/'"
+        TokKind::Percent => "'%'"
+        TokKind::At => "'@'"
+        TokKind::Eq => "'='"
+        TokKind::EqEq => "'=='"
+        TokKind::BangEq => "'!='"
+        TokKind::Lt => "'<'"
+        TokKind::LtEq => "'<='"
+        TokKind::Gt => "'>'"
+        TokKind::GtEq => "'>='"
+        TokKind::AndAnd => "'&&'"
+        TokKind::OrOr => "'||'"
+        TokKind::Bang => "'!'"
+        TokKind::Arrow => "'->'"
+        TokKind::FatArrow => "'=>'"
+        TokKind::Dot => "'.'"
+        TokKind::DotDot => "'..'"
+        TokKind::Comma => "','"
+        TokKind::Colon => "':'"
+        TokKind::ColonColon => "'::'"
+        TokKind::Question => "'?'"
+        TokKind::LParen => "'('"
+        TokKind::RParen => "')'"
+        TokKind::LBrace => "'{'"
+        TokKind::RBrace => "'}'"
+        TokKind::LBracket => "'['"
+        TokKind::RBracket => "']'"
+    }
+}
