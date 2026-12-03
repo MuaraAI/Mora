@@ -7238,3 +7238,318 @@ fn main() {{
         String::from_utf8_lossy(&nat_out.stderr)
     );
 }
+
+#[test]
+fn p27_phase4_llm_chat_tools_and_toml_parse() {
+    let dir = TempDirGuard::new("p27_llm_chat_toml");
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock openai chat");
+    let srv_addr = std_listener.local_addr().unwrap();
+    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop_flag);
+
+    let srv_thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+        rt.block_on(async move {
+            std_listener.set_nonblocking(true).unwrap();
+            let listener = TcpListener::from_std(std_listener).unwrap();
+            let turn_ctr = Arc::new(AtomicUsize::new(0));
+            while !stop_srv.load(Ordering::Relaxed) {
+                let accepted = tokio::select! {
+                    res = listener.accept() => res,
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => continue,
+                };
+                let Ok((mut s, _)) = accepted else {
+                    break;
+                };
+                let turn = turn_ctr.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let n = s.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos;
+                        }
+                    };
+                    let head_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                    let mut cl = 0usize;
+                    let mut auth_seen = String::new();
+                    for line in head_str.split("\r\n") {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                cl = v.trim().parse().unwrap_or(0);
+                            } else if k.trim().eq_ignore_ascii_case("authorization") {
+                                auth_seen = v.trim().to_string();
+                            }
+                        }
+                    }
+                    let body_start = header_end + 4;
+                    while buf.len() < body_start + cl {
+                        let n = s.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    assert_eq!(auth_seen, "Bearer sk-p27-chat-secret");
+                    let req_body: Value =
+                        serde_json::from_slice(&buf[body_start..body_start + cl]).unwrap();
+                    assert_eq!(req_body["model"], "mora-reasoner");
+                    assert!((req_body["temperature"].as_f64().unwrap() - 0.1).abs() < 1e-6);
+                    assert_eq!(req_body["max_tokens"], 512);
+                    assert_eq!(req_body["tools"][0]["function"]["name"], "calc_sum");
+                    assert_eq!(
+                        req_body["tools"][0]["function"]["parameters"]["required"],
+                        json!(["x", "y"])
+                    );
+
+                    // Even turn = turn 0 for (run, build); odd turn = turn 1
+                    let resp_body = if turn.is_multiple_of(2) {
+                        assert_eq!(req_body["messages"].as_array().unwrap().len(), 2);
+                        json!({
+                            "model": "mora-reasoner",
+                            "choices": [{
+                                "index": 0,
+                                "finish_reason": "tool_calls",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": null,
+                                    "tool_calls": [{
+                                        "id": "call_sum_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "calc_sum",
+                                            "arguments": "{\"x\":12,\"y\":30}"
+                                        }
+                                    }]
+                                }
+                            }],
+                            "usage": { "prompt_tokens": 25, "completion_tokens": 11, "total_tokens": 36 }
+                        })
+                    } else {
+                        let msgs = req_body["messages"].as_array().unwrap();
+                        assert_eq!(msgs.len(), 4);
+                        assert!(msgs[2]["finish_reason"].is_null());
+                        assert_eq!(msgs[2]["tool_calls"][0]["id"], "call_sum_1");
+                        assert_eq!(msgs[3]["role"], "tool");
+                        assert_eq!(msgs[3]["tool_call_id"], "call_sum_1");
+                        assert_eq!(msgs[3]["content"], "42");
+                        json!({
+                            "model": "mora-reasoner",
+                            "choices": [{
+                                "index": 0,
+                                "finish_reason": "stop",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "Hasilnya adalah 42."
+                                }
+                            }],
+                            "usage": { "prompt_tokens": 45, "completion_tokens": 7, "total_tokens": 52 }
+                        })
+                    };
+                    let body_s = serde_json::to_string(&resp_body).unwrap();
+                    let wire = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body_s.len(),
+                        body_s
+                    );
+                    let _ = s.write_all(wire.as_bytes()).await;
+                    let _ = s.flush().await;
+                });
+            }
+        });
+    });
+
+    let toml_path = dir.file("app.toml");
+    let toml_content = r#"title = "agent-daemon"
+notes = '''
+baris satu
+baris dua'''
+
+[meta]
+env = "staging"
+retries = 3
+
+[[servers]]
+host = "127.0.0.1"
+port = 7070
+
+[[servers]]
+host = "localhost"
+"#;
+    fs::write(&toml_path, toml_content).unwrap();
+    let toml_path_escaped = toml_path
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+
+    let mr_path = dir.file("chat_toml_e2e.mr");
+    let mr_src = format!(
+        r#"
+schema ServerSpec {{
+    host: str,
+    port: Option[i64],
+}}
+
+schema InlineMeta {{
+    env: str,
+    retries: i64,
+}}
+
+schema AppConfig {{
+    title: str,
+    notes: str,
+    meta: InlineMeta,
+    servers: list[ServerSpec],
+}}
+
+schema SumArgs {{
+    x: i64,
+    y: i64,
+}}
+
+schema ToolFn {{
+    name: str,
+    arguments: str,
+}}
+
+schema ToolCall {{
+    id: str,
+    function: ToolFn,
+}}
+
+fn main() {{
+    let raw_toml = fs.read("{toml_path}")
+    let cfg = toml.parse(raw_toml, AppConfig)
+    assert_eq(cfg.title, "agent-daemon")
+    assert(str.contains(cfg.notes, "baris satu"))
+    assert_eq(cfg.meta.env, "staging")
+    assert_eq(cfg.meta.retries, 3)
+    assert_eq(cfg.servers.len(), 2)
+    assert_eq(cfg.servers[0].port.unwrap_or(0), 7070)
+    assert(cfg.servers[1].port.is_none())
+
+    try {{
+        let _bad = toml.parse("key = \"unclosed", AppConfig)
+        assert(false, "expected toml syntax error")
+    }} catch e {{
+        assert_eq(e.kind, "toml")
+    }}
+
+    var msgs = [
+        {{"role": "system", "content": "Hitung dengan tool calc_sum."}},
+        {{"role": "user", "content": "Berapa 12 + 30?"}}
+    ]
+    let tools = [
+        {{"name": "calc_sum", "description": "Menjumlahkan x dan y", "schema": "SumArgs"}}
+    ]
+    let opts = {{"model": "mora-reasoner", "temperature": "0.1", "max_tokens": "512", "tool_choice": "auto"}}
+
+    let r1 = llm.chat(msgs, tools, opts)
+    assert_eq(r1["finish_reason"], "tool_calls")
+    assert_eq(r1["total_tokens"], "36")
+    let calls = json.parse(r1["tool_calls"], list[ToolCall])
+    assert_eq(calls.len(), 1)
+    assert_eq(calls[0].function.name, "calc_sum")
+    let parsed_args = json.parse(calls[0].function.arguments, SumArgs)
+    let sum_val = parsed_args.x + parsed_args.y
+
+    msgs.push(r1)
+    msgs.push({{"role": "tool", "tool_call_id": calls[0].id, "content": str(sum_val)}})
+
+    let r2 = llm.chat(msgs, tools, opts)
+    assert_eq(r2["finish_reason"], "stop")
+    assert_eq(r2["content"], "Hasilnya adalah 42.")
+    assert_eq(r2["total_tokens"], "52")
+    assert_eq(r2["model"], "mora-reasoner")
+    print("P27_CHAT_TOML_OK")
+}}
+"#,
+        toml_path = toml_path_escaped
+    );
+    fs::write(&mr_path, mr_src).unwrap();
+
+    let base_url = format!("http://{}/v1", srv_addr);
+    let run_out = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr_path)
+        .env("MORA_LLM_BASE_URL", &base_url)
+        .env("MORA_LLM_API_KEY", "sk-p27-chat-secret")
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "mora run p27 failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "P27_CHAT_TOML_OK"
+    );
+
+    let bin_path = dir.file("p27_bin");
+    let build_out = Command::new(mora_bin())
+        .args(["build"])
+        .arg(&mr_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        build_out.status.success(),
+        "mora build p27 failed: {}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+    let exec_out = Command::new(&bin_path)
+        .env("MORA_LLM_BASE_URL", &base_url)
+        .env("MORA_LLM_API_KEY", "sk-p27-chat-secret")
+        .output()
+        .unwrap();
+    assert!(
+        exec_out.status.success(),
+        "p27 built binary failed: {}",
+        String::from_utf8_lossy(&exec_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&exec_out.stdout).trim(),
+        "P27_CHAT_TOML_OK"
+    );
+
+    stop_flag.store(true, Ordering::Relaxed);
+    srv_thread.join().unwrap();
+
+    // E0501 gating on --vm and --native
+    let vm_out = Command::new(mora_bin())
+        .args(["run", "--vm"])
+        .arg(&mr_path)
+        .output()
+        .unwrap();
+    assert!(!vm_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&vm_out.stderr).contains("E0501"),
+        "expected E0501 on --vm, got: {}",
+        String::from_utf8_lossy(&vm_out.stderr)
+    );
+
+    let nat_bin = dir.file("p27_native");
+    let nat_out = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr_path)
+        .arg("-o")
+        .arg(&nat_bin)
+        .output()
+        .unwrap();
+    assert!(!nat_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&nat_out.stderr).contains("E0501"),
+        "expected E0501 on --native, got: {}",
+        String::from_utf8_lossy(&nat_out.stderr)
+    );
+}

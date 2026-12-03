@@ -190,6 +190,7 @@ impl<'a> Checker<'a> {
                 | "llm"
                 | "http"
                 | "json"
+                | "toml"
                 | "env"
                 | "fs"
                 | "gguf"

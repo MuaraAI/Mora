@@ -45,6 +45,7 @@ pub(super) async fn eval_spawn_call(
                     let is_type_arg = (i == 1
                         && ((ns_s == "llm" && method_s == "ask")
                             || (ns_s == "json" && method_s == "parse")
+                            || (ns_s == "toml" && method_s == "parse")
                             || (ns_s == "http" && method_s == "get_json")))
                         || (ns_s == "db" && method_s == "query" && i == 2)
                         || (ns_s == "db" && method_s == "query_params" && i == 3)
@@ -282,6 +283,7 @@ pub(super) async fn eval_call(
                     let is_type_arg = (i == 1
                         && ((ns == "llm" && field == "ask")
                             || (ns == "json" && field == "parse")
+                            || (ns == "toml" && field == "parse")
                             || (ns == "http" && field == "get_json")))
                         || (ns == "db" && field == "query" && i == 2)
                         || (ns == "db" && field == "query_params" && i == 3)

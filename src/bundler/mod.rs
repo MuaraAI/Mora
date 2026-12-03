@@ -1005,4 +1005,45 @@ fn main() {
             )
         );
     }
+
+    #[test]
+    fn v2_bundle_llm_chat_and_toml_parse_roundtrip() {
+        let code = r#"
+schema Cfg {
+    title: str,
+    count: Option[i64],
+}
+
+fn run_chat(msgs: list[map[str, str]]) -> map[str, str] {
+    return llm.chat(msgs, [{"name": "noop", "description": "no-op"}], {"model": "m"})
+}
+
+fn main() {
+    let cfg = toml.parse("title = \"ok\"\n", Cfg)
+    print(cfg.title)
+    if false {
+        let _r = run_chat([{"role": "user", "content": "hi"}])
+    }
+}
+"#;
+        let src = SourceFile::new("llm_chat_toml_v2.mr", code);
+        let checked = check_source("llm_chat_toml_v2.mr", code).unwrap();
+        let fake_exe = b"ELF_FAKE_BINARY_CONTENT";
+        let bundled = encode_checked_bundle(fake_exe, &src, &checked).unwrap();
+        let decoded = decode_bundle_from_bytes(&bundled).unwrap().unwrap();
+        let EmbeddedBundle::V2Checked {
+            checked: dec_checked,
+            ..
+        } = decoded
+        else {
+            panic!("expected V2Checked");
+        };
+        assert_eq!(
+            dec_checked.functions["run_chat"].return_type,
+            crate::types::Type::Map(
+                Box::new(crate::types::Type::Str),
+                Box::new(crate::types::Type::Str),
+            )
+        );
+    }
 }

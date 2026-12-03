@@ -3299,6 +3299,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             "llm"
                                 | "http"
                                 | "json"
+                                | "toml"
                                 | "env"
                                 | "fs"
                                 | "gguf"
@@ -5015,6 +5016,47 @@ fn main() {
                 .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
             "expected E0501 for http.sse, got {:?}",
             sse_err
+        );
+    }
+
+    #[test]
+    fn llm_chat_and_toml_parse_rejected_with_e0501() {
+        let chat_code = r#"
+fn main() {
+    let r = llm.chat([{"role": "user", "content": "hi"}])
+    print(r["content"])
+}
+"#;
+        let chat_src = SourceFile::new("ir_llm_chat.mr", chat_code);
+        let chat_checked = check_source("ir_llm_chat.mr", chat_code).unwrap();
+        let chat_err = lower_program(&chat_src, &chat_checked).unwrap_err();
+        assert!(
+            chat_err
+                .iter()
+                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for llm.chat, got {:?}",
+            chat_err
+        );
+
+        let toml_code = r#"
+schema Small {
+    k: str,
+}
+
+fn main() {
+    let s = toml.parse("k = \"v\"\n", Small)
+    print(s.k)
+}
+"#;
+        let toml_src = SourceFile::new("ir_toml_parse.mr", toml_code);
+        let toml_checked = check_source("ir_toml_parse.mr", toml_code).unwrap();
+        let toml_err = lower_program(&toml_src, &toml_checked).unwrap_err();
+        assert!(
+            toml_err
+                .iter()
+                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for toml.parse, got {:?}",
+            toml_err
         );
     }
 }
