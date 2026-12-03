@@ -7553,3 +7553,316 @@ fn main() {{
         String::from_utf8_lossy(&nat_out.stderr)
     );
 }
+
+#[test]
+fn p28_phase4_pkg_registry_publish_and_install() {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    let dir = TempDirGuard::new("p28_pkg_registry");
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock pkg registry");
+    let reg_addr = std_listener.local_addr().unwrap();
+    let reg_url = format!("http://{}", reg_addr);
+    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop_flag);
+    let store: Arc<Mutex<HashMap<(String, String), String>>> = Arc::new(Mutex::new(HashMap::new()));
+    let store_srv = Arc::clone(&store);
+
+    let srv_thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+        rt.block_on(async move {
+            std_listener.set_nonblocking(true).unwrap();
+            let listener = TcpListener::from_std(std_listener).unwrap();
+            while !stop_srv.load(Ordering::Relaxed) {
+                let accepted = tokio::select! {
+                    res = listener.accept() => res,
+                    _ = tokio::time::sleep(Duration::from_millis(15)) => continue,
+                };
+                let Ok((mut s, _)) = accepted else {
+                    break;
+                };
+                let store_conn = Arc::clone(&store_srv);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let n = s.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos;
+                        }
+                    };
+                    let head_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                    let mut lines = head_str.split("\r\n");
+                    let req_line = lines.next().unwrap_or("");
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+                    let mut cl = 0usize;
+                    let mut auth = String::new();
+                    for line in lines {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                cl = v.trim().parse().unwrap_or(0);
+                            } else if k.trim().eq_ignore_ascii_case("authorization") {
+                                auth = v.trim().to_string();
+                            }
+                        }
+                    }
+                    let body_start = header_end + 4;
+                    while buf.len() < body_start + cl {
+                        let n = s.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let body_str =
+                        String::from_utf8_lossy(&buf[body_start..body_start + cl]).into_owned();
+
+                    let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+                    if segs.len() == 4 && segs[0] == "v1" && segs[1] == "packages" {
+                        let key = (segs[2].to_string(), segs[3].to_string());
+                        if method == "PUT" {
+                            if auth != "Bearer tok-pub-1" {
+                                let _ = s
+                                    .write_all(
+                                        b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 12\r\nConnection: close\r\n\r\nunauthorized",
+                                    )
+                                    .await;
+                            } else {
+                                store_conn.lock().unwrap().insert(key, body_str);
+                                let _ = s
+                                    .write_all(
+                                        b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"status\":\"ok\"}",
+                                    )
+                                    .await;
+                            }
+                        } else if method == "GET" {
+                            let found = store_conn.lock().unwrap().get(&key).cloned();
+                            if let Some(payload) = found {
+                                let hdr = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    payload.len()
+                                );
+                                let _ = s.write_all(hdr.as_bytes()).await;
+                                let _ = s.write_all(payload.as_bytes()).await;
+                            } else {
+                                let _ = s
+                                    .write_all(
+                                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found",
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                    let _ = s.flush().await;
+                });
+            }
+        });
+    });
+
+    // 1. Create publishable library package `vecmath`
+    let lib_dir = dir.file("vecmath");
+    fs::create_dir_all(lib_dir.join("src")).unwrap();
+    fs::write(
+        lib_dir.join("mora.toml"),
+        "[package]\nname = \"vecmath\"\nversion = \"0.1.0\"\nentry = \"src/lib.mr\"\ndescription = \"Vector math\"\n\n[dependencies]\n",
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("src/lib.mr"),
+        "fn dot2(a: i64, b: i64, c: i64, d: i64) -> i64 {\n    return a * c + b * d\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("src/extra.mr"),
+        "fn sq(x: i64) -> i64 {\n    return x * x\n}\n",
+    )
+    .unwrap();
+
+    let lib_manifest = lib_dir.join("mora.toml");
+    let dry_out = Command::new(mora_bin())
+        .args(["publish", "--dry-run", "--json", "--manifest"])
+        .arg(&lib_manifest)
+        .output()
+        .unwrap();
+    assert!(
+        dry_out.status.success(),
+        "dry-run publish failed: {}",
+        String::from_utf8_lossy(&dry_out.stderr)
+    );
+    let dry_json: Value = serde_json::from_slice(&dry_out.stdout).unwrap();
+    assert_eq!(dry_json["dry_run"], true);
+    assert_eq!(dry_json["name"], "vecmath");
+    assert_eq!(dry_json["version"], "0.1.0");
+    assert_eq!(dry_json["files"], 3);
+    let expected_sha = dry_json["sha256"].as_str().unwrap().to_string();
+
+    let pub_out = Command::new(mora_bin())
+        .args(["pkg", "publish", "--json", "--registry"])
+        .arg(&reg_url)
+        .args(["--token", "tok-pub-1", "--manifest"])
+        .arg(&lib_manifest)
+        .output()
+        .unwrap();
+    assert!(
+        pub_out.status.success(),
+        "publish failed: {}",
+        String::from_utf8_lossy(&pub_out.stderr)
+    );
+    let pub_json: Value = serde_json::from_slice(&pub_out.stdout).unwrap();
+    assert_eq!(pub_json["dry_run"], false);
+    assert_eq!(pub_json["sha256"], expected_sha);
+
+    // 2. Consumer project adds registry dep, locks, checks, runs, bundles, and compiles native C99
+    let app_dir = dir.file("consumer");
+    let cache_dir = dir.file("pkg_cache");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    let app_manifest = app_dir.join("mora.toml");
+    fs::write(
+        &app_manifest,
+        "[package]\nname = \"consumer\"\nversion = \"0.1.0\"\nentry = \"src/main.mr\"\n\n[dependencies]\n",
+    )
+    .unwrap();
+    let app_main = app_dir.join("src/main.mr");
+    fs::write(
+        &app_main,
+        r#"
+import "vecmath"
+import "vecmath/extra"
+
+fn main() {
+    let d = dot2(3, 4, 5, 6)
+    let s = sq(7)
+    if d != 39 || s != 49 {
+        print("BAD")
+    } else {
+        print("REG_PKG_OK:" + str(d + s))
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let add_out = Command::new(mora_bin())
+        .args(["pkg", "add", "vecmath", "--version", "0.1.0", "--registry"])
+        .arg(&reg_url)
+        .args(["--manifest"])
+        .arg(&app_manifest)
+        .arg("--json")
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        add_out.status.success(),
+        "pkg add failed: {}",
+        String::from_utf8_lossy(&add_out.stderr)
+    );
+
+    let lock_out = Command::new(mora_bin())
+        .args(["pkg", "lock", "--manifest"])
+        .arg(&app_manifest)
+        .arg("--json")
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        lock_out.status.success(),
+        "pkg lock failed: {}",
+        String::from_utf8_lossy(&lock_out.stderr)
+    );
+    let lock_json: Value = serde_json::from_slice(&lock_out.stdout).unwrap();
+    assert_eq!(lock_json["packages"][0]["source"], "registry");
+    assert_eq!(lock_json["packages"][0]["version"], "0.1.0");
+    assert_eq!(lock_json["packages"][0]["sha256"], expected_sha);
+
+    let list_out = Command::new(mora_bin())
+        .args(["pkg", "list", "--manifest"])
+        .arg(&app_manifest)
+        .arg("--json")
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(list_out.status.success());
+    let list_json: Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(list_json["dependencies"][0]["source"], "registry");
+
+    let chk_out = Command::new(mora_bin())
+        .args(["pkg", "check", "--manifest"])
+        .arg(&app_manifest)
+        .arg("--json")
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        chk_out.status.success(),
+        "pkg check failed: {}",
+        String::from_utf8_lossy(&chk_out.stderr)
+    );
+
+    // Stop mock registry server to prove offline cache execution works cleanly across run, build, and --native
+    stop_flag.store(true, Ordering::Relaxed);
+    srv_thread.join().unwrap();
+
+    let run_out = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&app_main)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "offline mora run failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "REG_PKG_OK:88");
+
+    let bundle_bin = dir.file("p28_bundle_bin");
+    let build_out = Command::new(mora_bin())
+        .args(["build"])
+        .arg(&app_main)
+        .arg("-o")
+        .arg(&bundle_bin)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        build_out.status.success(),
+        "mora build failed: {}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+    let exec_bundle = Command::new(&bundle_bin).output().unwrap();
+    assert!(exec_bundle.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&exec_bundle.stdout).trim(),
+        "REG_PKG_OK:88"
+    );
+
+    let nat_bin = dir.file("p28_native_bin");
+    let nat_out = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&app_main)
+        .arg("-o")
+        .arg(&nat_bin)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        nat_out.status.success(),
+        "mora build --native failed: {}",
+        String::from_utf8_lossy(&nat_out.stderr)
+    );
+    let exec_nat = Command::new(&nat_bin).output().unwrap();
+    assert!(exec_nat.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&exec_nat.stdout).trim(),
+        "REG_PKG_OK:88"
+    );
+}
