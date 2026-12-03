@@ -8,6 +8,8 @@ schema DepSpec {
     tag: str
     subdir: str
     entry: str
+    version: str
+    registry: str
 }
 
 schema ManifestPkg {
@@ -28,14 +30,16 @@ schema LockDep {
     subdir: str
     entry_rel: str
     sha256: str
+    version: str
+    registry: str
 }
 
 fn mf_empty_dep(name: str) -> DepSpec {
-    return DepSpec { name: name, kind: "path", path: "", git: "", rev: "", branch: "", tag: "", subdir: "", entry: "" }
+    return DepSpec { name: name, kind: "path", path: "", git: "", rev: "", branch: "", tag: "", subdir: "", entry: "", version: "", registry: "" }
 }
 
 fn mf_empty_lock(name: str) -> LockDep {
-    return LockDep { name: name, source_kind: "path", path: "", git: "", git_ref: "", rev: "", subdir: "", entry_rel: "", sha256: "" }
+    return LockDep { name: name, source_kind: "path", path: "", git: "", git_ref: "", rev: "", subdir: "", entry_rel: "", sha256: "", version: "", registry: "" }
 }
 
 fn mf_path_dirname(path: str) -> str {
@@ -380,6 +384,10 @@ fn mf_parse_manifest(src: str) -> Result[ManifestPkg, str] {
             var has_tag = false
             var d_subdir = ""
             var d_entry = ""
+            var d_version = ""
+            var has_version = false
+            var d_registry = ""
+            var has_registry = false
             for pair in pairs {
                 let pk = pair[0]
                 let pstr = mf_parse_toml_str(pair[1], line_no)?
@@ -402,12 +410,21 @@ fn mf_parse_manifest(src: str) -> Result[ManifestPkg, str] {
                     d_subdir = mf_validate_rel_subdir(pstr, line_no, key)?
                 } else if pk == "entry" {
                     d_entry = pstr
+                } else if pk == "version" {
+                    d_version = mf_validate_pkg_version(pstr, line_no, key)?
+                    has_version = true
+                } else if pk == "registry" {
+                    d_registry = mf_validate_registry_url(pstr, "mora.toml line " + str(line_no))?
+                    has_registry = true
                 } else {
                     return Err("mora.toml line " + str(line_no) + ": unknown dependency field '" + pk + "' on '" + key + "'")
                 }
             }
-            if has_path && has_git {
-                return Err("mora.toml line " + str(line_no) + ": dependency '" + key + "' cannot specify both 'path' and 'git'")
+            if (has_path && has_git) || (has_path && has_version) || (has_git && has_version) {
+                return Err("mora.toml line " + str(line_no) + ": dependency '" + key + "' cannot mix 'path', 'git', and 'version'")
+            }
+            if has_registry && !has_version {
+                return Err("mora.toml line " + str(line_no) + ": dependency '" + key + "' field 'registry' requires 'version'")
             }
             var ref_count = 0
             if has_rev {
@@ -422,16 +439,21 @@ fn mf_parse_manifest(src: str) -> Result[ManifestPkg, str] {
             if ref_count > 1 {
                 return Err("mora.toml line " + str(line_no) + ": dependency '" + key + "' may specify at most one of rev/branch/tag")
             }
+            if !has_git && (ref_count > 0 || d_subdir != "") {
+                return Err("mora.toml line " + str(line_no) + ": dependency '" + key + "' rev/branch/tag/subdir require 'git'")
+            }
             if has_git {
-                deps[key] = DepSpec { name: key, kind: "git", path: "", git: d_git, rev: d_rev, branch: d_branch, tag: d_tag, subdir: d_subdir, entry: d_entry }
+                deps[key] = DepSpec { name: key, kind: "git", path: "", git: d_git, rev: d_rev, branch: d_branch, tag: d_tag, subdir: d_subdir, entry: d_entry, version: "", registry: "" }
+            } else if has_version {
+                deps[key] = DepSpec { name: key, kind: "registry", path: "", git: "", rev: "", branch: "", tag: "", subdir: "", entry: d_entry, version: d_version, registry: d_registry }
             } else if has_path {
-                deps[key] = DepSpec { name: key, kind: "path", path: d_path, git: "", rev: "", branch: "", tag: "", subdir: "", entry: d_entry }
+                deps[key] = DepSpec { name: key, kind: "path", path: d_path, git: "", rev: "", branch: "", tag: "", subdir: "", entry: d_entry, version: "", registry: "" }
             } else {
-                return Err("mora.toml line " + str(line_no) + ": dependency '" + key + "' must specify 'path' or 'git'")
+                return Err("mora.toml line " + str(line_no) + ": dependency '" + key + "' must specify 'path', 'git', or 'version'")
             }
         } else {
             let dp = mf_parse_toml_str(val, line_no)?
-            deps[key] = DepSpec { name: key, kind: "path", path: dp, git: "", rev: "", branch: "", tag: "", subdir: "", entry: "" }
+            deps[key] = DepSpec { name: key, kind: "path", path: dp, git: "", rev: "", branch: "", tag: "", subdir: "", entry: "", version: "", registry: "" }
         }
     }
 
@@ -489,6 +511,8 @@ fn mf_load_lockfile(manifest_dir: str) -> map[str, LockDep] {
     var cur_subdir = ""
     var cur_entry = ""
     var cur_sha = ""
+    var cur_version = ""
+    var cur_registry = ""
     var in_pkg = false
 
     let lines = str.split(src, "\n")
@@ -503,11 +527,13 @@ fn mf_load_lockfile(manifest_dir: str) -> map[str, LockDep] {
                 if knd == "" {
                     if cur_git != "" {
                         knd = "git"
+                    } else if cur_version != "" {
+                        knd = "registry"
                     } else {
                         knd = "path"
                     }
                 }
-                out[cur_name] = LockDep { name: cur_name, source_kind: knd, path: cur_path, git: cur_git, git_ref: cur_ref, rev: cur_rev, subdir: cur_subdir, entry_rel: cur_entry, sha256: cur_sha }
+                out[cur_name] = LockDep { name: cur_name, source_kind: knd, path: cur_path, git: cur_git, git_ref: cur_ref, rev: cur_rev, subdir: cur_subdir, entry_rel: cur_entry, sha256: cur_sha, version: cur_version, registry: cur_registry }
             }
             cur_name = ""
             cur_source = ""
@@ -518,6 +544,8 @@ fn mf_load_lockfile(manifest_dir: str) -> map[str, LockDep] {
             cur_subdir = ""
             cur_entry = ""
             cur_sha = ""
+            cur_version = ""
+            cur_registry = ""
             in_pkg = true
             continue
         }
@@ -550,6 +578,10 @@ fn mf_load_lockfile(manifest_dir: str) -> map[str, LockDep] {
             cur_entry = v
         } else if k == "sha256" {
             cur_sha = v
+        } else if k == "version" {
+            cur_version = v
+        } else if k == "registry" {
+            cur_registry = v
         }
     }
     if in_pkg && cur_name != "" {
@@ -557,11 +589,13 @@ fn mf_load_lockfile(manifest_dir: str) -> map[str, LockDep] {
         if knd == "" {
             if cur_git != "" {
                 knd = "git"
+            } else if cur_version != "" {
+                knd = "registry"
             } else {
                 knd = "path"
             }
         }
-        out[cur_name] = LockDep { name: cur_name, source_kind: knd, path: cur_path, git: cur_git, git_ref: cur_ref, rev: cur_rev, subdir: cur_subdir, entry_rel: cur_entry, sha256: cur_sha }
+        out[cur_name] = LockDep { name: cur_name, source_kind: knd, path: cur_path, git: cur_git, git_ref: cur_ref, rev: cur_rev, subdir: cur_subdir, entry_rel: cur_entry, sha256: cur_sha, version: cur_version, registry: cur_registry }
     }
     return out
 }
@@ -626,7 +660,35 @@ fn mf_u32_hex(w: i64, p2: list[i64]) -> str {
     return s
 }
 
-fn mf_sha256_hex(msg: str) -> str {
+fn mf_utf8_lead_width(b0: i64) -> i64 {
+    if b0 < 128 {
+        return 1
+    }
+    if b0 < 224 {
+        return 2
+    }
+    if b0 < 240 {
+        return 3
+    }
+    return 4
+}
+
+fn mf_str_utf8_bytes(msg: str) -> list[i64] {
+    var out: list[i64] = []
+    let nchars = len(msg)
+    var bpos = 0
+    for _ in 0..nchars {
+        let b0 = str.byte_at(msg, bpos)
+        let w = mf_utf8_lead_width(b0)
+        for j in 0..w {
+            out.push(str.byte_at(msg, bpos + j))
+        }
+        bpos = bpos + w
+    }
+    return out
+}
+
+fn mf_sha256_bytes_hex(raw_bytes: list[i64]) -> str {
     let p2 = mf_u32_pow2()
     let m32 = p2[32]
     let k: list[i64] = [
@@ -649,11 +711,10 @@ fn mf_sha256_hex(msg: str) -> str {
     var h7 = 1541459225
 
     var bytes: list[i64] = []
-    let msg_len = len(msg)
-    for i in 0..msg_len {
-        bytes.push(str.byte_at(msg, i))
+    for rb in raw_bytes {
+        bytes.push(rb)
     }
-    let bit_len = msg_len * 8
+    let bit_len = raw_bytes.len() * 8
     bytes.push(128)
     while (bytes.len() % 64) != 56 {
         bytes.push(0)
@@ -724,6 +785,10 @@ fn mf_sha256_hex(msg: str) -> str {
     }
 
     return mf_u32_hex(h0, p2) + mf_u32_hex(h1, p2) + mf_u32_hex(h2, p2) + mf_u32_hex(h3, p2) + mf_u32_hex(h4, p2) + mf_u32_hex(h5, p2) + mf_u32_hex(h6, p2) + mf_u32_hex(h7, p2)
+}
+
+fn mf_sha256_hex(msg: str) -> str {
+    return mf_sha256_bytes_hex(mf_str_utf8_bytes(msg))
 }
 
 fn mf_git_cache_root() -> str {
@@ -893,6 +958,709 @@ fn mf_resolve_git_root(dep: DepSpec, lock_map: map[str, LockDep]) -> Result[str,
     return mf_apply_subdir(co_dir, dep.subdir, dep.name)
 }
 
+schema PkgFile {
+    path: str
+    content: str
+}
+
+schema PkgBundle {
+    format: str
+    name: str
+    version: str
+    entry: str
+    sha256: str
+    files: list[PkgFile]
+}
+
+schema JsonCur {
+    raw: str
+    bpos: i64
+    cpos: i64
+    total_chars: i64
+}
+
+schema JsonStrRes {
+    val: str
+    cur: JsonCur
+}
+
+schema JsonFileRes {
+    file: PkgFile
+    cur: JsonCur
+}
+
+schema JsonFilesRes {
+    files: list[PkgFile]
+    cur: JsonCur
+}
+
+fn mf_hex_val(b: i64) -> i64 {
+    if b >= 48 && b <= 57 {
+        return b - 48
+    }
+    if b >= 97 && b <= 102 {
+        return 10 + (b - 97)
+    }
+    if b >= 65 && b <= 70 {
+        return 10 + (b - 65)
+    }
+    return -1
+}
+
+fn mf_is_hex64(s: str) -> bool {
+    if len(s) != 64 {
+        return false
+    }
+    for i in 0..64 {
+        if mf_hex_val(str.byte_at(s, i)) < 0 {
+            return false
+        }
+    }
+    return true
+}
+
+fn mf_validate_pkg_version(ver: str, line_no: i64, dep_name: str) -> Result[str, str] {
+    let t = str.trim(ver)
+    let n = len(t)
+    if n == 0 || n > 128 {
+        return Err("mora.toml line " + str(line_no) + ": invalid version '" + ver + "' on '" + dep_name + "'")
+    }
+    for i in 0..n {
+        let b = str.byte_at(t, i)
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 95 || b == 43 || b == 45
+        if !ok {
+            return Err("mora.toml line " + str(line_no) + ": invalid version '" + ver + "' on '" + dep_name + "'")
+        }
+    }
+    return Ok(t)
+}
+
+fn mf_validate_registry_url(raw: str, ctx: str) -> Result[str, str] {
+    var t = str.trim(raw)
+    while str.ends_with(t, "/") {
+        t = str.slice(t, 0, len(t) - 1)
+    }
+    var rest = ""
+    if str.starts_with(t, "https://") {
+        rest = str.slice(t, 8, len(t))
+    } else if str.starts_with(t, "http://") {
+        rest = str.slice(t, 7, len(t))
+    } else {
+        return Err(ctx + ": registry URL '" + raw + "' must use http:// or https://")
+    }
+    if rest == "" {
+        return Err(ctx + ": invalid registry URL '" + raw + "'")
+    }
+    let bytes = mf_str_utf8_bytes(t)
+    for b in bytes {
+        if b <= 32 || b == 127 {
+            return Err(ctx + ": invalid registry URL '" + raw + "'")
+        }
+    }
+    return Ok(t)
+}
+
+fn mf_resolve_registry_url(explicit: str) -> Result[str, str] {
+    if str.trim(explicit) != "" {
+        return mf_validate_registry_url(explicit, "registry")
+    }
+    let env_url = env.get_or("MORA_REGISTRY_URL", "")
+    if str.trim(env_url) != "" {
+        return mf_validate_registry_url(env_url, "MORA_REGISTRY_URL")
+    }
+    return Ok("https://registry.mora-lang.org")
+}
+
+fn mf_registry_cache_root() -> str {
+    let over = str.trim(env.get_or("MORA_PKG_CACHE", ""))
+    if over != "" {
+        return mf_path_join_norm(over, "registry")
+    }
+    let mhome = str.trim(env.get_or("MORA_HOME", ""))
+    if mhome != "" {
+        return mf_path_join_norm(mhome, "pkg/registry")
+    }
+    let home = str.trim(env.get_or("HOME", ""))
+    if home != "" {
+        return mf_path_join_norm(home, ".mora/pkg/registry")
+    }
+    return "/tmp/mora-pkg-cache/registry"
+}
+
+fn mf_validate_bundle_rel_path(rel: str) -> Result[str, str] {
+    if rel == "" || str.starts_with(rel, "/") || str.starts_with(rel, "\\") {
+        return Err("invalid bundle relative path: '" + rel + "'")
+    }
+    let rbytes = mf_str_utf8_bytes(rel)
+    for b in rbytes {
+        if b == 0 || b == 58 {
+            return Err("invalid bundle relative path: '" + rel + "'")
+        }
+    }
+    let norm = str.replace(rel, "\\", "/")
+    let parts = str.split(norm, "/")
+    for seg in parts {
+        if seg == "" || seg == "." || seg == ".." {
+            return Err("bundle path contains forbidden segment: '" + rel + "'")
+        }
+    }
+    return Ok(norm)
+}
+
+fn mf_str_lt(a: str, b: str) -> bool {
+    let ab = mf_str_utf8_bytes(a)
+    let bb = mf_str_utf8_bytes(b)
+    let na = ab.len()
+    let nb = bb.len()
+    var m = nb
+    if na < nb {
+        m = na
+    }
+    for i in 0..m {
+        if ab[i] < bb[i] {
+            return true
+        }
+        if ab[i] > bb[i] {
+            return false
+        }
+    }
+    return na < nb
+}
+
+fn mf_compute_bundle_sha256(files: list[PkgFile]) -> str {
+    var ps: list[str] = []
+    var cs: list[str] = []
+    for f in files {
+        ps.push(f.path)
+        cs.push(f.content)
+    }
+    let n = ps.len()
+    var i = 0
+    while i < n {
+        var j = i + 1
+        while j < n {
+            if mf_str_lt(ps[j], ps[i]) {
+                let tp = ps[i]
+                let tc = cs[i]
+                ps[i] = ps[j]
+                cs[i] = cs[j]
+                ps[j] = tp
+                cs[j] = tc
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    var buf: list[i64] = []
+    for idx in 0..n {
+        let pb = mf_str_utf8_bytes(ps[idx])
+        for x in pb {
+            buf.push(x)
+        }
+        buf.push(0)
+        let cb = mf_str_utf8_bytes(cs[idx])
+        for x in cb {
+            buf.push(x)
+        }
+        buf.push(0)
+    }
+    return mf_sha256_bytes_hex(buf)
+}
+
+fn mf_json_eof(c: JsonCur) -> bool {
+    return c.cpos >= c.total_chars
+}
+
+fn mf_json_peek(c: JsonCur) -> i64 {
+    if c.cpos >= c.total_chars {
+        return -1
+    }
+    return str.byte_at(c.raw, c.bpos)
+}
+
+fn mf_json_adv(c: JsonCur) -> JsonCur {
+    let b0 = str.byte_at(c.raw, c.bpos)
+    let w = mf_utf8_lead_width(b0)
+    return JsonCur { raw: c.raw, bpos: c.bpos + w, cpos: c.cpos + 1, total_chars: c.total_chars }
+}
+
+fn mf_json_skip_ws(start: JsonCur) -> JsonCur {
+    var cur = start
+    while !mf_json_eof(cur) {
+        let b = mf_json_peek(cur)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            cur = mf_json_adv(cur)
+        } else {
+            break
+        }
+    }
+    return cur
+}
+
+fn mf_json_parse_str(start: JsonCur) -> Result[JsonStrRes, str] {
+    var cur = mf_json_skip_ws(start)
+    if mf_json_peek(cur) != 34 {
+        return Err("expected JSON string")
+    }
+    cur = mf_json_adv(cur)
+    var parts: list[str] = []
+    var seg_start = cur.cpos
+    while !mf_json_eof(cur) {
+        let b = mf_json_peek(cur)
+        if b == 34 {
+            if cur.cpos > seg_start {
+                parts.push(str.slice(cur.raw, seg_start, cur.cpos))
+            }
+            cur = mf_json_adv(cur)
+            return Ok(JsonStrRes { val: str.join(parts, ""), cur: cur })
+        }
+        if b == 92 {
+            if cur.cpos > seg_start {
+                parts.push(str.slice(cur.raw, seg_start, cur.cpos))
+            }
+            cur = mf_json_adv(cur)
+            if mf_json_eof(cur) {
+                return Err("unterminated JSON escape sequence")
+            }
+            let eb = mf_json_peek(cur)
+            cur = mf_json_adv(cur)
+            if eb == 34 {
+                parts.push("\"")
+            } else if eb == 92 {
+                parts.push("\\")
+            } else if eb == 47 {
+                parts.push("/")
+            } else if eb == 98 {
+                parts.push(str.from_byte(8))
+            } else if eb == 102 {
+                parts.push(str.from_byte(12))
+            } else if eb == 110 {
+                parts.push("\n")
+            } else if eb == 114 {
+                parts.push("\r")
+            } else if eb == 116 {
+                parts.push("\t")
+            } else if eb == 117 {
+                var cp = 0
+                for _ in 0..4 {
+                    if mf_json_eof(cur) {
+                        return Err("truncated \\uXXXX escape in JSON")
+                    }
+                    let hv = mf_hex_val(mf_json_peek(cur))
+                    if hv < 0 {
+                        return Err("invalid hex digit in JSON \\uXXXX escape")
+                    }
+                    cp = cp * 16 + hv
+                    cur = mf_json_adv(cur)
+                }
+                if cp > 127 {
+                    return Err("unsupported non-ASCII \\uXXXX escape in JSON bundle")
+                }
+                parts.push(str.from_byte(cp))
+            } else {
+                return Err("invalid JSON escape character")
+            }
+            seg_start = cur.cpos
+            continue
+        }
+        if b < 32 {
+            return Err("unescaped control byte in JSON string")
+        }
+        cur = mf_json_adv(cur)
+    }
+    return Err("unterminated JSON string")
+}
+
+fn mf_json_skip_value(start: JsonCur) -> Result[JsonCur, str] {
+    var cur = mf_json_skip_ws(start)
+    if mf_json_eof(cur) {
+        return Err("unexpected end of JSON value")
+    }
+    let b = mf_json_peek(cur)
+    if b == 34 {
+        let r = mf_json_parse_str(cur)?
+        return Ok(r.cur)
+    }
+    if b != 123 && b != 91 {
+        while !mf_json_eof(cur) {
+            let nb = mf_json_peek(cur)
+            if nb == 32 || nb == 9 || nb == 10 || nb == 13 || nb == 44 || nb == 125 || nb == 93 || nb == 58 {
+                break
+            }
+            cur = mf_json_adv(cur)
+        }
+        return Ok(cur)
+    }
+
+    var depth = 0
+    while !mf_json_eof(cur) {
+        let cb = mf_json_peek(cur)
+        if cb == 34 {
+            let sr = mf_json_parse_str(cur)?
+            cur = sr.cur
+            continue
+        }
+        if cb == 123 || cb == 91 {
+            depth = depth + 1
+            cur = mf_json_adv(cur)
+            continue
+        }
+        if cb == 125 || cb == 93 {
+            depth = depth - 1
+            cur = mf_json_adv(cur)
+            if depth == 0 {
+                return Ok(cur)
+            }
+            continue
+        }
+        cur = mf_json_adv(cur)
+    }
+    return Err("unterminated JSON container")
+}
+
+fn mf_json_parse_file_obj(start: JsonCur) -> Result[JsonFileRes, str] {
+    var cur = mf_json_skip_ws(start)
+    if mf_json_peek(cur) != 123 {
+        return Err("expected '{' for bundle file entry")
+    }
+    cur = mf_json_adv(cur)
+    cur = mf_json_skip_ws(cur)
+    var fp = ""
+    var fc = ""
+    var has_p = false
+    var has_c = false
+    if mf_json_peek(cur) != 125 {
+        while true {
+            let kr = mf_json_parse_str(cur)?
+            let key = kr.val
+            cur = mf_json_skip_ws(kr.cur)
+            if mf_json_peek(cur) != 58 {
+                return Err("expected ':' after key in bundle file entry")
+            }
+            cur = mf_json_adv(cur)
+            if key == "path" {
+                let vr = mf_json_parse_str(cur)?
+                fp = vr.val
+                has_p = true
+                cur = vr.cur
+            } else if key == "content" {
+                let vr = mf_json_parse_str(cur)?
+                fc = vr.val
+                has_c = true
+                cur = vr.cur
+            } else {
+                cur = mf_json_skip_value(cur)?
+            }
+            cur = mf_json_skip_ws(cur)
+            let sep = mf_json_peek(cur)
+            if sep == 44 {
+                cur = mf_json_adv(cur)
+                continue
+            }
+            if sep == 125 {
+                cur = mf_json_adv(cur)
+                break
+            }
+            return Err("expected ',' or '}' in bundle file entry")
+        }
+    } else {
+        cur = mf_json_adv(cur)
+    }
+    if !has_p || !has_c {
+        return Err("bundle file entry missing 'path' or 'content'")
+    }
+    return Ok(JsonFileRes { file: PkgFile { path: fp, content: fc }, cur: cur })
+}
+
+fn mf_json_parse_files_arr(start: JsonCur) -> Result[JsonFilesRes, str] {
+    var cur = mf_json_skip_ws(start)
+    if mf_json_peek(cur) != 91 {
+        return Err("expected '[' for bundle 'files'")
+    }
+    cur = mf_json_adv(cur)
+    cur = mf_json_skip_ws(cur)
+    var out: list[PkgFile] = []
+    if mf_json_peek(cur) == 93 {
+        cur = mf_json_adv(cur)
+        return Ok(JsonFilesRes { files: out, cur: cur })
+    }
+    while true {
+        let fr = mf_json_parse_file_obj(cur)?
+        out.push(fr.file)
+        cur = mf_json_skip_ws(fr.cur)
+        let sep = mf_json_peek(cur)
+        if sep == 44 {
+            cur = mf_json_adv(cur)
+            continue
+        }
+        if sep == 93 {
+            cur = mf_json_adv(cur)
+            break
+        }
+        return Err("expected ',' or ']' in bundle 'files'")
+    }
+    return Ok(JsonFilesRes { files: out, cur: cur })
+}
+
+fn mf_parse_pkg_bundle_json(raw: str) -> Result[PkgBundle, str] {
+    var cur = JsonCur { raw: raw, bpos: 0, cpos: 0, total_chars: len(raw) }
+    cur = mf_json_skip_ws(cur)
+    if mf_json_peek(cur) != 123 {
+        return Err("bundle JSON must start with '{'")
+    }
+    cur = mf_json_adv(cur)
+    cur = mf_json_skip_ws(cur)
+
+    var b_fmt = ""
+    var b_name = ""
+    var b_ver = ""
+    var b_entry = ""
+    var b_sha = ""
+    var b_files: list[PkgFile] = []
+    var has_fmt = false
+    var has_name = false
+    var has_ver = false
+    var has_entry = false
+    var has_sha = false
+    var has_files = false
+
+    if mf_json_peek(cur) != 125 {
+        while true {
+            let kr = mf_json_parse_str(cur)?
+            let key = kr.val
+            cur = mf_json_skip_ws(kr.cur)
+            if mf_json_peek(cur) != 58 {
+                return Err("expected ':' after key '" + key + "' in bundle JSON")
+            }
+            cur = mf_json_adv(cur)
+            if key == "format" {
+                let vr = mf_json_parse_str(cur)?
+                b_fmt = vr.val
+                has_fmt = true
+                cur = vr.cur
+            } else if key == "name" {
+                let vr = mf_json_parse_str(cur)?
+                b_name = vr.val
+                has_name = true
+                cur = vr.cur
+            } else if key == "version" {
+                let vr = mf_json_parse_str(cur)?
+                b_ver = vr.val
+                has_ver = true
+                cur = vr.cur
+            } else if key == "entry" {
+                let vr = mf_json_parse_str(cur)?
+                b_entry = vr.val
+                has_entry = true
+                cur = vr.cur
+            } else if key == "sha256" {
+                let vr = mf_json_parse_str(cur)?
+                b_sha = vr.val
+                has_sha = true
+                cur = vr.cur
+            } else if key == "files" {
+                let fr = mf_json_parse_files_arr(cur)?
+                b_files = fr.files
+                has_files = true
+                cur = fr.cur
+            } else {
+                cur = mf_json_skip_value(cur)?
+            }
+            cur = mf_json_skip_ws(cur)
+            let sep = mf_json_peek(cur)
+            if sep == 44 {
+                cur = mf_json_adv(cur)
+                continue
+            }
+            if sep == 125 {
+                cur = mf_json_adv(cur)
+                break
+            }
+            return Err("expected ',' or '}' in bundle JSON")
+        }
+    } else {
+        cur = mf_json_adv(cur)
+    }
+    cur = mf_json_skip_ws(cur)
+    if !mf_json_eof(cur) {
+        return Err("trailing characters after bundle JSON object")
+    }
+    if !has_fmt || !has_name || !has_ver || !has_entry || !has_sha || !has_files {
+        return Err("bundle JSON missing required fields (format/name/version/entry/sha256/files)")
+    }
+    return Ok(PkgBundle { format: b_fmt, name: b_name, version: b_ver, entry: b_entry, sha256: b_sha, files: b_files })
+}
+
+fn mf_unpack_package_bundle(raw_json: str, dest_dir: str, expected_name: str, expected_version: str, pinned_sha: str) -> Result[str, str] {
+    let bundle = mf_parse_pkg_bundle_json(raw_json)?
+    if bundle.format != "mora-pkg-v1" {
+        return Err("unsupported package bundle format '" + bundle.format + "' (expected 'mora-pkg-v1')")
+    }
+    if bundle.name != expected_name || bundle.version != expected_version {
+        return Err("package bundle metadata mismatch: expected '" + expected_name + "@" + expected_version + "', found '" + bundle.name + "@" + bundle.version + "'")
+    }
+    if bundle.files.len() == 0 {
+        return Err("package bundle '" + expected_name + "@" + expected_version + "' is empty")
+    }
+    let _entry_ok = mf_validate_bundle_rel_path(bundle.entry)?
+
+    var seen: map[str, bool] = {}
+    var norm_files: list[PkgFile] = []
+    var total_bytes = 0
+    for f in bundle.files {
+        let rel = mf_validate_bundle_rel_path(f.path)?
+        if seen.has(rel) {
+            return Err("duplicate file in package bundle: '" + rel + "'")
+        }
+        seen[rel] = true
+        let f_bytes = mf_str_utf8_bytes(f.content).len()
+        if f_bytes > 4194304 {
+            return Err("file '" + rel + "' in package bundle exceeds 4 MiB")
+        }
+        total_bytes = total_bytes + f_bytes
+        if total_bytes > 16777216 {
+            return Err("package bundle total size exceeds 16 MiB limit")
+        }
+        norm_files.push(PkgFile { path: rel, content: f.content })
+    }
+
+    let computed = mf_compute_bundle_sha256(norm_files)
+    if computed != bundle.sha256 {
+        return Err("package bundle '" + expected_name + "@" + expected_version + "' checksum invalid (manifest sha256 '" + bundle.sha256 + "' != computed '" + computed + "')")
+    }
+    if pinned_sha != "" && computed != pinned_sha {
+        return Err("package bundle '" + expected_name + "@" + expected_version + "' sha256 mismatch against mora.lock (expected " + pinned_sha + ", found " + computed + ")")
+    }
+
+    if fs.exists(dest_dir) {
+        fs.remove(dest_dir)
+    }
+    fs.mkdir(dest_dir)
+    for nf in norm_files {
+        let target = mf_path_join_norm(dest_dir, nf.path)
+        let parent = mf_path_dirname(target)
+        if parent != "" && !fs.exists(parent) {
+            fs.mkdir(parent)
+        }
+        fs.write(target, nf.content)
+    }
+    fs.write(mf_path_join_norm(dest_dir, ".mora-pkg-sha256"), computed + "\n")
+    return Ok(computed)
+}
+
+fn mf_curl_get_json(endpoint: str, dep_name: str, version: str, reg_url: str) -> Result[str, str] {
+    var args: list[str] = [
+        "-sS",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "30",
+        "-w",
+        "\n%{http_code}",
+        "-H",
+        "Accept: application/json"
+    ]
+    let tok = str.trim(env.get_or("MORA_REGISTRY_TOKEN", ""))
+    if tok != "" {
+        args.push("-H")
+        args.push("Authorization: Bearer " + tok)
+    }
+    args.push("--")
+    args.push(endpoint)
+    let pr = proc.run("curl", args)
+    if pr.status != 0 {
+        var msg = str.trim(pr.stderr)
+        if msg == "" {
+            msg = "exit status " + str(pr.status)
+        }
+        return Err("failed to download '" + dep_name + "@" + version + "' from registry " + reg_url + ": " + msg)
+    }
+
+    let raw_out = pr.stdout
+    let total_chars = len(raw_out)
+    var cpos = 0
+    var bpos = 0
+    var last_nl_cpos = -1
+    while cpos < total_chars {
+        let b0 = str.byte_at(raw_out, bpos)
+        if b0 == 10 {
+            last_nl_cpos = cpos
+        }
+        bpos = bpos + mf_utf8_lead_width(b0)
+        cpos = cpos + 1
+    }
+    if last_nl_cpos < 0 {
+        return Err("invalid curl HTTP status output from registry " + reg_url)
+    }
+    let body = str.slice(raw_out, 0, last_nl_cpos)
+    let status_str = str.trim(str.slice(raw_out, last_nl_cpos + 1, total_chars))
+    if len(status_str) == 0 {
+        return Err("missing HTTP status code from registry " + reg_url)
+    }
+    for i in 0..len(status_str) {
+        let sb = str.byte_at(status_str, i)
+        if sb < 48 || sb > 57 {
+            return Err("invalid HTTP status '" + status_str + "' from registry " + reg_url)
+        }
+    }
+    let code = int(status_str)
+    if code < 200 || code >= 300 {
+        return Err("failed to download '" + dep_name + "@" + version + "' from registry " + reg_url + " (HTTP " + status_str + "): " + str.trim(body))
+    }
+    return Ok(body)
+}
+
+fn mf_sanitize_pkg_slug(dep_name: str) -> str {
+    var chars: list[str] = []
+    for i in 0..len(dep_name) {
+        let b = str.byte_at(dep_name, i)
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 {
+            chars.push(str.from_byte(b))
+        } else {
+            chars.push("_")
+        }
+    }
+    return str.join(chars, "")
+}
+
+fn mf_resolve_registry_root(dep: DepSpec, lock_map: map[str, LockDep]) -> Result[str, str] {
+    let reg_url = mf_resolve_registry_url(dep.registry)?
+    let url_hash = mf_sha256_hex(reg_url)
+    var short_hash = url_hash
+    if len(url_hash) > 12 {
+        short_hash = str.slice(url_hash, 0, 12)
+    }
+    let sanitized = mf_sanitize_pkg_slug(dep.name)
+    let pkg_dir = mf_path_join_norm(mf_registry_cache_root(), sanitized + "-" + dep.version + "-" + short_hash)
+
+    var pinned_sha = ""
+    if lock_map.has(dep.name) {
+        let pin = lock_map.get(dep.name, mf_empty_lock(dep.name))
+        if pin.source_kind == "registry" && pin.version == dep.version && pin.registry == reg_url && pin.sha256 != "" {
+            pinned_sha = pin.sha256
+        }
+    }
+
+    let marker = mf_path_join_norm(pkg_dir, ".mora-pkg-sha256")
+    if fs.exists(marker) && !fs.is_dir(marker) {
+        let cached_sha = str.trim(fs.read(marker))
+        if mf_is_hex64(cached_sha) {
+            if pinned_sha == "" || pinned_sha == cached_sha {
+                return Ok(pkg_dir)
+            }
+            return Err("cached package '" + dep.name + "@" + dep.version + "' sha256 mismatch against mora.lock (expected " + pinned_sha + ", found " + cached_sha + ")")
+        }
+        if pinned_sha != "" {
+            return Err("corrupted cached sha256 marker for '" + dep.name + "@" + dep.version + "' against mora.lock")
+        }
+    }
+
+    let endpoint = reg_url + "/v1/packages/" + dep.name + "/" + dep.version
+    let body = mf_curl_get_json(endpoint, dep.name, dep.version, reg_url)?
+    let _sha = mf_unpack_package_bundle(body, pkg_dir, dep.name, dep.version, pinned_sha)?
+    return Ok(pkg_dir)
+}
+
 fn mf_resolve_entry_inside_root(dep_name: str, dep: DepSpec, dep_root: str, subpath: Option[str]) -> Result[str, str] {
     match subpath {
         Some(sub) => {
@@ -977,6 +1745,9 @@ fn mf_resolve_package_import(from_dir: str, raw_spec: str) -> Result[str, str] {
         if !fs.exists(dep_root) {
             return Err("dependency package path '" + dep_root + "' for '" + pkg_name + "' not found")
         }
+    } else if dep.kind == "registry" {
+        let lock_map = mf_load_lockfile(m_dir)
+        dep_root = mf_resolve_registry_root(dep, lock_map)?
     } else {
         let lock_map = mf_load_lockfile(m_dir)
         dep_root = mf_resolve_git_root(dep, lock_map)?

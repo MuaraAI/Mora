@@ -236,6 +236,29 @@ fn fmt_scan_items(content: str) -> list[FmtKind] {
         }
         if b >= 48 && b <= 57 {
             let start = pos
+            if b == 48 && pos + 1 < n {
+                let pb = str.byte_at(content, pos + 1)
+                if pb == 120 || pb == 88 || pb == 111 || pb == 79 {
+                    let is_hex = pb == 120 || pb == 88
+                    pos = pos + 2
+                    while pos < n {
+                        let nb = str.byte_at(content, pos)
+                        var valid_radix = false
+                        if is_hex {
+                            valid_radix = (nb >= 48 && nb <= 57) || (nb >= 97 && nb <= 102) || (nb >= 65 && nb <= 70) || nb == 95
+                        } else {
+                            valid_radix = (nb >= 48 && nb <= 55) || nb == 95
+                        }
+                        if valid_radix {
+                            pos = pos + 1
+                        } else {
+                            break
+                        }
+                    }
+                    items.push(FmtKind::Number(str.slice(content, start, pos)))
+                    continue
+                }
+            }
             while pos < n {
                 let nb = str.byte_at(content, pos)
                 if (nb >= 48 && nb <= 57) || nb == 95 {
