@@ -8102,3 +8102,340 @@ fn p29_mora_registry_server_e2e() {
     );
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "SELF_HOST_REG:42");
 }
+
+#[test]
+fn p30_stage2c_morac_radix_os_and_registry_deps() {
+    use std::sync::atomic::AtomicBool;
+
+    let dir = TempDirGuard::new("stage2c_radix_os_registry");
+    let entry_mr = repo_path("compiler/src/main.mr");
+    let stage1_bin = dir.file("morac_s1");
+    let stage2_bin = dir.file("morac_s2");
+
+    let b1 = Command::new(mora_bin())
+        .args(["build", "--native", "-o"])
+        .arg(&stage1_bin)
+        .arg(&entry_mr)
+        .output()
+        .unwrap();
+    assert!(
+        b1.status.success(),
+        "stage1 failed: {}",
+        String::from_utf8_lossy(&b1.stderr)
+    );
+    let b2 = Command::new(&stage1_bin)
+        .arg("build")
+        .arg(&entry_mr)
+        .arg("-o")
+        .arg(&stage2_bin)
+        .output()
+        .unwrap();
+    assert!(
+        b2.status.success(),
+        "stage2 failed: {}",
+        String::from_utf8_lossy(&b2.stderr)
+    );
+
+    // 1. morac_s2 fmt parity on 0o/0x radix literals
+    let messy_radix_src = "fn   mask_sum()->i64{let a=0o600;let b=0O755;let c=0x1a_2b;let d=0XFF;return a+b+c+d}\nfn main(){print(mask_sum())}\n";
+    let messy_radix_mr = dir.file("messy_radix.mr");
+    fs::write(&messy_radix_mr, messy_radix_src).unwrap();
+    let mc_fmt = Command::new(&stage2_bin)
+        .args(["fmt", "--stdout"])
+        .arg(&messy_radix_mr)
+        .output()
+        .unwrap();
+    let rs_fmt = Command::new(mora_bin())
+        .args(["fmt", "--stdout"])
+        .arg(&messy_radix_mr)
+        .output()
+        .unwrap();
+    assert!(mc_fmt.status.success(), "morac fmt failed: {}", String::from_utf8_lossy(&mc_fmt.stderr));
+    assert!(rs_fmt.status.success(), "mora fmt failed: {}", String::from_utf8_lossy(&rs_fmt.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&mc_fmt.stdout),
+        String::from_utf8_lossy(&rs_fmt.stdout),
+        "morac_s2 fmt vs mora fmt radix parity mismatch"
+    );
+
+    // 2. Build & run 0o/0x literals + os.pid() + os.chmod() via morac_s2
+    let chmod_target = dir.file("chmod_target.txt");
+    fs::write(&chmod_target, "secret\n").unwrap();
+    let os_prog_mr = dir.file("os_radix_prog.mr");
+    let os_prog_src = format!(
+        r#"fn main() {{
+    let oct1 = 0o600
+    let oct2 = 0O755
+    let hex1 = 0x1a_2b
+    let hex2 = 0Xff
+    let dec1 = 1_000_000
+    let p = os.pid()
+    if p <= 0 {{
+        os.exit(2)
+    }}
+    os.chmod("{}", 0o600)
+    print(str(oct1) + ":" + str(oct2) + ":" + str(hex1) + ":" + str(hex2) + ":" + str(dec1))
+}}
+"#,
+        chmod_target.display()
+    );
+    fs::write(&os_prog_mr, os_prog_src).unwrap();
+    let os_prog_bin = dir.file("os_radix_prog");
+    let os_build = Command::new(&stage2_bin)
+        .arg("build")
+        .arg(&os_prog_mr)
+        .arg("-o")
+        .arg(&os_prog_bin)
+        .output()
+        .unwrap();
+    assert!(
+        os_build.status.success(),
+        "morac_s2 build os_radix_prog failed: {}",
+        String::from_utf8_lossy(&os_build.stderr)
+    );
+    let os_run = Command::new(&os_prog_bin).output().unwrap();
+    assert!(
+        os_run.status.success(),
+        "os_radix_prog run failed: {}",
+        String::from_utf8_lossy(&os_run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&os_run.stdout).trim(),
+        "384:493:6699:255:1000000"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&chmod_target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "expected os.chmod 0o600, got {:o}", mode);
+    }
+
+    // 3. Invalid radix literals must be rejected by morac_s2
+    for (name, bad_src) in [
+        ("bad_oct.mr", "fn main() {\n    let x = 0o89\n    print(x)\n}\n"),
+        ("bad_hex.mr", "fn main() {\n    let x = 0x1g\n    print(x)\n}\n"),
+    ] {
+        let bad_mr = dir.file(name);
+        fs::write(&bad_mr, bad_src).unwrap();
+        let bad_chk = Command::new(&stage2_bin)
+            .arg("check")
+            .arg(&bad_mr)
+            .output()
+            .unwrap();
+        assert!(
+            !bad_chk.status.success(),
+            "expected morac_s2 check to reject invalid radix literal in {}",
+            name
+        );
+    }
+
+    // 4. Registry dependency resolution: UTF-8 bundle SHA-256 + live HTTP fetch + offline cache + tamper rejection
+    let lib_dir = dir.file("regutil");
+    fs::create_dir_all(lib_dir.join("src")).unwrap();
+    let lib_manifest = lib_dir.join("mora.toml");
+    fs::write(
+        &lib_manifest,
+        "[package]\nname = \"regutil\"\nversion = \"0.2.0\"\nentry = \"src/lib.mr\"\ndescription = \"Stage 2c registry package\"\n\n[dependencies]\n",
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("README.md"),
+        "# regutil café\n\nMulti-byte UTF-8 check: café 🚀\n",
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("src/lib.mr"),
+        "fn label() -> str {\n    return \"utf8-ok\"\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("src/extra.mr"),
+        "fn triple(x: i64) -> i64 {\n    return x * 3\n}\n",
+    )
+    .unwrap();
+
+    let bundle = mora::manifest::pack_package_bundle(&lib_manifest).unwrap();
+    let expected_sha = bundle.sha256.clone();
+    let bundle_json = serde_json::to_string(&bundle).unwrap();
+    let tampered_bundle_json = serde_json::json!({
+        "format": "mora-pkg-v1",
+        "name": "badpkg",
+        "version": "0.1.0",
+        "description": "Tampered",
+        "entry": "src/lib.mr",
+        "sha256": "f".repeat(64),
+        "files": [
+            { "path": "src/lib.mr", "content": "fn boom() -> i64 { return 1 }\n" }
+        ]
+    })
+    .to_string();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let reg_url = format!("http://127.0.0.1:{}", addr.port());
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop_flag);
+
+    let srv_handle = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                    let (status, body) = if path == "/v1/packages/regutil/0.2.0" {
+                        ("200 OK", bundle_json.as_str())
+                    } else if path == "/v1/packages/badpkg/0.1.0" {
+                        ("200 OK", tampered_bundle_json.as_str())
+                    } else {
+                        ("404 Not Found", "not found")
+                    };
+                    let hdr = format!(
+                        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        status,
+                        body.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes());
+                    let _ = stream.write_all(body.as_bytes());
+                    let _ = stream.flush();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let cache_dir = dir.file("pkg_cache");
+    let app_dir = dir.file("app");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    let app_manifest = app_dir.join("mora.toml");
+    fs::write(
+        &app_manifest,
+        format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.mr\"\n\n[dependencies]\nregutil = {{ version = \"0.2.0\", registry = \"{}\" }}\n",
+            reg_url
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("mora.lock"),
+        format!(
+            "version = 1\n\n[[package]]\nname = \"regutil\"\nsource = \"registry\"\nversion = \"0.2.0\"\nregistry = \"{}\"\nentry = \"src/lib.mr\"\nsha256 = \"{}\"\n",
+            reg_url, expected_sha
+        ),
+    )
+    .unwrap();
+    let app_main = app_dir.join("src/main.mr");
+    fs::write(
+        &app_main,
+        "import \"regutil\"\nimport \"regutil/extra\"\n\nfn main() {\n    print(\"REGUTIL_OK:\" + label() + \":\" + str(triple(14)))\n}\n",
+    )
+    .unwrap();
+
+    // Cold cache fetch via curl inside morac_s2
+    let app_bin = dir.file("app_bin");
+    let app_build1 = Command::new(&stage2_bin)
+        .arg("build")
+        .arg(&app_main)
+        .arg("-o")
+        .arg(&app_bin)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        app_build1.status.success(),
+        "morac_s2 cold registry build failed: {}",
+        String::from_utf8_lossy(&app_build1.stderr)
+    );
+    let app_run1 = Command::new(&app_bin).output().unwrap();
+    assert!(app_run1.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&app_run1.stdout).trim(),
+        "REGUTIL_OK:utf8-ok:42"
+    );
+
+    // Tampered bundle returned by server must be rejected
+    let bad_app_dir = dir.file("bad_app");
+    fs::create_dir_all(bad_app_dir.join("src")).unwrap();
+    fs::write(
+        bad_app_dir.join("mora.toml"),
+        format!(
+            "[package]\nname = \"badapp\"\nversion = \"0.1.0\"\nentry = \"src/main.mr\"\n\n[dependencies]\nbadpkg = {{ version = \"0.1.0\", registry = \"{}\" }}\n",
+            reg_url
+        ),
+    )
+    .unwrap();
+    let bad_app_main = bad_app_dir.join("src/main.mr");
+    fs::write(
+        &bad_app_main,
+        "import \"badpkg\"\n\nfn main() {\n    print(boom())\n}\n",
+    )
+    .unwrap();
+    let bad_chk = Command::new(&stage2_bin)
+        .arg("check")
+        .arg(&bad_app_main)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        !bad_chk.status.success(),
+        "expected morac_s2 to reject bundle with mismatched sha256"
+    );
+
+    // Stop HTTP server -> offline cache hit must succeed cleanly
+    stop_flag.store(true, Ordering::Relaxed);
+    srv_handle.join().unwrap();
+
+    let _ = fs::remove_file(&app_bin);
+    let app_build2 = Command::new(&stage2_bin)
+        .arg("build")
+        .arg(&app_main)
+        .arg("-o")
+        .arg(&app_bin)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        app_build2.status.success(),
+        "morac_s2 offline cache registry build failed: {}",
+        String::from_utf8_lossy(&app_build2.stderr)
+    );
+    let app_run2 = Command::new(&app_bin).output().unwrap();
+    assert!(app_run2.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&app_run2.stdout).trim(),
+        "REGUTIL_OK:utf8-ok:42"
+    );
+
+    // Tampered .mora-pkg-sha256 in cache must be rejected against mora.lock
+    let url_hash = mora::manifest::sha256_hex(reg_url.as_bytes());
+    let marker_path = cache_dir
+        .join("registry")
+        .join(format!("regutil-0.2.0-{}", &url_hash[..12]))
+        .join(".mora-pkg-sha256");
+    assert!(marker_path.exists(), "expected marker at {}", marker_path.display());
+    fs::write(&marker_path, format!("{}\n", "0".repeat(64))).unwrap();
+
+    let tamper_chk = Command::new(&stage2_bin)
+        .arg("check")
+        .arg(&app_main)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        !tamper_chk.status.success(),
+        "expected morac_s2 check to reject tampered .mora-pkg-sha256"
+    );
+    let tamper_err = String::from_utf8_lossy(&tamper_chk.stderr);
+    assert!(
+        tamper_err.contains("sha256") || tamper_err.contains("mismatch"),
+        "expected sha256 mismatch diagnostic, got: {}",
+        tamper_err
+    );
+}

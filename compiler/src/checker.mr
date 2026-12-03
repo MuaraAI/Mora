@@ -833,6 +833,26 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             }
             return Ok(MType::TVoid)
         }
+        if method == "pid" {
+            if args.len() != 0 {
+                return Err("os.pid expects 0 arguments")
+            }
+            return Ok(MType::TI64)
+        }
+        if method == "chmod" {
+            if args.len() != 2 {
+                return Err("os.chmod expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("os.chmod expects str path as first argument")
+            }
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TI64))?
+            if a1 != MType::TI64 {
+                return Err("os.chmod expects i64 mode as second argument")
+            }
+            return Ok(MType::TVoid)
+        }
         return Err("unknown os." + method + "()")
     }
 

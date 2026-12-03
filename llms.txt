@@ -36,7 +36,7 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - skills/mora-compiler/SKILL.md: Core Team Rust compiler playbook (`src/` modular architecture + 13-module `compiler/`, `MORA_BUNDLE_V02!`, vertical feature checklist, `E01xx`-`E05xx`).
 
 ## Self-Hosting Compiler & Official Services (`compiler/`, `registry/`)
-- compiler/mora.toml & compiler/src/: Pure-Mora Stage 2b self-hosting compiler `morac` (13 `.mr` modules: `token`, `lexer`, `ast`, `parser`, `manifest`, `loader`, `shapes`, `checker`, `runtime_c`, `runtime_tensor_c`, `codegen_c`, `fmt`, `main`) passing 3-stage fixed-point bootstrap (`stage2.c == stage3.c`).
+- compiler/mora.toml & compiler/src/: Pure-Mora Stage 2c self-hosting compiler `morac` (13 `.mr` modules: `token`, `lexer`, `ast`, `parser`, `manifest`, `loader`, `shapes`, `checker`, `runtime_c`, `runtime_tensor_c`, `codegen_c`, `fmt`, `main`) passing 3-stage fixed-point bootstrap (`stage2.c == stage3.c`), `0o`/`0x` integer literals, `os.{pid, chmod}`, and `mora-pkg-v1` registry dependencies with SHA-256 cache/lockfile verification.
 - registry/: Self-hostable `mora-pkg-v1` package registry server (`mora-registry`) written in pure Mora (`http.serve`, WAL SQLite `db.*`, `toml.parse`, pure-Mora FIPS 180-4 SHA-256 bundle verification) with unit tests (`registry/tests/registry_test.mr`) and bilingual guides (`registry/README.md` / `registry/README_ID.md`).
 
 ## Brand Assets (`assets/brand/`)
