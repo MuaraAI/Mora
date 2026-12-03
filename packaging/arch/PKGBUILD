@@ -1,6 +1,6 @@
 # Maintainer: MuaraAI <admin@muaraai.com>
 pkgname=mora-bin
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="AI-first programming language with compile-time tensor shapes, autograd, C99 auto-SIMD AOT, GGUF, and structured agent primitives"
 arch=('x86_64' 'aarch64')

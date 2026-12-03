@@ -42,11 +42,11 @@ For tag `vX.Y.Z` (version `X.Y.Z`):
 cargo build --release
 
 # Debian / Ubuntu package (requires dpkg-deb)
-./packaging/build-deb.sh ./target/release/mora 0.2.0 amd64 ./dist
+./packaging/build-deb.sh ./target/release/mora 0.3.0 amd64 ./dist
 
 # Arch / CachyOS package (requires bsdtar or tar + zstd)
-./packaging/build-pacman-pkg.sh ./target/release/mora 0.2.0 x86_64 ./dist
-pacman -Qpi ./dist/mora-0.2.0-1-x86_64.pkg.tar.zst
+./packaging/build-pacman-pkg.sh ./target/release/mora 0.3.0 x86_64 ./dist
+pacman -Qpi ./dist/mora-0.3.0-1-x86_64.pkg.tar.zst
 ```
 
 ---

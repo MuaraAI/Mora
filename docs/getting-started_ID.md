@@ -40,7 +40,7 @@ Masuk ke direktori repository Mora dan build binary rilis yang teroptimasi:
 
 ```bash
 cargo build --release --bin mora --bin mora-rt
-# Opsional runtime ramping 1.20 MiB tanpa reqwest TLS maupun rusqlite:
+# Opsional runtime ramping 1.60 MiB tanpa reqwest TLS maupun rusqlite:
 # cargo build --release --no-default-features --bin mora-rt
 ```
 

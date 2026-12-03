@@ -6,7 +6,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EDITORS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$EDITORS_DIR/.." && pwd)"
-OUT_VSIX="$EDITORS_DIR/mora-lang-0.2.0.vsix"
+OUT_VSIX="$EDITORS_DIR/mora-lang-0.3.0.vsix"
 WITH_SKILLS_TARGET=""
 
 while [ "$#" -gt 0 ]; do

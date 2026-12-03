@@ -8,6 +8,10 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ## [Unreleased]
 
+---
+
+## [0.3.0] - 2026-12-03
+
 ### Ditambahkan (Fase 4 Tahap 4d: Klien Registry Paket Jarak Jauh & `mora publish`)
 - **Publikasi Paket ke Registry, Instalasi Berversi & Cache Terverifikasi `mora.lock` (`src/manifest.rs`, `src/cli.rs`, `tests/integration.rs`):** Menambahkan `DependencySource::Registry { version, registry }` serta `LockedDep.{version, registry}` untuk deklarasi `pkg = { version = "...", [registry = "..."] }` di `mora.toml` maupun `mora pkg add <name> --version <semver> [--registry <url>]`, pengemas/pembuka bundel deterministik `mora-pkg-v1` (`pack_package_bundle`, `unpack_package_bundle` berpenjaga anti path-traversal/duplikat/ukuran serta verifikasi SHA-256 kanonik bundel terhadap `mora.lock`), cache lokal offline (`MORA_PKG_CACHE` / `~/.mora/pkg/registry`), transport HTTP via `RuntimeClient::http_request` (`MORA_REGISTRY_URL` default `https://registry.mora-lang.org`, `MORA_REGISTRY_TOKEN`), serta perintah `mora publish` / `mora pkg publish` (`--manifest`, `--registry`, `--token`, `--dry-run`, `--no-verify`, `--json`), teruji end-to-end termasuk eksekusi offline di `mora run`, `mora build`, dan `mora build --native` lewat `p28_phase4_pkg_registry_publish_and_install`.
 
@@ -71,9 +75,6 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 ### Ditambahkan (Fase 4 Tahap 0.1: Bootstrap & Primitif Inti OS)
 - **Tipe Terurut CoW `map[K, V]` (`src/ast.rs`, `src/types.rs`, `src/value.rs`, `src/parser.rs`, `src/checker.rs`, `src/interpreter.rs`, `src/runtime.rs`, `src/fmt.rs`):** Menambahkan tipe `map[K, V]` kelas satu (`K` di `str`, `i64`, `bool`) berbasis `Rc<BTreeMap<MapKey, Value>>` Copy-on-Write, sintaks literal `{ k: v }`, pengecekan anotasi untuk `{}` kosong, baca/tulis `m[k]`, `.get(k, default)`, `.has(k)`, `.remove(k)` (mewajibkan `var` / `E0308`), `.keys()`, `.values()`, `.len()`/`len(m)`, `json.parse(raw, map[str, V])` / `json.stringify`, serta pemformatan kanonik `mora fmt`.
 - **Eksekusi Subproses, Penerusan Argumen CLI & Byte String (`src/interpreter.rs`, `src/bundler.rs`, `src/cli.rs`, `src/bin/mora_rt.rs`, `src/diagnostic.rs`, `src/lsp.rs`):** Menambahkan tipe `ProcResult` (`.status`, `.stdout`, `.stderr`), `proc.run(cmd, args, [env: map[str, str]]) -> ProcResult` sinkron, `os.args() -> list[str]`, `os.exit(code: i64)` tanpa tertangkap `try/catch`, penerusan argumen terpadu di `mora run ... -- <args...>` & `mora-rt` via `split_bundled_runtime_args`, `str.byte_at(text, idx) -> i64`, `str.from_byte(b: 0..=127) -> str`, penjaga `E0501` di `--vm`/`--native`, serta dukungan hover/completion/semantic-token LSP penuh.
-
-Rencana pengembangan berikutnya di [`docs/roadmap_ID.md`](docs/roadmap_ID.md):
-- **Fase 4 (`v0.3` Lanjutan):** Pipe stdio dua arah `proc.*`, konkurensi `chan[T]`/`select`, `os.chmod`/sinyal OS & Unix domain socket (`unix.listen`/`unix.connect`), `http.request` berheader kustom + klien generik `http.sse`, `llm.chat(messages, tools)` multi-turn, `toml.parse` stdlib, serta distribusi registry paket jarak jauh.
 
 ---
 

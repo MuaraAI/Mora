@@ -40,7 +40,7 @@ Clone or enter the Mora workspace and compile the optimized release binaries:
 
 ```bash
 cargo build --release --bin mora --bin mora-rt
-# Optional 1.20 MiB slim runtime without reqwest TLS or bundled rusqlite:
+# Optional 1.60 MiB slim runtime without reqwest TLS or bundled rusqlite:
 # cargo build --release --no-default-features --bin mora-rt
 ```
 

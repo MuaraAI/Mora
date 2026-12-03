@@ -33,7 +33,7 @@ Di **Antigravity**, **Cursor**, **Windsurf**, **VSCodium**, atau editor berbasis
 
 ```bash
 python3 ../package-vsix.py
-code --install-extension ../mora-lang-0.2.0.vsix
+code --install-extension ../mora-lang-0.3.0.vsix
 ```
 
-(File `.vsix` yang sama juga bisa dipasang di Cursor, Windsurf, VSCodium, Antigravity, maupun FluxCode lewat impor VSIX lokal, atau salin direktori ini ke `~/.vscode/extensions/MuaraAI.mora-lang-0.2.0`.)
+(File `.vsix` yang sama juga bisa dipasang di Cursor, Windsurf, VSCodium, Antigravity, maupun FluxCode lewat impor VSIX lokal, atau salin direktori ini ke `~/.vscode/extensions/MuaraAI.mora-lang-0.3.0`.)

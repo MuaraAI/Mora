@@ -2,7 +2,7 @@
 
 > Bahasa: [English](cli-and-diagnostics.md) | **Bahasa Indonesia**
 
-Seluruh kompiler, bundler, backend native AOT, manajer paket (`mora.toml`/`mora.lock`), formatter, test runner, dan server bahasa Mora tersedia dalam binary `mora` (`v0.2.0`, build rilis `4,751,424 B` termasuk SQLite & SPIR-V 1.0), ditemani binary runner ringan terpisah `mora-rt` (`3,917,312 B` penuh dengan TLS + SQLite, atau `1,258,424 B` / `~1.20 MiB` via `--no-default-features`).
+Seluruh kompiler, bundler, backend native AOT, manajer paket (`mora.toml`/`mora.lock`), formatter, test runner, dan server bahasa Mora tersedia dalam binary `mora` (`v0.3.0`, build rilis `5,465,056 B` termasuk SQLite & SPIR-V 1.0), ditemani binary runner ringan terpisah `mora-rt` (`4,343,392 B` penuh dengan TLS + SQLite, atau `1,678,256 B` / `~1.60 MiB` via `--no-default-features`).
 
 ---
 
