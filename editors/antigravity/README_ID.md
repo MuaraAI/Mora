@@ -13,13 +13,13 @@ cargo build --release
 ./editors/antigravity/install.sh
 ```
 
-Jika perintah `antigravity` belum ada di `PATH`, skrip akan menghasilkan `editors/mora-lang-0.2.0.vsix` untuk dipasang langsung dari UI:
+Jika perintah `antigravity` belum ada di `PATH`, skrip akan menghasilkan `editors/mora-lang-0.3.0.vsix` untuk dipasang langsung dari UI:
 
 1. Buka panel Extensions (`Ctrl+Shift+X` atau `Cmd+Shift+X`).
 2. Klik `...` (More Actions) di pojok kanan atas panel Extensions.
-3. Pilih **Install from VSIX...** lalu pilih `editors/mora-lang-0.2.0.vsix`.
+3. Pilih **Install from VSIX...** lalu pilih `editors/mora-lang-0.3.0.vsix`.
 
-*(Alternatif offline: salin folder `editors/vscode/` ke `~/.antigravity-ide/extensions/MuaraAI.mora-lang-0.2.0`.)*
+*(Alternatif offline: salin folder `editors/vscode/` ke `~/.antigravity-ide/extensions/MuaraAI.mora-lang-0.3.0`.)*
 
 ## 2. Pengaturan yang Disarankan (`settings.json`)
 

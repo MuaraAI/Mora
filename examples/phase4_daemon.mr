@@ -1,0 +1,74 @@
+// Phase 4 showcase: TOML config with Option[T], octal/hex literals, enum/Result/?, chan[T], spawn, select, and os.pid
+schema DaemonConfig {
+    name: str
+    workers: i64
+    mode: i64
+    label: Option[str]
+}
+
+enum JobStatus {
+    Ready(str)
+    Done(i64)
+}
+
+fn require_name(cfg: DaemonConfig) -> Result[str, str] {
+    if len(cfg.name) == 0 {
+        return Err("missing daemon name")
+    }
+    return Ok(cfg.name)
+}
+
+fn format_banner(cfg: DaemonConfig) -> Result[str, str] {
+    let name = require_name(cfg)?
+    return Ok(name + ":" + str(cfg.workers))
+}
+
+fn produce_jobs(ch: chan[JobStatus], count: i64) {
+    for i in 0..count {
+        ch.send(JobStatus::Ready("task-" + str(i)))
+    }
+    ch.send(JobStatus::Done(count))
+    ch.close()
+}
+
+fn main() {
+    let raw_toml = "name = \"mora-daemon\"\nworkers = 2\nmode = 0o600\n"
+    let cfg = toml.parse(raw_toml, DaemonConfig)
+    let banner = format_banner(cfg).unwrap_or("unknown")
+    let label = cfg.label.unwrap_or("default")
+    let mask = 0x10
+
+    let jobs: chan[JobStatus] = chan(4)
+    let worker = spawn produce_jobs(jobs, 2)
+
+    var received = 0
+    var active = true
+    while active {
+        select {
+            jobs.recv() => msg {
+                match msg {
+                    Some(status) => {
+                        match status {
+                            JobStatus::Ready(tag) => {
+                                print("job=" + tag)
+                            }
+                            JobStatus::Done(total) => {
+                                received = total
+                                active = false
+                            }
+                        }
+                    }
+                    None => {
+                        active = false
+                    }
+                }
+            }
+            timeout(200) => {
+                active = false
+            }
+        }
+    }
+
+    join(worker)
+    print("pid=" + str(os.pid()) + " banner=" + banner + " label=" + label + " mode=" + str(cfg.mode + mask) + " done=" + str(received))
+}

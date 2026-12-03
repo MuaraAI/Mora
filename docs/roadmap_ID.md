@@ -1,12 +1,12 @@
-# Cakupan Jujur v0.2, Skenario Paling Cocok & Roadmap
+# Cakupan Jujur v0.3, Skenario Paling Cocok & Roadmap
 
 > Bahasa: [English](roadmap.md) | **Bahasa Indonesia**
 
-Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.2.0**, kapan sebaiknya tidak memilih Mora terlebih dulu, dan daftar peningkatan prioritas pada rilis berikutnya.
+Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.3.0**, kapan sebaiknya tidak memilih Mora terlebih dulu, dan ringkasan pencapaian Fase 1-4.
 
 ---
 
-## 1. Skenario Terbaik untuk Mora v0.2.0 Saat Ini
+## 1. Skenario Terbaik untuk Mora v0.3.0 Saat Ini
 
 1. **AI Agent CLI Cepat, MCP Server, Ekstraktor JSON Ketat & Gateway Edge:**
    - Binary bundle tunggal (`mora build`) kini berukuran **`~3.74 MiB`** dengan `mora-rt` penuh (`3,917,344 B`) atau **`~1.20 MiB`** (stub `1,258,424 B` / bundle `1,258,853 B`, **`72.9%` lebih kecil** dari CLI penuh `4,645,408 B`) lewat `--slim` / `--no-default-features`, disertai cold-start MCP IDE `6.03 ms` dan Peak RSS `~6.4 MiB` (`6.94 ms` di baseline Suite 1), jauh mengungguli `bun --compile` (`109.2 MB`), Node (`~79–104 MiB` RSS), serta Python (`~14–60 MiB` RSS).
@@ -22,7 +22,7 @@ Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.2.0**, kap
 
 ---
 
-## 2. Keterbatasan Jujur v0.2
+## 2. Keterbatasan Jujur v0.3
 
 - **Cakupan Komputasi GPU:** Vulkan 1.0 Compute (`--gpu=vulkan` / `--gpu=auto`) mengeksekusi kernel GPU secara live untuk `GPU_MATMUL_FUSED`, `MatMul` 2D@2D, dan operasi elemen berbentuk sama; `--gpu=cuda` dan `--gpu=metal` memancarkan source runtime `.cu` / `.mm` serta kernel `--emit-gpu` (kompilasi host membutuhkan NVIDIA `nvcc` atau Metal SDK macOS). Training multi-GPU terdistribusi dan serving LLM skala besar tetap lebih tepat di PyTorch, JAX, atau engine inferensi khusus.
 - **Pemisahan Interpreter vs Native (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, `json.*` non-literal, `toml.*`, `py.*`, `gguf.save`, `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, dan `try`/`catch` berjalan di Interpreter/Bundler (`E0501` di `--vm`/`--native`), sementara `str.*`, `list[T]`, `map[K, V]`, `for-in`, `schema` penuh, `enum` (termasuk AST rekursif via `list[Self]`/`map[K, Self]`), `Option[T]`, `Result[T, E]`, `match` exhaustive, operator postfix `?`, `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`/`ProcResult`, dan `io.{eprint, read_line}` dikompilasi langsung ke C99 mandiri lewat `--native` (`C99_SYS_RUNTIME` / `C99_OS_RUNTIME`).

@@ -15,6 +15,8 @@ Use this skill for Tokio-free execution via **Mora Bytecode VM (`--vm`)**, **Mul
 ```bash
 mora ir app.mr [--gpu=vulkan]                         # Inspect IR (+ GPU_MATMUL_FUSED fusion stats) + Arena Planner
 mora run app.mr --vm                                  # Run via register Bytecode VM
+mora run app.mr --hybrid                              # Offload pure tensor fns in agent apps to C99 IPC worker
+mora build app.mr -o app [--slim] [--hybrid]          # Standalone binary AST bundle (MORA_BUNDLE_V02!)
 mora build app.mr -o app --native                     # Native C99 binary (-O3 -march=native -pthread -lm)
 mora build app.mr -o app --native --gpu=vulkan        # Native + live zero-header Vulkan 1.0 SPIR-V GPU offload
 mora build app.mr -o app.cu --emit-c --gpu=cuda --emit-gpu k.cu     # CUDA C++ runtime & kernel emitter
@@ -25,24 +27,28 @@ mora build lib.mr -o libmora.so --shared --emit-header mora.h
 mora build app.mr -o app --native --link helper.c     # Link external C / .o / .a / .so / -l libraries
 ```
 
-## GPU Compute Offloading (`--gpu`, `src/gpu.rs`)
+Note: The self-hosting 13-module `morac` compiler (`compiler/`) compiles pure `.mr` systems, tensor, autograd, and GGUF programs via `--native` (`mora.toml`/`mora.lock`, `fmt`, `test`, `run`) and passes 3-stage fixed-point bootstrap (`stage2.c == stage3.c`).
+
+## GPU Compute & Hybrid Offloading (`--gpu`, `--hybrid`)
 
 - **Fusion Pass (`plan_gpu_offload`):** Lowers single-use `2D @ 2D` `MatMul + optional 1D bias + activation (relu|silu|tanh|sigmoid)` into `IrInstr::GpuMatmulFused` (disabled automatically when `autograd.*` is active).
 - **Zero-Header Vulkan 1.0 (`--gpu=vulkan` / `--gpu=auto`):** Dynamically loads `libvulkan.so.1` / `libvulkan.1.dylib` via `dlopen`, executes embedded validated SPIR-V 1.0 shaders over persistently mapped staging buffers, and falls back transparently to CPU AVX2/NEON if no Vulkan GPU is available or `MORA_GPU=0`.
+- **Hybrid Agent Offload (`--hybrid`):** Automatically compiles pure tensor subgraphs inside mixed agent/MCP/HTTP apps into an embedded C99 worker driven over stdin/stdout binary IPC (`MORA_HYBRID=0` opts out, `MORA_HYBRID_TRACE=1` logs dispatches).
 - **Runtime Knobs:** `MORA_GPU=0` (force CPU fallback), `MORA_GPU_TRACE=1` (stderr device + dispatch summary), `MORA_GPU_MIN_OPS=<N>` (default `131072` matmul FLOPs / `65536` elemwise length).
 
 ## Backend Compatibility Matrix (Avoid `E0501`)
 
 | Mora Feature | Interpreter | `--vm` | `--native` / `--shared` |
 | --- | --- | --- | --- |
-| Control flow (`if`, `while`, `for 0..n`), functions, `schema`, `import` | Yes | Yes | Yes |
-| Tensors `@`, broadcasting, activations, losses, 7 Transformer primitives | Yes | Yes | Yes (SIMD AVX2/NEON + `pthread`) |
+| Numeric/Tensor control flow (`if`, `while`, `for 0..n`), functions, `schema`, `import` | Yes | Yes | Yes |
+| `list[T]`, `map[K, V]`, `for-in`, full `schema`, `enum` (incl. recursive `list[Self]`/`map[K, Self]`), `Option[T]`, `Result[T, E]`, `match`, postfix `?`, `str.*`, `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`/`ProcResult`, `io.{eprint, read_line}` | Yes | `E0501` | Yes (conditional `C99_SYS_RUNTIME` / `C99_OS_RUNTIME`, 0 overhead if unused) |
+| Tensors `@`, broadcasting, symbolic dim arithmetic, activations, losses, 7 Transformer primitives | Yes | Yes | Yes (SIMD AVX2/NEON + `pthread`) |
 | `env.get`, `env.get_or`, `env(key)` | Yes | Yes | Yes |
 | `gguf.meta`, `gguf.load` + runtime shape check (`E0402`) | Yes | Yes | Yes (conditional pure-C99) |
 | `autograd.*` + constant `json.parse("<lit>", f32[...])` | Yes | Yes | Yes (conditional C99 tape) |
 | `extern fn` + `--link` & `--shared` C ABI exports | No | No | Yes |
-| `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `fs.*` | Yes | `E0501` | `E0501` |
-| `llm.*`, `http.*`, non-literal `json.*`, `py.*`, `spawn`/`join`, `try`/`catch`, `list[T]` | Yes | `E0501` | `E0501` |
+| `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `time.*`, `db.*`, `mcp.*` | Yes | `E0501` | `E0501` |
+| `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `llm.*`, `http.*`, `toml.parse`, non-literal `json.*`, `py.*`, `spawn`/`join`, `try`/`catch` | Yes | `E0501` | `E0501` |
 
 ## Multi-Core `pthread` GEMM & Arena Memory Model
 

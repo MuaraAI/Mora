@@ -6,7 +6,7 @@
 class Mora < Formula
   desc "AI-first programming language with compile-time tensor shapes and native agent primitives"
   homepage "https://github.com/MuaraAI/Mora"
-  version "0.2.0"
+  version "0.3.0"
   license "Apache-2.0"
 
   on_macos do

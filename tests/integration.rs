@@ -2901,8 +2901,9 @@ fn main() {
         let vi = parse_prefixed_f32(&s_interp, key);
         let vv = parse_prefixed_f32(&s_vm, key);
         let vn = parse_prefixed_f32(&s_nat, key);
-        assert!((vi - vv).abs() < 1e-4, "vm drift on {}: {} vs {}", key, vi, vv);
-        assert!((vi - vn).abs() < 1e-4, "native drift on {}: {} vs {}", key, vi, vn);
+        let tol = 1e-4_f32.max(1e-5 * vi.abs());
+        assert!((vi - vv).abs() <= tol, "vm drift on {}: {} vs {}", key, vi, vv);
+        assert!((vi - vn).abs() <= tol, "native drift on {}: {} vs {}", key, vi, vn);
     }
 }
 

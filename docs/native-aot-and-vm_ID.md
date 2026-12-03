@@ -13,7 +13,7 @@ Ketiga mode eksekusi memakai parser, resolver `import`, dan static shape checker
 | Fitur Bahasa | Interpreter (`mora run` / bundle) | Bytecode VM (`--vm`) | Native C99 AOT (`--native` / `--shared`) |
 | --- | --- | --- | --- |
 | Fungsi, `schema` (termasuk field `str`, `list[T]`, `map[K, V]`, `ProcResult`, `schema` bersarang), kontrol alur (`if`, `while`, `for 0..n`), `import` | Ya | Numerik/Tensor/`schema` dasar (`list`/`map`/`ProcResult` -> `E0501`) | Ya |
-| `list[T]`, `map[K, V]`, `for .. in list[T]`, `.push`, `append`, `.get`/`.has`/`.remove`/`.keys`/`.values`, `str.*` (`split`, `replace`, `slice`, `join`, `byte_at`, `from_byte`, ...), `fs.*`, `os.{args, exit}`, `proc.run`, `io.{eprint, read_line}` | Ya | `E0501` | Ya (`C99_SYS_RUNTIME` / `C99_OS_RUNTIME` kondisional, nol overhead jika tak dipakai) |
+| `list[T]`, `map[K, V]`, `for .. in list[T]`, `.push`, `append`, `.get`/`.has`/`.remove`/`.keys`/`.values`, `enum` (termasuk `list[Self]`/`map[K, Self]`), `Option[T]`, `Result[T, E]`, `match` exhaustive, postfix `?`, `str.*` (`split`, `replace`, `slice`, `join`, `byte_at`, `from_byte`, ...), `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`, `io.{eprint, read_line}` | Ya | `E0501` | Ya (`C99_SYS_RUNTIME` / `C99_OS_RUNTIME` kondisional, nol overhead jika tak dipakai) |
 | Tensor `f32[...]`, `@`, broadcasting `+ - * /`, aktivasi, loss | Ya | Ya | Ya (Auto-SIMD AVX2/NEON + `pthread`) |
 | 7 op Transformer (`silu`, `rmsnorm`, `embed`, `rope`, `cache_write`, `kv_attention`, `causal_attention`) | Ya | Ya | Ya |
 | `env.get`, `env.get_or`, `env(key)` | Ya | Ya | Ya |
@@ -22,7 +22,8 @@ Ketiga mode eksekusi memakai parser, resolver `import`, dan static shape checker
 | Offloading komputasi GPU (`--gpu`, `--emit-gpu`, `GPU_MATMUL_FUSED`) | Tidak | Paritas CPU `GPU_MATMUL_FUSED` | Ya (Vulkan 1.0 live; kodegen CUDA `.cu` & Metal `.metal`/`.mm`) |
 | `extern fn` + `--link` & ekspor C ABI (`--shared --emit-header`) | Tidak | Tidak | Ya |
 | `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `time.*`, `db.*`, `mcp.*` | Ya | `E0501` | `E0501` |
-| `llm.*`, `http.*`, `json.*` non-literal, `py.*`, `spawn`/`join`, `try`/`catch` | Ya | `E0501` | `E0501` |
+| `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `llm.*`, `http.*`, `toml.parse`, `json.*` non-literal, `py.*`, `spawn`/`join`, `try`/`catch` | Ya | `E0501` | `E0501` |
+| Hybrid offload (`mora run --hybrid` / `mora build --hybrid`) | Interpreter + worker C99 IPC tersemat (`MORA_HYBRID=0` opt-out) | Tidak | Ya (offload otomatis untuk fungsi tensor murni) |
 
 ---
 
@@ -57,7 +58,9 @@ mora build examples/linear_relu.mr -o ./linear_relu.c --emit-c
 
 ### Multi-Core Cache-Blocked GEMM & SIMD
 
-Pada source C99 yang dihasilkan (`src/codegen_native.rs`):
+Pada source C99 yang dihasilkan (`src/codegen_native/`):
+
+Catatan: Mora juga menyertakan kompiler *self-hosting* `morac` 13 modul berpenulisan murni Mora di [`compiler/`](../compiler/mora.toml) yang mengkompilasi executable native C99 (lengkap dengan pengecek shape simbolik `E0301`-`E0305`, op NN/Transformer, autograd, GGUF, `fmt`, `test`, `run`, serta `mora.toml`/`mora.lock`) dan mereplikasi dirinya identik (`stage2.c == stage3.c`).
 - Perkalian matriks 2D memakai kernel *cache-blocked* yang ramah auto-vectorization kompiler (**AVX2/FMA** di x86_64, **ARM NEON** di AArch64 dengan `--native`, atau vektorisasi portabel dengan `--portable`).
 - Worker thread otomatis memparalelkan baris lewat POSIX threads (`pthread_create`) saat `threads > 1 && m >= 16 && (m * k * n) >= 262144`.
 - Atur batas thread saat runtime dengan **`MORA_NUM_THREADS`** (`1..=32`; default membaca `_SC_NPROCESSORS_ONLN`, fallback `1`):

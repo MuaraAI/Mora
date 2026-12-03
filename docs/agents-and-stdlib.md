@@ -21,6 +21,11 @@ Never hardcode API tokens or credentials inside `.mr` source files. Configure en
 | `MORA_LLM_MAX_RETRIES` | `2` (max `5`) | Automatic retries when strict `Schema` validation fails |
 | `MORA_HTTP_WORKERS` | `1` (max `32`) | Default OS worker threads for `http.serve` / `mcp.serve_http` when no explicit worker arg is passed |
 | `MORA_PYTHON_BIN` | `python3` | Python executable path used by `py.eval` / `py.call` |
+| `MORA_PKG_CACHE` | `~/.mora/pkg/registry` | Local offline package cache directory for registry downloads and git checkouts |
+| `MORA_REGISTRY_URL` | `https://registry.mora-lang.org` | Default registry base URL for `mora publish` and versioned `mora pkg add` |
+| `MORA_REGISTRY_TOKEN` | *(none)* | Bearer auth token used by `mora publish` |
+| `MORA_HYBRID` | `1` (under `--hybrid`) | Set to `0` to disable `--hybrid` C99 worker offload at runtime |
+| `MORA_HYBRID_TRACE` | `0` | Set to `1` to log `--hybrid` C99 IPC dispatches to `stderr` |
 
 - **`.env` auto-loading:** `mora run` and `mora test` automatically load `<file_dir>/.env` and `./.env` without overwriting any variable already set in your shell environment.
 - **Safe tracing (`--trace`):** Passing `--trace` prints HTTP and LLM requests/responses to `stderr` while automatically redacting `MORA_LLM_API_KEY` as `***` (including inside `fast_http_request` error messages via `RuntimeClient::redact_secret`).
@@ -34,6 +39,12 @@ Never hardcode API tokens or credentials inside `.mr` source files. Configure en
 - **Unstructured:** `llm.ask(prompt: str) -> str`
 - **Schema-validated:** `llm.ask(prompt: str, SchemaName) -> SchemaName`
   - Sends the target `schema` structure to the model, parses the JSON response, validates all field names and primitive/nested field types strictly, and retries up to `MORA_LLM_MAX_RETRIES` times on failure before raising `E0405` (`e.kind == "llm"`).
+
+### `llm.chat` (Multi-Turn Chat & Tool Calling)
+
+- `llm.chat(messages: list[map[str, str]], [tools: list[map[str, str]]], [options: map[str, str]]) -> map[str, str]`
+- Sends OpenAI-compatible multi-turn `messages` (`"role"`, `"content"`, plus optional `"tool_calls"` / `"tool_call_id"` / `"name"`), optional `tools` (each map accepts `"name"`, `"description"`, and `"schema"` or `"parameters"` JSON), and optional `options` (`"model"`, `"temperature"`, `"max_tokens"`, `"tool_choice"`, `"response_format"`).
+- Returns a `map[str, str]` containing `"role"`, `"content"`, `"finish_reason"`, `"tool_calls"`, `"model"`, `"prompt_tokens"`, `"completion_tokens"`, and `"total_tokens"`, so replies can be appended straight back into `messages`.
 
 ### `llm.stream` (SSE Token Streaming)
 
@@ -71,13 +82,13 @@ fn main() {
 
 ---
 
-## 3. Cooperative Concurrency (`spawn` / `join`)
+## 3. Cooperative Concurrency, Channels & `select` (`spawn`, `join`, `chan[T]`, `select`)
 
-Mora runs on a single-threaded Tokio `LocalSet`, giving concurrent I/O across `llm.*`, `http.*`, and user functions without `async`/`await` syntax coloring:
+Mora runs on a single-threaded Tokio `LocalSet`, giving concurrent I/O across `llm.*`, `http.*`, channels, subprocesses, Unix sockets, and user functions without `async`/`await` syntax coloring:
 
-- `let handle = spawn worker(arg)` spawns a `Task[T]` handle immediately.
-- `let result = join(handle)` awaits completion and returns `T`.
-- Errors raised inside a spawned task surface at `join(handle)` and can be isolated per task with `try { ... } catch e { ... }`:
+- **Tasks:** `let handle = spawn worker(arg)` spawns a `Task[T]`; `let result = join(handle)` awaits completion and returns `T` (errors inside the task surface at `join` and are catchable via `try/catch`).
+- **Typed Channels (`chan[T]`):** Create with contextual `let ch: chan[str] = chan([cap])` or explicit `chan.new(T, [cap])` (unbounded when omitted, bounded FIFO backpressure when `cap > 0`). Methods: `.send(v) -> bool`, `.try_send(v) -> bool`, `.recv([timeout_ms]) -> Option[T]` (raises `e.kind == "chan"` on timeout), `.try_recv() -> Option[T]`, `.close()`, `.is_closed() -> bool`, `.len() -> i64` (`len(ch)`).
+- **Multiplexed `select`:** Fair round-robin wait over `ch.recv() => msg`, `proc.read_line() => line`, `proc.read_stderr_line() => err`, `listener.accept() => stream`, `sock.read_line() => line`, `timeout(ms)`, and optional `default` (usable as either a block statement or `let v = src => expr`). See [`examples/phase4_daemon.mr`](../examples/phase4_daemon.mr).
 
 ```text
 var tasks: list[Task[Tag]] = []
@@ -103,20 +114,22 @@ for t in tasks {
 
 `http.serve(addr, handler, [workers])` binds a TCP listener on `addr` (`"127.0.0.1:8080"`) and dispatches each request to `handler(req: Request) -> Response` with persistent HTTP/1.1 keep-alive connections (`timeout=30, max=1000` requests/connection; see [`examples/agent_api.mr`](../examples/agent_api.mr) and [`examples/streaming_agent.mr`](../examples/streaming_agent.mr)). Passing optional `workers: i64` (`1..=32`, or setting `MORA_HTTP_WORKERS`) fans accepted connections round-robin across `N` OS worker threads, each running its own Tokio `LocalSet` and DB pool.
 
-- **`Request` members:** `.method: str`, `.path: str`, `.query: str`, `.body: str`, `.header(name: str) -> str`
-- **`Response` constructors & fields:**
+- **`Request` members:** `.method: str`, `.path: str`, `.query: str`, `.body: str`, `.headers: map[str, str]`, `.header(name: str) -> str` (case-insensitive)
+- **`Response` constructors, fields & methods:**
   - `http.text(status: i64, body: str) -> Response`
   - `http.json(status: i64, val: SchemaOrPrimitive) -> Response`
-  - `http.response(status: i64, content_type: str, body: str) -> Response`
-  - Fields: `.status: i64`, `.body: str`, `.content_type: str`
+  - `http.response(status: i64, content_type: str, body: str, [headers: map[str, str]]) -> Response`
+  - Fields & lookup: `.status: i64`, `.body: str`, `.content_type: str`, `.headers: map[str, str]`, `.header(name: str) -> str` (case-insensitive)
 
-### HTTP Client (`http.*`)
+### HTTP Client & Generic SSE (`http.*`)
 
 - `http.get(url: str) -> str`
 - `http.post(url: str, body_str: str) -> str`
 - `http.get_json(url: str, TargetType) -> TargetType`
+- `http.request(method: str, url: str, [headers: map[str, str]], [body: str], [timeout_ms: i64]) -> Response`: full-control client returning all HTTP statuses including 3xx/4xx/5xx directly in `Response` (validates HTTP method/CRLF and redacts auth headers in `--trace`/errors).
+- `http.sse(url: str, [headers: map[str, str]], [body: str], [method: str]) -> chan[map[str, str]]`: WHATWG-compliant SSE stream yielding `"event"`, `"data"`, `"id"`, and optional `"retry"` maps; call `events.close()` to drop the connection early.
 
-Network, DNS, TLS, and HTTP status failures raise `E0404` (`e.kind == "http"`).
+Transport, DNS, TLS, and HTTP status errors (on `get`/`post`/`get_json`) raise `E0404` (`e.kind == "http"`).
 
 ### Why Mora Agents Start & Run Fast (`src/runtime.rs` & `src/cli.rs`)
 
@@ -135,10 +148,10 @@ Mora avoids heavy HTTP stack initialization when unnecessary:
 | **`mcp`** | `mcp.tool(name, desc, handler_fn)`, `mcp.serve_stdio(name, ver)`, `mcp.serve_http(addr, name, ver, [workers])` | First-class Model Context Protocol server (`JSON-RPC 2.0` stdio NDJSON/`Content-Length` and Streamable HTTP `GET /health` + `POST /mcp` with keep-alive + optional multi-worker threads). Auto-generates strict `inputSchema` from Mora `schema` params; errors raise `E0410` (`e.kind == "mcp"`). |
 | **`db`** | `db.exec`, `db.exec_params`, `db.query(p, sql, RowSchema)`, `db.query_params`, `db.put_vec`, `db.get_vec`, `db.load_vecs`, `db.vec_keys`, `db.delete_vec` | Bundled `rusqlite` SQLite WAL + raw `f32` vector BLOB store (`db.get_vec` / `db.load_vecs` require annotation `E0304`). SQL/DB failures raise `E0409` (`e.kind == "db"`). |
 | **`str`** | `str.split`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.trim`, `str.replace`, `str.slice`, `str.join`, `str.byte_at(s, idx) -> i64`, `str.from_byte(b: 0..=127) -> str` | Text manipulation, chunking, and byte-level inspection/emission helpers (`str(val)` converts values to string; `str.from_byte` validates ASCII/1-byte UTF-8 `0..=127`). Runs in Interpreter and `--native`. |
-| **`os` & `proc`** | `os.args() -> list[str]`, `os.exit(code: i64)`, `proc.run(cmd, args, [env: map[str, str]]) -> ProcResult` | CLI/bundled/native argument inspection, uncatchable immediate process exit (`os.exit` bypasses `try/catch`), and synchronous subprocess execution capturing `.status: i64`, `.stdout: str`, `.stderr: str` (`e.kind == "proc"` on Interpreter spawn error; `E0401` on `--native`). |
+| **`os`, `proc` & `unix`** | `os.{args, exit, pid, chmod, signal_chan}`, `proc.run(cmd, args, [env]) -> ProcResult`, `proc.spawn(cmd, args, [env]) -> ChildProc`, `unix.{listen(path, [mode = 0o600]), connect(path)}` | `os.args`, `os.exit`, `os.pid`, `os.chmod`, and `proc.run` compile to both Interpreter and `--native`. `os.signal_chan(signals) -> chan[str]` (`SIGINT`/`SIGTERM`/`SIGHUP`/`SIGUSR1`/`SIGUSR2`), bidirectional `ChildProc` stdio pipes (`.write_line()`, `.read_line()`, `.read_stderr_line()`, `.try_read_line()`, `.close_stdin()`, `.wait()`, `.kill()`, `.pid()`, `.is_alive()`), and `UnixListener`/`UnixStream` run in Interpreter/Bundler (`e.kind` = `"os"`, `"proc"`, `"unix"`). |
 | **`fs`** | `fs.read`, `fs.write`, `fs.exists`, `fs.list_dir`, `fs.mkdir`, `fs.remove`, `fs.is_dir` | File and directory I/O in Interpreter and `--native`; OS failures raise `E0401`. |
 | **`time` & `io`** | `time.now_ms() -> i64`, `time.sleep_ms(ms: i64)`, `io.eprint(val)`, `io.read_line() -> str` | Epoch milliseconds & async sleep (`time.*` Interpreter-only), stderr logging & stdin line reading (`io.*` in Interpreter and `--native`). |
-| **`json`** | `json.parse(raw: str, TargetType) -> TargetType`, `json.stringify(val) -> str` | `TargetType` supports `Schema`, `list[Schema]`, `map[str, V]`, `f32[?N, D]`, `i64`, `f32`, `bool`, `str`. Invalid JSON or schema mismatches raise `E0403` (`e.kind == "json"`). |
+| **`json` & `toml`** | `json.parse(raw: str, TargetType)`, `json.stringify(val) -> str`, `toml.parse(raw: str, TargetType)` | `TargetType` supports `Schema`, `list[Schema]`, `map[str, V]`, `f32[?N, D]`, `i64`, `f32`, `bool`, `str`; `Option[T]` schema fields are optional/nullable and omitted from `required`. Invalid JSON/TOML raises `E0403` (`"json"`) or `"toml"`. |
 | **`env`** | `env.get(key) -> str`, `env(key) -> str`, `env.get_or(key, default) -> str` | `env.get` / `env` raise `E0401` if unset. Also supported on `--vm` and `--native`. |
 | **`py`** | `py.eval(expr: str, TargetType) -> TargetType`, `py.call(mod: str, func: str, arg_or_list, TargetType) -> TargetType` | Executes via `MORA_PYTHON_BIN` (`python3`) worker and validates returned JSON (`E0406` / `e.kind == "python"`). |
 

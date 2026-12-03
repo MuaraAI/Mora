@@ -6,7 +6,7 @@
 
 > Language: **English** | [Bahasa Indonesia](README_ID.md)
 
-Mora is a programming language by MuaraAI (`v0.2.0`, Apache-2.0) built for writing AI agents, MCP servers, and CPU/GPU tensor programs in plain `.mr` files. It catches matrix shape mismatches before your code runs, builds structured LLM outputs (`schema` and `llm.ask` / `llm.stream`), exhaustive `enum` / `Option[T]` / `Result[T, E]` sum types with `match` and `?` propagation, concurrency (`spawn` and `join`), embedded SQLite + vector store (`db.*`), MCP servers (`mcp.*`), and `mora.toml`/`mora.lock` `path` + `git` dependencies directly into the language, compiling either to a standalone `mora-rt` binary AST bundle (`1.20-3.74 MiB`) or a `~49 KiB` native C99 executable (`--native`).
+Mora is a programming language by MuaraAI (`v0.3.0`, Apache-2.0) built for writing AI agents, daemon orchestrators, MCP servers, and CPU/GPU tensor programs in plain `.mr` files. It catches matrix shape mismatches before your code runs, builds structured LLM outputs & multi-turn tool calls (`schema`, `llm.ask`, `llm.chat`, `llm.stream`), exhaustive `enum` / `Option[T]` / `Result[T, E]` sum types with `match` and `?` propagation, structured concurrency (`spawn`/`join`, `chan[T]`, `select`), subprocess stdio pipes (`proc.spawn`), Unix domain sockets (`unix.*`), custom-header HTTP/SSE (`http.request`/`http.sse`), TOML config parsing (`toml.parse`), embedded SQLite + vector store (`db.*`), MCP servers (`mcp.*`), and `mora.toml`/`mora.lock` (`path`, `git`, and `mora publish` registry) dependencies directly into the language, alongside the 13-module self-hosting `morac` compiler (`compiler/`), compiling either to a standalone `mora-rt` binary AST bundle (`1.60-4.14 MiB`) or a `~49 KiB` native C99 executable (`--native`).
 
 ## Why Mora Exists: Problem and Solution
 
@@ -190,7 +190,7 @@ On Windows (`x86_64` PowerShell, adds binary directory to User `PATH`):
 irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
 ```
 
-You can also download the Windows 1-click GUI setup (`mora-0.2.0-setup-x86_64.exe`), Debian/Ubuntu `.deb` (`amd64` or `arm64`), Arch `pacman` package (`.pkg.tar.zst`), or `.tar.gz` archives directly from [GitHub Releases](https://github.com/MuaraAI/Mora/releases) (details in [`packaging/README.md`](packaging/README.md)). Note: release archives now include `mora`, `mora-rt`, and `mora-rt-slim`.
+You can also download the Windows 1-click GUI setup (`mora-0.3.0-setup-x86_64.exe`), Debian/Ubuntu `.deb` (`amd64` or `arm64`), Arch `pacman` package (`.pkg.tar.zst`), or `.tar.gz` archives directly from [GitHub Releases](https://github.com/MuaraAI/Mora/releases) (details in [`packaging/README.md`](packaging/README.md)). Note: release archives now include `mora`, `mora-rt`, and `mora-rt-slim`.
 
 ### Build from Source
 
@@ -198,7 +198,7 @@ Requires Rust (optional `cc`/`gcc`/`clang` for `--native`/`--shared` and `python
 
 ```bash
 cargo build --release --bin mora --bin mora-rt
-# Optional 1.20 MiB slim runtime without reqwest TLS or bundled rusqlite:
+# Optional 1.60 MiB slim runtime without reqwest TLS or bundled rusqlite:
 # cargo build --release --no-default-features --bin mora-rt
 ```
 

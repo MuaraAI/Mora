@@ -8,6 +8,10 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ## [Unreleased]
 
+---
+
+## [0.3.0] - 2026-12-03
+
 ### Added (Phase 4 Stage 4d: Remote Package Registry Client & `mora publish`)
 - **Package Registry Publishing, Versioned Installs & Tamper-Verified `mora.lock` Caching (`src/manifest.rs`, `src/cli.rs`, `tests/integration.rs`):** Added `DependencySource::Registry { version, registry }` and `LockedDep.{version, registry}` supporting `pkg = { version = "...", [registry = "..."] }` in `mora.toml` and `mora pkg add <name> --version <semver> [--registry <url>]`, added deterministic `mora-pkg-v1` package bundler/unpacker (`pack_package_bundle`, `unpack_package_bundle` with path-traversal/duplicate/size guards and canonical bundle SHA-256 verification pinned in `mora.lock`), local offline cache (`MORA_PKG_CACHE` / `~/.mora/pkg/registry`), HTTP transport via `RuntimeClient::http_request` (`MORA_REGISTRY_URL` defaulting to `https://registry.mora-lang.org`, `MORA_REGISTRY_TOKEN`), and `mora publish` / `mora pkg publish` (`--manifest`, `--registry`, `--token`, `--dry-run`, `--no-verify`, `--json`), verified offline and end-to-end across `mora run`, `mora build`, and `mora build --native` in `p28_phase4_pkg_registry_publish_and_install`.
 
@@ -71,9 +75,6 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 ### Added (Phase 4 Stage 0.1: Bootstrap & Core OS Primitives)
 - **Ordered CoW `map[K, V]` Type (`src/ast.rs`, `src/types.rs`, `src/value.rs`, `src/parser.rs`, `src/checker.rs`, `src/interpreter.rs`, `src/runtime.rs`, `src/fmt.rs`):** Added first-class `map[K, V]` (`K` in `str`, `i64`, `bool`) backed by `Rc<BTreeMap<MapKey, Value>>` Copy-on-Write semantics, literal syntax `{ k: v }`, explicit `{}` annotation checking, `m[k]` read/assign, `.get(k, default)`, `.has(k)`, `.remove(k)` (enforcing `var` mutability `E0308`), `.keys()`, `.values()`, `.len()`/`len(m)`, `json.parse(raw, map[str, V])` / `json.stringify`, and canonical `mora fmt` formatting.
 - **Process Execution, CLI Arg Forwarding & Byte Strings (`src/interpreter.rs`, `src/bundler.rs`, `src/cli.rs`, `src/bin/mora_rt.rs`, `src/diagnostic.rs`, `src/lsp.rs`):** Added `ProcResult` (`.status`, `.stdout`, `.stderr`), synchronous `proc.run(cmd, args, [env: map[str, str]]) -> ProcResult`, `os.args() -> list[str]`, uncatchable `os.exit(code: i64)` (bypasses `try/catch`), `split_bundled_runtime_args` / `mora run ... -- <args...>` argument forwarding, `str.byte_at(text, idx) -> i64`, `str.from_byte(b: 0..=127) -> str`, `E0501` guards for VM/Native lowering, and full LSP hover/completion/semantic-token support.
-
-Planned next upgrades tracked in [`docs/roadmap.md`](docs/roadmap.md):
-- **Phase 4 (`v0.3` Next Stages):** Bidirectional `proc.*` stdio pipes, `chan[T]`/`select` concurrency, `os.chmod`/signals & Unix sockets (`unix.listen`/`unix.connect`), custom-header `http.request` + generic `http.sse` client, multi-turn `llm.chat(messages, tools)`, `toml.parse` stdlib exposure, and remote package registry distribution.
 
 ---
 

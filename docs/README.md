@@ -10,7 +10,7 @@
 
 > Language: **English** | [Bahasa Indonesia](README_ID.md)
 
-Welcome to the complete technical documentation for **Mora (`.mr`)**, the AI-first programming language by **MuaraAI** (`v0.2.0`, Apache-2.0).
+Welcome to the complete technical documentation for **Mora (`.mr`)**, the AI-first programming language by **MuaraAI** (`v0.3.0`, Apache-2.0).
 
 ---
 
@@ -33,13 +33,13 @@ Welcome to the complete technical documentation for **Mora (`.mr`)**, the AI-fir
 | --- | --- | --- | --- |
 | **Documentation Hub** | [README.md](README.md) | [README_ID.md](README_ID.md) | Navigation map and reading paths |
 | **Getting Started** | [getting-started.md](getting-started.md) | [getting-started_ID.md](getting-started_ID.md) | Building `mora` from source, first check/run/test/build/native workflow, `.env` loading |
-| **Language Guide** | [language-guide.md](language-guide.md) | [language-guide_ID.md](language-guide_ID.md) | `{ }` syntax, multi-file `import`, types, Copy-on-Write `let`/`var`, control flow, `test`, `fmt` |
-| **Tensors, Transformer & Autograd** | [tensors-and-autograd.md](tensors-and-autograd.md) | [tensors-and-autograd_ID.md](tensors-and-autograd_ID.md) | Literal/symbolic/`?N` shapes, `@` & broadcasting, activations/losses, 7 Transformer ops, `autograd.*`, GGUF |
-| **AI Agents & Stdlib** | [agents-and-stdlib.md](agents-and-stdlib.md) | [agents-and-stdlib_ID.md](agents-and-stdlib_ID.md) | `llm.ask`/`stream`/`embed`, `mcp.*`, `db.*`, keep-alive `http.*`, `spawn`/`join`, `str.*`, `fs.*`, `py.*` |
-| **Native AOT, VM & C FFI** | [native-aot-and-vm.md](native-aot-and-vm.md) | [native-aot-and-vm_ID.md](native-aot-and-vm_ID.md) | Backend compatibility (`E0501`), Mora IR, O(1) Arena Planner, `--vm`, `--native`/`--shared`, `extern fn`, GGUF C99 |
-| **CLI, Diagnostics & LSP** | [cli-and-diagnostics.md](cli-and-diagnostics.md) | [cli-and-diagnostics_ID.md](cli-and-diagnostics_ID.md) | All subcommands/flags, env vars, `E0101`–`E0501`, `--json`, LSP 3.17 |
+| **Language Guide** | [language-guide.md](language-guide.md) | [language-guide_ID.md](language-guide_ID.md) | `{ }` syntax, `import` + `mora.toml`, `schema`/`enum`/`Option`/`Result`/`match`/`?`, CoW `let`/`var`, `map`/`chan`, `test`, `fmt` |
+| **Tensors, Transformer & Autograd** | [tensors-and-autograd.md](tensors-and-autograd.md) | [tensors-and-autograd_ID.md](tensors-and-autograd_ID.md) | Literal/symbolic arithmetic/`?N` shapes, `@` & broadcasting, activations/losses, 7 Transformer ops, `autograd.*`, GGUF |
+| **AI Agents & Stdlib** | [agents-and-stdlib.md](agents-and-stdlib.md) | [agents-and-stdlib_ID.md](agents-and-stdlib_ID.md) | `llm.ask`/`chat`/`stream`/`embed`, `mcp.*`, `db.*`, `http.request`/`sse`/`serve`, `toml.parse`, `chan[T]`/`select`, `proc.*`, `unix.*`, `os.*`, `fs.*`, `py.*` |
+| **Native AOT, VM & C FFI** | [native-aot-and-vm.md](native-aot-and-vm.md) | [native-aot-and-vm_ID.md](native-aot-and-vm_ID.md) | Backend compatibility (`E0501`), Mora IR, `--hybrid` offload, Arena Planner, `--vm`, `--native`/`--shared`, `extern fn`, GGUF C99, self-hosting `morac` |
+| **CLI, Diagnostics & LSP** | [cli-and-diagnostics.md](cli-and-diagnostics.md) | [cli-and-diagnostics_ID.md](cli-and-diagnostics_ID.md) | All subcommands/flags (`pkg`/`publish`/`--hybrid`), env vars, `E0101`-`E0501`, `--json`, LSP 3.17 |
 | **Benchmarks & Methodology** | [benchmarks.md](benchmarks.md) | [benchmarks_ID.md](benchmarks_ID.md) | Suite 1 AI Agent, Suite 2 Native Compute, and Suite 3 MCP Server reports |
-| **Scope & Roadmap** | [roadmap.md](roadmap.md) | [roadmap_ID.md](roadmap_ID.md) | Phase 1 complete, honest v0.1 limits, and Phase 2–3 GPU/slim runtime plan |
+| **Scope & Roadmap** | [roadmap.md](roadmap.md) | [roadmap_ID.md](roadmap_ID.md) | Phase 1-4 complete (`v0.3.0`), honest scope, and next upgrades |
 
 ---
 
