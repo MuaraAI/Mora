@@ -1087,3 +1087,123 @@ fn main() {{
         assert_eq!(out, vec!["HTTP_REQ_SSE_OK"]);
         srv.join().expect("server thread ok");
     }
+
+    #[test]
+    fn toml_parse_and_llm_chat_roundtrip() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock llm server");
+        let addr = listener.local_addr().unwrap();
+
+        let srv = std::thread::spawn(move || {
+            for turn in 0..2 {
+                let (mut s, _) = listener.accept().expect("accept client");
+                let mut reader = BufReader::new(s.try_clone().unwrap());
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                let mut cl = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.trim().split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            cl = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut buf = vec![0u8; cl];
+                reader.read_exact(&mut buf).unwrap();
+                let body_str = if turn == 0 {
+                    r#"{"model":"mock-chat","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"tc_1","type":"function","function":{"name":"add","arguments":"{\"a\":2,\"b\":3}"}}]}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}"#
+                } else {
+                    r#"{"model":"mock-chat","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Total is 5"}}],"usage":{"prompt_tokens":20,"completion_tokens":4,"total_tokens":24}}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body_str.len(),
+                    body_str
+                );
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+            }
+        });
+
+        let _env_guard = crate::runtime::LLM_ENV_TEST_LOCK.blocking_lock();
+        let prev_key = std::env::var("MORA_LLM_API_KEY").ok();
+        let prev_base = std::env::var("MORA_LLM_BASE_URL").ok();
+        std::env::set_var("MORA_LLM_API_KEY", "sk-unit-chat");
+        std::env::set_var("MORA_LLM_BASE_URL", format!("http://{}/v1", addr));
+
+        let code = r#"
+schema ServerCfg {
+    host: str,
+    port: Option[i64],
+}
+
+schema AppCfg {
+    name: str,
+    debug: bool,
+    servers: list[ServerCfg],
+}
+
+schema AddArgs {
+    a: i64,
+    b: i64,
+}
+
+schema FnSpec {
+    name: str,
+    arguments: str,
+}
+
+schema ToolCallItem {
+    id: str,
+    function: FnSpec,
+}
+
+fn main() {
+    let raw_toml = "name = \"mora-agent\"\ndebug = false\n\n[[servers]]\nhost = \"127.0.0.1\"\nport = 9000\n\n[[servers]]\nhost = \"0.0.0.0\"\n"
+    let cfg = toml.parse(raw_toml, AppCfg)
+    assert_eq(cfg.name, "mora-agent")
+    assert_eq(cfg.debug, false)
+    assert_eq(cfg.servers.len(), 2)
+    assert_eq(cfg.servers[0].port.unwrap_or(0), 9000)
+    assert(cfg.servers[1].port.is_none())
+
+    try {
+        let _bad = toml.parse("bad = [1, 2", AppCfg)
+        assert(false, "expected toml error")
+    } catch e {
+        assert_eq(e.kind, "toml")
+    }
+
+    var msgs = [{"role": "user", "content": "Add 2 and 3"}]
+    let tools = [{"name": "add", "description": "Add two ints", "schema": "AddArgs"}]
+    let r1 = llm.chat(msgs, tools, {"model": "mock-chat", "temperature": "0.0"})
+    assert_eq(r1["finish_reason"], "tool_calls")
+    let calls = json.parse(r1["tool_calls"], list[ToolCallItem])
+    assert_eq(calls[0].function.name, "add")
+
+    msgs.push(r1)
+    msgs.push({"role": "tool", "tool_call_id": calls[0].id, "content": "5"})
+    let r2 = llm.chat(msgs, tools)
+    assert_eq(r2["finish_reason"], "stop")
+    assert_eq(r2["content"], "Total is 5")
+    print("TOML_LLM_CHAT_OK")
+}
+"#;
+        let out = eval_code(code);
+        match prev_key {
+            Some(v) => std::env::set_var("MORA_LLM_API_KEY", v),
+            None => std::env::remove_var("MORA_LLM_API_KEY"),
+        }
+        match prev_base {
+            Some(v) => std::env::set_var("MORA_LLM_BASE_URL", v),
+            None => std::env::remove_var("MORA_LLM_BASE_URL"),
+        }
+        assert_eq!(out.expect("toml_parse and llm_chat unit ok"), vec!["TOML_LLM_CHAT_OK"]);
+        srv.join().expect("mock llm server thread ok");
+    }

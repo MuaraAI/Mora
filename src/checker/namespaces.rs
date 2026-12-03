@@ -178,6 +178,88 @@ impl<'a> Checker<'a> {
                     source: "llm.embed_one".to_string(),
                 })
             }
+            ("llm", "chat") => {
+                if !(1..=3).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'llm.chat' membutuhkan 1 sampai 3 argumen (messages: list[map[str, str]], [tools: list[map[str, str]]], [options: map[str, str]]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                let str_map = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                let str_map_list = Type::List(Box::new(str_map.clone()));
+                if let Some(mt) = self.check_expr(&args[0], Some(&str_map_list), ctx) {
+                    if mt != str_map_list {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!(
+                                "messages 'llm.chat' harus bertipe 'list[map[str, str]]', ditemukan {}",
+                                mt
+                            ),
+                            None,
+                        );
+                    }
+                }
+                if args.len() >= 2 {
+                    if let Some(tt) = self.check_expr(&args[1], Some(&str_map_list), ctx) {
+                        if tt != str_map_list {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[1].span,
+                                format!(
+                                    "tools 'llm.chat' harus bertipe 'list[map[str, str]]', ditemukan {}",
+                                    tt
+                                ),
+                                None,
+                            );
+                        }
+                    }
+                }
+                if args.len() == 3 {
+                    if let Some(ot) = self.check_expr(&args[2], Some(&str_map), ctx) {
+                        if ot != str_map {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[2].span,
+                                format!(
+                                    "options 'llm.chat' harus bertipe 'map[str, str]', ditemukan {}",
+                                    ot
+                                ),
+                                None,
+                            );
+                        }
+                    }
+                }
+                Some(str_map)
+            }
+            ("toml", "parse") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'toml.parse' membutuhkan 2 argumen (toml_str, TargetType), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let st = self.check_expr(&args[0], Some(&Type::Str), ctx)?;
+                if st != Type::Str {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("argumen pertama 'toml.parse' harus 'str', ditemukan {}", st),
+                        None,
+                    );
+                    return None;
+                }
+                self.resolve_type_arg_expr(&args[1], ctx)
+            }
             ("json", "parse") => {
                 if args.len() != 2 {
                     self.error(

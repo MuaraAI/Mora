@@ -85,6 +85,48 @@ pub(super) async fn call_namespace_eval(
                 .map_err(|e| e.with_span(span))?;
             Ok(Value::Tensor(Rc::new(tensor)))
         }
+        ("llm", "chat") => {
+            let messages = parse_str_map_list(&args[0], "messages", span)?;
+            let tools = if args.len() >= 2 {
+                Some(parse_str_map_list(&args[1], "tools", span)?)
+            } else {
+                None
+            };
+            let options = if args.len() == 3 {
+                Some(parse_str_map_arg(&args[2], "options", span)?)
+            } else {
+                None
+            };
+            let reply = shared
+                .client
+                .llm_chat(&messages, tools.as_deref(), options.as_ref(), &shared.schemas)
+                .await
+                .map_err(|e| e.with_span(span))?;
+            let out = reply
+                .into_iter()
+                .map(|(k, v)| (MapKey::Str(k), Value::Str(Rc::new(v))))
+                .collect();
+            Ok(Value::Map(Rc::new(out)))
+        }
+        ("toml", "parse") => {
+            let Value::Str(raw) = &args[0] else {
+                return Err(RuntimeError::new("toml", "argumen toml.parse harus str")
+                    .with_span(span));
+            };
+            let target_ty = type_arg.ok_or_else(|| {
+                RuntimeError::new("toml", "target tipe toml.parse tidak ditemukan").with_span(span)
+            })?;
+            let parsed = crate::manifest::parse_toml_to_json(raw)
+                .map_err(|e| RuntimeError::new("toml", e).with_span(span))?;
+            json_value_to_mora_value(&parsed, &target_ty, &shared.schemas, runtime_dims, sig_dims)
+                .map_err(|e| {
+                    RuntimeError::new(
+                        if e.kind == "json" { "toml" } else { e.kind.as_str() },
+                        e.message,
+                    )
+                    .with_span(span)
+                })
+        }
         ("json", "parse") => {
             let Value::Str(raw) = &args[0] else {
                 return Err(RuntimeError::new("json", "argumen json.parse harus str")
@@ -1470,6 +1512,54 @@ async fn wait_chan_closed(ch: &ChanInner) {
         }
         notified.await;
     }
+}
+
+fn parse_str_map_arg(
+    val: &Value,
+    arg_name: &str,
+    span: Span,
+) -> Result<BTreeMap<String, String>, RuntimeError> {
+    let Value::Map(m) = val else {
+        return Err(RuntimeError::new(
+            "llm",
+            format!("argumen '{}' llm.chat harus bertipe map[str, str]", arg_name),
+        )
+        .with_span(span));
+    };
+    let mut out = BTreeMap::new();
+    for (k, v) in m.iter() {
+        let (MapKey::Str(ks), Value::Str(vs)) = (k, v) else {
+            return Err(RuntimeError::new(
+                "llm",
+                format!("argumen '{}' llm.chat harus bertipe map[str, str]", arg_name),
+            )
+            .with_span(span));
+        };
+        out.insert(ks.clone(), vs.as_str().to_string());
+    }
+    Ok(out)
+}
+
+fn parse_str_map_list(
+    val: &Value,
+    arg_name: &str,
+    span: Span,
+) -> Result<Vec<BTreeMap<String, String>>, RuntimeError> {
+    let Value::List(items) = val else {
+        return Err(RuntimeError::new(
+            "llm",
+            format!(
+                "argumen '{}' llm.chat harus bertipe list[map[str, str]]",
+                arg_name
+            ),
+        )
+        .with_span(span));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items.iter() {
+        out.push(parse_str_map_arg(item, arg_name, span)?);
+    }
+    Ok(out)
 }
 
 fn parse_http_headers_arg(

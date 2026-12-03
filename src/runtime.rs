@@ -2551,6 +2551,298 @@ impl RuntimeClient {
         ))
     }
 
+    pub async fn llm_chat(
+        &self,
+        messages: &[BTreeMap<String, String>],
+        tools: Option<&[BTreeMap<String, String>]>,
+        options: Option<&BTreeMap<String, String>>,
+        schemas: &HashMap<String, SchemaDef>,
+    ) -> Result<BTreeMap<String, String>, RuntimeError> {
+        if messages.is_empty() {
+            return Err(RuntimeError::new(
+                "llm",
+                "llm.chat membutuhkan minimal 1 pesan dalam messages",
+            ));
+        }
+
+        let mut outgoing_msgs = Vec::with_capacity(messages.len());
+        for (idx, msg) in messages.iter().enumerate() {
+            let role = msg.get("role").map(String::as_str).unwrap_or("").trim();
+            if role.is_empty() {
+                return Err(RuntimeError::new(
+                    "llm",
+                    format!("pesan llm.chat ke-{} wajib memiliki 'role' non-kosong", idx),
+                ));
+            }
+            let mut obj = Map::new();
+            obj.insert("role".to_string(), JsonValue::String(role.to_string()));
+
+            let content = msg.get("content").map(String::as_str).unwrap_or("");
+            let tc_raw = msg.get("tool_calls").map(String::as_str).unwrap_or("").trim();
+            if !tc_raw.is_empty() && tc_raw != "[]" {
+                let tc_val: JsonValue = serde_json::from_str(tc_raw).map_err(|e| {
+                    RuntimeError::new(
+                        "llm",
+                        format!("field 'tool_calls' pesan ke-{} bukan JSON valid: {}", idx, e),
+                    )
+                })?;
+                if !tc_val.is_array() {
+                    return Err(RuntimeError::new(
+                        "llm",
+                        format!("field 'tool_calls' pesan ke-{} harus array JSON", idx),
+                    ));
+                }
+                obj.insert("tool_calls".to_string(), tc_val);
+                if content.is_empty() {
+                    obj.insert("content".to_string(), JsonValue::Null);
+                } else {
+                    obj.insert("content".to_string(), JsonValue::String(content.to_string()));
+                }
+            } else {
+                obj.insert("content".to_string(), JsonValue::String(content.to_string()));
+            }
+
+            if let Some(name) = msg.get("name").filter(|s| !s.is_empty()) {
+                obj.insert("name".to_string(), JsonValue::String(name.clone()));
+            }
+            if let Some(tc_id) = msg.get("tool_call_id").filter(|s| !s.is_empty()) {
+                obj.insert("tool_call_id".to_string(), JsonValue::String(tc_id.clone()));
+            }
+            outgoing_msgs.push(JsonValue::Object(obj));
+        }
+
+        let mut outgoing_tools: Option<Vec<JsonValue>> = None;
+        if let Some(tool_list) = tools.filter(|t| !t.is_empty()) {
+            let mut arr = Vec::with_capacity(tool_list.len());
+            for (idx, tool) in tool_list.iter().enumerate() {
+                let name = tool.get("name").map(String::as_str).unwrap_or("").trim();
+                if name.is_empty() {
+                    return Err(RuntimeError::new(
+                        "llm",
+                        format!("tool llm.chat ke-{} wajib memiliki 'name' non-kosong", idx),
+                    ));
+                }
+                let params = if let Some(raw_p) =
+                    tool.get("parameters").map(String::as_str).filter(|s| !s.trim().is_empty())
+                {
+                    let parsed: JsonValue = serde_json::from_str(raw_p).map_err(|e| {
+                        RuntimeError::new(
+                            "llm",
+                            format!("parameters tool '{}' bukan JSON valid: {}", name, e),
+                        )
+                    })?;
+                    if !parsed.is_object() {
+                        return Err(RuntimeError::new(
+                            "llm",
+                            format!("parameters tool '{}' harus JSON object", name),
+                        ));
+                    }
+                    parsed
+                } else if let Some(schema_name) =
+                    tool.get("schema").map(String::as_str).filter(|s| !s.trim().is_empty())
+                {
+                    schema_to_json_schema(schema_name.trim(), schemas)?
+                } else {
+                    json!({ "type": "object", "properties": {} })
+                };
+
+                let mut fn_obj = Map::new();
+                fn_obj.insert("name".to_string(), JsonValue::String(name.to_string()));
+                if let Some(desc) = tool.get("description").filter(|s| !s.is_empty()) {
+                    fn_obj.insert("description".to_string(), JsonValue::String(desc.clone()));
+                }
+                fn_obj.insert("parameters".to_string(), params);
+                arr.push(json!({
+                    "type": "function",
+                    "function": JsonValue::Object(fn_obj)
+                }));
+            }
+            outgoing_tools = Some(arr);
+        }
+
+        let (base_url, api_key, default_model, _, _) = self.llm_env()?;
+        let model = options
+            .and_then(|o| o.get("model"))
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .unwrap_or(default_model);
+
+        let mut payload_obj = Map::new();
+        payload_obj.insert("model".to_string(), JsonValue::String(model));
+        payload_obj.insert("messages".to_string(), JsonValue::Array(outgoing_msgs));
+        if let Some(tools_arr) = outgoing_tools {
+            payload_obj.insert("tools".to_string(), JsonValue::Array(tools_arr));
+        }
+
+        if let Some(opts) = options {
+            if let Some(temp_s) = opts.get("temperature").filter(|s| !s.trim().is_empty()) {
+                let temp: f64 = temp_s.trim().parse().map_err(|_| {
+                    RuntimeError::new(
+                        "llm",
+                        format!("opsi 'temperature' llm.chat tidak valid: '{}'", temp_s),
+                    )
+                })?;
+                if !temp.is_finite() {
+                    return Err(RuntimeError::new(
+                        "llm",
+                        "opsi 'temperature' llm.chat harus finite",
+                    ));
+                }
+                let num = serde_json::Number::from_f64(temp).ok_or_else(|| {
+                    RuntimeError::new("llm", "opsi 'temperature' llm.chat tidak valid")
+                })?;
+                payload_obj.insert("temperature".to_string(), JsonValue::Number(num));
+            }
+            if let Some(max_s) = opts.get("max_tokens").filter(|s| !s.trim().is_empty()) {
+                let max_tok: i64 = max_s.trim().parse().map_err(|_| {
+                    RuntimeError::new(
+                        "llm",
+                        format!("opsi 'max_tokens' llm.chat tidak valid: '{}'", max_s),
+                    )
+                })?;
+                if max_tok <= 0 {
+                    return Err(RuntimeError::new(
+                        "llm",
+                        "opsi 'max_tokens' llm.chat harus > 0",
+                    ));
+                }
+                payload_obj.insert(
+                    "max_tokens".to_string(),
+                    JsonValue::Number(serde_json::Number::from(max_tok)),
+                );
+            }
+            if let Some(tc) = opts.get("tool_choice").map(String::as_str).filter(|s| !s.trim().is_empty()) {
+                let t = tc.trim();
+                let val = if t.starts_with('{') {
+                    let parsed: JsonValue = serde_json::from_str(t).map_err(|e| {
+                        RuntimeError::new("llm", format!("opsi 'tool_choice' bukan JSON valid: {}", e))
+                    })?;
+                    if !parsed.is_object() {
+                        return Err(RuntimeError::new(
+                            "llm",
+                            "opsi 'tool_choice' JSON harus object",
+                        ));
+                    }
+                    parsed
+                } else if matches!(t, "auto" | "none" | "required") {
+                    JsonValue::String(t.to_string())
+                } else {
+                    return Err(RuntimeError::new(
+                        "llm",
+                        format!("opsi 'tool_choice' llm.chat tidak dikenal: '{}'", t),
+                    ));
+                };
+                payload_obj.insert("tool_choice".to_string(), val);
+            }
+            if let Some(rf) =
+                opts.get("response_format").map(String::as_str).filter(|s| !s.trim().is_empty())
+            {
+                let t = rf.trim();
+                let val = if t == "json_object" {
+                    json!({ "type": "json_object" })
+                } else if t.starts_with('{') {
+                    let parsed: JsonValue = serde_json::from_str(t).map_err(|e| {
+                        RuntimeError::new(
+                            "llm",
+                            format!("opsi 'response_format' bukan JSON valid: {}", e),
+                        )
+                    })?;
+                    if !parsed.is_object() {
+                        return Err(RuntimeError::new(
+                            "llm",
+                            "opsi 'response_format' JSON harus object",
+                        ));
+                    }
+                    parsed
+                } else {
+                    return Err(RuntimeError::new(
+                        "llm",
+                        format!("opsi 'response_format' llm.chat tidak dikenal: '{}'", t),
+                    ));
+                };
+                payload_obj.insert("response_format".to_string(), val);
+            }
+        }
+
+        let url = format!("{}/chat/completions", base_url);
+        let resp_json = self
+            .post_llm_json(&url, &api_key, &JsonValue::Object(payload_obj))
+            .await?;
+
+        if let Some(err) = resp_json.get("error") {
+            let msg = err
+                .get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| err.to_string());
+            return Err(RuntimeError::new(
+                "llm",
+                format!("endpoint LLM mengembalikan error: {}", msg),
+            ));
+        }
+
+        let choice0 = resp_json
+            .get("choices")
+            .and_then(|c| c.as_array())
+            .and_then(|a| a.first())
+            .ok_or_else(|| {
+                RuntimeError::new("llm", "response llm.chat tidak memiliki array 'choices[0]'")
+            })?;
+        let message = choice0.get("message").ok_or_else(|| {
+            RuntimeError::new("llm", "response llm.chat tidak memiliki objek 'message'")
+        })?;
+
+        let role = message
+            .get("role")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("assistant")
+            .to_string();
+        let content = message
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let finish_reason = choice0
+            .get("finish_reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let tool_calls = match message.get("tool_calls") {
+            Some(tc) if tc.is_array() => serde_json::to_string(tc).unwrap_or_else(|_| "[]".to_string()),
+            _ => "[]".to_string(),
+        };
+        let resp_model = resp_json
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let usage = resp_json.get("usage");
+        let usage_num = |field: &str| -> String {
+            usage
+                .and_then(|u| u.get(field))
+                .and_then(|v| {
+                    v.as_i64()
+                        .map(|n| n.to_string())
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                })
+                .unwrap_or_else(|| "0".to_string())
+        };
+
+        let mut out = BTreeMap::new();
+        out.insert("role".to_string(), role);
+        out.insert("content".to_string(), content);
+        out.insert("finish_reason".to_string(), finish_reason);
+        out.insert("tool_calls".to_string(), tool_calls);
+        out.insert("model".to_string(), resp_model);
+        out.insert("prompt_tokens".to_string(), usage_num("prompt_tokens"));
+        out.insert("completion_tokens".to_string(), usage_num("completion_tokens"));
+        out.insert("total_tokens".to_string(), usage_num("total_tokens"));
+        Ok(out)
+    }
+
     pub async fn llm_embed(&self, texts: &[String]) -> Result<Tensor, RuntimeError> {
         #[derive(Serialize)]
         struct EmbeddingRequest<'a> {
@@ -2705,7 +2997,9 @@ pub fn schema_to_json_schema(
     let mut required = Vec::with_capacity(def.fields.len());
     for (fname, fty) in &def.fields {
         properties.insert(fname.clone(), type_to_json_schema(fty, schemas)?);
-        required.push(JsonValue::String(fname.clone()));
+        if !matches!(fty, Type::Option(_)) {
+            required.push(JsonValue::String(fname.clone()));
+        }
     }
     Ok(json!({
         "type": "object",
@@ -2732,6 +3026,7 @@ fn type_to_json_schema(
             "type": "object",
             "additionalProperties": type_to_json_schema(v, schemas)?
         })),
+        Type::Option(inner) => type_to_json_schema(inner, schemas),
         Type::Schema(name) => schema_to_json_schema(name, schemas),
         Type::Tensor(dims) => {
             let mut item_schema = json!({ "type": "number" });
@@ -2821,6 +3116,15 @@ pub fn json_value_to_mora_value(
             }
             Ok(Value::Map(Rc::new(map)))
         }
+        Type::Option(inner) => {
+            if val.is_null() {
+                Ok(Value::Option(None))
+            } else {
+                let parsed =
+                    json_value_to_mora_value(val, inner, schemas, runtime_dims, sig_dims)?;
+                Ok(Value::Option(Some(Box::new(parsed))))
+            }
+        }
         Type::Schema(name) => {
             let def = schemas.get(name).ok_or_else(|| {
                 RuntimeError::new("json", format!("schema '{}' tidak ditemukan", name))
@@ -2833,12 +3137,16 @@ pub fn json_value_to_mora_value(
             })?;
             let mut fields = BTreeMap::new();
             for (fname, fty) in &def.fields {
-                let raw_field = obj.get(fname).ok_or_else(|| {
-                    RuntimeError::new(
+                let Some(raw_field) = obj.get(fname) else {
+                    if matches!(fty, Type::Option(_)) {
+                        fields.insert(fname.clone(), Value::Option(None));
+                        continue;
+                    }
+                    return Err(RuntimeError::new(
                         "json",
                         format!("field wajib '{}.{}' tidak ditemukan di JSON", name, fname),
-                    )
-                })?;
+                    ));
+                };
                 let parsed_field = json_value_to_mora_value(
                     raw_field,
                     fty,
@@ -3302,6 +3610,9 @@ pub async fn write_http_response(
 }
 
 #[cfg(test)]
+pub(crate) static LLM_ENV_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3637,7 +3948,8 @@ mod tests {
             s.flush().await.unwrap();
         });
 
-        // Scope env mutation carefully inside a mutex if needed; restore afterward.
+        // Scope env mutation carefully inside a lock; restore afterward.
+        let _env_guard = LLM_ENV_TEST_LOCK.lock().await;
         let prev_key = std::env::var("MORA_LLM_API_KEY").ok();
         let prev_base = std::env::var("MORA_LLM_BASE_URL").ok();
         std::env::set_var("MORA_LLM_API_KEY", "sk-stream-test-secret");
@@ -3661,6 +3973,7 @@ mod tests {
             Some(v) => std::env::set_var("MORA_LLM_BASE_URL", v),
             None => std::env::remove_var("MORA_LLM_BASE_URL"),
         }
+        drop(_env_guard);
 
         assert_eq!(received, vec!["Halo ", "Mora", "!"]);
         assert_eq!(full, "Halo Mora!");
@@ -3810,5 +4123,206 @@ MORA_DOTENV_EMPTY=
         assert!(!raw.contains("999999"));
         assert!(raw.contains("x-custom-id: req-99\r\n"));
         assert!(raw.ends_with("accepted"));
+    }
+
+    #[test]
+    fn option_json_schema_and_deserialization() {
+        let mut schemas = HashMap::new();
+        let cfg_fields = vec![
+            ("host".to_string(), Type::Str),
+            ("port".to_string(), Type::Option(Box::new(Type::I64))),
+            ("note".to_string(), Type::Option(Box::new(Type::Str))),
+        ];
+        schemas.insert(
+            "Cfg".to_string(),
+            SchemaDef {
+                name: "Cfg".to_string(),
+                field_map: cfg_fields.iter().cloned().collect(),
+                fields: cfg_fields,
+            },
+        );
+
+        let js = schema_to_json_schema("Cfg", &schemas).unwrap();
+        let req = js["required"].as_array().unwrap();
+        assert_eq!(req, &vec![json!("host")]);
+        assert_eq!(js["properties"]["port"]["type"], "integer");
+
+        let mut rd = HashMap::new();
+        let sd = HashMap::new();
+        let decoded = json_value_to_mora_value(
+            &json!({ "host": "localhost", "port": 8080 }),
+            &Type::Schema("Cfg".to_string()),
+            &schemas,
+            &mut rd,
+            &sd,
+        )
+        .unwrap();
+        let Value::Schema { fields, .. } = decoded else {
+            panic!("expected Schema");
+        };
+        assert!(matches!(fields["port"], Value::Option(Some(_))));
+        assert!(matches!(fields["note"], Value::Option(None)));
+
+        let decoded_null = json_value_to_mora_value(
+            &json!({ "host": "localhost", "port": null }),
+            &Type::Schema("Cfg".to_string()),
+            &schemas,
+            &mut rd,
+            &sd,
+        )
+        .unwrap();
+        let Value::Schema { fields: fields2, .. } = decoded_null else {
+            panic!("expected Schema");
+        };
+        assert!(matches!(fields2["port"], Value::Option(None)));
+    }
+
+    #[tokio::test]
+    async fn llm_chat_multi_turn_tool_calling_and_options() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for turn in 0..2 {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let mut pending = Vec::new();
+                let (req, _) = read_http_request_buffered(&mut s, &mut pending)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let body: JsonValue = serde_json::from_str(&req.body).unwrap();
+                assert_eq!(body["model"], "custom-model-v2");
+                assert!((body["temperature"].as_f64().unwrap() - 0.2).abs() < 1e-6);
+                assert_eq!(body["max_tokens"], 256);
+
+                let resp_json = if turn == 0 {
+                    assert_eq!(body["tools"][0]["function"]["name"], "lookup");
+                    assert_eq!(
+                        body["tools"][0]["function"]["parameters"]["required"],
+                        json!(["city"])
+                    );
+                    assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+                    json!({
+                        "model": "custom-model-v2",
+                        "choices": [{
+                            "index": 0,
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "role": "assistant",
+                                "content": null,
+                                "tool_calls": [{
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "lookup",
+                                        "arguments": "{\"city\":\"Jakarta\"}"
+                                    }
+                                }]
+                            }
+                        }],
+                        "usage": { "prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30 }
+                    })
+                } else {
+                    let msgs = body["messages"].as_array().unwrap();
+                    assert_eq!(msgs.len(), 4);
+                    assert!(msgs[2]["finish_reason"].is_null());
+                    assert_eq!(msgs[2]["tool_calls"][0]["id"], "call_1");
+                    assert_eq!(msgs[3]["role"], "tool");
+                    assert_eq!(msgs[3]["tool_call_id"], "call_1");
+                    json!({
+                        "model": "custom-model-v2",
+                        "choices": [{
+                            "index": 0,
+                            "finish_reason": "stop",
+                            "message": {
+                                "role": "assistant",
+                                "content": "Cerah di Jakarta (31C)."
+                            }
+                        }],
+                        "usage": { "prompt_tokens": 40, "completion_tokens": 8, "total_tokens": 48 }
+                    })
+                };
+                let resp = HttpResponse {
+                    status: 200,
+                    content_type: "application/json".to_string(),
+                    body: serde_json::to_string(&resp_json).unwrap(),
+                    headers: BTreeMap::new(),
+                };
+                write_http_response(&mut s, &resp).await.unwrap();
+            }
+        });
+
+        let _env_guard = LLM_ENV_TEST_LOCK.lock().await;
+        let prev_key = std::env::var("MORA_LLM_API_KEY").ok();
+        let prev_base = std::env::var("MORA_LLM_BASE_URL").ok();
+        std::env::set_var("MORA_LLM_API_KEY", "sk-chat-test-secret");
+        std::env::set_var("MORA_LLM_BASE_URL", format!("http://{}/v1", addr));
+
+        let mut schemas = HashMap::new();
+        let wa_fields = vec![
+            ("city".to_string(), Type::Str),
+            ("unit".to_string(), Type::Option(Box::new(Type::Str))),
+        ];
+        schemas.insert(
+            "WeatherArgs".to_string(),
+            SchemaDef {
+                name: "WeatherArgs".to_string(),
+                field_map: wa_fields.iter().cloned().collect(),
+                fields: wa_fields,
+            },
+        );
+
+        let mut sys = BTreeMap::new();
+        sys.insert("role".to_string(), "system".to_string());
+        sys.insert("content".to_string(), "You use tools.".to_string());
+        let mut usr = BTreeMap::new();
+        usr.insert("role".to_string(), "user".to_string());
+        usr.insert("content".to_string(), "Cuaca Jakarta?".to_string());
+
+        let mut tool = BTreeMap::new();
+        tool.insert("name".to_string(), "lookup".to_string());
+        tool.insert("description".to_string(), "Lookup city weather".to_string());
+        tool.insert("schema".to_string(), "WeatherArgs".to_string());
+
+        let mut opts = BTreeMap::new();
+        opts.insert("model".to_string(), "custom-model-v2".to_string());
+        opts.insert("temperature".to_string(), "0.2".to_string());
+        opts.insert("max_tokens".to_string(), "256".to_string());
+        opts.insert("tool_choice".to_string(), "auto".to_string());
+
+        let client = RuntimeClient::new(&RuntimeConfig { trace: false, ..Default::default() }).unwrap();
+        let mut msgs = vec![sys, usr];
+        let tools = vec![tool];
+        let r1 = client
+            .llm_chat(&msgs, Some(&tools), Some(&opts), &schemas)
+            .await
+            .unwrap();
+        assert_eq!(r1["finish_reason"], "tool_calls");
+        assert_eq!(r1["total_tokens"], "30");
+        assert!(r1["tool_calls"].contains("call_1"));
+
+        msgs.push(r1);
+        let mut tool_msg = BTreeMap::new();
+        tool_msg.insert("role".to_string(), "tool".to_string());
+        tool_msg.insert("tool_call_id".to_string(), "call_1".to_string());
+        tool_msg.insert("content".to_string(), "{\"temp\":31}".to_string());
+        msgs.push(tool_msg);
+
+        let r2 = client
+            .llm_chat(&msgs, Some(&tools), Some(&opts), &schemas)
+            .await
+            .unwrap();
+        assert_eq!(r2["finish_reason"], "stop");
+        assert_eq!(r2["content"], "Cerah di Jakarta (31C).");
+        assert_eq!(r2["total_tokens"], "48");
+
+        match prev_key {
+            Some(v) => std::env::set_var("MORA_LLM_API_KEY", v),
+            None => std::env::remove_var("MORA_LLM_API_KEY"),
+        }
+        match prev_base {
+            Some(v) => std::env::set_var("MORA_LLM_BASE_URL", v),
+            None => std::env::remove_var("MORA_LLM_BASE_URL"),
+        }
     }
 }

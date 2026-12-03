@@ -39,11 +39,12 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "UnixStream" => Some("```mora\nUnixStream\n```\nConnected Unix domain socket stream with `.read_line([timeout_ms]) -> Option[str]`, `.write(s)`, `.write_line(s)`, `.close()`, `.path()`."),
         "chan" => Some("```mora\nchan[T]\n```\nTyped FIFO channel created with `chan([cap])` or `chan.new(T, [cap])`. Methods: `.send(v)`, `.try_send(v)`, `.recv([timeout_ms])`, `.try_recv()`, `.close()`, `.is_closed()`, `.len()`."),
         "select" => Some("```mora\nselect { ch.recv() => msg { ... }, proc.read_line() => line { ... }, timeout(ms) => { ... }, default => { ... } }\n```\nFair multiplexed wait over channels, child process stdout/stderr pipes, timeouts, and optional `default`."),
-        "llm" => Some("`llm` namespace: `llm.ask`, `llm.stream`, `llm.embed`, `llm.embed_one`."),
+        "llm" => Some("`llm` namespace: `llm.ask`, `llm.stream`, `llm.embed`, `llm.embed_one`, `llm.chat`."),
         "Request" => Some("```mora\nRequest { method: str, path: str, query: str, body: str, headers: map[str, str] }\n```\nIncoming HTTP request passed to `http.serve(...)` handlers. Use `req.header(name)` for case-insensitive lookup."),
         "Response" => Some("```mora\nResponse { status: i64, body: str, content_type: str, headers: map[str, str] }\n```\nHTTP response returned by `http.request(...)` or constructed via `http.text`, `http.json`, or `http.response`. Use `resp.header(name)` for case-insensitive lookup."),
         "http" => Some("`http` namespace: `http.get`, `http.post`, `http.get_json`, `http.request`, `http.sse`, `http.serve`, `http.text`, `http.json`, `http.response`."),
         "json" => Some("`json` namespace: `json.parse(raw, Type)`, `json.stringify(val)`."),
+        "toml" => Some("`toml` namespace: `toml.parse(raw, Type)`."),
         "fs" => Some("`fs` namespace: `fs.read`, `fs.write`, `fs.exists`, `fs.list_dir`, `fs.mkdir`, `fs.remove`, `fs.is_dir`."),
         "env" => Some("`env` namespace: `env.get`, `env.get_or`."),
         "gguf" => Some("`gguf` namespace: `gguf.load`, `gguf.meta`, `gguf.tensors`, `gguf.save`, `gguf.set_meta`."),
@@ -67,6 +68,7 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("llm", "stream") => Some("```mora\nllm.stream(prompt: str, [fn(str) -> void]) -> str\n```"),
         ("llm", "embed") => Some("```mora\nllm.embed(texts: list[str]) -> f32[?N, D]  (requires let/var annotation)\n```"),
         ("llm", "embed_one") => Some("```mora\nllm.embed_one(text: str) -> f32[D]  (requires let/var annotation)\n```"),
+        ("llm", "chat") => Some("```mora\nllm.chat(messages: list[map[str, str]], [tools: list[map[str, str]]], [options: map[str, str]]) -> map[str, str]\n```\nMulti-turn OpenAI chat/tool-calling helper returning `role`, `content`, `finish_reason`, `tool_calls`, `model`, `prompt_tokens`, `completion_tokens`, `total_tokens`."),
         ("gguf", "load") => Some("```mora\ngguf.load(path: str, name: str) -> f32[..]  (requires annotation; F32/F16/BF16/Q8_0/Q4_0/Q4_K/Q4_K_M/Q6_K)\n```"),
         ("gguf", "meta") => Some("```mora\ngguf.meta(path: str, key: str) -> str\n```"),
         ("gguf", "tensors") => Some("```mora\ngguf.tensors(path: str) -> list[str]\n```"),
@@ -121,6 +123,7 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("env", "get_or") => Some("```mora\nenv.get_or(key: str, default: str) -> str\n```"),
         ("json", "parse") => Some("```mora\njson.parse(raw: str, TargetType) -> TargetType\n```"),
         ("json", "stringify") => Some("```mora\njson.stringify(val: any) -> str\n```"),
+        ("toml", "parse") => Some("```mora\ntoml.parse(raw: str, TargetType) -> TargetType\n```"),
         ("http", "get") => Some("```mora\nhttp.get(url: str) -> str\n```"),
         ("http", "post") => Some("```mora\nhttp.post(url: str, body: str) -> str\n```"),
         ("http", "get_json") => Some("```mora\nhttp.get_json(url: str, TargetType) -> TargetType\n```"),
@@ -148,6 +151,7 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
             ("stream", "llm.stream(prompt, [on_chunk]) -> str"),
             ("embed", "llm.embed(texts: list[str]) -> f32[?N, D]"),
             ("embed_one", "llm.embed_one(text: str) -> f32[D]"),
+            ("chat", "llm.chat(messages, [tools], [options]) -> map[str, str]"),
         ],
         "http" => vec![
             ("get", "http.get(url) -> str"),
@@ -251,6 +255,9 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
             ("eval", "py.eval(expr, TargetType) -> TargetType"),
             ("call", "py.call(module, func, [arg], TargetType) -> TargetType"),
         ],
+        "toml" => vec![
+            ("parse", "toml.parse(raw, TargetType) -> TargetType"),
+        ],
         _ => return None,
     };
     Some(
@@ -324,6 +331,7 @@ pub(super) fn is_builtin_namespace(name: &str) -> bool {
         "llm"
             | "http"
             | "json"
+            | "toml"
             | "fs"
             | "env"
             | "gguf"

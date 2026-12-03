@@ -1334,3 +1334,54 @@ fn main() {
             codes::E0306_TYPE_MISMATCH
         );
     }
+
+    #[test]
+    fn llm_chat_and_toml_parse_type_checking() {
+        let ok = r#"
+schema ServerItem {
+    host: str,
+    port: i64,
+}
+
+schema AppCfg {
+    name: str,
+    note: Option[str],
+    servers: list[ServerItem],
+}
+
+fn main() {
+    let cfg: AppCfg = toml.parse("name = \"demo\"\n[[servers]]\nhost = \"127.0.0.1\"\nport = 8080\n", AppCfg)
+    let _n: Option[str] = cfg.note
+
+    let msgs = [{"role": "user", "content": "hi"}]
+    let r1: map[str, str] = llm.chat(msgs)
+    let tools = [{"name": "ping", "schema": "ServerItem"}]
+    let r2: map[str, str] = llm.chat(msgs, tools, {"model": "m", "temperature": "0.1"})
+    let _s: str = r1["content"] + r2["finish_reason"]
+}
+"#;
+        let res = check_code(ok);
+        assert!(res.is_ok(), "unexpected checker errors: {:?}", res);
+
+        // Wrong options type for llm.chat -> E0306
+        let bad_opts = r#"
+fn main() {
+    let _r = llm.chat([{"role": "user", "content": "hi"}], [], 42)
+}
+"#;
+        assert_eq!(
+            check_code(bad_opts).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        // Wrong arity for toml.parse -> E0311
+        let bad_toml = r#"
+fn main() {
+    let _x = toml.parse("a = 1")
+}
+"#;
+        assert_eq!(
+            check_code(bad_toml).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+    }
