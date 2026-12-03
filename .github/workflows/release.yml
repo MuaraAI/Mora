@@ -185,9 +185,60 @@ jobs:
           path: artifacts/*
           if-no-files-found: error
 
+  build-vsix:
+    name: Build Editor Extension (.vsix)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          case "$TAG" in
+            v*) VER="${TAG#v}" ;;
+            *)
+              VER="$TAG"
+              TAG="v${TAG}"
+              ;;
+          esac
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Package .vsix with vsce
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          if [ -d editors/vscode ]; then
+            (
+              cd editors/vscode
+              npx --yes @vscode/vsce package --no-dependencies --out "../../artifacts/mora-lang-${{ steps.tag.outputs.ver }}.vsix"
+            )
+          fi
+
+      - name: Upload .vsix artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: assets-vsix
+          path: artifacts/*.vsix
+          if-no-files-found: ignore
+
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, build-vsix]
     runs-on: ubuntu-latest
     steps:
       - name: Resolve release tag

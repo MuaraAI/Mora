@@ -22,6 +22,7 @@ For tag `vX.Y.Z` (version `X.Y.Z`):
 | **macOS Intel (`x86_64`)** | `mora-X.Y.Z-x86_64-apple-darwin.tar.gz` | Archive used by [`install.sh`](../install.sh) & Homebrew |
 | **Windows `x86_64` GUI Installer** | `mora-X.Y.Z-setup-x86_64.exe` | 1-click Inno Setup 6 GUI installer (auto adds User `PATH`) |
 | **Windows `x86_64` Archive** | `mora-X.Y.Z-x86_64-pc-windows-msvc.zip` | Archive used by [`install.ps1`](../install.ps1) & manual unpack |
+| **Editor Extension (`.vsix`)** | `mora-lang-X.Y.Z.vsix` | VS Code / Cursor / Windsurf / Antigravity / FluxCode VSIX package |
 | **Checksums** | `SHA256SUMS.txt` | SHA-256 digests verified automatically by `install.sh` / `install.ps1` |
 
 ---
