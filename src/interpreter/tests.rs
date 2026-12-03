@@ -914,3 +914,176 @@ fn main() {
         let out = eval_code(code).expect("os_signal_chan unit ok");
         assert_eq!(out, vec!["SIGUSR1"]);
     }
+
+    #[test]
+    fn http_request_custom_headers_timeout_and_sse_unit() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let addr = listener.local_addr().unwrap();
+
+        let srv = std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut content_len = 0usize;
+                let mut auth = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    if let Some((k, v)) = trimmed.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        } else if k.eq_ignore_ascii_case("authorization") {
+                            auth = v.trim().to_string();
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+                let body_str = String::from_utf8_lossy(&body).into_owned();
+                let mut s = stream;
+
+                if req_line.starts_with("PATCH /echo ") {
+                    let resp = format!(
+                        "HTTP/1.1 201 Created\r\nContent-Type: text/plain\r\nX-Auth-Seen: {}\r\nX-Multi: a\r\nX-Multi: b\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        auth,
+                        body_str.len(),
+                        body_str
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                } else if req_line.starts_with("GET /notfound ") {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nX-Err: nope\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmissing",
+                    );
+                } else if req_line.starts_with("GET /redirect ") {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else if req_line.starts_with("GET /slow ") {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                } else if req_line.starts_with("POST /sse ") {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                    );
+                    let chunk1 = format!(
+                        ": keep-alive\n\nid: 10\nevent: tok\ndata: {}\ndata: two\nretry: 500\n\n",
+                        body_str
+                    );
+                    let chunk2 = "data: done\n\n";
+                    for ch in [chunk1.as_bytes(), chunk2.as_bytes()] {
+                        let _ = write!(s, "{:X}\r\n", ch.len());
+                        let _ = s.write_all(ch);
+                        let _ = s.write_all(b"\r\n");
+                        let _ = s.flush();
+                    }
+                    let _ = s.write_all(b"0\r\n\r\n");
+                } else if req_line.starts_with("GET /sse-bad ") {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy",
+                    );
+                } else if req_line.starts_with("GET /sse-long ") {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: first\n\n",
+                    );
+                    let _ = s.flush();
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    let _ = s.write_all(b"data: second\n\n");
+                } else if req_line.starts_with("POST /quit ") {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbye",
+                    );
+                    break;
+                }
+                let _ = s.flush();
+            }
+        });
+
+        let code = format!(
+            r#"
+fn main() {{
+    let base = "http://{addr}"
+
+    let built = http.response(202, "text/plain", "hi", {{"X-Built": "yes"}})
+    assert_eq(built.status, 202)
+    assert_eq(built.header("x-built"), "yes")
+    assert_eq(built.headers["x-built"], "yes")
+
+    let r1 = http.request("PATCH", base + "/echo", {{"Authorization": "Bearer secret1"}}, "hello", 2000)
+    assert_eq(r1.status, 201)
+    assert_eq(r1.body, "hello")
+    assert_eq(r1.header("x-auth-seen"), "Bearer secret1")
+    assert_eq(r1.header("X-Multi"), "a, b")
+    assert_eq(r1.headers["x-multi"], "a, b")
+
+    let r404 = http.request("GET", base + "/notfound")
+    assert_eq(r404.status, 404)
+    assert_eq(r404.body, "missing")
+    assert_eq(r404.header("X-Err"), "nope")
+
+    let r302 = http.request("GET", base + "/redirect")
+    assert_eq(r302.status, 302)
+    assert_eq(r302.header("Location"), "/next")
+
+    try {{
+        let _to = http.request("GET", base + "/slow", {{}}, "", 40)
+        assert(false, "expected timeout")
+    }} catch e {{
+        assert_eq(e.kind, "http")
+    }}
+
+    try {{
+        let _crlf = http.request("GET", base + "/echo", {{"X-Bad": "a\r\nb"}})
+        assert(false, "expected CRLF error")
+    }} catch e {{
+        assert_eq(e.kind, "http")
+    }}
+
+    let evs: chan[map[str, str]] = http.sse(base + "/sse", {{"X-Key": "k"}}, "ping", "POST")
+    let e1 = evs.recv().unwrap_or({{}})
+    assert_eq(e1["event"], "tok")
+    assert_eq(e1["data"], "ping\ntwo")
+    assert_eq(e1["id"], "10")
+    assert_eq(e1["retry"], "500")
+    let e2 = evs.recv().unwrap_or({{}})
+    assert_eq(e2["event"], "message")
+    assert_eq(e2["data"], "done")
+    assert_eq(e2["id"], "10")
+    assert(evs.recv().is_none())
+
+    try {{
+        let _bad_sse = http.sse(base + "/sse-bad")
+        assert(false, "expected 503 SSE error")
+    }} catch e {{
+        assert_eq(e.kind, "http")
+    }}
+
+    let long_evs = http.sse(base + "/sse-long")
+    let first = long_evs.recv().unwrap_or({{}})
+    assert_eq(first["data"], "first")
+    long_evs.close()
+    assert(long_evs.recv().is_none())
+
+    let _q = http.request("POST", base + "/quit")
+    print("HTTP_REQ_SSE_OK")
+}}
+"#,
+            addr = addr
+        );
+
+        let out = eval_code(&code).expect("http request + sse unit ok");
+        assert_eq!(out, vec!["HTTP_REQ_SSE_OK"]);
+        srv.join().expect("server thread ok");
+    }

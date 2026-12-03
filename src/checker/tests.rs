@@ -1272,3 +1272,65 @@ fn main() {
         let lex_err = crate::lexer::lex(&src).unwrap_err();
         assert_eq!(lex_err[0].code, codes::E0103_INVALID_NUMBER);
     }
+
+    #[test]
+    fn http_request_sse_and_headers_type_check() {
+        let ok = r#"
+fn handle(req: Request) -> Response {
+    let hdrs: map[str, str] = req.headers
+    let ua: str = req.header("User-Agent")
+    return http.response(201, "text/plain", ua + str(hdrs.len()), {"X-Out": "ok"})
+}
+
+fn main() {
+    let r1: Response = http.request("GET", "http://127.0.0.1:8080/a")
+    let r2: Response = http.request("PUT", "http://127.0.0.1:8080/b", {"Authorization": "Bearer t"}, "body", 1000)
+    let _st: i64 = r1.status
+    let _hdrs: map[str, str] = r2.headers
+    let _h: str = r2.header("X-Echo")
+    let ch1: chan[map[str, str]] = http.sse("http://127.0.0.1:8080/ev")
+    let ch2: chan[map[str, str]] = http.sse("http://127.0.0.1:8080/ev", {"Accept": "text/event-stream"}, "{}", "POST")
+    ch1.close()
+    ch2.close()
+    if false {
+        http.serve("127.0.0.1:0", handle)
+    }
+}
+"#;
+        let res = check_code(ok);
+        assert!(res.is_ok(), "unexpected checker errors: {:?}", res);
+
+        // Wrong headers type for http.request -> E0306
+        let bad_req = r#"
+fn main() {
+    let _r = http.request("GET", "http://127.0.0.1:8080", 123)
+}
+"#;
+        assert_eq!(
+            check_code(bad_req).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        // Wrong arity for http.sse -> E0311
+        let bad_sse = r#"
+fn main() {
+    let _c = http.sse()
+}
+"#;
+        assert_eq!(
+            check_code(bad_sse).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        // Wrong arg for resp.header -> E0306
+        let bad_resp_hdr = r#"
+fn main() {
+    let r = http.response(200, "text/plain", "hi", {})
+    let _v = r.header(42)
+}
+"#;
+        assert_eq!(
+            check_code(bad_resp_hdr).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }

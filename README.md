@@ -162,7 +162,7 @@ Mora/
 |   |-- bundler/, bin/mora_rt.rs  V2/V3 binary AST packer (`MORA_BUNDLE_V02!`, `--hybrid`, `--slim`) and stripped `mora-rt` runner
 |   `-- cli.rs, fmt.rs, lsp/      Zero-clap hot CLI dispatch (`init`, `pkg`), canonical formatter, LSP 3.17 server
 |-- compiler/                     Stage 2b self-hosting `morac` compiler written purely in Mora (13 `.mr` modules -> C99 with tensors, autograd, GGUF, `fmt`/`test`/`run` & `mora.toml`; 3-stage fixed-point bootstrap)
-|-- tests/integration.rs          48 end-to-end compiler, VM, C99 AOT, self-hosting `morac` (Stage 1-2b), `proc.spawn`, `chan[T]`/`select`, `os.chmod`/signals/`unix.*`, sum types + `?`, hybrid offload, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, pkg, and LSP 3.17 tests
+|-- tests/integration.rs          49 end-to-end compiler, VM, C99 AOT, self-hosting `morac` (Stage 1-2b), `proc.spawn`, `chan[T]`/`select`, `os.chmod`/signals/`unix.*`, `http.request`/`http.sse`, sum types + `?`, hybrid offload, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, pkg, and LSP 3.17 tests
 |-- docs/                         Bilingual guides (`*.md` EN and `*_ID.md` ID, 9 pairs)
 |-- examples/                     Verified `.mr` programs, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, and `compare/` suites
 |-- editors/                      Extensions and setups for VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs

@@ -378,6 +378,7 @@ async fn serve_mcp_http_connection(
                             "tools": shared.mcp_tools.borrow().len(),
                         })
                         .to_string(),
+                        headers: std::collections::BTreeMap::new(),
                     },
                     ("POST", "/mcp") | ("POST", "/") => {
                         if shared.client.trace {
@@ -397,11 +398,13 @@ async fn serve_mcp_http_connection(
                                     status: 200,
                                     content_type: "application/json".to_string(),
                                     body: rpc_resp.to_string(),
+                                    headers: std::collections::BTreeMap::new(),
                                 },
                                 None => HttpResponse {
                                     status: 202,
                                     content_type: "application/json".to_string(),
                                     body: String::new(),
+                                    headers: std::collections::BTreeMap::new(),
                                 },
                             },
                             Err(err) => HttpResponse {
@@ -413,6 +416,7 @@ async fn serve_mcp_http_connection(
                                     format!("Parse error: {}", err),
                                 )
                                 .to_string(),
+                                headers: std::collections::BTreeMap::new(),
                             },
                         }
                     }
@@ -420,11 +424,13 @@ async fn serve_mcp_http_connection(
                         status: 405,
                         content_type: "text/plain; charset=utf-8".to_string(),
                         body: "Method Not Allowed: POST JSON-RPC 2.0 payloads to /mcp".to_string(),
+                        headers: std::collections::BTreeMap::new(),
                     },
                     _ => HttpResponse {
                         status: 404,
                         content_type: "text/plain; charset=utf-8".to_string(),
                         body: "Not Found".to_string(),
+                        headers: std::collections::BTreeMap::new(),
                     },
                 };
                 if write_http_response_with_keep_alive(&mut stream, &resp, keep_alive)
@@ -443,6 +449,7 @@ async fn serve_mcp_http_connection(
                     status: 400,
                     content_type: "application/json".to_string(),
                     body: jsonrpc_error(JsonValue::Null, -32700, msg).to_string(),
+                    headers: std::collections::BTreeMap::new(),
                 };
                 let _ = write_http_response_with_keep_alive(&mut stream, &resp, false).await;
                 break;

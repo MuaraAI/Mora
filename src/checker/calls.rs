@@ -147,12 +147,12 @@ impl<'a> Checker<'a> {
                     }
                     return Some(Type::List(v));
                 }
-                (Type::Request, "header") => {
+                (Type::Request | Type::Response, "header") => {
                     if args.len() != 1 {
                         self.error(
                             codes::E0311_INVALID_CALL,
                             span,
-                            format!("method 'req.header()' membutuhkan 1 argumen (str), ditemukan {}", args.len()),
+                            format!("method '.header()' membutuhkan 1 argumen (str), ditemukan {}", args.len()),
                             None,
                         );
                         return None;

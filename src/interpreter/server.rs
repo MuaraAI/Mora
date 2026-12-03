@@ -141,6 +141,7 @@ async fn serve_http_connection(
                         status: 500,
                         content_type: "text/plain; charset=utf-8".to_string(),
                         body: format!("handler mengembalikan nilai non-Response: {}", other),
+                        headers: std::collections::BTreeMap::new(),
                     },
                     Err(err) => {
                         eprintln!("[http.serve error] {}", err.message);
@@ -148,6 +149,7 @@ async fn serve_http_connection(
                             status: 500,
                             content_type: "text/plain; charset=utf-8".to_string(),
                             body: format!("Internal Server Error: {}", err.message),
+                            headers: std::collections::BTreeMap::new(),
                         }
                     }
                 };
@@ -167,6 +169,7 @@ async fn serve_http_connection(
                     status: 400,
                     content_type: "text/plain; charset=utf-8".to_string(),
                     body: format!("Bad Request: {}", msg),
+                    headers: std::collections::BTreeMap::new(),
                 };
                 let _ = write_http_response_with_keep_alive(&mut stream, &resp, false).await;
                 break;
