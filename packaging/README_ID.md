@@ -22,6 +22,7 @@ Untuk tag `vX.Y.Z` (versi `X.Y.Z`):
 | **macOS Intel (`x86_64`)** | `mora-X.Y.Z-x86_64-apple-darwin.tar.gz` | Arsip untuk [`install.sh`](../install.sh) & Homebrew |
 | **Windows `x86_64` GUI Installer** | `mora-X.Y.Z-setup-x86_64.exe` | Installer GUI 1-klik Inno Setup 6 (otomatis set User `PATH`) |
 | **Windows `x86_64` Archive** | `mora-X.Y.Z-x86_64-pc-windows-msvc.zip` | Arsip untuk [`install.ps1`](../install.ps1) & ekstrak manual |
+| **Ekstensi Editor (`.vsix`)** | `mora-lang-X.Y.Z.vsix` | Paket VSIX untuk VS Code / Cursor / Windsurf / Antigravity / FluxCode |
 | **Checksum** | `SHA256SUMS.txt` | Hash SHA-256 yang diverifikasi otomatis oleh `install.sh` / `install.ps1` |
 
 ---
