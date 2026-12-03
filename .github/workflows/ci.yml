@@ -38,11 +38,13 @@ jobs:
           cargo build --release --locked --no-default-features --bin mora-rt
           cargo build --release --locked --bin mora --bin mora-rt
 
-      - name: Verify canonical formatting of example .mr programs
-        run: ./target/release/mora fmt --check examples/*.mr examples/tiny_llm/*.mr
+      - name: Verify canonical formatting of example and registry .mr programs
+        run: ./target/release/mora fmt --check examples/*.mr examples/tiny_llm/*.mr registry/src/*.mr registry/tests/*.mr
 
-      - name: Run built-in Mora test suite
-        run: ./target/release/mora test examples/tests_demo.mr
+      - name: Run built-in Mora test suites
+        run: |
+          ./target/release/mora test examples/tests_demo.mr
+          ./target/release/mora test registry/tests/registry_test.mr
 
       - name: Run static shape check on sample program
         run: ./target/release/mora check examples/linear_relu.mr

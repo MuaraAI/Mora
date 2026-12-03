@@ -1,0 +1,142 @@
+// Embedded SQLite WAL persistence for mora-registry.
+import "./validate.mr"
+schema StoredPackageRow {
+    name: str
+    version: str
+    description: str
+    entry: str
+    sha256: str
+    files_count: i64
+    total_bytes: i64
+    bundle_json: str
+    published_at_ms: i64
+    downloads: i64
+}
+
+schema VersionSummary {
+    version: str
+    description: str
+    entry: str
+    sha256: str
+    files_count: i64
+    total_bytes: i64
+    published_at_ms: i64
+    downloads: i64
+}
+
+schema PkgAggregateRow {
+    name: str
+    version_count: i64
+    total_downloads: i64
+}
+
+schema LatestVersionRow {
+    version: str
+    description: str
+}
+
+schema PackageSummary {
+    name: str
+    latest_version: str
+    description: str
+    version_count: i64
+    total_downloads: i64
+}
+
+schema CountRow {
+    total: i64
+}
+
+schema RegistryStats {
+    packages: i64
+    versions: i64
+}
+
+fn init_db(db_file: str) {
+    let _t = db.exec(db_file, "CREATE TABLE IF NOT EXISTS packages (name TEXT NOT NULL, version TEXT NOT NULL, description TEXT NOT NULL, entry TEXT NOT NULL, sha256 TEXT NOT NULL, files_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL, bundle_json TEXT NOT NULL, published_at_ms INTEGER NOT NULL, downloads INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (name, version));")
+    let _idx = db.exec(db_file, "CREATE INDEX IF NOT EXISTS idx_packages_name ON packages(name, published_at_ms DESC);")
+}
+
+fn package_exists(db_file: str, name: str, version: str) -> bool {
+    let rows = db.query_params(db_file, "SELECT COUNT(*) AS total FROM packages WHERE name = ?1 AND version = ?2", [name, version], CountRow)
+    if rows.len() == 0 {
+        return false
+    }
+    return rows[0].total > 0
+}
+
+fn store_package(db_file: str, info: ValidatedBundle, raw_json: str, allow_overwrite: bool) -> Result[i64, str] {
+    if !allow_overwrite && package_exists(db_file, info.name, info.version) {
+        return Err("conflict")
+    }
+    let now_s = str(time.now_ms())
+    let files_s = str(info.files_count)
+    let bytes_s = str(info.total_bytes)
+    var sql = "INSERT INTO packages (name, version, description, entry, sha256, files_count, total_bytes, bundle_json, published_at_ms, downloads) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)"
+    if allow_overwrite {
+        sql = "INSERT OR REPLACE INTO packages (name, version, description, entry, sha256, files_count, total_bytes, bundle_json, published_at_ms, downloads) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE((SELECT downloads FROM packages WHERE name = ?1 AND version = ?2), 0))"
+    }
+    let params = [info.name, info.version, info.description, info.entry, info.sha256, files_s, bytes_s, raw_json, now_s]
+    var res: Result[i64, str] = Err("db error")
+    try {
+        let affected = db.exec_params(db_file, sql, params)
+        res = Ok(affected)
+    } catch e {
+        if !allow_overwrite && str.contains(str.lower(e.message), "unique") {
+            res = Err("conflict")
+        } else {
+            res = Err(e.message)
+        }
+    }
+    return res
+}
+
+fn fetch_package(db_file: str, name: str, version: str) -> Option[StoredPackageRow] {
+    let rows = db.query_params(db_file, "SELECT name, version, description, entry, sha256, files_count, total_bytes, bundle_json, published_at_ms, downloads FROM packages WHERE name = ?1 AND version = ?2 LIMIT 1", [name, version], StoredPackageRow)
+    if rows.len() == 0 {
+        return None
+    }
+    let _u = db.exec_params(db_file, "UPDATE packages SET downloads = downloads + 1 WHERE name = ?1 AND version = ?2", [name, version])
+    return Some(rows[0])
+}
+
+fn list_package_versions(db_file: str, name: str) -> list[VersionSummary] {
+    return db.query_params(db_file, "SELECT version, description, entry, sha256, files_count, total_bytes, published_at_ms, downloads FROM packages WHERE name = ?1 ORDER BY published_at_ms DESC, rowid DESC", [name], VersionSummary)
+}
+
+fn list_all_packages(db_file: str, query_filter: str) -> list[PackageSummary] {
+    let aggs = db.query(db_file, "SELECT name, COUNT(*) AS version_count, COALESCE(SUM(downloads), 0) AS total_downloads FROM packages GROUP BY name ORDER BY name ASC", PkgAggregateRow)
+    let filter_low = str.lower(str.trim(query_filter))
+    var out: list[PackageSummary] = []
+    for agg in aggs {
+        let latest = db.query_params(db_file, "SELECT version, description FROM packages WHERE name = ?1 ORDER BY published_at_ms DESC, rowid DESC LIMIT 1", [agg.name], LatestVersionRow)
+        if latest.len() == 0 {
+            continue
+        }
+        let ver = latest[0].version
+        let desc = latest[0].description
+        if filter_low != "" {
+            let match_name = str.contains(str.lower(agg.name), filter_low)
+            let match_desc = str.contains(str.lower(desc), filter_low)
+            if !match_name && !match_desc {
+                continue
+            }
+        }
+        out.push(PackageSummary { name: agg.name, latest_version: ver, description: desc, version_count: agg.version_count, total_downloads: agg.total_downloads })
+    }
+    return out
+}
+
+fn get_registry_stats(db_file: str) -> RegistryStats {
+    let pkg_rows = db.query(db_file, "SELECT COUNT(DISTINCT name) AS total FROM packages", CountRow)
+    let ver_rows = db.query(db_file, "SELECT COUNT(*) AS total FROM packages", CountRow)
+    var pkgs = 0
+    var vers = 0
+    if pkg_rows.len() > 0 {
+        pkgs = pkg_rows[0].total
+    }
+    if ver_rows.len() > 0 {
+        vers = ver_rows[0].total
+    }
+    return RegistryStats { packages: pkgs, versions: vers }
+}

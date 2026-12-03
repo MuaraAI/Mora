@@ -1,0 +1,5 @@
+[package]
+name = "mora-registry"
+version = "0.3.0"
+entry = "src/main.mr"
+description = "Self-hostable Mora (mora-pkg-v1) package registry server written in Mora"

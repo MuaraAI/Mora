@@ -7867,3 +7867,238 @@ fn main() {
         "REG_PKG_OK:88"
     );
 }
+
+#[test]
+fn p29_mora_registry_server_e2e() {
+    struct ChildGuard(Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn http_get_sync(addr: &str, path: &str) -> Result<(u16, String), String> {
+        let mut stream = std::net::TcpStream::connect(addr).map_err(|e| e.to_string())?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .map_err(|e| e.to_string())?;
+        let req = format!(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+            path, addr
+        );
+        stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).map_err(|e| e.to_string())?;
+        let Some((head, body)) = raw.split_once("\r\n\r\n") else {
+            return Err(format!("malformed HTTP response: {}", raw));
+        };
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .ok_or_else(|| format!("missing HTTP status line: {}", head))?;
+        Ok((status, body.to_string()))
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let reg_entry = root.join("registry/src/main.mr");
+    let reg_test = root.join("registry/tests/registry_test.mr");
+
+    // 1. Check & run registry's own Mora unit test suite
+    let chk_reg = Command::new(mora_bin())
+        .args(["check"])
+        .arg(&reg_entry)
+        .output()
+        .unwrap();
+    assert!(
+        chk_reg.status.success(),
+        "mora check registry/src/main.mr failed: {}",
+        String::from_utf8_lossy(&chk_reg.stderr)
+    );
+
+    let test_reg = Command::new(mora_bin())
+        .args(["test"])
+        .arg(&reg_test)
+        .output()
+        .unwrap();
+    assert!(
+        test_reg.status.success(),
+        "mora test registry/tests/registry_test.mr failed: {}",
+        String::from_utf8_lossy(&test_reg.stderr)
+    );
+
+    // 2. Bundle registry server into standalone binary & launch on ephemeral loopback port
+    let dir = TempDirGuard::new("p29_mora_registry_e2e");
+    let reg_bin = dir.file("mora-registry");
+    let build_reg = Command::new(mora_bin())
+        .args(["build"])
+        .arg(&reg_entry)
+        .arg("-o")
+        .arg(&reg_bin)
+        .output()
+        .unwrap();
+    assert!(
+        build_reg.status.success(),
+        "mora build registry/src/main.mr failed: {}",
+        String::from_utf8_lossy(&build_reg.stderr)
+    );
+
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bind_addr = probe.local_addr().unwrap().to_string();
+    drop(probe);
+
+    let db_path = dir.file("registry.db");
+    let token = "e2e-reg-secret";
+    let child = Command::new(&reg_bin)
+        .env("MORA_REGISTRY_ADDR", &bind_addr)
+        .env("MORA_REGISTRY_DB", &db_path)
+        .env("MORA_REGISTRY_TOKEN", token)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mora-registry");
+    let _srv = ChildGuard(child);
+
+    let mut healthy = false;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if let Ok((200, body)) = http_get_sync(&bind_addr, "/health") {
+            let v: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["ok"], true);
+            assert_eq!(v["service"], "mora-registry");
+            assert_eq!(v["protocol"], "mora-pkg-v1");
+            healthy = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(healthy, "mora-registry failed to pass /health within timeout");
+
+    let reg_url = format!("http://{}", bind_addr);
+
+    // 3. Create sample library package containing multi-byte UTF-8 comment to prove SHA-256 parity
+    let lib_dir = dir.file("reg_math");
+    fs::create_dir_all(lib_dir.join("src")).unwrap();
+    let lib_manifest = lib_dir.join("mora.toml");
+    fs::write(
+        &lib_manifest,
+        "[package]\nname = \"reg_math\"\nversion = \"0.1.0\"\nentry = \"src/lib.mr\"\ndescription = \"Registry E2E math helper\"\n",
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("src/lib.mr"),
+        "// Halo dunia: μ = 3.14\nfn triple(x: i64) -> i64 {\n    return x * 3\n}\n",
+    )
+    .unwrap();
+
+    // 4. Unauthorized publish must fail (401)
+    let bad_pub = Command::new(mora_bin())
+        .args(["publish", "--manifest"])
+        .arg(&lib_manifest)
+        .args(["--registry", &reg_url, "--token", "wrong-token"])
+        .output()
+        .unwrap();
+    assert!(!bad_pub.status.success(), "wrong token should be rejected");
+    let bad_err = String::from_utf8_lossy(&bad_pub.stderr);
+    assert!(bad_err.contains("401"), "expected HTTP 401, got: {}", bad_err);
+
+    // 5. Authorized publish succeeds (201) and re-publish returns 409 Conflict
+    let ok_pub = Command::new(mora_bin())
+        .args(["publish", "--manifest"])
+        .arg(&lib_manifest)
+        .args(["--registry", &reg_url, "--token", token, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        ok_pub.status.success(),
+        "publish failed: stderr={} stdout={}",
+        String::from_utf8_lossy(&ok_pub.stderr),
+        String::from_utf8_lossy(&ok_pub.stdout)
+    );
+    let pub_json: Value = serde_json::from_slice(&ok_pub.stdout).unwrap();
+    let expected_sha = pub_json["sha256"].as_str().unwrap().to_string();
+
+    let dup_pub = Command::new(mora_bin())
+        .args(["publish", "--manifest"])
+        .arg(&lib_manifest)
+        .args(["--registry", &reg_url, "--token", token])
+        .output()
+        .unwrap();
+    assert!(!dup_pub.status.success(), "duplicate publish should fail");
+    let dup_err = String::from_utf8_lossy(&dup_pub.stderr);
+    assert!(dup_err.contains("409"), "expected HTTP 409, got: {}", dup_err);
+
+    // 6. Query GET /v1/packages and GET /v1/packages/reg_math
+    let (list_st, list_body) = http_get_sync(&bind_addr, "/v1/packages").unwrap();
+    assert_eq!(list_st, 200);
+    let list_val: Value = serde_json::from_str(&list_body).unwrap();
+    assert_eq!(list_val["count"], 1);
+    assert_eq!(list_val["packages"][0]["name"], "reg_math");
+    assert_eq!(list_val["packages"][0]["latest_version"], "0.1.0");
+
+    let (det_st, det_body) = http_get_sync(&bind_addr, "/v1/packages/reg_math").unwrap();
+    assert_eq!(det_st, 200);
+    let det_val: Value = serde_json::from_str(&det_body).unwrap();
+    assert_eq!(det_val["name"], "reg_math");
+    assert_eq!(det_val["versions"][0]["sha256"], expected_sha);
+
+    // 7. Consumer project installs, locks, checks, and executes from mora-registry
+    let app_dir = dir.file("consumer");
+    let cache_dir = dir.file("pkg_cache");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    let app_manifest = app_dir.join("mora.toml");
+    fs::write(
+        &app_manifest,
+        "[package]\nname = \"consumer\"\nversion = \"0.1.0\"\nentry = \"src/main.mr\"\n\n[dependencies]\n",
+    )
+    .unwrap();
+    let app_main = app_dir.join("src/main.mr");
+    fs::write(
+        &app_main,
+        "import \"reg_math\"\n\nfn main() {\n    print(\"SELF_HOST_REG:\" + str(triple(14)))\n}\n",
+    )
+    .unwrap();
+
+    let add_out = Command::new(mora_bin())
+        .args(["pkg", "add", "reg_math", "--version", "0.1.0", "--registry", &reg_url, "--manifest"])
+        .arg(&app_manifest)
+        .arg("--json")
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        add_out.status.success(),
+        "pkg add failed: {}",
+        String::from_utf8_lossy(&add_out.stderr)
+    );
+
+    let lock_out = Command::new(mora_bin())
+        .args(["pkg", "lock", "--manifest"])
+        .arg(&app_manifest)
+        .arg("--json")
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        lock_out.status.success(),
+        "pkg lock failed: {}",
+        String::from_utf8_lossy(&lock_out.stderr)
+    );
+    let lock_val: Value = serde_json::from_slice(&lock_out.stdout).unwrap();
+    assert_eq!(lock_val["packages"][0]["sha256"], expected_sha);
+
+    let run_out = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&app_main)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "consumer run failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "SELF_HOST_REG:42");
+}
