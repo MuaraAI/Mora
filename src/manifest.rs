@@ -27,6 +27,10 @@ pub enum DependencySource {
         tag: Option<String>,
         subdir: Option<String>,
     },
+    Registry {
+        version: String,
+        registry: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,13 +64,17 @@ impl DependencySpec {
                 }
                 parts.join(" ")
             }
+            DependencySource::Registry { version, registry } => match registry {
+                Some(r) => format!("registry: {} ({})", version, r),
+                None => format!("registry: {}", version),
+            },
         }
     }
 
     pub fn path_str(&self) -> Option<&str> {
         match &self.source {
             DependencySource::Path(p) => Some(p.as_str()),
-            DependencySource::Git { .. } => None,
+            DependencySource::Git { .. } | DependencySource::Registry { .. } => None,
         }
     }
 }
@@ -86,6 +94,8 @@ pub struct LockedDep {
     pub git_ref: Option<String>,
     pub rev: Option<String>,
     pub subdir: Option<String>,
+    pub version: Option<String>,
+    pub registry: Option<String>,
     pub entry_rel: String,
     pub sha256: String,
 }
@@ -342,6 +352,8 @@ pub fn parse_manifest(src: &str) -> Result<MoraManifest, String> {
                     let mut dep_branch: Option<String> = None;
                     let mut dep_tag: Option<String> = None;
                     let mut dep_subdir: Option<String> = None;
+                    let mut dep_version: Option<String> = None;
+                    let mut dep_registry: Option<String> = None;
                     let mut dep_entry: Option<String> = None;
                     for (pk, pv) in pairs {
                         let pstr = parse_toml_str(&pv, line_no)?;
@@ -352,6 +364,8 @@ pub fn parse_manifest(src: &str) -> Result<MoraManifest, String> {
                             "branch" => dep_branch = Some(pstr),
                             "tag" => dep_tag = Some(pstr),
                             "subdir" => dep_subdir = Some(pstr),
+                            "version" => dep_version = Some(pstr),
+                            "registry" => dep_registry = Some(pstr),
                             "entry" => dep_entry = Some(pstr),
                             other => {
                                 return Err(format!(
@@ -369,6 +383,8 @@ pub fn parse_manifest(src: &str) -> Result<MoraManifest, String> {
                         dep_branch,
                         dep_tag,
                         dep_subdir,
+                        dep_version,
+                        dep_registry,
                         dep_entry,
                         &format!("mora.toml baris {}", line_no),
                     )?;
@@ -471,6 +487,136 @@ fn validate_rel_subdir(raw: &str, ctx: &str, dep_name: &str) -> Result<String, S
     Ok(trimmed.replace('\\', "/"))
 }
 
+pub const DEFAULT_REGISTRY_URL: &str = "https://registry.mora-lang.org";
+const PACKAGE_BUNDLE_FORMAT: &str = "mora-pkg-v1";
+const MAX_PACKAGE_FILE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PACKAGE_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MoraPackageFile {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MoraPackageBundle {
+    pub format: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub entry: String,
+    pub sha256: String,
+    pub files: Vec<MoraPackageFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishReport {
+    pub dry_run: bool,
+    pub name: String,
+    pub version: String,
+    pub registry: String,
+    pub files: usize,
+    pub bytes: usize,
+    pub sha256: String,
+}
+
+fn validate_pkg_name(name: &str, ctx: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(format!("{}: nama paket tidak valid: '{}'", ctx, name));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_pkg_version(ver: &str, ctx: &str, dep_name: &str) -> Result<String, String> {
+    let trimmed = ver.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+    {
+        return Err(format!(
+            "{}: versi '{}' pada '{}' tidak valid",
+            ctx, ver, dep_name
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_registry_url(raw: &str, ctx: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .ok_or_else(|| {
+            format!(
+                "{}: URL registry '{}' harus menggunakan skema http:// atau https://",
+                ctx, raw
+            )
+        })?;
+    if rest.is_empty()
+        || trimmed
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return Err(format!("{}: URL registry tidak valid: '{}'", ctx, raw));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn resolve_registry_url(explicit: Option<&str>) -> Result<String, String> {
+    if let Some(raw) = explicit.filter(|s| !s.trim().is_empty()) {
+        return validate_registry_url(raw, "registry");
+    }
+    if let Ok(env_url) = std::env::var("MORA_REGISTRY_URL") {
+        if !env_url.trim().is_empty() {
+            return validate_registry_url(&env_url, "MORA_REGISTRY_URL");
+        }
+    }
+    Ok(DEFAULT_REGISTRY_URL.to_string())
+}
+
+fn validate_bundle_rel_path(rel: &str) -> Result<String, String> {
+    if rel.is_empty()
+        || rel.contains('\0')
+        || rel.starts_with('/')
+        || rel.starts_with('\\')
+        || rel.contains(':')
+    {
+        return Err(format!("path file bundel tidak aman/valid: '{}'", rel));
+    }
+    let normalized = rel.replace('\\', "/");
+    let parts: Vec<&str> = normalized.split('/').collect();
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || *p == "." || *p == "..")
+    {
+        return Err(format!("path file bundel mengandung segmen terlarang: '{}'", rel));
+    }
+    Ok(normalized)
+}
+
+fn compute_bundle_sha256(files: &[MoraPackageFile]) -> String {
+    let mut sorted: Vec<(&str, &str)> = files
+        .iter()
+        .map(|f| (f.path.as_str(), f.content.as_str()))
+        .collect();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    let mut buf = Vec::new();
+    for (p, c) in sorted {
+        buf.extend_from_slice(p.as_bytes());
+        buf.push(0);
+        buf.extend_from_slice(c.as_bytes());
+        buf.push(0);
+    }
+    sha256_hex(&buf)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_dependency_spec(
     name: &str,
@@ -480,74 +626,108 @@ fn build_dependency_spec(
     branch: Option<String>,
     tag: Option<String>,
     subdir: Option<String>,
+    version: Option<String>,
+    registry: Option<String>,
     entry: Option<String>,
     ctx: &str,
 ) -> Result<DependencySpec, String> {
-    match (path, git) {
-        (Some(_), Some(_)) => Err(format!(
-            "{}: dependency '{}' tidak boleh memiliki `path` dan `git` sekaligus",
+    let has_git_fields =
+        rev.is_some() || branch.is_some() || tag.is_some() || subdir.is_some();
+    let kind_count = [path.is_some(), git.is_some(), version.is_some()]
+        .into_iter()
+        .filter(|b| *b)
+        .count();
+    if kind_count > 1 {
+        return Err(format!(
+            "{}: dependency '{}' hanya boleh memilih salah satu dari `path`, `git`, atau `version`",
             ctx, name
-        )),
-        (None, None) => Err(format!(
-            "{}: dependency '{}' wajib memiliki `path = \"...\"` atau `git = \"...\"`",
-            ctx, name
-        )),
-        (Some(p), None) => {
-            if rev.is_some() || branch.is_some() || tag.is_some() || subdir.is_some() {
-                return Err(format!(
-                    "{}: field `rev`/`branch`/`tag`/`subdir` pada '{}' hanya berlaku untuk dependency `git`",
-                    ctx, name
-                ));
-            }
-            if p.trim().is_empty() {
-                return Err(format!(
-                    "{}: path dependency '{}' tidak boleh kosong",
-                    ctx, name
-                ));
-            }
-            Ok(DependencySpec {
-                name: name.to_string(),
-                source: DependencySource::Path(p.trim().to_string()),
-                entry: entry.map(|s| s.trim().to_string()),
-            })
-        }
-        (None, Some(g)) => {
-            let url = validate_git_url(&g, ctx, name)?;
-            let ref_count = [rev.is_some(), branch.is_some(), tag.is_some()]
-                .into_iter()
-                .filter(|b| *b)
-                .count();
-            if ref_count > 1 {
-                return Err(format!(
-                    "{}: dependency git '{}' hanya boleh menentukan salah satu dari `rev`, `branch`, atau `tag`",
-                    ctx, name
-                ));
-            }
-            let rev = rev
-                .map(|r| validate_git_ref(&r, "rev", ctx, name))
-                .transpose()?;
-            let branch = branch
-                .map(|b| validate_git_ref(&b, "branch", ctx, name))
-                .transpose()?;
-            let tag = tag
-                .map(|t| validate_git_ref(&t, "tag", ctx, name))
-                .transpose()?;
-            let subdir = subdir
-                .map(|s| validate_rel_subdir(&s, ctx, name))
-                .transpose()?;
-            Ok(DependencySpec {
-                name: name.to_string(),
-                source: DependencySource::Git {
-                    url,
-                    rev,
-                    branch,
-                    tag,
-                    subdir,
-                },
-                entry: entry.map(|s| s.trim().to_string()),
-            })
-        }
+        ));
     }
+    if kind_count == 0 {
+        return Err(format!(
+            "{}: dependency '{}' wajib memiliki `path`, `git`, atau `version`",
+            ctx, name
+        ));
+    }
+    if let Some(p) = path {
+        if has_git_fields || registry.is_some() {
+            return Err(format!(
+                "{}: field git/registry pada '{}' tidak berlaku untuk dependency `path`",
+                ctx, name
+            ));
+        }
+        if p.trim().is_empty() {
+            return Err(format!(
+                "{}: path dependency '{}' tidak boleh kosong",
+                ctx, name
+            ));
+        }
+        return Ok(DependencySpec {
+            name: name.to_string(),
+            source: DependencySource::Path(p.trim().to_string()),
+            entry: entry.map(|s| s.trim().to_string()),
+        });
+    }
+    if let Some(g) = git {
+        if registry.is_some() {
+            return Err(format!(
+                "{}: field `registry` pada '{}' hanya berlaku untuk dependency `version`",
+                ctx, name
+            ));
+        }
+        let url = validate_git_url(&g, ctx, name)?;
+        let ref_count = [rev.is_some(), branch.is_some(), tag.is_some()]
+            .into_iter()
+            .filter(|b| *b)
+            .count();
+        if ref_count > 1 {
+            return Err(format!(
+                "{}: dependency git '{}' hanya boleh menentukan salah satu dari `rev`, `branch`, atau `tag`",
+                ctx, name
+            ));
+        }
+        let rev = rev
+            .map(|r| validate_git_ref(&r, "rev", ctx, name))
+            .transpose()?;
+        let branch = branch
+            .map(|b| validate_git_ref(&b, "branch", ctx, name))
+            .transpose()?;
+        let tag = tag
+            .map(|t| validate_git_ref(&t, "tag", ctx, name))
+            .transpose()?;
+        let subdir = subdir
+            .map(|s| validate_rel_subdir(&s, ctx, name))
+            .transpose()?;
+        return Ok(DependencySpec {
+            name: name.to_string(),
+            source: DependencySource::Git {
+                url,
+                rev,
+                branch,
+                tag,
+                subdir,
+            },
+            entry: entry.map(|s| s.trim().to_string()),
+        });
+    }
+    if has_git_fields {
+        return Err(format!(
+            "{}: field `rev`/`branch`/`tag`/`subdir` pada '{}' hanya berlaku untuk dependency `git`",
+            ctx, name
+        ));
+    }
+    let ver = validate_pkg_version(version.as_deref().unwrap_or(""), ctx, name)?;
+    let reg = registry
+        .map(|r| validate_registry_url(&r, ctx))
+        .transpose()?;
+    Ok(DependencySpec {
+        name: name.to_string(),
+        source: DependencySource::Registry {
+            version: ver,
+            registry: reg,
+        },
+        entry: entry.map(|s| s.trim().to_string()),
+    })
 }
 
 fn escape_toml_str(s: &str) -> String {
@@ -600,6 +780,12 @@ pub fn render_manifest(m: &MoraManifest) -> String {
                     fields.push(format!("subdir = \"{}\"", escape_toml_str(s)));
                 }
             }
+            DependencySource::Registry { version, registry } => {
+                fields.push(format!("version = \"{}\"", escape_toml_str(version)));
+                if let Some(r) = registry {
+                    fields.push(format!("registry = \"{}\"", escape_toml_str(r)));
+                }
+            }
         }
         if let Some(ref e) = dep.entry {
             fields.push(format!("entry = \"{}\"", escape_toml_str(e)));
@@ -622,6 +808,407 @@ pub fn is_path_import(raw_spec: &str) -> bool {
         || (cfg!(windows)
             && raw_spec.len() >= 2
             && raw_spec.as_bytes()[1] == b':')
+}
+
+fn registry_cache_root(cache_override: Option<&Path>) -> PathBuf {
+    if let Some(dir) = cache_override {
+        return dir.join("registry");
+    }
+    if let Ok(p) = std::env::var("MORA_PKG_CACHE") {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("registry");
+        }
+    }
+    if let Ok(home) = std::env::var("MORA_HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("pkg").join("registry");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join(".mora").join("pkg").join("registry");
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let trimmed = profile.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join(".mora").join("pkg").join("registry");
+        }
+    }
+    std::env::temp_dir().join("mora-pkg-cache").join("registry")
+}
+
+fn run_registry_http(
+    method: &str,
+    url: &str,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+    timeout_ms: u64,
+) -> Result<crate::value::HttpResponse, String> {
+    let m = method.to_string();
+    let u = url.to_string();
+    let exec_fn = move || -> Result<crate::value::HttpResponse, String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("gagal membuat runtime Tokio untuk registry: {}", e))?;
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async move {
+            let client = crate::runtime::RuntimeClient::new(&crate::runtime::RuntimeConfig::default())
+                .map_err(|e| e.message)?;
+            client
+                .http_request(&m, &u, &headers, body.as_deref(), Some(timeout_ms))
+                .await
+                .map_err(|e| e.message)
+        })
+    };
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::spawn(exec_fn)
+            .join()
+            .map_err(|_| "thread HTTP registry panic".to_string())?
+    } else {
+        exec_fn()
+    }
+}
+
+fn collect_package_files_rec(
+    dir: &Path,
+    rel_prefix: &str,
+    out: &mut Vec<MoraPackageFile>,
+    total_bytes: &mut usize,
+) -> Result<(), String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("gagal membaca direktori '{}': {}", dir.display(), e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("gagal membaca entri direktori: {}", e))?;
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        if file_name.starts_with('.') || matches!(file_name.as_str(), "target" | "node_modules") {
+            continue;
+        }
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|e| format!("gagal membaca metadata '{}': {}", path.display(), e))?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let rel = if rel_prefix.is_empty() {
+            file_name.clone()
+        } else {
+            format!("{}/{}", rel_prefix, file_name)
+        };
+        if meta.is_dir() {
+            collect_package_files_rec(&path, &rel, out, total_bytes)?;
+        } else if meta.is_file() {
+            let include = rel == "mora.toml"
+                || rel.ends_with(".mr")
+                || (rel_prefix.is_empty()
+                    && matches!(
+                        file_name.as_str(),
+                        "README.md" | "README_ID.md" | "LICENSE" | "NOTICE"
+                    ));
+            if !include {
+                continue;
+            }
+            if meta.len() > MAX_PACKAGE_FILE_BYTES as u64 {
+                return Err(format!(
+                    "file '{}' melebihi batas ukuran bundel 4 MiB ({} byte)",
+                    rel,
+                    meta.len()
+                ));
+            }
+            let content = fs::read_to_string(&path)
+                .map_err(|e| format!("gagal membaca file UTF-8 '{}': {}", rel, e))?;
+            *total_bytes = total_bytes
+                .checked_add(content.len())
+                .ok_or_else(|| "total ukuran bundel overflow".to_string())?;
+            if *total_bytes > MAX_PACKAGE_TOTAL_BYTES {
+                return Err("total ukuran bundel paket melebihi batas 16 MiB".to_string());
+            }
+            out.push(MoraPackageFile { path: rel, content });
+        }
+    }
+    Ok(())
+}
+
+pub fn pack_package_bundle(manifest_path: &Path) -> Result<MoraPackageBundle, String> {
+    let manifest = load_manifest(manifest_path)?;
+    let name = validate_pkg_name(&manifest.package.name, "mora publish")?;
+    let version = validate_pkg_version(&manifest.package.version, "mora publish", &name)?;
+    let entry_norm = validate_bundle_rel_path(&manifest.package.entry)?;
+    let root_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let entry_abs = root_dir.join(&entry_norm);
+    if !entry_abs.is_file() {
+        return Err(format!(
+            "file entry paket '{}' tidak ditemukan di '{}'",
+            entry_norm,
+            root_dir.display()
+        ));
+    }
+
+    let mut files = Vec::new();
+    let mut total_bytes = 0usize;
+    collect_package_files_rec(root_dir, "", &mut files, &mut total_bytes)?;
+    if !files.iter().any(|f| f.path == entry_norm) {
+        let entry_content = fs::read_to_string(&entry_abs)
+            .map_err(|e| format!("gagal membaca entry '{}': {}", entry_norm, e))?;
+        files.push(MoraPackageFile {
+            path: entry_norm.clone(),
+            content: entry_content,
+        });
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let sha256 = compute_bundle_sha256(&files);
+    Ok(MoraPackageBundle {
+        format: PACKAGE_BUNDLE_FORMAT.to_string(),
+        name,
+        version,
+        description: manifest.package.description,
+        entry: entry_norm,
+        sha256,
+        files,
+    })
+}
+
+fn unpack_package_bundle(
+    bundle: &MoraPackageBundle,
+    dest_dir: &Path,
+    expected_name: &str,
+    expected_version: &str,
+    pinned_sha256: Option<&str>,
+) -> Result<String, String> {
+    if bundle.format != PACKAGE_BUNDLE_FORMAT {
+        return Err(format!(
+            "format bundel paket '{}' tidak didukung (diharapkan '{}')",
+            bundle.format, PACKAGE_BUNDLE_FORMAT
+        ));
+    }
+    if bundle.name != expected_name || bundle.version != expected_version {
+        return Err(format!(
+            "metadata bundel tidak cocok: mengharapkan '{}@{}', ditemukan '{}@{}'",
+            expected_name, expected_version, bundle.name, bundle.version
+        ));
+    }
+    if bundle.files.is_empty() {
+        return Err(format!("bundel paket '{}@{}' kosong", expected_name, expected_version));
+    }
+    let _ = validate_bundle_rel_path(&bundle.entry)?;
+
+    let mut seen = HashSet::new();
+    let mut normalized_files = Vec::with_capacity(bundle.files.len());
+    let mut total = 0usize;
+    for f in &bundle.files {
+        let rel = validate_bundle_rel_path(&f.path)?;
+        if !seen.insert(rel.clone()) {
+            return Err(format!("file duplikat dalam bundel paket: '{}'", rel));
+        }
+        if f.content.len() > MAX_PACKAGE_FILE_BYTES {
+            return Err(format!("file '{}' dalam bundel melebihi 4 MiB", rel));
+        }
+        total = total
+            .checked_add(f.content.len())
+            .ok_or_else(|| "total ukuran bundel overflow".to_string())?;
+        if total > MAX_PACKAGE_TOTAL_BYTES {
+            return Err("total ukuran bundel paket melebihi batas 16 MiB".to_string());
+        }
+        normalized_files.push(MoraPackageFile {
+            path: rel,
+            content: f.content.clone(),
+        });
+    }
+
+    let computed = compute_bundle_sha256(&normalized_files);
+    if computed != bundle.sha256 {
+        return Err(format!(
+            "checksum bundel '{}@{}' tidak valid (sha256 manifest '{}' != hasil hitung '{}')",
+            expected_name, expected_version, bundle.sha256, computed
+        ));
+    }
+    if let Some(pin) = pinned_sha256 {
+        if computed != pin {
+            return Err(format!(
+                "mismatch checksum bundel '{}@{}' terhadap mora.lock (diharapkan {}, ditemukan {})",
+                expected_name, expected_version, pin, computed
+            ));
+        }
+    }
+
+    if let Some(parent) = dest_dir.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("gagal membuat direktori cache '{}': {}", parent.display(), e))?;
+    }
+    let seq = GIT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let staging = dest_dir.with_file_name(format!(
+        "{}.tmp.{}.{}",
+        dest_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("pkg"),
+        std::process::id(),
+        seq
+    ));
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    fs::create_dir_all(&staging)
+        .map_err(|e| format!("gagal membuat staging dir '{}': {}", staging.display(), e))?;
+
+    for f in &normalized_files {
+        let target = staging.join(&f.path);
+        if let Some(p) = target.parent() {
+            fs::create_dir_all(p)
+                .map_err(|e| format!("gagal membuat subdirektori '{}': {}", p.display(), e))?;
+        }
+        fs::write(&target, f.content.as_bytes())
+            .map_err(|e| format!("gagal menulis file paket '{}': {}", target.display(), e))?;
+    }
+    fs::write(staging.join(".mora-pkg-sha256"), format!("{}\n", computed))
+        .map_err(|e| format!("gagal menulis marker sha256 paket: {}", e))?;
+
+    if dest_dir.exists() {
+        let _ = fs::remove_dir_all(dest_dir);
+    }
+    fs::rename(&staging, dest_dir).map_err(|e| {
+        let _ = fs::remove_dir_all(&staging);
+        format!(
+            "gagal memindahkan cache paket ke '{}': {}",
+            dest_dir.display(),
+            e
+        )
+    })?;
+    Ok(computed)
+}
+
+pub fn publish_package(
+    manifest_path: &Path,
+    registry: Option<&str>,
+    token: Option<&str>,
+    dry_run: bool,
+) -> Result<PublishReport, String> {
+    let bundle = pack_package_bundle(manifest_path)?;
+    let reg_url = resolve_registry_url(registry)?;
+    let auth_tok = token
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("MORA_REGISTRY_TOKEN")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        });
+    let total_bytes: usize = bundle.files.iter().map(|f| f.content.len()).sum();
+    let report = PublishReport {
+        dry_run,
+        name: bundle.name.clone(),
+        version: bundle.version.clone(),
+        registry: reg_url.clone(),
+        files: bundle.files.len(),
+        bytes: total_bytes,
+        sha256: bundle.sha256.clone(),
+    };
+    if dry_run {
+        return Ok(report);
+    }
+
+    let endpoint = format!("{}/v1/packages/{}/{}", reg_url, bundle.name, bundle.version);
+    let body = serde_json::to_string(&bundle)
+        .map_err(|e| format!("gagal serialisasi bundel paket: {}", e))?;
+    let mut headers = vec![
+        ("Content-Type".to_string(), "application/json".to_string()),
+        ("Accept".to_string(), "application/json".to_string()),
+    ];
+    if let Some(tok) = auth_tok {
+        headers.push(("Authorization".to_string(), format!("Bearer {}", tok)));
+    }
+    let resp = run_registry_http("PUT", &endpoint, headers, Some(body), 30_000)?;
+    if !(200..300).contains(&resp.status) {
+        return Err(format!(
+            "gagal publish '{}@{}' ke {} (HTTP {}): {}",
+            bundle.name,
+            bundle.version,
+            reg_url,
+            resp.status,
+            resp.body.trim()
+        ));
+    }
+    Ok(report)
+}
+
+fn resolve_registry_root(
+    dep_name: &str,
+    version: &str,
+    registry: Option<&str>,
+    locked_pin: Option<&LockedDep>,
+    refresh: bool,
+    cache_override: Option<&Path>,
+) -> Result<(PathBuf, String, String), String> {
+    let reg_url = resolve_registry_url(registry)?;
+    let sanitized: String = dep_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let url_hash = sha256_hex(reg_url.as_bytes());
+    let short_hash = url_hash.get(..12).unwrap_or(&url_hash);
+    let pkg_dir = registry_cache_root(cache_override).join(format!(
+        "{}-{}-{}",
+        sanitized, version, short_hash
+    ));
+
+    let pinned_sha = locked_pin
+        .filter(|p| {
+            p.source_kind == "registry"
+                && p.version.as_deref() == Some(version)
+                && p.registry.as_deref() == Some(reg_url.as_str())
+        })
+        .map(|p| p.sha256.as_str());
+
+    let marker = pkg_dir.join(".mora-pkg-sha256");
+    if !refresh {
+        if let Ok(raw) = fs::read_to_string(&marker) {
+            let cached_sha = raw.trim().to_string();
+            let valid_hex = cached_sha.len() == 64 && cached_sha.bytes().all(|b| b.is_ascii_hexdigit());
+            if valid_hex && pinned_sha.is_none_or(|p| p == cached_sha) {
+                return Ok((pkg_dir, cached_sha, reg_url));
+            }
+        }
+    }
+
+    let endpoint = format!("{}/v1/packages/{}/{}", reg_url, dep_name, version);
+    let mut headers = vec![("Accept".to_string(), "application/json".to_string())];
+    if let Ok(tok) = std::env::var("MORA_REGISTRY_TOKEN") {
+        let trimmed = tok.trim();
+        if !trimmed.is_empty() {
+            headers.push(("Authorization".to_string(), format!("Bearer {}", trimmed)));
+        }
+    }
+    let resp = run_registry_http("GET", &endpoint, headers, None, 30_000)?;
+    if !(200..300).contains(&resp.status) {
+        return Err(format!(
+            "gagal mengunduh '{}@{}' dari registry {} (HTTP {}): {}",
+            dep_name,
+            version,
+            reg_url,
+            resp.status,
+            resp.body.trim()
+        ));
+    }
+    let bundle: MoraPackageBundle = serde_json::from_str(&resp.body).map_err(|e| {
+        format!(
+            "respons bundel '{}@{}' dari {} bukan JSON valid: {}",
+            dep_name, version, reg_url, e
+        )
+    })?;
+    let sha = unpack_package_bundle(&bundle, &pkg_dir, dep_name, version, pinned_sha)?;
+    Ok((pkg_dir, sha, reg_url))
 }
 
 fn git_cache_root(cache_override: Option<&Path>) -> PathBuf {
@@ -1013,6 +1600,18 @@ fn resolve_dep_root_with_cache(
             )?;
             Ok((root, Some(sha)))
         }
+        DependencySource::Registry { version, registry } => {
+            let pin = lock_map.and_then(|m| m.get(dep_name));
+            let (root, sha, _url) = resolve_registry_root(
+                dep_name,
+                version,
+                registry.as_deref(),
+                pin,
+                refresh,
+                cache_override,
+            )?;
+            Ok((root, Some(sha)))
+        }
     }
 }
 
@@ -1212,6 +1811,8 @@ pub fn add_dependency(
         None,
         None,
         None,
+        None,
+        None,
         entry.map(str::to_string),
         "mora pkg add",
     )?;
@@ -1241,6 +1842,8 @@ pub fn add_dependency_spec_with_cache(
             None,
             None,
             None,
+            None,
+            None,
             spec.entry.clone(),
             "mora pkg add",
         )?,
@@ -1258,6 +1861,21 @@ pub fn add_dependency_spec_with_cache(
             branch.clone(),
             tag.clone(),
             subdir.clone(),
+            None,
+            None,
+            spec.entry.clone(),
+            "mora pkg add",
+        )?,
+        DependencySource::Registry { version, registry } => build_dependency_spec(
+            &dep_name,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(version.clone()),
+            registry.clone(),
             spec.entry.clone(),
             "mora pkg add",
         )?,
@@ -1369,6 +1987,8 @@ pub fn parse_lockfile(src: &str) -> Result<BTreeMap<String, LockedDep>, String> 
     let mut cur_ref: Option<String> = None;
     let mut cur_rev: Option<String> = None;
     let mut cur_subdir: Option<String> = None;
+    let mut cur_version: Option<String> = None;
+    let mut cur_registry: Option<String> = None;
     let mut cur_entry: Option<String> = None;
     let mut cur_sha256: Option<String> = None;
     let mut in_pkg = false;
@@ -1382,6 +2002,8 @@ pub fn parse_lockfile(src: &str) -> Result<BTreeMap<String, LockedDep>, String> 
                      git_ref: &mut Option<String>,
                      rev: &mut Option<String>,
                      subdir: &mut Option<String>,
+                     version: &mut Option<String>,
+                     registry: &mut Option<String>,
                      entry: &mut Option<String>,
                      sha256: &mut Option<String>|
      -> Result<(), String> {
@@ -1399,9 +2021,13 @@ pub fn parse_lockfile(src: &str) -> Result<BTreeMap<String, LockedDep>, String> 
             .ok_or_else(|| format!("mora.lock: paket '{}' tanpa `sha256`", n))?;
         let p = path.take();
         let g = git.take();
+        let ver = version.take();
+        let reg = registry.take();
         let kind = source.take().unwrap_or_else(|| {
             if g.is_some() {
                 "git".to_string()
+            } else if ver.is_some() {
+                "registry".to_string()
             } else {
                 "path".to_string()
             }
@@ -1416,6 +2042,8 @@ pub fn parse_lockfile(src: &str) -> Result<BTreeMap<String, LockedDep>, String> 
                 git_ref: git_ref.take(),
                 rev: rev.take(),
                 subdir: subdir.take(),
+                version: ver,
+                registry: reg,
                 entry_rel: e,
                 sha256: s,
             },
@@ -1440,6 +2068,8 @@ pub fn parse_lockfile(src: &str) -> Result<BTreeMap<String, LockedDep>, String> 
                 &mut cur_ref,
                 &mut cur_rev,
                 &mut cur_subdir,
+                &mut cur_version,
+                &mut cur_registry,
                 &mut cur_entry,
                 &mut cur_sha256,
             )?;
@@ -1463,6 +2093,8 @@ pub fn parse_lockfile(src: &str) -> Result<BTreeMap<String, LockedDep>, String> 
             "ref" => cur_ref = Some(sval),
             "rev" => cur_rev = Some(sval),
             "subdir" => cur_subdir = Some(sval),
+            "version" => cur_version = Some(sval),
+            "registry" => cur_registry = Some(sval),
             "entry" => cur_entry = Some(sval),
             "sha256" => cur_sha256 = Some(sval),
             _ => {}
@@ -1479,6 +2111,8 @@ pub fn parse_lockfile(src: &str) -> Result<BTreeMap<String, LockedDep>, String> 
         &mut cur_ref,
         &mut cur_rev,
         &mut cur_subdir,
+        &mut cur_version,
+        &mut cur_registry,
         &mut cur_entry,
         &mut cur_sha256,
     )?;
@@ -1541,6 +2175,8 @@ pub fn write_lockfile_with_cache(
                         git_ref: None,
                         rev: None,
                         subdir: None,
+                        version: None,
+                        registry: None,
                         entry_rel: rel_entry,
                         sha256: hash,
                     }
@@ -1572,8 +2208,34 @@ pub fn write_lockfile_with_cache(
                         git_ref,
                         rev: resolved_sha,
                         subdir: subdir.clone(),
+                        version: None,
+                        registry: None,
                         entry_rel: rel_entry,
                         sha256: hash,
+                    }
+                }
+                DependencySource::Registry { version, registry } => {
+                    let rel_entry = entry_path
+                        .strip_prefix(&dep_root)
+                        .unwrap_or(&entry_path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let resolved_url = resolve_registry_url(registry.as_deref())?;
+                    let bundle_hash = resolved_sha.ok_or_else(|| {
+                        format!("sha256 bundel registry '{}' tidak tersedia", name)
+                    })?;
+                    LockedDep {
+                        name: name.clone(),
+                        source_kind: "registry".to_string(),
+                        path: None,
+                        git: None,
+                        git_ref: None,
+                        rev: None,
+                        subdir: None,
+                        version: Some(version.clone()),
+                        registry: Some(resolved_url),
+                        entry_rel: rel_entry,
+                        sha256: bundle_hash,
                     }
                 }
             };
@@ -1626,6 +2288,12 @@ pub fn write_lockfile_with_cache(
         }
         if let Some(ref sub) = d.subdir {
             lock_text.push_str(&format!("subdir = \"{}\"\n", escape_toml_str(sub)));
+        }
+        if let Some(ref ver) = d.version {
+            lock_text.push_str(&format!("version = \"{}\"\n", escape_toml_str(ver)));
+        }
+        if let Some(ref reg) = d.registry {
+            lock_text.push_str(&format!("registry = \"{}\"\n", escape_toml_str(reg)));
         }
         lock_text.push_str(&format!(
             "entry = \"{}\"\nsha256 = \"{}\"\n",
@@ -2877,5 +3545,215 @@ threads = 8
         assert!(parse_toml_to_json("a = { b = 1 }\n[a]\nc = 2").is_err());
         assert!(parse_toml_to_json("s = \"unclosed").is_err());
         assert!(parse_toml_to_json("n = 01").is_err());
+    }
+
+    #[test]
+    fn manifest_registry_pack_publish_install_lock_and_tamper_detection() {
+        use std::collections::HashMap;
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock registry");
+        let addr = listener.local_addr().unwrap();
+        let reg_url = format!("http://{}", addr);
+
+        let store: Arc<Mutex<HashMap<(String, String), String>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let store_srv = Arc::clone(&store);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+
+        listener.set_nonblocking(true).unwrap();
+        let srv = std::thread::spawn(move || {
+            while !stop_srv.load(Ordering::Relaxed) {
+                let Ok((mut s, _)) = listener.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                };
+                let _ = s.set_nonblocking(false);
+                let mut reader = BufReader::new(s.try_clone().unwrap());
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut parts = req_line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("");
+                let mut cl = 0usize;
+                let mut auth = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.trim().split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            cl = v.trim().parse().unwrap_or(0);
+                        } else if k.eq_ignore_ascii_case("authorization") {
+                            auth = v.trim().to_string();
+                        }
+                    }
+                }
+                let mut body = vec![0u8; cl];
+                if cl > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+                let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+                if segs.len() == 4 && segs[0] == "v1" && segs[1] == "packages" {
+                    let pkg = segs[2].to_string();
+                    let ver = segs[3].to_string();
+                    if method == "PUT" {
+                        if auth != "Bearer reg-secret" {
+                            let _ = s.write_all(
+                                b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 12\r\nConnection: close\r\n\r\nunauthorized",
+                            );
+                        } else {
+                            let body_str = String::from_utf8_lossy(&body).into_owned();
+                            store_srv.lock().unwrap().insert((pkg, ver), body_str);
+                            let _ = s.write_all(
+                                b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"status\":\"ok\"}",
+                            );
+                        }
+                    } else if method == "GET" {
+                        if let Some(payload) = store_srv.lock().unwrap().get(&(pkg, ver)).cloned() {
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                payload.len()
+                            );
+                            let _ = s.write_all(hdr.as_bytes());
+                            let _ = s.write_all(payload.as_bytes());
+                        } else {
+                            let _ = s.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found",
+                            );
+                        }
+                    }
+                }
+                let _ = s.flush();
+            }
+        });
+
+        let tmp = PkgTmpDir::new("reg_unit");
+        let pub_dir = tmp.0.join("pub_pkg");
+        fs::create_dir_all(pub_dir.join("src")).unwrap();
+        fs::write(
+            pub_dir.join("mora.toml"),
+            "[package]\nname = \"numutil\"\nversion = \"0.2.1\"\nentry = \"src/lib.mr\"\ndescription = \"Math helpers\"\n\n[dependencies]\n",
+        )
+        .unwrap();
+        fs::write(
+            pub_dir.join("src/lib.mr"),
+            "fn triple(x: i64) -> i64 {\n    return x * 3\n}\n",
+        )
+        .unwrap();
+        let pub_manifest = pub_dir.join("mora.toml");
+
+        let dry = publish_package(&pub_manifest, Some(&reg_url), None, true).unwrap();
+        assert!(dry.dry_run);
+        assert_eq!(dry.name, "numutil");
+        assert_eq!(dry.version, "0.2.1");
+        assert_eq!(dry.files, 2);
+
+        // Unauthorized publish rejected cleanly without leaking token
+        let unauth = publish_package(&pub_manifest, Some(&reg_url), Some("bad-tok"), false);
+        assert!(unauth.is_err());
+
+        let ok_pub = publish_package(&pub_manifest, Some(&reg_url), Some("reg-secret"), false).unwrap();
+        assert!(!ok_pub.dry_run);
+        assert_eq!(ok_pub.sha256, dry.sha256);
+
+        // Consumer app adds registry dependency, locks, resolves from cache offline, and detects tampering
+        let app_dir = tmp.0.join("consumer");
+        let app_src = app_dir.join("src");
+        let cache_dir = tmp.0.join("cache");
+        fs::create_dir_all(&app_src).unwrap();
+        let app_manifest = app_dir.join("mora.toml");
+        fs::write(
+            &app_manifest,
+            "[package]\nname = \"consumer\"\nversion = \"0.1.0\"\nentry = \"src/main.mr\"\n\n[dependencies]\n",
+        )
+        .unwrap();
+        fs::write(app_src.join("main.mr"), "fn main() {}\n").unwrap();
+
+        add_dependency_spec_with_cache(
+            &app_manifest,
+            DependencySpec {
+                name: "numutil".to_string(),
+                source: DependencySource::Registry {
+                    version: "0.2.1".to_string(),
+                    registry: Some(reg_url.clone()),
+                },
+                entry: None,
+            },
+            Some(&cache_dir),
+        )
+        .unwrap();
+
+        let (lock_path, locked) = write_lockfile_with_cache(&app_manifest, Some(&cache_dir)).unwrap();
+        assert_eq!(locked.len(), 1);
+        assert_eq!(locked[0].source_kind, "registry");
+        assert_eq!(locked[0].version.as_deref(), Some("0.2.1"));
+        assert_eq!(locked[0].sha256, ok_pub.sha256);
+
+        // Rejects path traversal in unpack_package_bundle
+        let bad_bundle = MoraPackageBundle {
+            format: PACKAGE_BUNDLE_FORMAT.to_string(),
+            name: "numutil".to_string(),
+            version: "0.2.1".to_string(),
+            description: String::new(),
+            entry: "src/lib.mr".to_string(),
+            sha256: compute_bundle_sha256(&[MoraPackageFile {
+                path: "../evil.mr".to_string(),
+                content: "fn x() {}".to_string(),
+            }]),
+            files: vec![MoraPackageFile {
+                path: "../evil.mr".to_string(),
+                content: "fn x() {}".to_string(),
+            }],
+        };
+        assert!(
+            unpack_package_bundle(&bad_bundle, &tmp.0.join("bad_out"), "numutil", "0.2.1", None)
+                .is_err()
+        );
+
+        // Tamper payload in server + clear cache -> lockfile pin rejects mismatch!
+        {
+            let mut guard = store.lock().unwrap();
+            let tampered = MoraPackageBundle {
+                format: PACKAGE_BUNDLE_FORMAT.to_string(),
+                name: "numutil".to_string(),
+                version: "0.2.1".to_string(),
+                description: String::new(),
+                entry: "src/lib.mr".to_string(),
+                sha256: compute_bundle_sha256(&[MoraPackageFile {
+                    path: "src/lib.mr".to_string(),
+                    content: "fn triple(x: i64) -> i64 { return x * 99 }\n".to_string(),
+                }]),
+                files: vec![MoraPackageFile {
+                    path: "src/lib.mr".to_string(),
+                    content: "fn triple(x: i64) -> i64 { return x * 99 }\n".to_string(),
+                }],
+            };
+            guard.insert(
+                ("numutil".to_string(), "0.2.1".to_string()),
+                serde_json::to_string(&tampered).unwrap(),
+            );
+        }
+        // Offline cache hit still returns the verified original bundle!
+        let cached_entry =
+            resolve_package_import_with_cache(&app_src, "numutil", Some(&cache_dir))
+                .unwrap()
+                .unwrap();
+        assert!(fs::read_to_string(cached_entry).unwrap().contains("x * 3"));
+
+        // With empty cache, tampered server payload fails against pinned sha256 in mora.lock
+        let empty_cache = tmp.0.join("cache2");
+        assert!(fs::read_to_string(&lock_path).unwrap().contains(&ok_pub.sha256));
+        let tamper_err = resolve_package_import_with_cache(&app_src, "numutil", Some(&empty_cache));
+        assert!(tamper_err.is_err(), "expected checksum mismatch against mora.lock");
+
+        stop.store(true, Ordering::Relaxed);
+        srv.join().unwrap();
     }
 }

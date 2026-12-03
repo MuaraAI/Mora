@@ -24,8 +24,8 @@ use crate::interpreter::{run_program, run_tests_for_file};
 use crate::ir::lower_program;
 use crate::lexer::lex;
 use crate::manifest::{
-    add_dependency_spec, find_manifest, init_project, load_manifest, write_lockfile,
-    DependencySource, DependencySpec,
+    add_dependency_spec, find_manifest, init_project, load_manifest, publish_package,
+    write_lockfile, DependencySource, DependencySpec,
 };
 use crate::parser::parse;
 use crate::runtime::{load_dotenv_for_target, RuntimeConfig};
@@ -144,6 +144,27 @@ pub enum Command {
         #[command(subcommand)]
         action: PkgCommand,
     },
+    /// Pack and publish a Mora package to a remote package registry
+    Publish {
+        /// Path to mora.toml (defaults to searching current/parent directories)
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Registry base URL (defaults to MORA_REGISTRY_URL or https://registry.mora-lang.org)
+        #[arg(long)]
+        registry: Option<String>,
+        /// Registry auth token (defaults to MORA_REGISTRY_TOKEN env var)
+        #[arg(long)]
+        token: Option<String>,
+        /// Pack and verify without uploading to the registry
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip type/shape verification of package entry before packing
+        #[arg(long)]
+        no_verify: bool,
+        /// Emit JSON output
+        #[arg(long)]
+        json: bool,
+    },
     /// Format one or more .mr files canonically (preserving comments)
     Fmt {
         /// One or more .mr files to format
@@ -216,6 +237,12 @@ pub enum PkgCommand {
         /// Subdirectory inside git repository containing the Mora package
         #[arg(long = "subdir", requires = "git")]
         subdir: Option<String>,
+        /// Package version from a Mora package registry (e.g. `0.1.0`)
+        #[arg(long = "version", conflicts_with_all = ["dep_path", "git"])]
+        version: Option<String>,
+        /// Registry base URL (defaults to MORA_REGISTRY_URL or https://registry.mora-lang.org)
+        #[arg(long = "registry", requires = "version")]
+        registry: Option<String>,
         /// Optional custom entry file inside dependency directory
         #[arg(long)]
         entry: Option<String>,
@@ -231,6 +258,27 @@ pub enum PkgCommand {
         /// Path to mora.toml (defaults to searching current/parent directories)
         #[arg(long)]
         manifest: Option<PathBuf>,
+        /// Emit JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pack and publish the current package to a remote Mora registry
+    Publish {
+        /// Path to mora.toml (defaults to searching current/parent directories)
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Registry base URL (defaults to MORA_REGISTRY_URL or https://registry.mora-lang.org)
+        #[arg(long)]
+        registry: Option<String>,
+        /// Registry auth token (defaults to MORA_REGISTRY_TOKEN env var)
+        #[arg(long)]
+        token: Option<String>,
+        /// Pack and verify without uploading to the registry
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip type/shape verification of package entry before packing
+        #[arg(long)]
+        no_verify: bool,
         /// Emit JSON output
         #[arg(long)]
         json: bool,
@@ -742,6 +790,14 @@ fn execute_clap_cli() -> ExitCode {
             }
         }
         Command::Pkg { action } => execute_pkg_command(action),
+        Command::Publish {
+            manifest,
+            registry,
+            token,
+            dry_run,
+            no_verify,
+            json,
+        } => execute_publish_command(manifest, registry, token, dry_run, no_verify, json),
         Command::Fmt {
             files,
             check,
@@ -1038,6 +1094,13 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
                             "subdir": subdir,
                             "entry": d.entry,
                         }),
+                        DependencySource::Registry { version, registry } => serde_json::json!({
+                            "name": d.name,
+                            "source": "registry",
+                            "version": version,
+                            "registry": registry,
+                            "entry": d.entry,
+                        }),
                     })
                     .collect();
                 let out = serde_json::json!({
@@ -1121,6 +1184,8 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
             branch,
             tag,
             subdir,
+            version,
+            registry,
             entry,
             manifest,
             json,
@@ -1129,21 +1194,25 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            let source = match (dep_path, git) {
-                (Some(p), None) => DependencySource::Path(p),
-                (None, Some(url)) => DependencySource::Git {
+            let source = match (dep_path, git, version) {
+                (Some(p), None, None) => DependencySource::Path(p),
+                (None, Some(url), None) => DependencySource::Git {
                     url,
                     rev,
                     branch,
                     tag,
                     subdir,
                 },
+                (None, None, Some(ver)) => DependencySource::Registry {
+                    version: ver,
+                    registry,
+                },
                 _ => {
                     emit_simple_error(
                         codes::E0204_MODULE_ERROR,
                         "manifest",
                         &mpath.to_string_lossy(),
-                        "harus menyertakan `--path <dir>` atau `--git <url>`".to_string(),
+                        "harus menyertakan `--path <dir>`, `--git <url>`, atau `--version <semver>`".to_string(),
                         json,
                     );
                     return ExitCode::from(1);
@@ -1182,6 +1251,16 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
                                 "subdir": subdir,
                                 "manifest": mpath.to_string_lossy(),
                             }),
+                            DependencySource::Registry { version, registry } => {
+                                serde_json::json!({
+                                    "status": "ok",
+                                    "added": name,
+                                    "source": "registry",
+                                    "version": version,
+                                    "registry": registry,
+                                    "manifest": mpath.to_string_lossy(),
+                                })
+                            }
                         };
                         println!("{}", out);
                     } else {
@@ -1225,6 +1304,8 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
                                     "ref": d.git_ref,
                                     "rev": d.rev,
                                     "subdir": d.subdir,
+                                    "version": d.version,
+                                    "registry": d.registry,
                                     "entry": d.entry_rel,
                                     "sha256": d.sha256,
                                 })
@@ -1258,6 +1339,99 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
                     ExitCode::from(1)
                 }
             }
+        }
+        PkgCommand::Publish {
+            manifest,
+            registry,
+            token,
+            dry_run,
+            no_verify,
+            json,
+        } => execute_publish_command(manifest, registry, token, dry_run, no_verify, json),
+    }
+}
+
+fn execute_publish_command(
+    manifest: Option<PathBuf>,
+    registry: Option<String>,
+    token: Option<String>,
+    dry_run: bool,
+    no_verify: bool,
+    json: bool,
+) -> ExitCode {
+    let mpath = match resolve_manifest_arg(manifest, json) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    if !no_verify {
+        let m = match load_manifest(&mpath) {
+            Ok(m) => m,
+            Err(msg) => {
+                emit_simple_error(
+                    codes::E0204_MODULE_ERROR,
+                    "manifest",
+                    &mpath.to_string_lossy(),
+                    msg,
+                    json,
+                );
+                return ExitCode::from(1);
+            }
+        };
+        let base = mpath.parent().unwrap_or_else(|| Path::new("."));
+        let entry_path = base.join(&m.package.entry);
+        if let Err(diags) = crate::check_file(&entry_path) {
+            emit_diagnostics(&diags, json);
+            return ExitCode::from(1);
+        }
+    }
+    match publish_package(&mpath, registry.as_deref(), token.as_deref(), dry_run) {
+        Ok(report) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "status": "ok",
+                        "dry_run": report.dry_run,
+                        "name": report.name,
+                        "version": report.version,
+                        "registry": report.registry,
+                        "files": report.files,
+                        "bytes": report.bytes,
+                        "sha256": report.sha256,
+                    })
+                );
+            } else if report.dry_run {
+                println!(
+                    "Dry-run: packed '{}@{}' ({} file(s), {} byte(s), sha256: {}) for {}",
+                    report.name,
+                    report.version,
+                    report.files,
+                    report.bytes,
+                    report.sha256,
+                    report.registry
+                );
+            } else {
+                println!(
+                    "Published '{}@{}' ({} file(s), {} byte(s), sha256: {}) to {}",
+                    report.name,
+                    report.version,
+                    report.files,
+                    report.bytes,
+                    report.sha256,
+                    report.registry
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            emit_simple_error(
+                codes::E0204_MODULE_ERROR,
+                "registry",
+                &mpath.to_string_lossy(),
+                msg,
+                json,
+            );
+            ExitCode::from(1)
         }
     }
 }
