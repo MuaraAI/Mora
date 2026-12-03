@@ -14,39 +14,48 @@ Guide for writing valid **Mora** code that passes `mora check` on the first run 
 ## Core CLI
 
 ```bash
-mora check file.mr [--json]         # Parse, resolve imports, and verify types + tensor shapes
-mora run file.mr [--trace] [--vm]   # Execute via Interpreter or Bytecode VM
-mora build file.mr -o app           # Bundle project + runtime into a standalone executable
-mora fmt file.mr... [--check]       # Canonical formatting (preserves comments)
-mora test [paths...] [--filter sub] # Run isolated `test "..." { ... }` blocks (`--json` supported)
-mora lsp                            # LSP 3.17 server over stdio (used by `editors/`)
+mora check [file.mr] [--json]               # Parse, resolve imports + mora.toml, verify types + shapes
+mora run [file.mr] [--trace] [--vm] [--hybrid] [-- <args...>] # Run via Interpreter, Bytecode VM, or Hybrid offload
+mora build [file.mr] -o app [--slim] [--hybrid]               # Bundle project + runtime (MORA_BUNDLE_V02!)
+mora init [dir] [--name pkg] [--json]       # Scaffold mora.toml + src/main.mr
+mora pkg <list|check|add|lock|publish> ...  # Manage path/git/registry dependencies + SHA-256 mora.lock
+mora publish [--registry url] [--dry-run]   # Publish mora-pkg-v1 package bundle to registry
+mora fmt file.mr... [--check]               # Canonical formatting (preserves comments)
+mora test [paths...] [--filter sub]         # Run isolated `test "..." { ... }` blocks (`--json` supported)
+mora lsp                                    # LSP 3.17 server over stdio (used by `editors/`)
 ```
 
 ## Syntax, Modules & Value Semantics (Copy-on-Write)
 
-- Use `{ }` **without semicolons (`;`)**. Top-level items may ONLY be: `import "..."`, `schema`, `fn`, `extern fn`, or `test "name" { ... }` (`fn main()` is required for `run`/`build`, optional for `mora test`).
+- Use `{ }` **without semicolons (`;`)**. Top-level items may ONLY be: `import "..."`, `schema`, `enum`, `fn`, `extern fn`, or `test "name" { ... }` (`fn main()` is required for `run`/`build`, optional for `mora test`).
 - **Test assertions:** `assert(cond[, msg])`, `assert_eq(left, right)` (matching type), and `assert_near(a: f32, b: f32, tol: f32)` (failures raise `E0408` / `e.kind == "assertion"`).
-- **Multi-file `import "./rel/path.mr"`:** resolves relative to the importing file. Diamond imports are deduplicated automatically; missing paths or import cycles fail with `E0204`. Errors map cleanly back to the original `file:line`.
+- **Multi-file & package `import`:** `import "./rel/path.mr"` resolves relative to the importing file; `import "pkg"` / `import "pkg/sub"` resolves `[dependencies]` (`path`, `git`, or registry `version`) from the nearest `mora.toml`. Diamond imports are deduplicated automatically; missing paths, undeclared packages, or import cycles fail with `E0204`. Errors map cleanly back to the original `file:line`.
 - **Functions:** MUST declare `-> ReturnType` when returning a value (omitting `->` means `void`).
-- **Primitive types:** `i64`, `f32`, `bool`, `str`, `error` (`.kind`, `.message`), `Request`, `Response`.
-- **Compound types:** `list[T]`, `Task[T]`, `schema`, `f32[d1, d2, ...]`.
+- **Literals & primitive types:** `i64` (decimal, `0o` octal, `0x` hex integer literals supported), `f32` (incl. scientific notation `1e-5`), `bool`, `str`, `error` (`.kind`, `.message`), `Request`, `Response`, `ProcResult`, `ChildProc`, `UnixListener`, `UnixStream`.
+- **Compound & algebraic sum types:** `list[T]`, `map[K, V]` (`K` in `str`, `i64`, `bool`), `Option[T]` (`Some`/`None`), `Result[T, E]` (`Ok`/`Err`), `Task[T]`, `chan[T]`, `schema`, `enum`, `f32[d1, d2, ...]`.
+- **Sum types, exhaustive `match` & postfix `?`:**
+  - `enum Action { Reply(str), Empty }` (recursive AST enums supported via `list[Self]` / `map[K, Self]`; direct by-value cycles fail `E0306`/`E0501`).
+  - `match val { Action::Reply(s) => s, Action::Empty => "none" }` verifies exhaustiveness statically (`E0310`).
+  - `Option[T]` / `Result[T, E]` methods: `.is_some()`, `.is_none()`, `.is_ok()`, `.is_err()`, `.unwrap_or(default)`, `.ok()`, `.err()`.
+  - Postfix `expr?` propagates `None`/`Err` from `Option[T]`/`Result[T, E]` functions (bypasses `try/catch`; return type checked via `E0306`).
 - **Mutability & Copy-on-Write:**
-  - `let x = 1` is immutable; `var x = 1` is mutable (`x = 2`, `xs.push(v)`, `xs[0] = v`, `s.field = v`).
-  - Empty lists MUST declare an element type: `var items: list[str] = []`.
+  - `let x = 1` is immutable; `var x = 1` is mutable (`x = 2`, `xs.push(v)`, `xs[0] = v`, `m["k"] = 1`, `m.remove("k")`, `s.field = v`).
+  - Empty lists and empty maps MUST declare an explicit type: `var items: list[str] = []`, `var counts: map[str, i64] = {}`.
   - Function parameters are always immutable; copy to `var tmp = param` if local mutation is needed.
-- **Control flow:** `if / else if / else`, `while cond { ... }`, `for x in xs { ... }`, `for i in 0..n { ... }`, `break`, `continue`, `return`, `try { ... } catch e { ... }` (no parens around `e`).
+- **Control flow:** `if / else if / else`, `while cond { ... }`, `for x in xs { ... }`, `for i in 0..n { ... }`, `break`, `continue`, `return`, `try { ... } catch e { ... }` (no parens around `e`; `e.kind` includes `"llm"`, `"http"`, `"json"`, `"toml"`, `"shape"`, `"python"`, `"autograd"`, `"assertion"`, `"db"`, `"mcp"`, `"proc"`, `"chan"`, `"os"`, `"unix"`, `"runtime"`).
 
 ## Tensor Shape & Dimension Rules (Mandatory)
 
 1. **Literal dims** (`zeros(4, 32)`, `ones(2, 8)`, `rand(32, 16)`): known at compile time.
-2. **Boundary / non-literal tensors MUST carry explicit declaration annotations (`E0304`):**
+2. **Symbolic & runtime dimension arithmetic:** Expressions with `+`, `-`, `*`, `/` and parentheses are simplified canonically (`f32[D, D * 4]`, `f32[Batch, (H * Dh) / H]`, `f32[A + B, 2]`, `f32[?N * 2]`). Two-pass unification solves linear equations like `D * 2 = 8`; zero divisors or negative literal differences fail statically.
+3. **Boundary / non-literal tensors MUST carry explicit declaration annotations (`E0304`):**
    - `llm.embed(...)`, `llm.embed_one(...)`, `gguf.load(...)`, `db.load_vecs(...)`, `db.get_vec(...)`, `json.parse(..., f32[...])`, and non-literal `zeros(n, 32)` MUST be assigned as `let w: f32[4, 32] = ...` or use `?N`.
-3. **Signature symbols vs runtime `?N` dims:**
+4. **Signature symbols vs runtime `?N` dims:**
    - In function params/returns, use bare symbols: `fn block(x: f32[Batch, D], w: f32[D, H]) -> f32[Batch, H]`. **Never** put `?N` in an `fn` signature.
    - Distinct symbols in one function (`A` vs `B`) never unify automatically (`E0303`).
    - Inside a function body for runtime-sized dimensions, prefix with `?`: `let vecs: f32[?N, 1536] = llm.embed(docs)`. The first `?N` binds `N`; subsequent `?N` occurrences assert exact runtime equality (`kind == "shape"` if violated).
-4. **Matmul `@`:** `[M, K] @ [K, N] -> [M, N]`, `[M, K] @ [K] -> [M]`, `[K] @ [K] -> f32`, `[K] @ [K, N] -> [N]` (`E0301`/`E0303`).
-5. **Broadcasting `+ - * /`:** NumPy right-aligned broadcasting (`[Batch, 32] + [32] -> [Batch, 32]`) or scalar `f32` (`E0302`).
+5. **Matmul `@`:** `[M, K] @ [K, N] -> [M, N]`, `[M, K] @ [K] -> [M]`, `[K] @ [K] -> f32`, `[K] @ [K, N] -> [N]` (`E0301`/`E0303`).
+6. **Broadcasting `+ - * /`:** NumPy right-aligned broadcasting (`[Batch, 32] + [32] -> [Batch, 32]`) or scalar `f32` (`E0302`).
 
 ## Tensor, Transformer & Autograd Primitives
 

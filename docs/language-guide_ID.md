@@ -11,8 +11,9 @@ Mora (`.mr`) menggabungkan sintaks kurung kurawal yang ringkas, semantik nilai *
 - **Blok `{ }` tanpa titik koma:** Blok memakai `{ ... }` dan statement tidak menggunakan `;`.
 - **Komentar:** Komentar baris `// ...` dan komentar blok `/* ... */` (dipertahankan otomatis oleh `mora fmt`).
 - **Item top-level:** File `.mr` hanya boleh berisi item top-level berikut:
-  - `import "./rel/path.mr"`
+  - `import "./rel/path.mr"` atau `import "pkg"`
   - `schema Nama { ... }`
+  - `enum Nama { Varian, Payload(T1, T2) }`
   - `fn nama(...) -> Tipe { ... }` (tanpa `-> Tipe` berarti `void`)
   - `extern fn nama(...) -> Tipe`
   - `test "deskripsi" { ... }`
@@ -32,7 +33,7 @@ import "math_pkg/extra"
 
 - **Import relatif** (`./...`, `../...`, `/...`) diselesaikan relatif terhadap file pengimpor (`module_loader.rs`).
 - **Import paket** (`import "math_pkg"` atau `import "math_pkg/sub"`) membaca daftar `[dependencies]` di file `mora.toml` terdekat ke atas direktori proyek (`manifest.rs`).
-- **Scaffolding proyek & lockfile:** Gunakan `mora init [dir]`, `mora pkg add <nama> --path <dir>`, `mora pkg check`, dan `mora pkg lock` (menulis SHA-256 deterministik ke `mora.lock`).
+- **Scaffolding proyek, registry & lockfile:** Gunakan `mora init [dir]`, `mora pkg add <nama> --path <dir>` (atau `--git <url>` / `--version <ver> [--registry <url>]`), `mora pkg check`, `mora pkg lock` (menulis SHA-256 deterministik ke `mora.lock`), serta `mora publish` / `mora pkg publish`.
 - **Diamond import** (beberapa file mengimpor satu modul bersama yang sama) otomatis dide-duplikasi secara DFS post-order.
 - **Diagnostik dengan source map:** Error parsing, tipe, shape, maupun runtime pada file yang diimpor tetap menunjuk ke `file:baris:kolom` aslinya.
 - Path hilang, paket tak terdaftar, atau siklus import ditolak saat compile dengan **`E0204`**.
@@ -45,26 +46,35 @@ import "math_pkg/extra"
 
 | Tipe | Keterangan | Catatan |
 | --- | --- | --- |
-| `i64` | Integer bertanda 64-bit | Dipakai untuk jumlah, indeks, token ID, status HTTP (bukan `int`) |
-| `f32` | Floating point 32-bit | Tipe skalar default dan seluruh elemen tensor |
+| `i64` | Integer bertanda 64-bit | Jumlah, indeks, token ID, status HTTP (mendukung literal desimal, oktal `0o`, dan heksadesimal `0x`; bukan `int`) |
+| `f32` | Floating point 32-bit | Tipe skalar default dan seluruh elemen tensor (mendukung notasi ilmiah mis. `1e-5`) |
 | `bool` | Boolean (`true` / `false`) | Untuk percabangan dan `assert` |
 | `str` | String UTF-8 | Digabung dengan `+`; `len(s)` / `.len()` mengembalikan panjang |
 | `error` | Nilai error yang ditangkap di `catch e` | Memiliki field `.kind: str` dan `.message: str` |
-| `Request` | Request HTTP masuk | Diterima fungsi handler pada `http.serve` |
-| `Response` | Response HTTP keluar | Dibuat lewat `http.text`, `http.json`, `http.response` |
-| `ProcResult` | Output subproses OS | Dikembalikan oleh `proc.run` (`.status: i64`, `.stdout: str`, `.stderr: str`) |
+| `Request` | Request HTTP masuk | Diterima fungsi handler pada `http.serve` (`.headers`, `.header(name)`) |
+| `Response` | Response HTTP keluar / hasil request | Dibuat lewat `http.text`/`json`/`response` atau dikembalikan `http.request` |
+| `ProcResult` | Output subproses sinkron | Dikembalikan oleh `proc.run` (`.status: i64`, `.stdout: str`, `.stderr: str`) |
+| `ChildProc` | Handle subproses asinkron dua arah | Dikembalikan `proc.spawn` (`.pid()`, `.write_line()`, `.read_line()`, `.wait()`, `.kill()`, dll.) |
+| `UnixListener` | Listener Unix domain socket | Dikembalikan `unix.listen(path, [mode])` (`.accept([timeout_ms])`, `.close()`, `.path()`) |
+| `UnixStream` | Stream koneksi Unix socket | Dikembalikan `unix.connect(path)` / `.accept()` (`.read_line()`, `.write_line()`, `.close()`) |
 
 Konversi dasar: `str(v)`, `int(v)`, `float(v)`.
 
-### Tipe Majemuk
+### Tipe Majemuk & Sum Type Aljabar
 
 | Tipe | Sintaks / Contoh | Catatan |
 | --- | --- | --- |
-| `schema` | `schema Answer { text: str, confidence: f32 }` | Struct + kontrak validasi JSON/LLM ketat |
+| `schema` | `schema Answer { text: str, confidence: f32 }` | Struct + kontrak validasi JSON/TOML/LLM ketat (field `Option[T]` bersifat opsional/nullable) |
+| `enum` | `enum Msg { Ready(str), Exit(i64) }` | Tagged union untuk `match` exhaustive (AST rekursif via `list[Self]`/`map[K, Self]` didukung) |
+| `Option[T]` | `Some(val)` / `None` | Metode: `.is_some()`, `.is_none()`, `.unwrap_or(default)` |
+| `Result[T, E]` | `Ok(val)` / `Err(err)` | Metode: `.is_ok()`, `.is_err()`, `.unwrap_or(default)`, `.ok()`, `.err()` |
 | `list[T]` | `var xs: list[str] = []` | List dinamis homogen; list kosong wajib bertipe eksplisit `: list[T]` |
 | `map[K, V]` | `var m: map[str, i64] = { "a": 1 }` | Map kunci-nilai terurut (`K` di `str`, `i64`, `bool`); `{}` wajib anotasi |
 | `Task[T]` | `let t: Task[Answer] = spawn work()` | Handle task asinkron yang diambil nilainya lewat `join(t) -> T` |
-| `f32[...]` | `f32[Batch, 512]`, `f32[?N, 1536]` | Tensor `f32` berdimensi N dengan anotasi statis/simbolik/boundary |
+| `chan[T]` | `let ch: chan[str] = chan(8)` | Kanal FIFO bertipe (`chan([cap])` / `chan.new(T, [cap])`) untuk `spawn` & `select` |
+| `f32[...]` | `f32[Batch, D * 4]`, `f32[?N, 1536]` | Tensor `f32` berdimensi N dengan aritmetika simbolik (`+ - * /`)/boundary |
+
+**`match` exhaustive & postfix `?`:** Cocokkan nilai `enum`, `Option[T]`, `Result[T, E]`, `bool`, `i64`, atau `str` lewat `match expr { Pola => body }` (varian terlewat ditolak statis dengan `E0310`). Di dalam fungsi bertipe `Option[T]` atau `Result[T, E]`, postfix `expr?` langsung mengembalikan `None`/`Err` ke pemanggil tanpa tertangkap `try/catch`.
 
 ---
 
@@ -165,6 +175,7 @@ Nilai `e.kind` yang valid:
 - `"runtime"` (`E0401`): error runtime umum, filesystem (`fs.*`), atau env var hilang
 - `"shape"` (`E0402`): mismatch dimensi runtime `?N` atau bentuk/axis tensor tidak valid
 - `"json"` (`E0403`): payload JSON rusak atau tidak cocok dengan skema di `json.parse`
+- `"toml"`: sintaks TOML tidak valid atau tidak cocok dengan skema di `toml.parse`
 - `"http"` (`E0404`): kegagalan jaringan, DNS, TLS, atau HTTP di `http.*`
 - `"llm"` (`E0405`): `MORA_LLM_API_KEY` tidak diset, API gagal, atau batas retry habis
 - `"python"` (`E0406`): kegagalan worker Python atau validasi skema `py.*`
@@ -172,7 +183,10 @@ Nilai `e.kind` yang valid:
 - `"assertion"` (`E0408`): kegagalan `assert`, `assert_eq`, atau `assert_near`
 - `"db"` (`E0409`): error SQLite atau vektor BLOB pada `db.*`
 - `"mcp"` (`E0410`): error transport JSON-RPC MCP stdio/HTTP pada `mcp.*`
-- `"proc"`: gagal menjalankan subproses pada `proc.run` (`os.exit(code)` melewati `try/catch` untuk langsung exit)
+- `"proc"`: gagal menjalankan subproses, timeout, atau pipe stdio pada `proc.*`
+- `"chan"`: timeout atau operasi kanal tidak valid pada `chan[T]`
+- `"os"`: kegagalan kontrol OS pada `os.chmod` / `os.signal_chan` (`os.exit(code)` melewati `try/catch` untuk langsung exit)
+- `"unix"`: error Unix domain socket pada `unix.*` (`UnixListener` / `UnixStream`)
 
 *(Lihat [Native AOT, VM & C FFI](native-aot-and-vm_ID.md) untuk perilaku `try/catch` di `--vm`/`--native`.)*
 

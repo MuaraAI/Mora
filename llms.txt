@@ -5,14 +5,14 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 ## Core Files
 - SKILL.md: Complete English MVP language reference for AI coding agents (syntax, shape rules, builtins, examples, common mistakes; `<= 400` lines).
 - DESIGN.md / DESIGN_ID.md: Brand & visual design system (Graphite & Vermilion palette, 64x64 G1-tangent flowing ribbon M, typography, anti-slop rules).
-- README.md / README_ID.md: Project overview, 3 execution modes, installation, CLI showcase, honest v0.1 positioning, and verified 8-target benchmarks.
+- README.md / README_ID.md: Project overview (`v0.3.0`, Apache-2.0), execution modes, installation, CLI showcase, honest v0.3 positioning, and verified 8-target benchmarks.
 - LICENSE: Apache License 2.0.
 - NOTICE: MuaraAI copyright notice.
 - TRADEMARK.md: MuaraAI & Mora trademark policy.
 - CONTRIBUTING.md: Contribution and coding guidelines.
 - CODE_OF_CONDUCT.md / CODE_OF_CONDUCT_ID.md: Contributor Covenant v2.1 community standards.
 - SECURITY.md / SECURITY_ID.md: Private vulnerability reporting via GitHub Security Advisories and secret hygiene.
-- CHANGELOG.md / CHANGELOG_ID.md: Keep a Changelog release notes (`v0.1.0`, `v0.2.0`, & `[Unreleased]` Phase 4 roadmap).
+- CHANGELOG.md / CHANGELOG_ID.md: Keep a Changelog release notes (`v0.1.0`, `v0.2.0`, `v0.3.0` Phase 4).
 - install.sh: One-line POSIX installer for Linux & macOS (`x86_64` & `ARM64`) with SHA-256 verification.
 - install.ps1: One-line PowerShell installer for Windows (`x86_64`) with SHA-256 verification and PATH registration.
 - packaging/README.md / packaging/README_ID.md: Multi-platform packaging scripts (`.deb`, Arch `pacman` `.pkg.tar.zst`, AUR `PKGBUILD`, Inno Setup `.exe`, Homebrew tap).
@@ -20,20 +20,23 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 ## Documentation Hub (`docs/`: EN + `*_ID.md` Indonesian mirrors)
 - docs/README.md / docs/README_ID.md: Documentation hub and role-based reading paths.
 - docs/getting-started.md / docs/getting-started_ID.md: Building `mora` from source, 5-minute check/run/test/build/native tour, and `.env` setup.
-- docs/language-guide.md / docs/language-guide_ID.md: `{ }` syntax, multi-file `import`, types, Copy-on-Write `let`/`var`, control flow, `try/catch`, `mora test`, and `mora fmt`.
-- docs/tensors-and-autograd.md / docs/tensors-and-autograd_ID.md: Static/symbolic/`?N` shape rules, `@` & broadcasting, activations/losses, 7 Transformer primitives, reverse-mode `autograd.*`, and local GGUF v2/v3 codecs.
-- docs/agents-and-stdlib.md / docs/agents-and-stdlib_ID.md: Structured `llm.ask`, `llm.stream` SSE, `llm.embed*`, `mcp.*`, `db.*` SQLite/vectors, `str.*`/`fs.*`/`time.*`/`io.*`, `spawn`/`join` Tokio `LocalSet`, multi-worker `http.serve` & keep-alive pooling, `json`, `env`, `py.*`, and `--trace` secret redaction.
-- docs/native-aot-and-vm.md / docs/native-aot-and-vm_ID.md: Backend support matrix (`E0501`), Mora IR, GPU subgraph fusion (`--gpu=vulkan|cuda|metal`, `--emit-gpu`), O(1) Arena Memory Planner, Bytecode VM (`--vm`), C99 multi-core AVX2/NEON `pthread` AOT (`--native`/`--portable`), `extern fn`, `--shared`, and conditional GGUF/autograd C99 runtimes.
-- docs/cli-and-diagnostics.md / docs/cli-and-diagnostics_ID.md: Complete CLI command/flag reference (`init`, `pkg`, `--slim`, `--runtime`, `--gpu`, `--emit-gpu`), env vars (`MORA_RT_BIN`, `MORA_HTTP_WORKERS`, `MORA_GPU*`), `E0101`-`E0501` (`E0409` SQLite, `E0410` MCP), and full LSP 3.17 capabilities (`references`, `rename`, `workspaceSymbol`, quick-fix `codeAction`, `semanticTokens`).
+- docs/language-guide.md / docs/language-guide_ID.md: `{ }` syntax, `import` + `mora.toml`/`mora.lock`, primitive/compound/sum types (`enum`, `Option[T]`, `Result[T, E]`, `match`, `?`, `map[K, V]`, `chan[T]`, `ChildProc`, `UnixListener`, `UnixStream`), Copy-on-Write `let`/`var`, `0o`/`0x` literals, `try/catch`, `mora test`, and `mora fmt`.
+- docs/tensors-and-autograd.md / docs/tensors-and-autograd_ID.md: Static/symbolic arithmetic/`?N` shape rules, `@` & broadcasting, activations/losses, 7 Transformer primitives, reverse-mode `autograd.*`, and local GGUF v2/v3 codecs.
+- docs/agents-and-stdlib.md / docs/agents-and-stdlib_ID.md: Structured `llm.ask`, multi-turn `llm.chat`, `llm.stream` SSE, `llm.embed*`, `mcp.*`, `db.*` SQLite/vectors, `str.*`/`fs.*`/`time.*`/`io.*`, `os.*`, `proc.*`, `unix.*`, `spawn`/`join`/`chan[T]`/`select`, `http.serve`/`http.request`/`http.sse`, `json`/`toml.parse`, `env`, `py.*`, and `--trace` secret redaction.
+- docs/native-aot-and-vm.md / docs/native-aot-and-vm_ID.md: Backend support matrix (`E0501`), Mora IR, GPU subgraph fusion (`--gpu=vulkan|cuda|metal`, `--emit-gpu`), `--hybrid` offload, O(1) Arena Memory Planner, Bytecode VM (`--vm`), C99 multi-core AVX2/NEON `pthread` AOT (`--native`/`--portable`) with `C99_SYS_RUNTIME`/`C99_OS_RUNTIME` & sum types, `extern fn`, `--shared`, conditional GGUF/autograd runtimes, and self-hosting `morac` (`compiler/`).
+- docs/cli-and-diagnostics.md / docs/cli-and-diagnostics_ID.md: Complete CLI command/flag reference (`init`, `pkg`, `publish`, `--slim`, `--hybrid`, `--runtime`, `--gpu`, `--emit-gpu`), env vars (`MORA_RT_BIN`, `MORA_HTTP_WORKERS`, `MORA_GPU*`, `MORA_PKG_CACHE`, `MORA_REGISTRY_*`), `E0101`-`E0501` (`E0409` SQLite, `E0410` MCP), and full LSP 3.17 capabilities (`references`, `rename`, `workspaceSymbol`, quick-fix `codeAction`, `semanticTokens`).
 - docs/benchmarks.md / docs/benchmarks_ID.md: Methodology and full verified numbers for Suite 1 AI Agent, Suite 2 Native Compute (+ Vulkan iGPU scaling), Suite 3 AI Second Brain MCP benchmarks, and split `mora` / `mora-rt` binary sizes.
-- docs/roadmap.md / docs/roadmap_ID.md: Honest scope, completed Phase 1-3 summaries (`mora-rt`, `mora.toml`/`mora.lock`, full LSP 3.17), and planned Phase 4 Systems & Daemon Orchestration (`proc.*`, `map`/`chan`, Unix sockets, custom HTTP/SSE, `llm.chat`, `toml.parse`).
+- docs/roadmap.md / docs/roadmap_ID.md: Honest `v0.3.0` scope and completed Phase 1-4 summaries (incl. `mora-rt`, `mora.toml`/`mora.lock`, full LSP 3.17, self-hosting `morac`, `proc.spawn`, `chan`/`select`, `unix.*`, `http.request`/`sse`, `llm.chat`, `toml.parse`, and `mora publish`).
 
 ## Agent Skills (`skills/`, English-only)
 - skills/mora/SKILL.md: Skill router & selective installer (`npx skills add MuaraAI/Mora`) for AI agents and developers.
-- skills/mora-lang/SKILL.md: Core `.mr` syntax, multi-file `import` (`E0204`), shape rules, 7 Transformer ops, and reverse-mode `autograd.*`.
-- skills/mora-agents/SKILL.md: `llm.ask`/`stream`/`embed`, `mcp.*`, `db.*` SQLite/vectors, `topk`/`cosine_sim`, `spawn`/`join`, multi-worker `http.serve`, `str.*`/`fs.*`/`time.*`/`io.*`, `env.*`, and Python interop (`py.*`).
-- skills/mora-native/SKILL.md: Bytecode VM (`--vm`), C99 multi-core AOT (`--native`/`--shared`, `MORA_NUM_THREADS`), `extern fn`, Arena IR, and GGUF.
-- skills/mora-compiler/SKILL.md: Core Team Rust compiler playbook (`src/` architecture, vertical feature checklist, diagnostics `E01xx`–`E05xx`).
+- skills/mora-lang/SKILL.md: Core `.mr` syntax, package `import`, `enum`/`Option`/`Result`/`match`/`?`, symbolic shape arithmetic, 7 Transformer ops, and reverse-mode `autograd.*`.
+- skills/mora-agents/SKILL.md: `llm.ask`/`chat`/`stream`/`embed`, `chan[T]`/`select`, `http.request`/`sse`/`serve`, `toml.parse`, `proc.spawn`/`os.*`/`unix.*`, `mcp.*`, `db.*`, `str.*`, `fs.*`, `env.*`, and Python interop (`py.*`).
+- skills/mora-native/SKILL.md: Bytecode VM (`--vm`), `--hybrid` offload, C99 multi-core AOT (`--native`/`--shared`, `C99_SYS_RUNTIME`, `C99_OS_RUNTIME`, sum types, `MORA_NUM_THREADS`), `extern fn`, Arena IR, GGUF, and self-hosting `morac` (`compiler/`).
+- skills/mora-compiler/SKILL.md: Core Team Rust compiler playbook (`src/` modular architecture + 13-module `compiler/`, `MORA_BUNDLE_V02!`, vertical feature checklist, `E01xx`-`E05xx`).
+
+## Self-Hosting Compiler (`compiler/`)
+- compiler/mora.toml & compiler/src/: Pure-Mora Stage 2b self-hosting compiler `morac` (13 `.mr` modules: `token`, `lexer`, `ast`, `parser`, `manifest`, `loader`, `shapes`, `checker`, `runtime_c`, `runtime_tensor_c`, `codegen_c`, `fmt`, `main`) passing 3-stage fixed-point bootstrap (`stage2.c == stage3.c`).
 
 ## Brand Assets (`assets/brand/`)
 - assets/brand/mora-mark.svg: Primary 64x64 Vermilion (`#E5481F`) flowing-ribbon `M` mark (high contrast on dark & light).
@@ -61,6 +64,7 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - examples/tiny_llm/layers.mr: Reusable Transformer layer blocks (`rmsnorm`, `silu`, `causal_attention`, `swiglu_ffn`) imported by `main.mr`.
 - examples/tiny_llm/main.mr: Multi-file Tiny LLM (`import "./layers.mr"`) combining `causal_attention` prefill, KV-cached autoregressive decode (`embed`, `rope`, `cache_write`, `kv_attention`), and optional multi-quant native GGUF weight loading (`--vm` & `--native`).
 - examples/tests_demo.mr: Built-in `test "..." { ... }` suite exercising `assert`, `assert_eq`, and `assert_near` across `./tiny_llm/layers.mr`.
+- examples/phase4_daemon.mr: Phase 4 showcase combining `toml.parse` (`Option[T]`, `0o`/`0x` literals), `enum`/`Result`/`?`/`match`, bounded `chan[T]` + `spawn` + `select` (`timeout`), and `os.pid()`.
 - examples/compare/README.md / README_ID.md: Head-to-head 5-language / 8-target Hybrid Tensor-RAG & concurrent structured AI agent comparison (`Mora vs Bun vs Go vs Rust vs Node vs Python`, `bench.py` offline & live, `benchmark.svg`).
 - examples/compare/compute/README.md / README_ID.md: 8-target local tensor compute benchmark (`mora --native` vs Mojo 1.2, Julia 1.13, C99 `-O3`, NumPy, PyTorch CPU, `mora --vm`, `bench_compute.py`, `compute_benchmark.svg`).
 - examples/compare/mcp/README.md / README_ID.md: 8-target AI Second Brain + stdio MCP server benchmark (`Mora vs Rust rusqlite vs Go libsqlite3 vs Bun/Node TS vs Python`, `bench_mcp.py`, `mcp_benchmark.svg`).
@@ -73,11 +77,12 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 
 ## CLI Summary
 - `mora check [file.mr] [--json]`
-- `mora run [file.mr] [--trace] [--vm] [--json]`
-- `mora build [file.mr] -o <output> [--slim] [--runtime <bin>] [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>] [--gpu [auto|vulkan|cuda|metal|none]] [--emit-gpu <path>] [--json]`
+- `mora run [file.mr] [--trace] [--vm] [--hybrid] [--json] [-- <args...>]`
+- `mora build [file.mr] -o <output> [--slim] [--hybrid] [--runtime <bin>] [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>] [--gpu [auto|vulkan|cuda|metal|none]] [--emit-gpu <path>] [--json]`
 - `mora ir [file.mr] [--gpu [auto|vulkan|cuda|metal|none]] [--json]`
 - `mora init [dir] [--name <pkg>] [--json]`
-- `mora pkg <list|check|add|lock> ...`
+- `mora pkg <list|check|add|lock|publish> ...`
+- `mora publish [--manifest <path>] [--registry <url>] [--token <tok>] [--dry-run] [--no-verify] [--json]`
 - `mora fmt <files...> [--check] [--stdout] [--json]`
 - `mora test [paths...] [--filter <substr>] [--json]`
 - `mora lsp`

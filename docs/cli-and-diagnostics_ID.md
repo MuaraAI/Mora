@@ -13,10 +13,11 @@ Didefinisikan di [`src/cli.rs`](../src/cli.rs):
 | Perintah | Sinopsis | Perilaku |
 | --- | --- | --- |
 | **`mora init`** | `mora init [--dir <dir>] [--name <nama>] [--entry <file.mr>] [--json]` | Menginisialisasi proyek Mora baru dengan manifest `mora.toml` beserta file entry `.mr` standar jika belum ada. |
-| **`mora pkg`** | `mora pkg <list\|check\|add <nama> <path>\|lock>` | Mengelola dependensi paket lokal pada `mora.toml`, menyelesaikan direktori paket secara transitif, memvalidasi entry point, dan menulis checksum SHA-256 ke `mora.lock`. |
+| **`mora pkg`** | `mora pkg <list\|check\|add\|lock\|publish> ...` | Mengelola dependensi `path`/`git`/`version` registry di `mora.toml` (`add <nama> --path <dir> \| --git <url> \| --version <ver> [--registry <url>]`), memvalidasi impor (`check`), menulis SHA-256 `mora.lock`, serta menerbitkan bundel `mora-pkg-v1` (`publish`). |
+| **`mora publish`** | `mora publish [--manifest <path>] [--registry <url>] [--token <tok>] [--dry-run] [--no-verify] [--json]` | Memverifikasi paket, mengemas bundel `mora-pkg-v1` deterministik ber-SHA-256, dan mengunggahnya ke registry (`PUT /v1/packages/{name}/{version}`). |
 | **`mora check`** | `mora check [file.mr] [--json]` | Mem-parse, menyelesaikan `import` transitif (relatif `./` maupun paket `"pkg"` dari `mora.toml`), serta mengecek tipe dan shape tensor. Jika argumen file dikosongkan, otomatis memakai `[package] entry` di `mora.toml`. |
-| **`mora run`** | `mora run [file.mr] [--trace] [--vm] [--json] [-- <args...>]` | Mengecek tipe/shape lalu menjalankan via Interpreter (default) atau register Bytecode VM (`--vm`). Argumen setelah `--` diteruskan ke `os.args()`. |
-| **`mora build`** | `mora build [file.mr] -o <out> [--slim] [--runtime <bin>] [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>...] [--gpu [auto\|vulkan\|cuda\|metal\|none]] [--emit-gpu <path>] [--json]` | Membundel interpreter + graf modul (default memakai runtime `mora-rt` penuh/`--slim`, fallback ke `mora` atau `--runtime`/`MORA_RT_BIN`) atau menurunkan ke Mora IR + fusi GPU (`--gpu`) + Arena Planner + C99/CUDA/Metal. |
+| **`mora run`** | `mora run [file.mr] [--trace] [--vm] [--hybrid] [--json] [-- <args...>]` | Mengecek tipe/shape lalu menjalankan via Interpreter (default), offload worker C99 (`--hybrid`), atau register Bytecode VM (`--vm`). Argumen setelah `--` diteruskan ke `os.args()`. |
+| **`mora build`** | `mora build [file.mr] -o <out> [--slim] [--hybrid] [--runtime <bin>] [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>...] [--gpu [auto\|vulkan\|cuda\|metal\|none]] [--emit-gpu <path>] [--json]` | Membundel AST biner (`MORA_BUNDLE_V02!`) dengan `mora-rt-slim` (`--slim`), `mora-rt`, atau `mora` (termasuk opsi worker `--hybrid`), atau menurunkan ke Mora IR + fusi GPU (`--gpu`) + Arena Planner + C99/CUDA/Metal. |
 | **`mora ir`** | `mora ir [file.mr] [--gpu [auto\|vulkan\|cuda\|metal\|none]] [--json]` | Mencetak fungsi Mora IR beserta anotasi `GPU_MATMUL_FUSED`, `ARENA_MARK`, `PROMOTE_TO_CALLER`, dan `ARENA_RESET`. |
 | **`mora fmt`** | `mora fmt <files...> [--check] [--stdout] [--json]` | Memformat file `.mr` secara kanonik dengan menjaga komentar. `--check` exit `1` jika ada perubahan; `--stdout` mencetak 1 file ke `stdout`. |
 | **`mora test`** | `mora test [paths...] [--filter <substr>] [--json]` | Menemukan file `.mr` (default `.`) dan menjalankan setiap blok `test "..." { ... }` secara terisolasi. `--json` mencetak ringkasan JSON ke `stdout`. |
@@ -43,6 +44,11 @@ Menjalankan `./app` langsung mendukung `--trace` dan `--json` di awal via `split
 | `MORA_GPU_TRACE` | `0` | Native GPU | Set ke `1` untuk mencetak info perangkat Vulkan serta statistik dispatch/fallback ke `stderr` |
 | `MORA_GPU_MIN_OPS` | `131072` FLOP / `65536` elemen | Native GPU | Ambang batas minimum FLOP matmul atau panjang tensor sebelum dikirim ke GPU |
 | `MORA_RT_BIN` | `mora-rt-slim` / `mora-rt` sefolder | Bundler | Menentukan path eksplisit executable stub runtime untuk `mora build` |
+| `MORA_PKG_CACHE` | `~/.mora/pkg/registry` | Manajer Paket | Direktori cache lokal offline untuk bundel registry dan checkout git |
+| `MORA_REGISTRY_URL` | `https://registry.mora-lang.org` | Manajer Paket | URL registry default untuk `mora publish` dan `mora pkg add --version` |
+| `MORA_REGISTRY_TOKEN` | *(kosong)* | Manajer Paket | Token Bearer untuk autentikasi publikasi `mora publish` |
+| `MORA_HYBRID` | `1` (saat memakai `--hybrid`) | Hybrid Offload | Set ke `0` untuk menonaktifkan offload worker IPC `--hybrid` saat runtime |
+| `MORA_HYBRID_TRACE` | `0` | Hybrid Offload | Set ke `1` untuk mencetak log dispatch IPC `--hybrid` ke `stderr` |
 
 `mora run` dan `mora test` otomatis membaca `<file_dir>/.env` lalu `./.env` tanpa menimpa variabel yang sudah diekspor di shell pengguna.
 
@@ -121,7 +127,7 @@ Konstanta persis dari [`src/diagnostic.rs`](../src/diagnostic.rs):
 
 ## 5. Server LSP 3.17 Bawaan (`mora lsp`)
 
-`mora lsp` (`src/lsp.rs`) menyediakan antarmuka LSP 3.17 murni Rust melalui `stdio` (framing `Content-Length`, batas 16 MiB) tanpa unduhan server terpisah:
+`mora lsp` (`src/lsp/`) menyediakan antarmuka LSP 3.17 murni Rust melalui `stdio` (framing `Content-Length`, batas 16 MiB) tanpa unduhan server terpisah:
 
 - **`textDocumentSync` (`1` - Full):** diagnostik langsung (`E0101`–`E0501`, mendukung buffer editor belum tersimpan lintas `import` multi-file)
 - **`hoverProvider`:** menampilkan shape tensor terinferensi (`f32[Batch, D]`, `f32[?N, 1536]`), signature fungsi, schema, builtin Transformer, & assertion
@@ -132,6 +138,6 @@ Konstanta persis dari [`src/diagnostic.rs`](../src/diagnostic.rs):
 - **`semanticTokensProvider` (`full`):** token semantik penuh untuk kata kunci, parameter dimensi tensor (`Batch`, `?N`), sorotan `@`, fungsi, schema, parameter, variabel lokal, field, string, angka, dan komentar selaras [`DESIGN_ID.md`](../DESIGN_ID.md)
 - **`documentFormattingProvider`:** pemformatan kanonik lewat `mora fmt`
 - **`documentSymbolProvider`:** daftar simbol `fn`, `extern fn`, `schema`, dan `test "..."`
-- **`completionProvider` (`triggerCharacters: ["."]`):** kata kunci, builtin (`argmax`, `l2_norm`, `cosine_sim`, `topk`, `sum`, `mean`, `len`), tipe (`map`, `ProcResult`), metode namespace (`llm.`, `mcp.`, `db.`, `str.`, `os.`, `proc.`, `time.`, `io.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`), & simbol user
+- **`completionProvider` (`triggerCharacters: ["."]`):** kata kunci (`enum`, `match`, `select`), builtin (`argmax`, `l2_norm`, `cosine_sim`, `topk`, `sum`, `mean`, `len`), tipe (`map`, `Option`, `Result`, `chan`, `ProcResult`, `ChildProc`, `UnixListener`, `UnixStream`), metode namespace (`llm.`, `mcp.`, `db.`, `str.`, `os.`, `proc.`, `unix.`, `time.`, `io.`, `gguf.`, `autograd.`, `http.`, `json.`, `toml.`, `fs.`, `env.`, `py.`), & simbol user
 
 Lihat [Pusat Integrasi Editor](../editors/README_ID.md) untuk pemasangan siap pakai di VS Code, Antigravity IDE, Zed, FluxCode, Neovim, Helix, Sublime Text, dan Emacs.

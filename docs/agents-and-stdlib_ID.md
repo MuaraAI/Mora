@@ -21,6 +21,11 @@ Jangan pernah menulis API token atau kredensial di dalam kode `.mr`. Atur endpoi
 | `MORA_LLM_MAX_RETRIES` | `2` (maks `5`) | Jumlah retry otomatis saat validasi `Schema` gagal |
 | `MORA_HTTP_WORKERS` | `1` (maks `32`) | Jumlah worker OS default untuk `http.serve` / `mcp.serve_http` bila argumen worker tidak diisi |
 | `MORA_PYTHON_BIN` | `python3` | Path interpreter Python untuk `py.eval` / `py.call` |
+| `MORA_PKG_CACHE` | `~/.mora/pkg/registry` | Direktori cache lokal offline untuk paket registry dan checkout git |
+| `MORA_REGISTRY_URL` | `https://registry.mora-lang.org` | URL registry default untuk `mora publish` dan `mora pkg add --version` |
+| `MORA_REGISTRY_TOKEN` | *(kosong)* | Token autentikasi Bearer untuk `mora publish` |
+| `MORA_HYBRID` | `1` (saat memakai `--hybrid`) | Set ke `0` untuk menonaktifkan offload worker C99 `--hybrid` saat runtime |
+| `MORA_HYBRID_TRACE` | `0` | Set ke `1` untuk mencetak jejak IPC `--hybrid` ke `stderr` |
 
 - **Auto-load `.env`:** `mora run` dan `mora test` otomatis memuat `<file_dir>/.env` lalu `./.env` tanpa menimpa variable yang sudah diekspor di shell.
 - **Tracing aman (`--trace`):** Opsi `--trace` mencetak traffic HTTP/LLM ke `stderr` dengan menyensor `MORA_LLM_API_KEY` menjadi `***` (termasuk pesan error `fast_http_request` via `RuntimeClient::redact_secret`).
@@ -34,6 +39,12 @@ Jangan pernah menulis API token atau kredensial di dalam kode `.mr`. Atur endpoi
 - **Teks bebas:** `llm.ask(prompt: str) -> str`
 - **Tervalidasi Skema:** `llm.ask(prompt: str, SchemaName) -> SchemaName`
   - Mengirim kontrak `schema` ke model, mem-parse output JSON, memeriksa seluruh nama & tipe field secara ketat, dan mencoba ulang hingga `MORA_LLM_MAX_RETRIES` kali sebelum melempar `E0405` (`e.kind == "llm"`).
+
+### `llm.chat` (Chat Multi-Turn & Tool Calling)
+
+- `llm.chat(messages: list[map[str, str]], [tools: list[map[str, str]]], [options: map[str, str]]) -> map[str, str]`
+- Mengirim riwayat `messages` OpenAI-compatible (`"role"`, `"content"`, opsional `"tool_calls"` / `"tool_call_id"` / `"name"`), daftar `tools` opsional (mendukung `"name"`, `"description"`, serta `"schema"` atau `"parameters"` JSON), dan `options` opsional (`"model"`, `"temperature"`, `"max_tokens"`, `"tool_choice"`, `"response_format"`).
+- Mengembalikan `map[str, str]` berisi `"role"`, `"content"`, `"finish_reason"`, `"tool_calls"`, `"model"`, `"prompt_tokens"`, `"completion_tokens"`, dan `"total_tokens"` sehingga balasan dapat langsung di-`push` kembali ke `messages`.
 
 ### `llm.stream` (SSE Token Streaming)
 
@@ -71,13 +82,13 @@ fn main() {
 
 ---
 
-## 3. Konkurensi Kooperatif (`spawn` / `join`)
+## 3. Konkurensi Kooperatif, Kanal & `select` (`spawn`, `join`, `chan[T]`, `select`)
 
-Mora berjalan di atas Tokio `LocalSet` single-thread sehingga panggilan I/O `llm.*`, `http.*`, dan fungsi user berjalan konkurensi tanpa kata kunci `async`/`await`:
+Mora berjalan di atas Tokio `LocalSet` single-thread sehingga panggilan `llm.*`, `http.*`, kanal, subproses, Unix socket, dan fungsi user berjalan bersamaan tanpa kata kunci `async`/`await`:
 
-- `let handle = spawn worker(arg)` segera memulai task `Task[T]`.
-- `let result = join(handle)` menunggu selesai dan mengembalikan `T`.
-- Error dari dalam task muncul saat `join(handle)` dan dapat diisolasi per task lewat `try { ... } catch e { ... }`:
+- **Task:** `let handle = spawn worker(arg)` segera memulai task `Task[T]`; `let result = join(handle)` menunggu selesai dan mengembalikan `T` (error dari dalam task muncul saat `join(handle)` dan dapat ditangkap lewat `try/catch`).
+- **Kanal Bertipe (`chan[T]`):** Dibuat via `let ch: chan[str] = chan([cap])` atau eksplisit `chan.new(T, [cap])` (unbounded atau bounded FIFO *backpressure* bila `cap > 0`). Metode: `.send(v) -> bool`, `.try_send(v) -> bool`, `.recv([timeout_ms]) -> Option[T]` (melempar `e.kind == "chan"` saat timeout), `.try_recv() -> Option[T]`, `.close()`, `.is_closed() -> bool`, `.len() -> i64` (`len(ch)`).
+- **Multiplexing `select`:** Menunggu secara adil (*round-robin*) pada `ch.recv() => msg`, `proc.read_line() => line`, `proc.read_stderr_line() => err`, `listener.accept() => stream`, `sock.read_line() => line`, `timeout(ms)`, dan opsional `default` (baik sebagai statement blok maupun ekspresi `let v = src => expr`). Lihat [`examples/phase4_daemon.mr`](../examples/phase4_daemon.mr).
 
 ```text
 var tasks: list[Task[Tag]] = []
@@ -103,20 +114,22 @@ for t in tasks {
 
 `http.serve(addr, handler, [workers])` mengikat TCP listener pada `addr` (misal `"127.0.0.1:8080"`) dan meneruskan setiap request ke `handler(req: Request) -> Response` dengan koneksi persistent HTTP/1.1 keep-alive (`timeout=30, max=1000` request/koneksi; lihat [`examples/agent_api.mr`](../examples/agent_api.mr) dan [`examples/streaming_agent.mr`](../examples/streaming_agent.mr)). Argumen opsional `workers: i64` (`1..=32`, atau `MORA_HTTP_WORKERS`) membagi koneksi secara round-robin ke `N` OS thread worker yang masing-masing menjalankan Tokio `LocalSet` & `DbPool` terpisah.
 
-- **Properti/metode `Request`:** `.method: str`, `.path: str`, `.query: str`, `.body: str`, `.header(name: str) -> str`
-- **Konstruktor & field `Response`:**
+- **Properti/metode `Request`:** `.method: str`, `.path: str`, `.query: str`, `.body: str`, `.headers: map[str, str]`, `.header(name: str) -> str` (*case-insensitive*)
+- **Konstruktor, field & metode `Response`:**
   - `http.text(status: i64, body: str) -> Response`
   - `http.json(status: i64, val: SchemaOrPrimitive) -> Response`
-  - `http.response(status: i64, content_type: str, body: str) -> Response`
-  - Field: `.status: i64`, `.body: str`, `.content_type: str`
+  - `http.response(status: i64, content_type: str, body: str, [headers: map[str, str]]) -> Response`
+  - Field & lookup: `.status: i64`, `.body: str`, `.content_type: str`, `.headers: map[str, str]`, `.header(name: str) -> str` (*case-insensitive*)
 
-### Client HTTP (`http.*`)
+### Client HTTP & SSE Generik (`http.*`)
 
 - `http.get(url: str) -> str`
 - `http.post(url: str, body_str: str) -> str`
 - `http.get_json(url: str, TargetType) -> TargetType`
+- `http.request(method: str, url: str, [headers: map[str, str]], [body: str], [timeout_ms: i64]) -> Response`: client HTTP fleksibel yang mengembalikan semua status termasuk 3xx/4xx/5xx di dalam `Response` (memvalidasi method/CRLF serta menyensor header otorisasi sensitif di `--trace`/error).
+- `http.sse(url: str, [headers: map[str, str]], [body: str], [method: str]) -> chan[map[str, str]]`: klien SSE berstandar WHATWG yang menghasilkan event `"event"`, `"data"`, `"id"`, dan `"retry"`; panggil `events.close()` untuk memutus koneksi lebih awal.
 
-Kegagalan jaringan, DNS, TLS, atau status HTTP melempar `E0404` (`e.kind == "http"`).
+Kegagalan jaringan, DNS, TLS, atau status error pada `get`/`post`/`get_json` melempar `E0404` (`e.kind == "http"`).
 
 ### Mengapa Agent Mora Ber-Startup & Berjalan Cepat (`src/runtime.rs` & `src/cli.rs`)
 
@@ -135,10 +148,10 @@ Mora menghindari beban inisialisasi stack HTTP yang tidak perlu:
 | **`mcp`** | `mcp.tool(name, desc, handler_fn)`, `mcp.serve_stdio(name, ver)`, `mcp.serve_http(addr, name, ver, [workers])` | Server *Model Context Protocol* kelas satu (`JSON-RPC 2.0` stdio NDJSON/`Content-Length` serta Streamable HTTP `GET /health` + `POST /mcp` dengan keep-alive & opsi multi-worker). Otomatis menyusun `inputSchema` dari parameter `schema` Mora; error memicu `E0410` (`e.kind == "mcp"`). |
 | **`db`** | `db.exec`, `db.exec_params`, `db.query(p, sql, RowSchema)`, `db.query_params`, `db.put_vec`, `db.get_vec`, `db.load_vecs`, `db.vec_keys`, `db.delete_vec` | SQLite WAL `rusqlite` bawaan + penyimpanan vektor BLOB `f32` (`db.get_vec` & `db.load_vecs` wajib anotasi `E0304`). Error DB memicu `E0409` (`e.kind == "db"`). |
 | **`str`** | `str.split`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.trim`, `str.replace`, `str.slice`, `str.join`, `str.byte_at(s, idx) -> i64`, `str.from_byte(b: 0..=127) -> str` | Helper manipulasi, pemotongan teks, serta pembacaan/penulisan byte ASCII di Interpreter dan `--native` (`str(val)` tersedia untuk konversi ke string). |
-| **`os` & `proc`** | `os.args() -> list[str]`, `os.exit(code: i64)`, `proc.run(cmd, args, [env: map[str, str]]) -> ProcResult` | Pembacaan argumen CLI/bundle/native, terminasi proses tanpa tertangkap `try/catch` (`os.exit`), serta eksekusi subproses sinkron mengembalikan `.status: i64`, `.stdout: str`, `.stderr: str` (`e.kind == "proc"` di Interpreter; `E0401` di `--native`). |
+| **`os`, `proc` & `unix`** | `os.{args, exit, pid, chmod, signal_chan}`, `proc.run(cmd, args, [env]) -> ProcResult`, `proc.spawn(cmd, args, [env]) -> ChildProc`, `unix.{listen(path, [mode = 0o600]), connect(path)}` | `os.args`, `os.exit`, `os.pid`, `os.chmod`, dan `proc.run` berjalan di Interpreter dan `--native`. `os.signal_chan(signals) -> chan[str]` (`SIGINT`/`SIGTERM`/`SIGHUP`/`SIGUSR1`/`SIGUSR2`), pipe stdio dua arah `ChildProc` (`.write_line()`, `.read_line()`, `.read_stderr_line()`, `.try_read_line()`, `.close_stdin()`, `.wait()`, `.kill()`, `.pid()`, `.is_alive()`), serta `UnixListener`/`UnixStream` berjalan di Interpreter/Bundler (`e.kind` = `"os"`, `"proc"`, `"unix"`). |
 | **`fs`** | `fs.read`, `fs.write`, `fs.exists`, `fs.list_dir`, `fs.mkdir`, `fs.remove`, `fs.is_dir` | I/O file & direktori di Interpreter dan `--native`; error OS melempar `E0401`. |
 | **`time` & `io`** | `time.now_ms() -> i64`, `time.sleep_ms(ms: i64)`, `io.eprint(val)`, `io.read_line() -> str` | Timestamp & sleep async (`time.*` khusus Interpreter), log `stderr` & baca baris stdin (`io.*` di Interpreter dan `--native`). |
-| **`json`** | `json.parse(raw: str, TargetType) -> TargetType`, `json.stringify(val) -> str` | `TargetType` mendukung `Schema`, `list[Schema]`, `map[str, V]`, `f32[?N, D]`, `i64`, `f32`, `bool`, `str`. JSON tidak valid atau gagal skema memicu `E0403` (`e.kind == "json"`). |
+| **`json` & `toml`** | `json.parse(raw: str, TargetType)`, `json.stringify(val) -> str`, `toml.parse(raw: str, TargetType)` | `TargetType` mendukung `Schema`, `list[Schema]`, `map[str, V]`, `f32[?N, D]`, `i64`, `f32`, `bool`, `str`; field `Option[T]` di `Schema` bersifat opsional/nullable dan dihilangkan dari `required`. Error parser/skema memicu `E0403` (`"json"`) atau `"toml"`. |
 | **`env`** | `env.get(key) -> str`, `env(key) -> str`, `env.get_or(key, default) -> str` | `env.get` / `env` melempar `E0401` bila kosong. Juga didukung `--vm` & `--native`. |
 | **`py`** | `py.eval(expr: str, TargetType) -> TargetType`, `py.call(mod: str, func: str, arg_or_list, TargetType) -> TargetType` | Dijalankan lewat worker `MORA_PYTHON_BIN` (`python3`) dan divalidasi ketat (`E0406` / `e.kind == "python"`). |
 

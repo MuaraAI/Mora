@@ -13,11 +13,12 @@ Defined in [`src/cli.rs`](../src/cli.rs):
 | Command | Synopsis | Behavior |
 | --- | --- | --- |
 | **`mora check`** | `mora check [file.mr] [--json]` | Parses, resolves transitive `import`s + `mora.toml` packages, and checks types + tensor shapes without running code (defaults to `[package] entry` in `mora.toml`). Exit `0` (`OK: <file>`) or `1`. |
-| **`mora run`** | `mora run [file.mr] [--trace] [--vm] [--json] [-- <args...>]` | Type/shape checks then executes in Interpreter (default, using `mora.toml` entry if omitted) or register Bytecode VM (`--vm`). Trailing `<args...>` are forwarded to `os.args()`. |
-| **`mora build`** | `mora build [file.mr] -o <out> [--slim] [--runtime <bin>] [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>...] [--gpu [auto\|vulkan\|cuda\|metal\|none]] [--emit-gpu <path>] [--json]` | Bundles with `mora-rt-slim` (`--slim`), `mora-rt`, or `mora` (auto-selected cleanly via AST usage check or `--runtime`), or lowers to Mora IR + optional GPU fusion (`--gpu`) + Arena Planner + C99/CUDA/Metal (`--native`, `--emit-c`, `--shared`, `--emit-gpu`). |
+| **`mora run`** | `mora run [file.mr] [--trace] [--vm] [--hybrid] [--json] [-- <args...>]` | Type/shape checks then executes in Interpreter (default, using `mora.toml` entry if omitted), `--hybrid` C99 tensor offload, or register Bytecode VM (`--vm`). Trailing `<args...>` are forwarded to `os.args()`. |
+| **`mora build`** | `mora build [file.mr] -o <out> [--slim] [--hybrid] [--runtime <bin>] [--native] [--emit-c] [--shared] [--portable] [--emit-header <h>] [--link <item>...] [--gpu [auto\|vulkan\|cuda\|metal\|none]] [--emit-gpu <path>] [--json]` | Bundles binary AST (`MORA_BUNDLE_V02!`) with `mora-rt-slim` (`--slim`), `mora-rt`, or `mora` (with optional `--hybrid` tensor worker), or lowers to Mora IR + GPU fusion (`--gpu`) + Arena Planner + C99/CUDA/Metal (`--native`, `--emit-c`, `--shared`, `--emit-gpu`). |
 | **`mora ir`** | `mora ir [file.mr] [--gpu [auto\|vulkan\|cuda\|metal\|none]] [--json]` | Prints lowered Mora IR functions plus `GPU_MATMUL_FUSED` (when `--gpu`), `ARENA_MARK`, `PROMOTE_TO_CALLER`, and `ARENA_RESET` annotations. |
 | **`mora init`** | `mora init [dir] [--name <pkg>] [--json]` | Scaffolds a new Mora project (`mora.toml` + starter `src/main.mr`). |
-| **`mora pkg`** | `mora pkg <list\|check\|add\|lock> ...` | Manages `mora.toml` dependencies (`add <name> --path <dir> [--entry <f>]`), validates project/entry types (`check`), and writes deterministic SHA-256 digests (`mora.lock`). |
+| **`mora pkg`** | `mora pkg <list\|check\|add\|lock\|publish> ...` | Manages `mora.toml` `path`/`git`/`version` registry dependencies (`add <name> --path <dir> \| --git <url> \| --version <ver> [--registry <url>]`), verifies imports (`check`), writes SHA-256 `mora.lock` (`lock`), and publishes `mora-pkg-v1` bundles (`publish`). |
+| **`mora publish`** | `mora publish [--manifest <path>] [--registry <url>] [--token <tok>] [--dry-run] [--no-verify] [--json]` | Verifies the package, packs a deterministic `mora-pkg-v1` tar-like bundle with SHA-256 integrity, and publishes to the registry (`PUT /v1/packages/{name}/{version}`). |
 | **`mora fmt`** | `mora fmt <files...> [--check] [--stdout] [--json]` | Formats `.mr` files canonically while preserving comments. `--check` exits `1` if any file needs formatting; `--stdout` prints a single file to `stdout`. |
 | **`mora test`** | `mora test [paths...] [--filter <substr>] [--json]` | Discovers `.mr` files (defaults to `.`), isolates and runs `test "..." { ... }` blocks. `--json` prints a JSON test summary to `stdout`. |
 | **`mora lsp`** | `mora lsp` | Starts the pure-Rust Language Server Protocol (`LSP 3.17`) server over `stdio`. |
@@ -43,6 +44,11 @@ Running `./app` directly consumes leading `--trace` and `--json` via `split_bund
 | `MORA_GPU_TRACE` | `0` | Native GPU | Set to `1` to log selected Vulkan device and exit dispatch/fallback stats to `stderr` |
 | `MORA_GPU_MIN_OPS` | `131072` FLOPs / `65536` elems | Native GPU | Minimum matmul FLOP or elementwise length before offloading to GPU |
 | `MORA_RT_BIN` | Sibling `mora-rt-slim` / `mora-rt` | Bundler | Override runtime stub binary path used by `mora build` |
+| `MORA_PKG_CACHE` | `~/.mora/pkg/registry` | Package Manager | Override local cache path for registry bundles and git checkouts |
+| `MORA_REGISTRY_URL` | `https://registry.mora-lang.org` | Package Manager | Base URL for `mora publish` and versioned `mora pkg add` |
+| `MORA_REGISTRY_TOKEN` | *(none)* | Package Manager | Bearer token sent when publishing via `mora publish` |
+| `MORA_HYBRID` | `1` (under `--hybrid`) | Hybrid Offload | Set to `0` to disable `--hybrid` C99 worker IPC offload at runtime |
+| `MORA_HYBRID_TRACE` | `0` | Hybrid Offload | Set to `1` to log `--hybrid` C99 IPC dispatches to `stderr` |
 
 `mora run` and `mora test` automatically load `<file_dir>/.env` and `./.env` without overwriting variables already exported in the caller's shell.
 
@@ -121,7 +127,7 @@ Exact constants from [`src/diagnostic.rs`](../src/diagnostic.rs):
 
 ## 5. Built-In LSP 3.17 Server (`mora lsp`)
 
-`mora lsp` (`src/lsp.rs`) runs a zero-external-server LSP 3.17 JSON-RPC interface over `stdio` (`Content-Length` framed, 16 MiB cap):
+`mora lsp` (`src/lsp/`) runs a zero-external-server LSP 3.17 JSON-RPC interface over `stdio` (`Content-Length` framed, 16 MiB cap):
 
 - **`textDocumentSync` (`1` - Full)** with live diagnostics (`E0101`–`E0501`, including open editor buffer overrides across multi-file `import`s)
 - **`hoverProvider`:** displays inferred tensor shapes (`f32[Batch, D]`, `f32[?N, 1536]`), functions, schemas, Transformer builtins, and test assertions
@@ -132,6 +138,6 @@ Exact constants from [`src/diagnostic.rs`](../src/diagnostic.rs):
 - **`semanticTokensProvider` (`full`):** semantic token stream covering keywords, tensor `Dim` parameters (`Batch`, `?N`), Vermilion `@` highlight, functions, schemas, parameters, locals, fields, strings, numbers, and comments aligned with [`DESIGN.md`](../DESIGN.md)
 - **`documentFormattingProvider`:** canonical formatting via `mora fmt`
 - **`documentSymbolProvider`:** outlines `fn`, `extern fn`, `schema`, and `test "..."` blocks
-- **`completionProvider` (`triggerCharacters: ["."]`):** keywords, builtins (`argmax`, `l2_norm`, `cosine_sim`, `topk`, `sum`, `mean`, `len`), types (`map`, `ProcResult`), namespace methods (`llm.`, `mcp.`, `db.`, `str.`, `os.`, `proc.`, `time.`, `io.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`), and in-scope symbols
+- **`completionProvider` (`triggerCharacters: ["."]`):** keywords (`enum`, `match`, `select`), builtins (`argmax`, `l2_norm`, `cosine_sim`, `topk`, `sum`, `mean`, `len`), types (`map`, `Option`, `Result`, `chan`, `ProcResult`, `ChildProc`, `UnixListener`, `UnixStream`), namespace methods (`llm.`, `mcp.`, `db.`, `str.`, `os.`, `proc.`, `unix.`, `time.`, `io.`, `gguf.`, `autograd.`, `http.`, `json.`, `toml.`, `fs.`, `env.`, `py.`), and in-scope symbols
 
 See the [Editor Integrations Hub](../editors/README.md) for pre-packaged setup across VS Code, Antigravity IDE, Zed, FluxCode, Neovim, Helix, Sublime Text, and Emacs.

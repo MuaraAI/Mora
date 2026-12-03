@@ -16,14 +16,14 @@ This guide covers installing Mora via 1-command/OS packages or building from sou
   ```powershell
   irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
   ```
-  Or double-click `mora-0.2.0-setup-x86_64.exe` from [GitHub Releases](https://github.com/MuaraAI/Mora/releases).
+  Or double-click `mora-0.3.0-setup-x86_64.exe` from [GitHub Releases](https://github.com/MuaraAI/Mora/releases).
 - **Debian / Ubuntu (`.deb` for `amd64` & `arm64`):**
   ```bash
-  sudo apt install ./mora_0.2.0_amd64.deb
+  sudo apt install ./mora_0.3.0_amd64.deb
   ```
 - **Arch / CachyOS / Manjaro (`pacman` for `x86_64` & `aarch64`):**
   ```bash
-  sudo pacman -U mora-0.2.0-1-x86_64.pkg.tar.zst
+  sudo pacman -U mora-0.3.0-1-x86_64.pkg.tar.zst
   ```
 
 See [`packaging/README.md`](../packaging/README.md) for Homebrew tap and AUR `PKGBUILD` templates.

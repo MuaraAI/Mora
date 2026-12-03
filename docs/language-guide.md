@@ -11,8 +11,9 @@ Mora (`.mr`) combines concise brace syntax, Copy-on-Write (CoW) value semantics,
 - **Braces without semicolons:** Blocks use `{ ... }`, and statements do not use `;`.
 - **Comments:** Line comments `// ...` and nested/block comments `/* ... */` (preserved by `mora fmt`).
 - **Top-level items only:** A `.mr` file may only contain top-level:
-  - `import "./rel/path.mr"`
+  - `import "./rel/path.mr"` or `import "pkg"`
   - `schema Name { ... }`
+  - `enum Name { Variant, Payload(T1, T2) }`
   - `fn name(...) -> Ret { ... }` (omit `-> Ret` for `void`)
   - `extern fn name(...) -> Ret`
   - `test "description" { ... }`
@@ -32,7 +33,7 @@ import "math_pkg/extra"
 
 - **Relative imports** (`./...`, `../...`, `/...`) resolve relative to the importing file (`module_loader.rs`).
 - **Package imports** (such as `import "math_pkg"` or `import "math_pkg/sub"`) look up `[dependencies]` in the nearest `mora.toml` walking upward from the importing file (`manifest.rs`).
-- **Project scaffolding & lockfile:** Use `mora init [dir]`, `mora pkg add <name> --path <dir>`, `mora pkg check`, and `mora pkg lock` (generates deterministic SHA-256 `mora.lock`).
+- **Project scaffolding, registry & lockfile:** Use `mora init [dir]`, `mora pkg add <name> --path <dir>` (or `--git <url>` / `--version <ver> [--registry <url>]`), `mora pkg check`, `mora pkg lock` (generates deterministic SHA-256 `mora.lock`), and `mora publish` / `mora pkg publish`.
 - **Diamond imports** (multiple modules importing the same shared file) are automatically deduplicated in DFS post-order.
 - **Diagnostics with source maps:** Type, shape, parse, and runtime errors inside imported modules report their original `file:line:col` cleanly.
 - Missing files, undeclared packages, or circular imports fail statically with **`E0204`**.
@@ -45,26 +46,35 @@ import "math_pkg/extra"
 
 | Type | Description | Notes |
 | --- | --- | --- |
-| `i64` | 64-bit signed integer | Used for counts, indices, token IDs, HTTP statuses (not `int`) |
-| `f32` | 32-bit floating point | Default scalar and tensor element type |
+| `i64` | 64-bit signed integer | Counts, indices, token IDs, HTTP statuses (decimal, `0o` octal, and `0x` hex literals; never `int`) |
+| `f32` | 32-bit floating point | Default scalar and tensor element type (supports scientific notation e.g. `1e-5`) |
 | `bool` | Boolean (`true` / `false`) | Used in conditionals and `assert` |
 | `str` | UTF-8 string | Concatenates with `+`; `len(s)` / `.len()` returns length |
 | `error` | Caught error value in `catch e` | Exposes `.kind: str` and `.message: str` |
-| `Request` | Incoming HTTP request | Passed to `http.serve` handler functions |
-| `Response` | Outgoing HTTP response | Built with `http.text`, `http.json`, `http.response` |
-| `ProcResult` | Subprocess output | Returned by `proc.run` with `.status: i64`, `.stdout: str`, `.stderr: str` |
+| `Request` | Incoming HTTP request | Passed to `http.serve` handlers (`.headers`, `.header(name)`) |
+| `Response` | Outgoing or fetched HTTP response | Built with `http.text`/`json`/`response` or returned by `http.request` |
+| `ProcResult` | Synchronous subprocess output | Returned by `proc.run` with `.status: i64`, `.stdout: str`, `.stderr: str` |
+| `ChildProc` | Async bidirectional subprocess | Returned by `proc.spawn` with `.pid()`, `.write_line()`, `.read_line()`, `.wait()`, `.kill()`, etc. |
+| `UnixListener` | Unix domain socket listener | Returned by `unix.listen(path, [mode])` with `.accept([timeout_ms])`, `.close()`, `.path()` |
+| `UnixStream` | Connected Unix socket stream | Returned by `unix.connect(path)` / `.accept()` with `.read_line()`, `.write_line()`, `.close()` |
 
 Conversions: `str(v)`, `int(v)`, `float(v)`.
 
-### Compound Types
+### Compound & Algebraic Sum Types
 
 | Type | Syntax / Example | Notes |
 | --- | --- | --- |
-| `schema` | `schema Answer { text: str, confidence: f32 }` | Struct + strict LLM/JSON validation contract |
+| `schema` | `schema Answer { text: str, confidence: f32 }` | Struct + strict JSON/TOML/LLM validation contract (`Option[T]` fields are optional/nullable) |
+| `enum` | `enum Msg { Ready(str), Exit(i64) }` | Tagged union matched exhaustively via `match` (`list[Self]`/`map[K, Self]` recursive ASTs allowed) |
+| `Option[T]` | `Some(val)` / `None` | Methods: `.is_some()`, `.is_none()`, `.unwrap_or(default)` |
+| `Result[T, E]` | `Ok(val)` / `Err(err)` | Methods: `.is_ok()`, `.is_err()`, `.unwrap_or(default)`, `.ok()`, `.err()` |
 | `list[T]` | `var xs: list[str] = []` | Homogeneous dynamic list; empty lists require explicit `: list[T]` |
 | `map[K, V]` | `var m: map[str, i64] = { "a": 1 }` | Ordered key-value map (`K` in `str`, `i64`, `bool`); `{}` requires annotation |
 | `Task[T]` | `let t: Task[Answer] = spawn work()` | Async task handle resolved via `join(t) -> T` |
-| `f32[...]` | `f32[Batch, 512]`, `f32[?N, 1536]` | Static/symbolic/boundary rank-N `f32` tensor |
+| `chan[T]` | `let ch: chan[str] = chan(8)` | Typed FIFO channel (`chan([cap])` / `chan.new(T, [cap])`) for `spawn` & `select` |
+| `f32[...]` | `f32[Batch, D * 4]`, `f32[?N, 1536]` | Static/symbolic arithmetic (`+ - * /`)/boundary rank-N `f32` tensor |
+
+**Exhaustive `match` & postfix `?`:** Match `enum`, `Option[T]`, `Result[T, E]`, `bool`, `i64`, or `str` via `match expr { Pattern => body }` (unhandled variants fail statically with `E0310`). Inside functions returning `Option[T]` or `Result[T, E]`, postfix `expr?` short-circuits and propagates `None`/`Err` directly to the caller (never caught by `try/catch`).
 
 ---
 
@@ -165,6 +175,7 @@ Guaranteed values of `e.kind`:
 - `"runtime"` (`E0401`): general runtime, filesystem (`fs.*`), or missing `env` key
 - `"shape"` (`E0402`): runtime tensor `?N` mismatch or invalid runtime shape/axis
 - `"json"` (`E0403`): invalid JSON payload or schema field mismatch in `json.parse`
+- `"toml"`: invalid TOML syntax or schema field mismatch in `toml.parse`
 - `"http"` (`E0404`): network, DNS, TLS, or HTTP error in `http.*`
 - `"llm"` (`E0405`): missing `MORA_LLM_API_KEY`, upstream API failure, or retries exhausted
 - `"python"` (`E0406`): Python subprocess or bridge schema validation failure
@@ -172,7 +183,10 @@ Guaranteed values of `e.kind`:
 - `"assertion"` (`E0408`): failed `assert`, `assert_eq`, or `assert_near`
 - `"db"` (`E0409`): SQLite query or vector store error in `db.*`
 - `"mcp"` (`E0410`): MCP stdio/HTTP JSON-RPC error in `mcp.*`
-- `"proc"`: subprocess spawn failure in `proc.run` (`os.exit(code)` bypasses `try/catch` to exit immediately)
+- `"proc"`: subprocess spawn, timeout, or stdio pipe failure in `proc.*`
+- `"chan"`: channel timeout or invalid channel operation in `chan[T]`
+- `"os"`: OS control failure in `os.chmod` / `os.signal_chan` (`os.exit(code)` bypasses `try/catch` to exit immediately)
+- `"unix"`: Unix domain socket error in `unix.*` (`UnixListener` / `UnixStream`)
 
 *(See [Native AOT, VM & C FFI](native-aot-and-vm.md) regarding `try/catch` and `--vm`/`--native`.)*
 

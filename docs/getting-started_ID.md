@@ -16,14 +16,14 @@ Panduan ini membahas instalasi Mora via 1-perintah/paket OS maupun build dari so
   ```powershell
   irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
   ```
-  Atau klik 2x `mora-0.2.0-setup-x86_64.exe` dari [GitHub Releases](https://github.com/MuaraAI/Mora/releases).
+  Atau klik 2x `mora-0.3.0-setup-x86_64.exe` dari [GitHub Releases](https://github.com/MuaraAI/Mora/releases).
 - **Debian / Ubuntu (`.deb` untuk `amd64` & `arm64`):**
   ```bash
-  sudo apt install ./mora_0.2.0_amd64.deb
+  sudo apt install ./mora_0.3.0_amd64.deb
   ```
 - **Arch / CachyOS / Manjaro (`pacman` untuk `x86_64` & `aarch64`):**
   ```bash
-  sudo pacman -U mora-0.2.0-1-x86_64.pkg.tar.zst
+  sudo pacman -U mora-0.3.0-1-x86_64.pkg.tar.zst
   ```
 
 Lihat [`packaging/README_ID.md`](../packaging/README_ID.md) untuk templat Homebrew tap dan AUR `PKGBUILD`.

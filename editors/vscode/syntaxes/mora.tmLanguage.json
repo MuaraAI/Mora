@@ -67,11 +67,11 @@
       "patterns": [
         {
           "name": "keyword.control.mora",
-          "match": "\\b(if|else|while|for|in|break|continue|return|try|catch|spawn)\\b"
+          "match": "\\b(if|else|while|for|in|break|continue|return|try|catch|spawn|match|select|default)\\b"
         },
         {
           "name": "keyword.declaration.mora",
-          "match": "\\b(import|schema|fn|extern|test|let|var)\\b"
+          "match": "\\b(import|schema|enum|fn|extern|test|let|var)\\b"
         }
       ]
     },
@@ -79,7 +79,7 @@
       "patterns": [
         {
           "name": "storage.type.primitive.mora",
-          "match": "\\b(f32|i64|bool|str|list|Task|Request|Response|error)\\b"
+          "match": "\\b(f32|i64|bool|str|list|map|chan|Option|Result|Task|Request|Response|ProcResult|ChildProc|UnixListener|UnixStream|error)\\b"
         }
       ]
     },
@@ -87,7 +87,7 @@
       "patterns": [
         {
           "name": "support.class.namespace.mora",
-          "match": "\\b(llm|http|json|fs|env|gguf|autograd|py)\\b(?=\\s*\\.)"
+          "match": "\\b(llm|http|json|toml|fs|env|gguf|autograd|py|mcp|db|str|time|io|os|proc|unix|chan)\\b(?=\\s*\\.)"
         }
       ]
     },
@@ -95,7 +95,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.mora",
-          "match": "\\b(rmsnorm|silu|rope|embed|cache_write|kv_attention|causal_attention|zeros|ones|rand|relu|transpose|exp|log|sigmoid|tanh|softmax|argmax|sum|mean|mse_loss|cross_entropy|assert|assert_eq|assert_near|print|len|str|int|float|append|join)\\b(?=\\s*\\()"
+          "match": "\\b(rmsnorm|silu|rope|embed|cache_write|kv_attention|causal_attention|zeros|ones|rand|relu|transpose|exp|log|sigmoid|tanh|softmax|argmax|sum|mean|mse_loss|cross_entropy|l2_norm|cosine_sim|topk|chan|timeout|assert|assert_eq|assert_near|print|len|str|int|float|append|join)\\b(?=\\s*\\()"
         }
       ]
     },
@@ -104,14 +104,30 @@
         {
           "name": "constant.language.boolean.mora",
           "match": "\\b(true|false)\\b"
+        },
+        {
+          "name": "constant.language.enum-variant.mora",
+          "match": "\\b(Some|None|Ok|Err)\\b"
         }
       ]
     },
     "numbers": {
       "patterns": [
         {
+          "name": "constant.numeric.hex.mora",
+          "match": "\\b0[xX][0-9a-fA-F_]+\\b"
+        },
+        {
+          "name": "constant.numeric.octal.mora",
+          "match": "\\b0[oO][0-7_]+\\b"
+        },
+        {
           "name": "constant.numeric.float.mora",
-          "match": "\\b[0-9]+\\.[0-9]+\\b"
+          "match": "\\b[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)?\\b"
+        },
+        {
+          "name": "constant.numeric.float.scientific.mora",
+          "match": "\\b[0-9]+[eE][+-]?[0-9]+\\b"
         },
         {
           "name": "constant.numeric.integer.mora",
@@ -127,7 +143,15 @@
         },
         {
           "name": "keyword.operator.arrow.mora",
-          "match": "->"
+          "match": "(->|=>)"
+        },
+        {
+          "name": "keyword.operator.namespace.mora",
+          "match": "::"
+        },
+        {
+          "name": "keyword.operator.try.mora",
+          "match": "\\?"
         },
         {
           "name": "keyword.operator.range.mora",
@@ -143,7 +167,7 @@
         },
         {
           "name": "keyword.operator.arithmetic.mora",
-          "match": "[+\\-*/=]"
+          "match": "[+\\-*/%=]"
         }
       ]
     }

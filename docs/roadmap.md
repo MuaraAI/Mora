@@ -1,12 +1,12 @@
-# Honest v0.2 Scope, Best-Fit Workloads & Roadmap
+# Honest v0.3 Scope, Best-Fit Workloads & Roadmap
 
 > Language: **English** | [Bahasa Indonesia](roadmap_ID.md)
 
-This document states what **Mora v0.2.0** already delivers reliably today, where it is not yet the right tool, and what upgrades are planned next.
+This document states what **Mora v0.3.0** already delivers reliably today, where it is not yet the right tool, and the completed Phase 1-4 roadmap status.
 
 ---
 
-## 1. Where Mora v0.2.0 Shines Today
+## 1. Where Mora v0.3.0 Shines Today
 
 1. **Fast-Starting CLI AI Agents, MCP Servers, Structured Extractors & Edge Gateways:**
    - Single-binary bundles (`mora build`) measure **`~3.74 MiB`** with full `mora-rt` (`3,917,344 B` runtime stub) or **`~1.20 MiB`** (`1,258,424 B` stub / `1,258,853 B` app bundle, `72.9%` smaller than full `4,645,408 B` `mora` CLI) with `--slim` / `--no-default-features`, paired with `6.03 ms` IDE MCP cold-start and `~6.4 MiB` Peak RSS (`6.94 ms` on Suite 1 baseline), outperforming `bun --compile` (`109.2 MB`), Node (`~79–104 MiB` RSS), and Python (`~14–60 MiB` RSS).
@@ -22,7 +22,7 @@ This document states what **Mora v0.2.0** already delivers reliably today, where
 
 ---
 
-## 2. Honest v0.2 Limitations
+## 2. Honest v0.3 Limitations
 
 - **GPU Compute Scope:** Vulkan 1.0 Compute (`--gpu=vulkan` / `--gpu=auto`) executes live GPU kernels across `GPU_MATMUL_FUSED`, 2D@2D `MatMul`, and matching-shape elementwise ops; `--gpu=cuda` and `--gpu=metal` emit compilable `.cu` / `.mm` runtimes and `--emit-gpu` kernels (host compilation requires NVIDIA `nvcc` or macOS Xcode Metal SDK). Distributed multi-GPU training and high-throughput LLM serving still belong in PyTorch, JAX, or dedicated inference engines.
 - **Interpreter/Native split (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, non-literal `json.*`, `toml.*`, `py.*`, `gguf.save`, `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, and `try`/`catch` execute in the Interpreter / Bundler (`E0501` under `--vm`/`--native`), while `str.*`, `list[T]`, `map[K, V]`, `for-in`, full `schema`, `enum` (including recursive ASTs via `list[Self]`/`map[K, Self]`), `Option[T]`, `Result[T, E]`, exhaustive `match`, postfix `?`, `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`/`ProcResult`, and `io.{eprint, read_line}` compile directly to standalone C99 via `--native` (`C99_SYS_RUNTIME` / `C99_OS_RUNTIME`).
