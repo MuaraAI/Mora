@@ -1,0 +1,17 @@
+# Example configuration for mora-registry (use MORA_REGISTRY_CONFIG=/path/to/registry.toml)
+# Environment variables (MORA_REGISTRY_*) override values set in this file.
+
+addr = "127.0.0.1:8787"
+db_path = "./mora_registry.db"
+
+# Leave token empty for open local testing, or set via MORA_REGISTRY_TOKEN in production.
+token = ""
+
+# Set true to also require Authorization: Bearer <token> on GET endpoints.
+read_auth = false
+
+# Set true only in development if re-publishing the exact same name+version should overwrite.
+allow_overwrite = false
+
+# HTTP worker threads for http.serve (1..=32)
+workers = 2

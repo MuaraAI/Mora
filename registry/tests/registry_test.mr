@@ -1,0 +1,109 @@
+// Unit tests for mora-registry pure-Mora SHA-256, bundle validation, and SQLite persistence.
+import "../src/sha256.mr"
+import "../src/validate.mr"
+import "../src/storage.mr"
+import "../src/config.mr"
+fn cleanup_db(path: str) {
+    try {
+        if fs.exists(path) {
+            fs.remove(path)
+        }
+        if fs.exists(path + "-wal") {
+            fs.remove(path + "-wal")
+        }
+        if fs.exists(path + "-shm") {
+            fs.remove(path + "-shm")
+        }
+    } catch _e {
+    }
+}
+
+test "sha256 matches FIPS 180-4 vectors and handles multi-byte UTF-8" {
+    assert_eq(sha256_str_hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assert_eq(sha256_str_hex("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+    var empty: list[i64] = []
+    let utf8_bytes = append_utf8_bytes(empty, "μ")
+    assert_eq(len("μ"), 1)
+    assert_eq(utf8_bytes.len(), 2)
+    assert_eq(utf8_bytes[0], 206)
+    assert_eq(utf8_bytes[1], 188)
+    assert_eq(sha256_str_hex("μ"), sha256_bytes_hex([206, 188]))
+}
+
+test "canonical bundle sha256 is independent of map insertion order" {
+    var m1: map[str, str] = {}
+    m1["src/main.mr"] = "fn add(a: i64, b: i64) -> i64 { return a + b }\n"
+    m1["mora.toml"] = "[package]\nname = \"reg_math\"\nversion = \"0.1.0\"\nentry = \"src/main.mr\"\n"
+
+    var m2: map[str, str] = {}
+    m2["mora.toml"] = "[package]\nname = \"reg_math\"\nversion = \"0.1.0\"\nentry = \"src/main.mr\"\n"
+    m2["src/main.mr"] = "fn add(a: i64, b: i64) -> i64 { return a + b }\n"
+
+    assert_eq(compute_bundle_sha256(m1), compute_bundle_sha256(m2))
+}
+
+test "validate_package_bundle accepts valid bundles and rejects unsafe or tampered payloads" {
+    let toml_txt = "[package]\nname = \"demo_pkg\"\nversion = \"0.1.0\"\nentry = \"src/lib.mr\"\n"
+    let lib_txt = "// UTF-8: μ = 3.14\nfn double(x: i64) -> i64 { return x * 2 }\n"
+    var by_path: map[str, str] = {}
+    by_path["mora.toml"] = toml_txt
+    by_path["src/lib.mr"] = lib_txt
+    let valid_sha = compute_bundle_sha256(by_path)
+
+    let ok_bundle = PackageBundle { format: "mora-pkg-v1", name: "demo_pkg", version: "0.1.0", description: "test pkg", entry: "src/lib.mr", sha256: valid_sha, files: [PackageFile { path: "mora.toml", content: toml_txt }, PackageFile { path: "src/lib.mr", content: lib_txt }] }
+    let ok_res = validate_package_bundle(ok_bundle, "demo_pkg", "0.1.0")
+    assert(ok_res.is_ok())
+
+    let tampered = PackageBundle { format: "mora-pkg-v1", name: "demo_pkg", version: "0.1.0", description: "test pkg", entry: "src/lib.mr", sha256: "0000000000000000000000000000000000000000000000000000000000000000", files: [PackageFile { path: "mora.toml", content: toml_txt }, PackageFile { path: "src/lib.mr", content: lib_txt }] }
+    assert(validate_package_bundle(tampered, "demo_pkg", "0.1.0").is_err())
+
+    let traversal = PackageBundle { format: "mora-pkg-v1", name: "demo_pkg", version: "0.1.0", description: "bad", entry: "src/lib.mr", sha256: valid_sha, files: [PackageFile { path: "mora.toml", content: toml_txt }, PackageFile { path: "../evil.mr", content: lib_txt }] }
+    assert(validate_package_bundle(traversal, "demo_pkg", "0.1.0").is_err())
+
+    let missing_manifest = PackageBundle { format: "mora-pkg-v1", name: "demo_pkg", version: "0.1.0", description: "bad", entry: "src/lib.mr", sha256: valid_sha, files: [PackageFile { path: "src/lib.mr", content: lib_txt }] }
+    assert(validate_package_bundle(missing_manifest, "demo_pkg", "0.1.0").is_err())
+
+    assert(!is_valid_pkg_name("../bad"))
+    assert(is_valid_pkg_name("reg_math-1"))
+    assert(!is_valid_pkg_version("1.0..2"))
+    assert(is_valid_pkg_version("0.3.0-rc.1"))
+}
+
+test "sqlite storage handles store, conflict, fetch download tracking, and queries" {
+    let tmp_base = env.get_or("TMPDIR", "/tmp")
+    let db_file = tmp_base + "/mora_reg_unit_" + str(os.pid()) + ".db"
+    cleanup_db(db_file)
+
+    init_db(db_file)
+    let empty_stats = get_registry_stats(db_file)
+    assert_eq(empty_stats.packages, 0)
+    assert_eq(empty_stats.versions, 0)
+
+    let info = ValidatedBundle { name: "reg_math", version: "0.1.0", description: "math helper", entry: "src/lib.mr", sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", files_count: 2, total_bytes: 120 }
+    let raw_json = "{\"name\":\"reg_math\",\"version\":\"0.1.0\"}"
+
+    assert(store_package(db_file, info, raw_json, false).is_ok())
+    let dup = store_package(db_file, info, raw_json, false)
+    assert(dup.is_err())
+
+    let stats1 = get_registry_stats(db_file)
+    assert_eq(stats1.packages, 1)
+    assert_eq(stats1.versions, 1)
+
+    let got = fetch_package(db_file, "reg_math", "0.1.0")
+    assert(got.is_some())
+    let vers = list_package_versions(db_file, "reg_math")
+    assert_eq(vers.len(), 1)
+    assert_eq(vers[0].downloads, 1)
+
+    let listed = list_all_packages(db_file, "math")
+    assert_eq(listed.len(), 1)
+    assert_eq(listed[0].latest_version, "0.1.0")
+    assert_eq(listed[0].total_downloads, 1)
+
+    let miss = list_all_packages(db_file, "nonexistent")
+    assert_eq(miss.len(), 0)
+
+    cleanup_db(db_file)
+}

@@ -1,0 +1,284 @@
+// Pure-Mora FIPS 180-4 SHA-256 and deterministic mora-pkg-v1 bundle hashing.
+fn sha_u32_pow2() -> list[i64] {
+    var p2: list[i64] = []
+    var v = 1
+    for _i in 0..33 {
+        p2.push(v)
+        v = v * 2
+    }
+    return p2
+}
+
+fn sha_nibble_xor_table() -> list[i64] {
+    var tbl: list[i64] = []
+    for a in 0..16 {
+        let a0 = a % 2
+        let a1 = (a / 2) % 2
+        let a2 = (a / 4) % 2
+        let a3 = (a / 8) % 2
+        for b in 0..16 {
+            let b0 = b % 2
+            let b1 = (b / 2) % 2
+            let b2 = (b / 4) % 2
+            let b3 = (b / 8) % 2
+            var r = 0
+            if a0 != b0 {
+                r = r + 1
+            }
+            if a1 != b1 {
+                r = r + 2
+            }
+            if a2 != b2 {
+                r = r + 4
+            }
+            if a3 != b3 {
+                r = r + 8
+            }
+            tbl.push(r)
+        }
+    }
+    return tbl
+}
+
+fn sha_nibble_and_table() -> list[i64] {
+    var tbl: list[i64] = []
+    for a in 0..16 {
+        let a0 = a % 2
+        let a1 = (a / 2) % 2
+        let a2 = (a / 4) % 2
+        let a3 = (a / 8) % 2
+        for b in 0..16 {
+            let b0 = b % 2
+            let b1 = (b / 2) % 2
+            let b2 = (b / 4) % 2
+            let b3 = (b / 8) % 2
+            var r = 0
+            if a0 == 1 && b0 == 1 {
+                r = r + 1
+            }
+            if a1 == 1 && b1 == 1 {
+                r = r + 2
+            }
+            if a2 == 1 && b2 == 1 {
+                r = r + 4
+            }
+            if a3 == 1 && b3 == 1 {
+                r = r + 8
+            }
+            tbl.push(r)
+        }
+    }
+    return tbl
+}
+
+fn sha_xor3(x: i64, y: i64, z: i64, x4: list[i64]) -> i64 {
+    let n0 = x4[x4[(x % 16) * 16 + (y % 16)] * 16 + (z % 16)]
+    let n1 = x4[x4[((x / 16) % 16) * 16 + ((y / 16) % 16)] * 16 + ((z / 16) % 16)]
+    let n2 = x4[x4[((x / 256) % 16) * 16 + ((y / 256) % 16)] * 16 + ((z / 256) % 16)]
+    let n3 = x4[x4[((x / 4096) % 16) * 16 + ((y / 4096) % 16)] * 16 + ((z / 4096) % 16)]
+    let n4 = x4[x4[((x / 65536) % 16) * 16 + ((y / 65536) % 16)] * 16 + ((z / 65536) % 16)]
+    let n5 = x4[x4[((x / 1048576) % 16) * 16 + ((y / 1048576) % 16)] * 16 + ((z / 1048576) % 16)]
+    let n6 = x4[x4[((x / 16777216) % 16) * 16 + ((y / 16777216) % 16)] * 16 + ((z / 16777216) % 16)]
+    let n7 = x4[x4[((x / 268435456) % 16) * 16 + ((y / 268435456) % 16)] * 16 + ((z / 268435456) % 16)]
+    return n0 + n1 * 16 + n2 * 256 + n3 * 4096 + n4 * 65536 + n5 * 1048576 + n6 * 16777216 + n7 * 268435456
+}
+
+fn sha_ch(e: i64, f: i64, g: i64, x4: list[i64], a4: list[i64]) -> i64 {
+    let e0 = e % 16
+    let n0 = x4[a4[e0 * 16 + (f % 16)] * 16 + a4[(15 - e0) * 16 + (g % 16)]]
+    let e1 = (e / 16) % 16
+    let n1 = x4[a4[e1 * 16 + ((f / 16) % 16)] * 16 + a4[(15 - e1) * 16 + ((g / 16) % 16)]]
+    let e2 = (e / 256) % 16
+    let n2 = x4[a4[e2 * 16 + ((f / 256) % 16)] * 16 + a4[(15 - e2) * 16 + ((g / 256) % 16)]]
+    let e3 = (e / 4096) % 16
+    let n3 = x4[a4[e3 * 16 + ((f / 4096) % 16)] * 16 + a4[(15 - e3) * 16 + ((g / 4096) % 16)]]
+    let e4 = (e / 65536) % 16
+    let n4 = x4[a4[e4 * 16 + ((f / 65536) % 16)] * 16 + a4[(15 - e4) * 16 + ((g / 65536) % 16)]]
+    let e5 = (e / 1048576) % 16
+    let n5 = x4[a4[e5 * 16 + ((f / 1048576) % 16)] * 16 + a4[(15 - e5) * 16 + ((g / 1048576) % 16)]]
+    let e6 = (e / 16777216) % 16
+    let n6 = x4[a4[e6 * 16 + ((f / 16777216) % 16)] * 16 + a4[(15 - e6) * 16 + ((g / 16777216) % 16)]]
+    let e7 = (e / 268435456) % 16
+    let n7 = x4[a4[e7 * 16 + ((f / 268435456) % 16)] * 16 + a4[(15 - e7) * 16 + ((g / 268435456) % 16)]]
+    return n0 + n1 * 16 + n2 * 256 + n3 * 4096 + n4 * 65536 + n5 * 1048576 + n6 * 16777216 + n7 * 268435456
+}
+
+fn sha_maj(a: i64, b: i64, c: i64, x4: list[i64], a4: list[i64]) -> i64 {
+    let a0 = a % 16
+    let b0 = b % 16
+    let c0 = c % 16
+    let n0 = x4[x4[a4[a0 * 16 + b0] * 16 + a4[a0 * 16 + c0]] * 16 + a4[b0 * 16 + c0]]
+    let a1 = (a / 16) % 16
+    let b1 = (b / 16) % 16
+    let c1 = (c / 16) % 16
+    let n1 = x4[x4[a4[a1 * 16 + b1] * 16 + a4[a1 * 16 + c1]] * 16 + a4[b1 * 16 + c1]]
+    let a2 = (a / 256) % 16
+    let b2 = (b / 256) % 16
+    let c2 = (c / 256) % 16
+    let n2 = x4[x4[a4[a2 * 16 + b2] * 16 + a4[a2 * 16 + c2]] * 16 + a4[b2 * 16 + c2]]
+    let a3 = (a / 4096) % 16
+    let b3 = (b / 4096) % 16
+    let c3 = (c / 4096) % 16
+    let n3 = x4[x4[a4[a3 * 16 + b3] * 16 + a4[a3 * 16 + c3]] * 16 + a4[b3 * 16 + c3]]
+    let a4n = (a / 65536) % 16
+    let b4n = (b / 65536) % 16
+    let c4n = (c / 65536) % 16
+    let n4 = x4[x4[a4[a4n * 16 + b4n] * 16 + a4[a4n * 16 + c4n]] * 16 + a4[b4n * 16 + c4n]]
+    let a5 = (a / 1048576) % 16
+    let b5 = (b / 1048576) % 16
+    let c5 = (c / 1048576) % 16
+    let n5 = x4[x4[a4[a5 * 16 + b5] * 16 + a4[a5 * 16 + c5]] * 16 + a4[b5 * 16 + c5]]
+    let a6 = (a / 16777216) % 16
+    let b6 = (b / 16777216) % 16
+    let c6 = (c / 16777216) % 16
+    let n6 = x4[x4[a4[a6 * 16 + b6] * 16 + a4[a6 * 16 + c6]] * 16 + a4[b6 * 16 + c6]]
+    let a7 = (a / 268435456) % 16
+    let b7 = (b / 268435456) % 16
+    let c7 = (c / 268435456) % 16
+    let n7 = x4[x4[a4[a7 * 16 + b7] * 16 + a4[a7 * 16 + c7]] * 16 + a4[b7 * 16 + c7]]
+    return n0 + n1 * 16 + n2 * 256 + n3 * 4096 + n4 * 65536 + n5 * 1048576 + n6 * 16777216 + n7 * 268435456
+}
+
+fn sha_rotr32(a: i64, n: i64, p2: list[i64]) -> i64 {
+    let hi = a / p2[n]
+    let lo = a % p2[n]
+    return hi + lo * p2[32 - n]
+}
+
+fn sha_u32_hex(w: i64, p2: list[i64]) -> str {
+    let hex = "0123456789abcdef"
+    var s = ""
+    for i in 0..8 {
+        let shift = (7 - i) * 4
+        let nib = (w / p2[shift]) % 16
+        s = s + str.slice(hex, nib, nib + 1)
+    }
+    return s
+}
+
+fn append_utf8_bytes(dst: list[i64], s: str) -> list[i64] {
+    var out = dst
+    // len(s) returns Unicode scalar count; UTF-8 byte length is always >= char count.
+    let char_len = len(s)
+    for i in 0..char_len {
+        out.push(str.byte_at(s, i))
+    }
+    var idx = char_len
+    var more = true
+    while more {
+        try {
+            out.push(str.byte_at(s, idx))
+            idx = idx + 1
+        } catch _e {
+            more = false
+        }
+    }
+    return out
+}
+
+fn sha256_bytes_hex(input_bytes: list[i64]) -> str {
+    let p2 = sha_u32_pow2()
+    let x4 = sha_nibble_xor_table()
+    let a4 = sha_nibble_and_table()
+    let m32 = p2[32]
+    let k: list[i64] = [1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221, 3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580, 3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895, 666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037, 2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344, 430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298]
+    var h0 = 1779033703
+    var h1 = 3144134277
+    var h2 = 1013904242
+    var h3 = 2773480762
+    var h4 = 1359893119
+    var h5 = 2600822924
+    var h6 = 528734635
+    var h7 = 1541459225
+
+    var bytes = input_bytes
+    let msg_len = bytes.len()
+    let bit_len = msg_len * 8
+    bytes.push(128)
+    while (bytes.len() % 64) != 56 {
+        bytes.push(0)
+    }
+    let bit_len_hi = bit_len / m32
+    let bit_len_lo = bit_len % m32
+    for bi in 0..4 {
+        let shift_bits = (3 - bi) * 8
+        bytes.push((bit_len_hi / p2[shift_bits]) % 256)
+    }
+    for bi in 0..4 {
+        let shift_bits = (3 - bi) * 8
+        bytes.push((bit_len_lo / p2[shift_bits]) % 256)
+    }
+
+    var off = 0
+    while off < bytes.len() {
+        var w: list[i64] = []
+        for wi in 0..16 {
+            let b0 = bytes[off + wi * 4]
+            let b1 = bytes[off + wi * 4 + 1]
+            let b2 = bytes[off + wi * 4 + 2]
+            let b3 = bytes[off + wi * 4 + 3]
+            w.push(b0 * 16777216 + b1 * 65536 + b2 * 256 + b3)
+        }
+        for wi in 16..64 {
+            let x1 = w[wi - 15]
+            let x2 = w[wi - 2]
+            let s0 = sha_xor3(sha_rotr32(x1, 7, p2), sha_rotr32(x1, 18, p2), x1 / 8, x4)
+            let s1 = sha_xor3(sha_rotr32(x2, 17, p2), sha_rotr32(x2, 19, p2), x2 / 1024, x4)
+            w.push((w[wi - 16] + s0 + w[wi - 7] + s1) % m32)
+        }
+
+        var a = h0
+        var b = h1
+        var c = h2
+        var d = h3
+        var e = h4
+        var f = h5
+        var g = h6
+        var hv = h7
+        for r in 0..64 {
+            let s1 = sha_xor3(sha_rotr32(e, 6, p2), sha_rotr32(e, 11, p2), sha_rotr32(e, 25, p2), x4)
+            let ch = sha_ch(e, f, g, x4, a4)
+            let t1 = (hv + s1 + ch + k[r] + w[r]) % m32
+            let s0 = sha_xor3(sha_rotr32(a, 2, p2), sha_rotr32(a, 13, p2), sha_rotr32(a, 22, p2), x4)
+            let maj = sha_maj(a, b, c, x4, a4)
+            let t2 = (s0 + maj) % m32
+            hv = g
+            g = f
+            f = e
+            e = (d + t1) % m32
+            d = c
+            c = b
+            b = a
+            a = (t1 + t2) % m32
+        }
+        h0 = (h0 + a) % m32
+        h1 = (h1 + b) % m32
+        h2 = (h2 + c) % m32
+        h3 = (h3 + d) % m32
+        h4 = (h4 + e) % m32
+        h5 = (h5 + f) % m32
+        h6 = (h6 + g) % m32
+        h7 = (h7 + hv) % m32
+        off = off + 64
+    }
+
+    return sha_u32_hex(h0, p2) + sha_u32_hex(h1, p2) + sha_u32_hex(h2, p2) + sha_u32_hex(h3, p2) + sha_u32_hex(h4, p2) + sha_u32_hex(h5, p2) + sha_u32_hex(h6, p2) + sha_u32_hex(h7, p2)
+}
+
+fn sha256_str_hex(s: str) -> str {
+    var empty: list[i64] = []
+    let raw = append_utf8_bytes(empty, s)
+    return sha256_bytes_hex(raw)
+}
+
+fn compute_bundle_sha256(by_path: map[str, str]) -> str {
+    // map.keys() iterates in lexicographical BTreeMap order, matching Rust's sorted bundle digest.
+    var buf: list[i64] = []
+    for p in by_path.keys() {
+        buf = append_utf8_bytes(buf, p)
+        buf.push(0)
+        buf = append_utf8_bytes(buf, by_path.get(p, ""))
+        buf.push(0)
+    }
+    return sha256_bytes_hex(buf)
+}

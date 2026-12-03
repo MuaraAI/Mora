@@ -1,0 +1,226 @@
+// Self-hostable mora-pkg-v1 HTTP package registry server.
+import "./sha256.mr"
+import "./validate.mr"
+import "./config.mr"
+import "./storage.mr"
+schema ErrorBody {
+    error: str
+}
+
+schema HealthBody {
+    ok: bool
+    service: str
+    protocol: str
+    version: str
+    packages: i64
+    versions: i64
+}
+
+schema PublishOkBody {
+    ok: bool
+    name: str
+    version: str
+    sha256: str
+    files: i64
+    bytes: i64
+}
+
+schema PackageListBody {
+    format: str
+    count: i64
+    packages: list[PackageSummary]
+}
+
+schema PackageDetailBody {
+    format: str
+    name: str
+    versions: list[VersionSummary]
+}
+
+fn json_err(status: i64, msg: str) -> Response {
+    return http.json(status, ErrorBody { error: msg })
+}
+
+fn is_authorized(req: Request, expected_token: str) -> bool {
+    if expected_token == "" {
+        return true
+    }
+    return req.header("Authorization") == ("Bearer " + expected_token)
+}
+
+fn extract_query_param(query: str, key: str) -> str {
+    if query == "" {
+        return ""
+    }
+    let pairs = str.split(query, "&")
+    for pair in pairs {
+        let prefix = key + "="
+        if str.starts_with(pair, prefix) {
+            return str.slice(pair, len(prefix), len(pair))
+        }
+    }
+    return ""
+}
+
+fn split_path_segments(path: str) -> list[str] {
+    let raw = str.split(path, "/")
+    var segs: list[str] = []
+    for s in raw {
+        if s != "" {
+            segs.push(s)
+        }
+    }
+    return segs
+}
+
+fn handle_publish(req: Request, cfg: RegistryConfig, pkg_name: str, pkg_ver: str) -> Response {
+    if !is_authorized(req, cfg.token) {
+        return json_err(401, "unauthorized: missing or invalid bearer token")
+    }
+    if !is_valid_pkg_name(pkg_name) || !is_valid_pkg_version(pkg_ver) {
+        return json_err(400, "invalid package name or version in URL")
+    }
+
+    var parsed_opt: Option[PackageBundle] = None
+    var parse_err = ""
+    try {
+        parsed_opt = Some(json.parse(req.body, PackageBundle))
+    } catch e {
+        parse_err = e.message
+    }
+    match parsed_opt {
+        None => {
+            return json_err(400, "invalid mora-pkg-v1 JSON payload: " + parse_err)
+        }
+        Some(bundle) => {
+            match validate_package_bundle(bundle, pkg_name, pkg_ver) {
+                Err(reason) => {
+                    return json_err(400, reason)
+                }
+                Ok(info) => {
+                    match store_package(cfg.db_path, info, req.body, cfg.allow_overwrite) {
+                        Err(db_err) => {
+                            if db_err == "conflict" {
+                                return json_err(409, "package version already exists: " + info.name + "@" + info.version)
+                            }
+                            return json_err(500, "registry storage error: " + db_err)
+                        }
+                        Ok(_affected) => {
+                            var headers: map[str, str] = {}
+                            headers["X-Mora-Pkg-Format"] = "mora-pkg-v1"
+                            headers["X-Mora-Pkg-Sha256"] = info.sha256
+                            let body = json.stringify(PublishOkBody { ok: true, name: info.name, version: info.version, sha256: info.sha256, files: info.files_count, bytes: info.total_bytes })
+                            return http.response(201, "application/json", body, headers)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn handle_request(req: Request) -> Response {
+    let cfg = load_config()
+    let segs = split_path_segments(req.path)
+
+    if segs.len() == 1 && segs[0] == "health" {
+        if req.method != "GET" {
+            return json_err(405, "method not allowed")
+        }
+        let stats = get_registry_stats(cfg.db_path)
+        return http.json(200, HealthBody { ok: true, service: "mora-registry", protocol: "mora-pkg-v1", version: "0.3.0", packages: stats.packages, versions: stats.versions })
+    }
+
+    if segs.len() >= 2 && segs[0] == "v1" && segs[1] == "packages" {
+        if segs.len() == 2 {
+            if req.method != "GET" {
+                return json_err(405, "method not allowed")
+            }
+            if cfg.read_auth && !is_authorized(req, cfg.token) {
+                return json_err(401, "unauthorized")
+            }
+            let q = extract_query_param(req.query, "q")
+            let pkgs = list_all_packages(cfg.db_path, q)
+            return http.json(200, PackageListBody { format: "mora-pkg-v1", count: pkgs.len(), packages: pkgs })
+        }
+
+        if segs.len() == 3 {
+            if req.method != "GET" {
+                return json_err(405, "method not allowed")
+            }
+            if cfg.read_auth && !is_authorized(req, cfg.token) {
+                return json_err(401, "unauthorized")
+            }
+            let name = segs[2]
+            if !is_valid_pkg_name(name) {
+                return json_err(400, "invalid package name")
+            }
+            let vers = list_package_versions(cfg.db_path, name)
+            if vers.len() == 0 {
+                return json_err(404, "package not found: " + name)
+            }
+            return http.json(200, PackageDetailBody { format: "mora-pkg-v1", name: name, versions: vers })
+        }
+
+        if segs.len() == 4 {
+            let name = segs[2]
+            let ver = segs[3]
+            if req.method == "PUT" {
+                return handle_publish(req, cfg, name, ver)
+            }
+            if req.method == "GET" {
+                if cfg.read_auth && !is_authorized(req, cfg.token) {
+                    return json_err(401, "unauthorized")
+                }
+                if !is_valid_pkg_name(name) || !is_valid_pkg_version(ver) {
+                    return json_err(400, "invalid package name or version")
+                }
+                match fetch_package(cfg.db_path, name, ver) {
+                    None => {
+                        return json_err(404, "package version not found: " + name + "@" + ver)
+                    }
+                    Some(row) => {
+                        var headers: map[str, str] = {}
+                        headers["X-Mora-Pkg-Format"] = "mora-pkg-v1"
+                        headers["X-Mora-Pkg-Sha256"] = row.sha256
+                        headers["Cache-Control"] = "public, max-age=31536000, immutable"
+                        return http.response(200, "application/json", row.bundle_json, headers)
+                    }
+                }
+            }
+            return json_err(405, "method not allowed")
+        }
+    }
+
+    return json_err(404, "not found")
+}
+
+fn print_help() {
+    print("mora-registry 0.3.0 - Self-hostable mora-pkg-v1 package registry server")
+    print("")
+    print("Environment variables:")
+    print("  MORA_REGISTRY_CONFIG           Optional path to registry.toml")
+    print("  MORA_REGISTRY_ADDR             Bind address (default: 127.0.0.1:8787)")
+    print("  MORA_REGISTRY_DB               SQLite database path (default: ./mora_registry.db)")
+    print("  MORA_REGISTRY_TOKEN            Bearer token for PUT publish (open if unset)")
+    print("  MORA_REGISTRY_READ_AUTH        Require Bearer token on GET (true|false)")
+    print("  MORA_REGISTRY_ALLOW_OVERWRITE  Allow overwriting existing versions (true|false)")
+    print("  MORA_REGISTRY_WORKERS          HTTP worker threads 1..=32 (default: 1)")
+}
+
+fn main() {
+    for arg in os.args() {
+        if arg == "-h" || arg == "--help" {
+            print_help()
+            os.exit(0)
+        }
+    }
+    let cfg = load_config()
+    init_db(cfg.db_path)
+    var auth_mode = "open"
+    if cfg.token != "" {
+        auth_mode = "bearer"
+    }
+    io.eprint("[mora-registry] listening on http://" + cfg.addr + " (db=" + cfg.db_path + ", workers=" + str(cfg.workers) + ", auth=" + auth_mode + ")")
+    http.serve(cfg.addr, handle_request, cfg.workers)
+}

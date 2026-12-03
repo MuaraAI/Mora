@@ -1,0 +1,153 @@
+// Validation and integrity verification for mora-pkg-v1 bundles.
+import "./sha256.mr"
+schema PackageFile {
+    path: str
+    content: str
+}
+
+schema PackageBundle {
+    format: str
+    name: str
+    version: str
+    description: str
+    entry: str
+    sha256: str
+    files: list[PackageFile]
+}
+
+schema ValidatedBundle {
+    name: str
+    version: str
+    description: str
+    entry: str
+    sha256: str
+    files_count: i64
+    total_bytes: i64
+}
+
+fn is_ascii_alnum_byte(b: i64) -> bool {
+    return (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+fn is_valid_pkg_name(name: str) -> bool {
+    let trimmed = str.trim(name)
+    if trimmed == "" || len(trimmed) > 64 || trimmed != name {
+        return false
+    }
+    var empty: list[i64] = []
+    let bytes = append_utf8_bytes(empty, trimmed)
+    if bytes.len() == 0 {
+        return false
+    }
+    for b in bytes {
+        if !is_ascii_alnum_byte(b) && b != 95 && b != 45 {
+            return false
+        }
+    }
+    return true
+}
+
+fn is_valid_pkg_version(ver: str) -> bool {
+    let trimmed = str.trim(ver)
+    if trimmed == "" || len(trimmed) > 64 || trimmed != ver || str.contains(trimmed, "..") {
+        return false
+    }
+    var empty: list[i64] = []
+    let bytes = append_utf8_bytes(empty, trimmed)
+    if bytes.len() == 0 {
+        return false
+    }
+    for b in bytes {
+        let ok = is_ascii_alnum_byte(b) || b == 46 || b == 95 || b == 43 || b == 45
+        if !ok {
+            return false
+        }
+    }
+    return true
+}
+
+fn is_valid_hex64(s: str) -> bool {
+    var empty: list[i64] = []
+    let bytes = append_utf8_bytes(empty, s)
+    if bytes.len() != 64 {
+        return false
+    }
+    for b in bytes {
+        let is_digit = b >= 48 && b <= 57
+        let is_upper = b >= 65 && b <= 70
+        let is_lower = b >= 97 && b <= 102
+        if !is_digit && !is_upper && !is_lower {
+            return false
+        }
+    }
+    return true
+}
+
+fn validate_bundle_rel_path(rel: str) -> Result[str, str] {
+    if rel == "" || str.starts_with(rel, "/") || str.starts_with(rel, "\\") || str.contains(rel, ":") {
+        return Err("invalid or unsafe bundle file path: " + rel)
+    }
+    var empty: list[i64] = []
+    let raw_bytes = append_utf8_bytes(empty, rel)
+    for b in raw_bytes {
+        if b == 0 {
+            return Err("bundle file path contains NUL byte")
+        }
+    }
+    let normalized = str.replace(rel, "\\", "/")
+    let parts = str.split(normalized, "/")
+    for p in parts {
+        if p == "" || p == "." || p == ".." {
+            return Err("bundle file path contains forbidden segment: " + rel)
+        }
+    }
+    return Ok(normalized)
+}
+
+fn validate_package_bundle(bundle: PackageBundle, route_name: str, route_ver: str) -> Result[ValidatedBundle, str] {
+    if bundle.format != "mora-pkg-v1" {
+        return Err("unsupported bundle format: " + bundle.format)
+    }
+    if !is_valid_pkg_name(bundle.name) || bundle.name != route_name {
+        return Err("package name mismatch or invalid: " + bundle.name)
+    }
+    if !is_valid_pkg_version(bundle.version) || bundle.version != route_ver {
+        return Err("package version mismatch or invalid: " + bundle.version)
+    }
+    if bundle.files.len() == 0 {
+        return Err("bundle contains no files")
+    }
+    if !is_valid_hex64(bundle.sha256) {
+        return Err("bundle sha256 must be a 64-char hex digest")
+    }
+
+    var by_path: map[str, str] = {}
+    var total_bytes = 0
+    for f in bundle.files {
+        let norm_path = validate_bundle_rel_path(f.path)?
+        if by_path.has(norm_path) {
+            return Err("duplicate bundle file path: " + norm_path)
+        }
+        var empty: list[i64] = []
+        let content_bytes = append_utf8_bytes(empty, f.content)
+        if content_bytes.len() > 4194304 {
+            return Err("bundle file exceeds 4 MiB limit: " + norm_path)
+        }
+        total_bytes = total_bytes + content_bytes.len()
+        if total_bytes > 10000000 {
+            return Err("bundle total size exceeds 10 MB limit")
+        }
+        by_path[norm_path] = f.content
+    }
+
+    if !by_path.has("mora.toml") {
+        return Err("bundle must include mora.toml")
+    }
+
+    let computed = compute_bundle_sha256(by_path)
+    if computed != str.lower(bundle.sha256) {
+        return Err("bundle sha256 verification failed: expected " + str.lower(bundle.sha256) + ", computed " + computed)
+    }
+
+    return Ok(ValidatedBundle { name: bundle.name, version: bundle.version, description: bundle.description, entry: bundle.entry, sha256: computed, files_count: by_path.len(), total_bytes: total_bytes })
+}

@@ -1,0 +1,89 @@
+// Configuration loader for mora-registry (TOML config file + MORA_REGISTRY_* env vars).
+schema TomlConfig {
+    addr: Option[str]
+    db_path: Option[str]
+    token: Option[str]
+    read_auth: Option[bool]
+    allow_overwrite: Option[bool]
+    workers: Option[i64]
+}
+
+schema RegistryConfig {
+    addr: str
+    db_path: str
+    token: str
+    read_auth: bool
+    allow_overwrite: bool
+    workers: i64
+}
+
+fn parse_env_bool(raw: str, fallback: bool) -> bool {
+    let low = str.lower(str.trim(raw))
+    if low == "1" || low == "true" || low == "yes" {
+        return true
+    }
+    if low == "0" || low == "false" || low == "no" {
+        return false
+    }
+    return fallback
+}
+
+fn clamp_workers(n: i64) -> i64 {
+    if n < 1 {
+        return 1
+    }
+    if n > 32 {
+        return 32
+    }
+    return n
+}
+
+fn load_config() -> RegistryConfig {
+    var addr = "127.0.0.1:8787"
+    var db_path = "./mora_registry.db"
+    var token = ""
+    var read_auth = false
+    var allow_overwrite = false
+    var workers = 1
+
+    let cfg_path = str.trim(env.get_or("MORA_REGISTRY_CONFIG", ""))
+    if cfg_path != "" && fs.exists(cfg_path) {
+        let parsed = toml.parse(fs.read(cfg_path), TomlConfig)
+        addr = parsed.addr.unwrap_or(addr)
+        db_path = parsed.db_path.unwrap_or(db_path)
+        token = parsed.token.unwrap_or(token)
+        read_auth = parsed.read_auth.unwrap_or(read_auth)
+        allow_overwrite = parsed.allow_overwrite.unwrap_or(allow_overwrite)
+        workers = parsed.workers.unwrap_or(workers)
+    }
+
+    let env_addr = str.trim(env.get_or("MORA_REGISTRY_ADDR", ""))
+    if env_addr != "" {
+        addr = env_addr
+    }
+    let env_db = str.trim(env.get_or("MORA_REGISTRY_DB", ""))
+    if env_db != "" {
+        db_path = env_db
+    }
+    let env_tok = str.trim(env.get_or("MORA_REGISTRY_TOKEN", ""))
+    if env_tok != "" {
+        token = env_tok
+    }
+    let env_ra = env.get_or("MORA_REGISTRY_READ_AUTH", "")
+    if str.trim(env_ra) != "" {
+        read_auth = parse_env_bool(env_ra, read_auth)
+    }
+    let env_ow = env.get_or("MORA_REGISTRY_ALLOW_OVERWRITE", "")
+    if str.trim(env_ow) != "" {
+        allow_overwrite = parse_env_bool(env_ow, allow_overwrite)
+    }
+    let env_w = str.trim(env.get_or("MORA_REGISTRY_WORKERS", ""))
+    if env_w != "" {
+        try {
+            workers = int(env_w)
+        } catch _e {
+        }
+    }
+
+    return RegistryConfig { addr: addr, db_path: db_path, token: token, read_auth: read_auth, allow_overwrite: allow_overwrite, workers: clamp_workers(workers) }
+}
