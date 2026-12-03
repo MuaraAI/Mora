@@ -69,10 +69,10 @@ Control flow:
 - MCP Server (`E0410`, interpreter): `mcp.tool(name, desc, handler)` (`0` or `1 Schema` param; auto `inputSchema`), `mcp.serve_stdio(name, ver)`, `mcp.serve_http(addr, name, ver, [workers: i64])`.
 - JSON: `json.parse(raw_str, TargetType) -> TargetType` (`TargetType` = `Schema`, `list[Schema]`, `map[str, V]`, `f32[?N, 2]`, `i64`, `f32`, `bool`, `str`), `json.stringify(val) -> str`.
 - HTTP client & server:
-  - Client: `http.get(url) -> str`, `http.post(url, body_str) -> str`, `http.get_json(url, TargetType) -> TargetType`.
+  - Client: `http.get(url) -> str`, `http.post(url, body_str) -> str`, `http.get_json(url, TargetType) -> TargetType`, `http.request(method: str, url: str, [headers: map[str, str]], [body: str], [timeout_ms: i64]) -> Response` (returns any HTTP status incl. 3xx/4xx/5xx), `http.sse(url: str, [headers: map[str, str]], [body: str], [method: str]) -> chan[map[str, str]]` (`"event"`, `"data"`, `"id"`, optional `"retry"`; call `.close()` to cancel early).
   - Server: `http.serve(addr, handler_fn, [workers: i64])` (`handler_fn` MUST have signature `fn handle(req: Request) -> Response`; persistent keep-alive loop + optional `workers` 1..=32 or `MORA_HTTP_WORKERS`).
-  - `Request` fields/methods: `.method`, `.path`, `.query`, `.body` (`str`), `.header(name) -> str`.
-  - `Response` builders & fields: `http.text(status, body)`, `http.json(status, val)`, `http.response(status, content_type, body)` (fields `.status: i64`, `.body: str`, `.content_type: str`).
+  - `Request` fields/methods: `.method`, `.path`, `.query`, `.body` (`str`), `.headers` (`map[str, str]`), `.header(name) -> str`.
+  - `Response` builders, fields & methods: `http.text(status, body)`, `http.json(status, val)`, `http.response(status, content_type, body, [headers: map[str, str]])` (fields `.status: i64`, `.body: str`, `.content_type: str`, `.headers: map[str, str]`, method `.header(name) -> str`).
 - GGUF (offline local quantized weights `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K`/`Q4_K_M`/`Q6_K`, no API key needed):
   - Reading (`interpreter`, `--vm`, & `--native`): `gguf.meta(path: str, key: str) -> str`, `gguf.load(path: str, tensor_name: str)` -> MUST annotate `let w: f32[32, 16] = gguf.load(path, "layer0.weight")` (or `?N`; runtime `E0402` on shape mismatch). `gguf.tensors(path: str) -> list[str]` (interpreter).
   - Checkpointing (interpreter): `gguf.save(path, name, tensor, [quant])` (upserts tensor while preserving existing metadata/tensors; optional `quant` in `"f32"|"f16"|"bf16"|"q8_0"|"q4_0"|"q4_k"|"q4_k_m"|"q6_k"`, default `"f32"`), `gguf.set_meta(path, key, value_str)` (upserts metadata string).

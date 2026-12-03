@@ -6896,3 +6896,345 @@ fn main() {{
         String::from_utf8_lossy(&nat_out.stderr)
     );
 }
+
+#[test]
+fn p26_phase4_http_request_and_generic_sse() {
+    let dir = TempDirGuard::new("p26_http_req_sse");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio test rt");
+
+    // 1. E2E client + SSE mock TCP server (127.0.0.1:0)
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock http server");
+    let srv_addr = std_listener.local_addr().unwrap();
+    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop_flag);
+
+    let srv_thread = std::thread::spawn(move || {
+        rt.block_on(async move {
+            std_listener.set_nonblocking(true).unwrap();
+            let listener = TcpListener::from_std(std_listener).unwrap();
+            while !stop_srv.load(Ordering::Relaxed) {
+                let accepted = tokio::select! {
+                    res = listener.accept() => res,
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => continue,
+                };
+                let Ok((mut s, _)) = accepted else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 2048];
+                    let header_end = loop {
+                        let n = s.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos;
+                        }
+                    };
+                    let head_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                    let mut lines = head_str.split("\r\n");
+                    let req_line = lines.next().unwrap_or("");
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+                    let mut content_len = 0usize;
+                    let mut got_auth = String::new();
+                    let mut got_stream_key = String::new();
+                    for line in lines {
+                        if let Some((k, v)) = line.split_once(':') {
+                            let kt = k.trim();
+                            let vt = v.trim();
+                            if kt.eq_ignore_ascii_case("content-length") {
+                                content_len = vt.parse().unwrap_or(0);
+                            } else if kt.eq_ignore_ascii_case("authorization") {
+                                got_auth = vt.to_string();
+                            } else if kt.eq_ignore_ascii_case("x-stream-key") {
+                                got_stream_key = vt.to_string();
+                            }
+                        }
+                    }
+                    let body_start = header_end + 4;
+                    while buf.len() < body_start + content_len {
+                        let n = s.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let req_body =
+                        String::from_utf8_lossy(&buf[body_start..body_start + content_len])
+                            .into_owned();
+
+                    match (method, path) {
+                        (_, "/echo") => {
+                            let resp = format!(
+                                "HTTP/1.1 201 Created\r\nContent-Type: text/plain\r\nX-Echo-Method: {}\r\nX-Got-Auth: {}\r\nX-Multi: first\r\nX-Multi: second\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                method,
+                                got_auth,
+                                req_body.len(),
+                                req_body
+                            );
+                            let _ = s.write_all(resp.as_bytes()).await;
+                        }
+                        ("GET", "/status404") => {
+                            let _ = s.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nX-Err: missing\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found",
+                            ).await;
+                        }
+                        ("GET", "/redirect") => {
+                            let _ = s.write_all(
+                                b"HTTP/1.1 302 Found\r\nLocation: /target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            ).await;
+                        }
+                        ("GET", "/slow") => {
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                            let _ = s.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                            ).await;
+                        }
+                        ("POST", "/sse") => {
+                            assert_eq!(got_stream_key, "stream-secret");
+                            assert_eq!(req_body, "{\"stream\":true}");
+                            let _ = s.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                            ).await;
+                            let c1 = b": ping comment\n\nid: 1\nevent: token\ndata: lineA\ndata: lineB\n\n";
+                            let c2 = b"retry: 1500\ndata: final\n\n";
+                            for c in [c1.as_slice(), c2.as_slice()] {
+                                let hdr = format!("{:X}\r\n", c.len());
+                                let _ = s.write_all(hdr.as_bytes()).await;
+                                let _ = s.write_all(c).await;
+                                let _ = s.write_all(b"\r\n").await;
+                                let _ = s.flush().await;
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                            let _ = s.write_all(b"0\r\n\r\n").await;
+                        }
+                        ("GET", "/sse-infinite") => {
+                            let _ = s.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: tick0\n\n",
+                            ).await;
+                            let _ = s.flush().await;
+                            for i in 1..10 {
+                                tokio::time::sleep(Duration::from_millis(120)).await;
+                                let msg = format!("data: tick{}\n\n", i);
+                                if s.write_all(msg.as_bytes()).await.is_err() {
+                                    break;
+                                }
+                                let _ = s.flush().await;
+                            }
+                        }
+                        _ => {
+                            let _ = s.write_all(
+                                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad",
+                            ).await;
+                        }
+                    }
+                    let _ = s.flush().await;
+                });
+            }
+        });
+    });
+
+    // 2. Test Mora client script covering http.request, Response headers, http.sse, and timeout/close
+    let client_mr = dir.file("http_client_sse.mr");
+    let client_src = format!(
+        r#"
+fn main() {{
+    let base = "http://{addr}"
+
+    let r1 = http.request("PUT", base + "/echo", {{"Authorization": "Bearer tok-42"}}, "payload-1", 2000)
+    assert_eq(r1.status, 201)
+    assert_eq(r1.body, "payload-1")
+    assert_eq(r1.header("x-echo-method"), "PUT")
+    assert_eq(r1.header("X-Got-Auth"), "Bearer tok-42")
+    assert_eq(r1.headers["x-multi"], "first, second")
+
+    let r404 = http.request("GET", base + "/status404")
+    assert_eq(r404.status, 404)
+    assert_eq(r404.body, "not found")
+    assert_eq(r404.header("X-Err"), "missing")
+
+    let r302 = http.request("GET", base + "/redirect")
+    assert_eq(r302.status, 302)
+    assert_eq(r302.header("location"), "/target")
+
+    try {{
+        let _slow = http.request("GET", base + "/slow", {{}}, "", 50)
+        assert(false, "expected timeout")
+    }} catch e {{
+        assert_eq(e.kind, "http")
+    }}
+
+    let evs = http.sse(base + "/sse", {{"X-Stream-Key": "stream-secret"}}, "{{\"stream\":true}}", "POST")
+    let e1 = evs.recv().unwrap_or({{}})
+    assert_eq(e1["id"], "1")
+    assert_eq(e1["event"], "token")
+    assert_eq(e1["data"], "lineA\nlineB")
+    let e2 = evs.recv().unwrap_or({{}})
+    assert_eq(e2["id"], "1")
+    assert_eq(e2["event"], "message")
+    assert_eq(e2["data"], "final")
+    assert_eq(e2["retry"], "1500")
+    assert(evs.recv().is_none())
+
+    let inf = http.sse(base + "/sse-infinite")
+    let first_tick = select {{
+        let msg = inf.recv() => msg.unwrap_or({{"data": "NONE"}})["data"]
+        timeout(1500) => "TIMEOUT"
+    }}
+    assert_eq(first_tick, "tick0")
+    inf.close()
+    assert(inf.recv().is_none())
+
+    let local_resp = http.response(202, "text/plain", "ok", {{"X-From-Server": "mora"}})
+    assert_eq(local_resp.header("x-from-server"), "mora")
+    print("P26_CLIENT_SSE_OK")
+}}
+"#,
+        addr = srv_addr
+    );
+    fs::write(&client_mr, &client_src).unwrap();
+
+    // Run under mora run AND built standalone V2 binary
+    let run_out = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&client_mr)
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "mora run failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "P26_CLIENT_SSE_OK"
+    );
+
+    let bin_path = dir.file("p26_client_bin");
+    let build_out = Command::new(mora_bin())
+        .args(["build"])
+        .arg(&client_mr)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        build_out.status.success(),
+        "mora build failed: {}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+    let exec_out = Command::new(&bin_path).output().unwrap();
+    assert!(
+        exec_out.status.success(),
+        "built binary failed: {}",
+        String::from_utf8_lossy(&exec_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&exec_out.stdout).trim(),
+        "P26_CLIENT_SSE_OK"
+    );
+
+    stop_flag.store(true, Ordering::Relaxed);
+    srv_thread.join().unwrap();
+
+    // 3. E2E http.serve custom headers (4th arg of http.response + req.headers)
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let serve_addr = probe.local_addr().unwrap();
+    drop(probe);
+
+    let srv_mr = dir.file("http_srv_headers.mr");
+    let ready_file = dir.file("srv_ready.txt");
+    fs::write(
+        &srv_mr,
+        format!(
+            r#"
+fn handle(req: Request) -> Response {{
+    let hdrs = req.headers
+    let client_hdr = hdrs["x-client"]
+    return http.response(202, "text/plain", client_hdr, {{"X-From-Server": "mora"}})
+}}
+
+fn main() {{
+    fs.write("{ready}", "READY")
+    http.serve("{addr}", handle)
+}}
+"#,
+            ready = ready_file.display(),
+            addr = serve_addr
+        ),
+    )
+    .unwrap();
+
+    let mut srv_child = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&srv_mr)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready_file.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(ready_file.exists(), "http.serve ready file missing");
+
+    // Wait briefly until TCP listener accepts
+    let mut tcp = None;
+    while Instant::now() < deadline {
+        if let Ok(conn) = std::net::TcpStream::connect(serve_addr) {
+            tcp = Some(conn);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut tcp = tcp.expect("connect to mora http.serve");
+    tcp.write_all(
+        b"GET /check HTTP/1.1\r\nHost: localhost\r\nX-Client: header-roundtrip\r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
+    tcp.flush().unwrap();
+    let mut raw_resp = String::new();
+    tcp.read_to_string(&mut raw_resp).unwrap();
+    let _ = srv_child.kill();
+    let _ = srv_child.wait();
+
+    assert!(raw_resp.starts_with("HTTP/1.1 202 Status\r\n"), "{}", raw_resp);
+    assert!(raw_resp.contains("x-from-server: mora\r\n"), "{}", raw_resp);
+    assert!(raw_resp.ends_with("header-roundtrip"), "{}", raw_resp);
+
+    // 4. E0501 gating on --vm and --native
+    let vm_out = Command::new(mora_bin())
+        .args(["run", "--vm"])
+        .arg(&client_mr)
+        .output()
+        .unwrap();
+    assert!(!vm_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&vm_out.stderr).contains("E0501"),
+        "expected E0501 on --vm, got: {}",
+        String::from_utf8_lossy(&vm_out.stderr)
+    );
+
+    let nat_bin = dir.file("p26_native");
+    let nat_out = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&client_mr)
+        .arg("-o")
+        .arg(&nat_bin)
+        .output()
+        .unwrap();
+    assert!(!nat_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&nat_out.stderr).contains("E0501"),
+        "expected E0501 on --native, got: {}",
+        String::from_utf8_lossy(&nat_out.stderr)
+    );
+}

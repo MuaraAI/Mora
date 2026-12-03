@@ -630,6 +630,16 @@ pub(super) fn eval_expr<'a>(
                         "path" => Ok(Value::Str(Rc::new(req.path.clone()))),
                         "query" => Ok(Value::Str(Rc::new(req.query.clone()))),
                         "body" => Ok(Value::Str(Rc::new(req.body.clone()))),
+                        "headers" => {
+                            let map = req
+                                .headers
+                                .iter()
+                                .map(|(k, v)| {
+                                    (crate::value::MapKey::Str(k.clone()), Value::Str(Rc::new(v.clone())))
+                                })
+                                .collect();
+                            Ok(Value::Map(Rc::new(map)))
+                        }
                         _ => Err(RuntimeError::new(
                             "runtime",
                             format!("field Request '{}' tidak dikenal", field),
@@ -640,6 +650,16 @@ pub(super) fn eval_expr<'a>(
                         "status" => Ok(Value::Int(resp.status)),
                         "body" => Ok(Value::Str(Rc::new(resp.body.clone()))),
                         "content_type" => Ok(Value::Str(Rc::new(resp.content_type.clone()))),
+                        "headers" => {
+                            let map = resp
+                                .headers
+                                .iter()
+                                .map(|(k, v)| {
+                                    (crate::value::MapKey::Str(k.clone()), Value::Str(Rc::new(v.clone())))
+                                })
+                                .collect();
+                            Ok(Value::Map(Rc::new(map)))
+                        }
                         _ => Err(RuntimeError::new(
                             "runtime",
                             format!("field Response '{}' tidak dikenal", field),

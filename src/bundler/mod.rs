@@ -959,4 +959,50 @@ fn main() {
             ("cli".to_string(), crate::types::Type::UnixStream)
         );
     }
+
+    #[test]
+    fn v2_bundle_http_request_and_sse_roundtrip() {
+        let code = r#"
+fn inspect_resp(resp: Response, evs: chan[map[str, str]]) -> str {
+    let _hdrs: map[str, str] = resp.headers
+    let _ct: str = resp.header("content-type")
+    let _ev = evs.try_recv()
+    return _ct
+}
+
+fn main() {
+    let built = http.response(200, "text/plain", "ok", {"X-V": "1"})
+    if false {
+        let evs = http.sse("http://127.0.0.1:1/ev")
+        print(inspect_resp(built, evs))
+    }
+}
+"#;
+        let src = SourceFile::new("http_sse_v2.mr", code);
+        let checked = check_source("http_sse_v2.mr", code).unwrap();
+        let fake_exe = b"ELF_FAKE_BINARY_CONTENT";
+        let bundled = encode_checked_bundle(fake_exe, &src, &checked).unwrap();
+        let decoded = decode_bundle_from_bytes(&bundled).unwrap().unwrap();
+        let EmbeddedBundle::V2Checked {
+            checked: dec_checked,
+            ..
+        } = decoded
+        else {
+            panic!("expected V2Checked");
+        };
+        assert_eq!(
+            dec_checked.functions["inspect_resp"].params[0],
+            ("resp".to_string(), crate::types::Type::Response)
+        );
+        assert_eq!(
+            dec_checked.functions["inspect_resp"].params[1],
+            (
+                "evs".to_string(),
+                crate::types::Type::Chan(Box::new(crate::types::Type::Map(
+                    Box::new(crate::types::Type::Str),
+                    Box::new(crate::types::Type::Str),
+                )))
+            )
+        );
+    }
 }

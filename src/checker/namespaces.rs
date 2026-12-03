@@ -362,12 +362,12 @@ impl<'a> Checker<'a> {
                 Some(Type::Response)
             }
             ("http", "response") => {
-                if args.len() != 3 {
+                if !(3..=4).contains(&args.len()) {
                     self.error(
                         codes::E0311_INVALID_CALL,
                         span,
                         format!(
-                            "'http.response' membutuhkan 3 argumen (status: i64, content_type: str, body: str), ditemukan {}",
+                            "'http.response' membutuhkan 3 atau 4 argumen (status: i64, content_type: str, body: str, [headers: map[str, str]]), ditemukan {}",
                             args.len()
                         ),
                         None,
@@ -404,7 +404,166 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
+                if args.len() == 4 {
+                    let expected_headers = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                    if let Some(ht) = self.check_expr(&args[3], Some(&expected_headers), ctx) {
+                        if ht != expected_headers {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[3].span,
+                                format!(
+                                    "headers 'http.response' harus bertipe 'map[str, str]', ditemukan {}",
+                                    ht
+                                ),
+                                None,
+                            );
+                        }
+                    }
+                }
                 Some(Type::Response)
+            }
+            ("http", "request") => {
+                if !(2..=5).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'http.request' membutuhkan 2 sampai 5 argumen (method: str, url: str, [headers: map[str, str]], [body: str], [timeout_ms: i64]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                if let Some(mt) = self.check_expr(&args[0], Some(&Type::Str), ctx) {
+                    if mt != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("method 'http.request' harus bertipe 'str', ditemukan {}", mt),
+                            None,
+                        );
+                    }
+                }
+                if let Some(ut) = self.check_expr(&args[1], Some(&Type::Str), ctx) {
+                    if ut != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[1].span,
+                            format!("URL 'http.request' harus bertipe 'str', ditemukan {}", ut),
+                            None,
+                        );
+                    }
+                }
+                if args.len() >= 3 {
+                    let expected_headers = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                    if let Some(ht) = self.check_expr(&args[2], Some(&expected_headers), ctx) {
+                        if ht != expected_headers {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[2].span,
+                                format!(
+                                    "headers 'http.request' harus bertipe 'map[str, str]', ditemukan {}",
+                                    ht
+                                ),
+                                None,
+                            );
+                        }
+                    }
+                }
+                if args.len() >= 4 {
+                    if let Some(bt) = self.check_expr(&args[3], Some(&Type::Str), ctx) {
+                        if bt != Type::Str {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[3].span,
+                                format!("body 'http.request' harus bertipe 'str', ditemukan {}", bt),
+                                None,
+                            );
+                        }
+                    }
+                }
+                if args.len() == 5 {
+                    if let Some(tt) = self.check_expr(&args[4], Some(&Type::I64), ctx) {
+                        if tt != Type::I64 {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[4].span,
+                                format!(
+                                    "timeout_ms 'http.request' harus bertipe 'i64', ditemukan {}",
+                                    tt
+                                ),
+                                None,
+                            );
+                        }
+                    }
+                }
+                Some(Type::Response)
+            }
+            ("http", "sse") => {
+                if !(1..=4).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'http.sse' membutuhkan 1 sampai 4 argumen (url: str, [headers: map[str, str]], [body: str], [method: str]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                if let Some(ut) = self.check_expr(&args[0], Some(&Type::Str), ctx) {
+                    if ut != Type::Str {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!("URL 'http.sse' harus bertipe 'str', ditemukan {}", ut),
+                            None,
+                        );
+                    }
+                }
+                let header_map = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                if args.len() >= 2 {
+                    if let Some(ht) = self.check_expr(&args[1], Some(&header_map), ctx) {
+                        if ht != header_map {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[1].span,
+                                format!(
+                                    "headers 'http.sse' harus bertipe 'map[str, str]', ditemukan {}",
+                                    ht
+                                ),
+                                None,
+                            );
+                        }
+                    }
+                }
+                if args.len() >= 3 {
+                    if let Some(bt) = self.check_expr(&args[2], Some(&Type::Str), ctx) {
+                        if bt != Type::Str {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[2].span,
+                                format!("body 'http.sse' harus bertipe 'str', ditemukan {}", bt),
+                                None,
+                            );
+                        }
+                    }
+                }
+                if args.len() == 4 {
+                    if let Some(mt) = self.check_expr(&args[3], Some(&Type::Str), ctx) {
+                        if mt != Type::Str {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[3].span,
+                                format!("method 'http.sse' harus bertipe 'str', ditemukan {}", mt),
+                                None,
+                            );
+                        }
+                    }
+                }
+                Some(Type::Chan(Box::new(header_map)))
             }
             ("http", "serve") => {
                 if args.len() != 2 && args.len() != 3 {

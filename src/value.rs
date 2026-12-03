@@ -28,6 +28,7 @@ pub struct HttpResponse {
     pub status: i64,
     pub content_type: String,
     pub body: String,
+    pub headers: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

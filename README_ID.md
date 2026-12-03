@@ -162,7 +162,7 @@ Mora/
 |   |-- bundler/, bin/mora_rt.rs  Pembungkus AST biner V2/V3 (`MORA_BUNDLE_V02!`, `--hybrid`, `--slim`) & binary runner `mora-rt`
 |   `-- cli.rs, fmt.rs, lsp/      Dispatch CLI (`init`, `pkg`) tanpa `clap` di jalur cepat, formatter, LSP 3.17
 |-- compiler/                     Kompiler Stage 2b *self-hosting* `morac` ditulis murni dalam Mora (13 modul `.mr` -> C99 dengan tensor, autograd, GGUF, `fmt`/`test`/`run` & `mora.toml`; bootstrap *fixed-point* 3 tahap)
-|-- tests/integration.rs          48 integration test end-to-end (checker, VM, AOT, *self-hosting* `morac` Tahap 1-2b, `proc.spawn`, `chan[T]`/`select`, `os.chmod`/sinyal/`unix.*`, sum type + `?`, offload hybrid, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, paket, LSP 3.17)
+|-- tests/integration.rs          49 integration test end-to-end (checker, VM, AOT, *self-hosting* `morac` Tahap 1-2b, `proc.spawn`, `chan[T]`/`select`, `os.chmod`/sinyal/`unix.*`, `http.request`/`http.sse`, sum type + `?`, offload hybrid, Vulkan GPU, K-quant, autograd, SQLite, MCP, `mora-rt`, paket, LSP 3.17)
 |-- docs/                         Panduan dwibahasa lengkap (`*.md` EN dan `*_ID.md` ID, 9 pasang)
 |-- examples/                     Program `.mr`, `tiny_llm/`, `second_brain_mcp.mr`, `streaming_agent.mr`, & `compare/`
 |-- editors/                      Paket ekstensi & setup VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs

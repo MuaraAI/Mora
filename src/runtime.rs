@@ -2,7 +2,7 @@
 // Copyright 2026 MuaraAI
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write as _;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -34,6 +34,245 @@ pub struct RuntimeConfig {
 type HttpPoolMap = HashMap<(String, u16), Vec<(TcpStream, Instant)>>;
 type BoxedHttpResponseFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<(u16, String), RuntimeError>> + 'a>>;
+
+type BoxedFullHttpResponseFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<HttpResponse, RuntimeError>> + 'a>,
+>;
+
+fn redact_secrets(input: &str, secrets: &[String]) -> String {
+    let mut out = input.to_string();
+    for s in secrets {
+        if !s.is_empty() {
+            out = out.replace(s, "***");
+        }
+    }
+    out
+}
+
+pub struct SseStreamHandle {
+    inner: SseStreamInner,
+}
+
+enum SseStreamInner {
+    Tcp {
+        stream: TcpStream,
+        initial_tail: Vec<u8>,
+        initial_fed: bool,
+        is_chunked: bool,
+        has_content_length: bool,
+        remaining_cl: usize,
+        chunk_dec: Option<ChunkedStreamDecoder>,
+        parser: GenericSseParser,
+        pending: VecDeque<SseEvent>,
+        eof: bool,
+        safe_url: String,
+        secrets: Vec<String>,
+    },
+    #[cfg(feature = "tls")]
+    Reqwest {
+        resp: reqwest::Response,
+        parser: GenericSseParser,
+        pending: VecDeque<SseEvent>,
+        eof: bool,
+        safe_url: String,
+        secrets: Vec<String>,
+    },
+}
+
+impl SseStreamHandle {
+    fn from_tcp(
+        stream: TcpStream,
+        mut buf: Vec<u8>,
+        head: &ParsedHttpHead,
+        safe_url: String,
+        secrets: Vec<String>,
+    ) -> Self {
+        let body_start = head.header_end_pos + 4;
+        if body_start <= buf.len() {
+            buf.drain(..body_start);
+        } else {
+            buf.clear();
+        }
+        let chunk_dec = if head.is_chunked {
+            Some(ChunkedStreamDecoder::new(&buf))
+        } else {
+            None
+        };
+        let initial_tail = if head.is_chunked { Vec::new() } else { buf };
+        Self {
+            inner: SseStreamInner::Tcp {
+                stream,
+                initial_tail,
+                initial_fed: false,
+                is_chunked: head.is_chunked,
+                has_content_length: head.content_length.is_some(),
+                remaining_cl: head.content_length.unwrap_or(0),
+                chunk_dec,
+                parser: GenericSseParser::new(),
+                pending: VecDeque::new(),
+                eof: false,
+                safe_url,
+                secrets,
+            },
+        }
+    }
+
+    pub async fn next_event(&mut self) -> Result<Option<SseEvent>, RuntimeError> {
+        loop {
+            match &mut self.inner {
+                SseStreamInner::Tcp {
+                    stream,
+                    initial_tail,
+                    initial_fed,
+                    is_chunked,
+                    has_content_length,
+                    remaining_cl,
+                    chunk_dec,
+                    parser,
+                    pending,
+                    eof,
+                    safe_url,
+                    secrets,
+                } => {
+                    if let Some(ev) = pending.pop_front() {
+                        return Ok(Some(ev));
+                    }
+                    if *eof {
+                        return Ok(None);
+                    }
+                    if !*initial_fed {
+                        *initial_fed = true;
+                        if *is_chunked {
+                            if let Some(dec) = chunk_dec.as_mut() {
+                                let decoded = dec.push(&[]).map_err(|e| {
+                                    RuntimeError::new(
+                                        "http",
+                                        redact_secrets(
+                                            &format!("stream SSE {} tidak valid: {}", safe_url, e),
+                                            secrets,
+                                        ),
+                                    )
+                                })?;
+                                if !decoded.is_empty() {
+                                    pending.extend(parser.push_bytes(&decoded));
+                                }
+                                if dec.is_done() {
+                                    pending.extend(parser.finish());
+                                    *eof = true;
+                                }
+                            }
+                        } else {
+                            let tail = std::mem::take(initial_tail);
+                            if *has_content_length {
+                                let take = tail.len().min(*remaining_cl);
+                                if take > 0 {
+                                    pending.extend(parser.push_bytes(&tail[..take]));
+                                    *remaining_cl -= take;
+                                }
+                                if *remaining_cl == 0 {
+                                    pending.extend(parser.finish());
+                                    *eof = true;
+                                }
+                            } else if !tail.is_empty() {
+                                pending.extend(parser.push_bytes(&tail));
+                            }
+                        }
+                        continue;
+                    }
+
+                    let mut tmp = [0u8; 4096];
+                    let read_slice = if *has_content_length {
+                        let want = (*remaining_cl).min(tmp.len());
+                        if want == 0 {
+                            pending.extend(parser.finish());
+                            *eof = true;
+                            continue;
+                        }
+                        &mut tmp[..want]
+                    } else {
+                        &mut tmp[..]
+                    };
+                    let n = stream.read(read_slice).await.map_err(|e| {
+                        RuntimeError::new(
+                            "http",
+                            redact_secrets(
+                                &format!("gagal membaca stream SSE {}: {}", safe_url, e),
+                                secrets,
+                            ),
+                        )
+                    })?;
+                    if n == 0 {
+                        pending.extend(parser.finish());
+                        *eof = true;
+                        continue;
+                    }
+                    if *is_chunked {
+                        if let Some(dec) = chunk_dec.as_mut() {
+                            let decoded = dec.push(&tmp[..n]).map_err(|e| {
+                                RuntimeError::new(
+                                    "http",
+                                    redact_secrets(
+                                        &format!("stream SSE {} tidak valid: {}", safe_url, e),
+                                        secrets,
+                                    ),
+                                )
+                            })?;
+                            if !decoded.is_empty() {
+                                pending.extend(parser.push_bytes(&decoded));
+                            }
+                            if dec.is_done() {
+                                pending.extend(parser.finish());
+                                *eof = true;
+                            }
+                        }
+                    } else if *has_content_length {
+                        pending.extend(parser.push_bytes(&tmp[..n]));
+                        *remaining_cl -= n;
+                        if *remaining_cl == 0 {
+                            pending.extend(parser.finish());
+                            *eof = true;
+                        }
+                    } else {
+                        pending.extend(parser.push_bytes(&tmp[..n]));
+                    }
+                }
+                #[cfg(feature = "tls")]
+                SseStreamInner::Reqwest {
+                    resp,
+                    parser,
+                    pending,
+                    eof,
+                    safe_url,
+                    secrets,
+                } => {
+                    if let Some(ev) = pending.pop_front() {
+                        return Ok(Some(ev));
+                    }
+                    if *eof {
+                        return Ok(None);
+                    }
+                    match resp.chunk().await.map_err(|e| {
+                        RuntimeError::new(
+                            "http",
+                            redact_secrets(
+                                &format!("gagal membaca chunk SSE {}: {}", safe_url, e),
+                                secrets,
+                            ),
+                        )
+                    })? {
+                        Some(chunk) => {
+                            pending.extend(parser.push_bytes(&chunk));
+                        }
+                        None => {
+                            pending.extend(parser.finish());
+                            *eof = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 pub struct RuntimeClient {
     #[cfg(feature = "tls")]
@@ -480,6 +719,196 @@ impl SseLineParser {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SseEvent {
+    pub event: String,
+    pub data: String,
+    pub id: String,
+    pub retry: Option<String>,
+}
+
+pub struct GenericSseParser {
+    raw_buf: Vec<u8>,
+    bom_checked: bool,
+    current_event: Option<String>,
+    data_lines: Vec<String>,
+    last_event_id: String,
+    current_retry: Option<String>,
+}
+
+impl GenericSseParser {
+    pub fn new() -> Self {
+        Self {
+            raw_buf: Vec::new(),
+            bom_checked: false,
+            current_event: None,
+            data_lines: Vec::new(),
+            last_event_id: String::new(),
+            current_retry: None,
+        }
+    }
+
+    pub fn push_bytes(&mut self, bytes: &[u8]) -> Vec<SseEvent> {
+        if !bytes.is_empty() {
+            self.raw_buf.extend_from_slice(bytes);
+        }
+        self.drain_lines(false)
+    }
+
+    pub fn finish(&mut self) -> Vec<SseEvent> {
+        let mut events = self.drain_lines(true);
+        if !self.raw_buf.is_empty() {
+            let tail = std::mem::take(&mut self.raw_buf);
+            let line = String::from_utf8_lossy(&tail);
+            self.process_line(line.as_ref(), &mut events);
+        }
+        if !self.data_lines.is_empty() {
+            self.flush_event(&mut events);
+        }
+        events
+    }
+
+    fn drain_lines(&mut self, eof: bool) -> Vec<SseEvent> {
+        let mut events = Vec::new();
+        if !self.bom_checked && (self.raw_buf.len() >= 3 || eof) {
+            if self.raw_buf.starts_with(b"\xEF\xBB\xBF") {
+                self.raw_buf.drain(..3);
+            }
+            self.bom_checked = true;
+        }
+        while let Some(pos) = self.raw_buf.iter().position(|&b| b == b'\n' || b == b'\r') {
+            let sep = self.raw_buf[pos];
+            let consume_end = if sep == b'\r' {
+                if pos + 1 < self.raw_buf.len() {
+                    if self.raw_buf[pos + 1] == b'\n' {
+                        pos + 2
+                    } else {
+                        pos + 1
+                    }
+                } else if eof {
+                    pos + 1
+                } else {
+                    break;
+                }
+            } else {
+                pos + 1
+            };
+            let raw_line: Vec<u8> = self.raw_buf.drain(..consume_end).collect();
+            let line = String::from_utf8_lossy(&raw_line[..pos]);
+            self.process_line(line.as_ref(), &mut events);
+        }
+        events
+    }
+
+    fn process_line(&mut self, line: &str, events: &mut Vec<SseEvent>) {
+        if line.is_empty() {
+            self.flush_event(events);
+            return;
+        }
+        if line.starts_with(':') {
+            return;
+        }
+        let (field, val) = match line.split_once(':') {
+            Some((f, rest)) => (f, rest.strip_prefix(' ').unwrap_or(rest)),
+            None => (line, ""),
+        };
+        match field {
+            "event" => {
+                self.current_event = Some(val.to_string());
+            }
+            "data" => {
+                self.data_lines.push(val.to_string());
+            }
+            "id" if !val.contains('\0') => {
+                self.last_event_id = val.to_string();
+            }
+            "retry" if !val.is_empty() && val.bytes().all(|b| b.is_ascii_digit()) => {
+                self.current_retry = Some(val.to_string());
+            }
+            _ => {}
+        }
+    }
+
+    fn flush_event(&mut self, events: &mut Vec<SseEvent>) {
+        let ev_name = self.current_event.take();
+        let retry = self.current_retry.take();
+        if self.data_lines.is_empty() {
+            return;
+        }
+        let data = self.data_lines.join("\n");
+        self.data_lines.clear();
+        events.push(SseEvent {
+            event: ev_name.unwrap_or_else(|| "message".to_string()),
+            data,
+            id: self.last_event_id.clone(),
+            retry,
+        });
+    }
+}
+
+impl Default for GenericSseParser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn is_http_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+pub fn validate_http_method(method: &str) -> Result<String, RuntimeError> {
+    if method.is_empty() || !method.bytes().all(is_http_tchar) {
+        return Err(RuntimeError::new(
+            "http",
+            format!("method HTTP tidak valid: '{}'", method),
+        ));
+    }
+    Ok(method.to_ascii_uppercase())
+}
+
+pub fn validate_http_header_pair(name: &str, value: &str) -> Result<(String, String), RuntimeError> {
+    if name.is_empty() || !name.bytes().all(is_http_tchar) {
+        return Err(RuntimeError::new(
+            "http",
+            format!("nama header HTTP tidak valid: '{}'", name),
+        ));
+    }
+    if value
+        .bytes()
+        .any(|b| b == b'\r' || b == b'\n' || b == 0 || (b < 0x20 && b != b'\t') || b == 0x7f)
+    {
+        return Err(RuntimeError::new(
+            "http",
+            format!("nilai header HTTP '{}' mengandung karakter kontrol ilegal", name),
+        ));
+    }
+    Ok((name.to_string(), value.to_string()))
+}
+
+fn is_sensitive_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "authorization" | "proxy-authorization" | "x-api-key" | "cookie" | "set-cookie"
+    )
+}
+
 fn extract_sse_delta(v: &JsonValue) -> Result<Option<String>, RuntimeError> {
     if let Some(err) = v.get("error") {
         let msg = err
@@ -523,6 +952,7 @@ struct ParsedHttpHead {
     is_chunked: bool,
     content_length: Option<usize>,
     content_type: String,
+    headers: BTreeMap<String, String>,
     server_wants_close: bool,
     header_end_pos: usize,
 }
@@ -536,23 +966,46 @@ fn build_http1_request(
     bearer: Option<&str>,
     body: Option<&str>,
 ) -> Vec<u8> {
+    let mut headers = Vec::new();
+    if let Some(acc) = accept {
+        headers.push(("Accept".to_string(), acc.to_string()));
+    }
+    if let Some(token) = bearer {
+        headers.push(("Authorization".to_string(), format!("Bearer {}", token)));
+    }
+    if let Some(ct) = content_type {
+        headers.push(("Content-Type".to_string(), ct.to_string()));
+    }
+    build_http1_request_custom(method, path_and_query, host_header, &headers, body)
+}
+
+fn build_http1_request_custom(
+    method: &str,
+    path_and_query: &str,
+    host_header: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> Vec<u8> {
     let body_bytes = body.map(str::as_bytes).unwrap_or(&[]);
-    let mut req_buf = Vec::with_capacity(280 + path_and_query.len() + body_bytes.len());
+    let mut req_buf =
+        Vec::with_capacity(280 + path_and_query.len() + headers.len() * 32 + body_bytes.len());
     let _ = write!(
         &mut req_buf,
         "{} {} HTTP/1.1\r\nHost: {}\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n",
         method, path_and_query, host_header
     );
-    if let Some(acc) = accept {
-        let _ = write!(&mut req_buf, "Accept: {}\r\n", acc);
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("host")
+            || k.eq_ignore_ascii_case("content-length")
+            || k.eq_ignore_ascii_case("transfer-encoding")
+            || k.eq_ignore_ascii_case("connection")
+            || k.eq_ignore_ascii_case("accept-encoding")
+        {
+            continue;
+        }
+        let _ = write!(&mut req_buf, "{}: {}\r\n", k, v);
     }
-    if let Some(token) = bearer {
-        let _ = write!(&mut req_buf, "Authorization: Bearer {}\r\n", token);
-    }
-    if let Some(ct) = content_type {
-        let _ = write!(&mut req_buf, "Content-Type: {}\r\n", ct);
-    }
-    if body.is_some() || method == "POST" {
+    if body.is_some() || matches!(method, "POST" | "PUT" | "PATCH") {
         let _ = write!(&mut req_buf, "Content-Length: {}\r\n", body_bytes.len());
     }
     req_buf.extend_from_slice(b"\r\n");
@@ -568,6 +1021,7 @@ fn parse_http1_head(
     err_kind: &'static str,
     safe_url: &str,
     secret: &str,
+    fallback_redirects: bool,
 ) -> Result<Option<ParsedHttpHead>, RuntimeError> {
     let redact = |msg: String| RuntimeClient::redact_secret(&msg, secret);
     let header_str = std::str::from_utf8(&buf[..header_end_pos]).map_err(|_| {
@@ -594,7 +1048,7 @@ fn parse_http1_head(
         )
     })?;
 
-    if matches!(status, 301 | 302 | 303 | 307 | 308) {
+    if fallback_redirects && matches!(status, 301 | 302 | 303 | 307 | 308) {
         return Ok(None);
     }
 
@@ -604,11 +1058,23 @@ fn parse_http1_head(
     let mut is_chunked = false;
     let mut content_length: Option<usize> = None;
     let mut content_type = String::new();
+    let mut headers = BTreeMap::new();
 
     for line in lines {
         if let Some((name, val)) = line.split_once(':') {
             let key = name.trim();
             let val_trim = val.trim();
+            let lower = key.to_ascii_lowercase();
+            headers
+                .entry(lower)
+                .and_modify(|existing: &mut String| {
+                    if !existing.is_empty() && !val_trim.is_empty() {
+                        existing.push_str(", ");
+                    }
+                    existing.push_str(val_trim);
+                })
+                .or_insert_with(|| val_trim.to_string());
+
             if key.eq_ignore_ascii_case("content-encoding") {
                 let ce = val_trim.to_ascii_lowercase();
                 if !ce.is_empty() && ce != "identity" {
@@ -656,6 +1122,7 @@ fn parse_http1_head(
         is_chunked,
         content_length,
         content_type,
+        headers,
         server_wants_close,
         header_end_pos,
     }))
@@ -909,6 +1376,107 @@ impl RuntimeClient {
         })
     }
 
+    #[cfg(feature = "tls")]
+    fn build_reqwest_request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+    ) -> Result<reqwest::RequestBuilder, RuntimeError> {
+        let client = self.reqwest_client()?;
+        let req_method = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|_| RuntimeError::new("http", format!("method HTTP tidak valid: '{}'", method)))?;
+        let mut req = client.request(req_method, url);
+        for (k, v) in headers {
+            if k.eq_ignore_ascii_case("host")
+                || k.eq_ignore_ascii_case("content-length")
+                || k.eq_ignore_ascii_case("transfer-encoding")
+            {
+                continue;
+            }
+            req = req.header(k.as_str(), v.as_str());
+        }
+        if let Some(b) = body {
+            req = req.body(b.to_string());
+        }
+        Ok(req)
+    }
+
+    #[cfg(feature = "tls")]
+    fn reqwest_request_boxed<'a>(
+        &'a self,
+        method: &'a str,
+        url: &'a str,
+        headers: &'a [(String, String)],
+        body: Option<&'a str>,
+        secrets: &'a [String],
+    ) -> BoxedFullHttpResponseFuture<'a> {
+        Box::pin(async move {
+            let safe_url = redact_secrets(url, secrets);
+            let req = self.build_reqwest_request(method, url, headers, body)?;
+            let resp = req.send().await.map_err(|e| {
+                let msg = format!("{} {} gagal: {}", method, safe_url, e);
+                RuntimeError::new("http", redact_secrets(&msg, secrets))
+            })?;
+            let status = resp.status().as_u16() as i64;
+            let mut resp_headers = BTreeMap::new();
+            for (k, v) in resp.headers() {
+                let lower = k.as_str().to_ascii_lowercase();
+                let val_str = String::from_utf8_lossy(v.as_bytes()).into_owned();
+                resp_headers
+                    .entry(lower)
+                    .and_modify(|existing: &mut String| {
+                        if !existing.is_empty() && !val_str.is_empty() {
+                            existing.push_str(", ");
+                        }
+                        existing.push_str(&val_str);
+                    })
+                    .or_insert(val_str);
+            }
+            let content_type = resp_headers.get("content-type").cloned().unwrap_or_default();
+            let raw = resp.bytes().await.map_err(|e| {
+                let msg = format!("gagal membaca body response {}: {}", safe_url, e);
+                RuntimeError::new("http", redact_secrets(&msg, secrets))
+            })?;
+            if raw.len() > MAX_FAST_HTTP_BODY_BYTES {
+                return Err(RuntimeError::new(
+                    "http",
+                    "ukuran body response HTTP melebihi batas 64 MiB",
+                ));
+            }
+            let text = String::from_utf8(raw.to_vec())
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+            Ok(HttpResponse {
+                status,
+                content_type,
+                body: text,
+                headers: resp_headers,
+            })
+        })
+    }
+
+    #[cfg(not(feature = "tls"))]
+    fn reqwest_request_boxed<'a>(
+        &'a self,
+        _method: &'a str,
+        url: &'a str,
+        _headers: &'a [(String, String)],
+        _body: Option<&'a str>,
+        secrets: &'a [String],
+    ) -> BoxedFullHttpResponseFuture<'a> {
+        Box::pin(async move {
+            let safe_url = redact_secrets(url, secrets);
+            Err(RuntimeError::new(
+                "http",
+                format!(
+                    "HTTPS/TLS ('{}') tidak tersedia pada runtime slim mora-rt; gunakan http:// atau build ulang tanpa --slim",
+                    safe_url
+                ),
+            ))
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn send_and_read_head(
         &self,
@@ -1042,7 +1610,8 @@ impl RuntimeClient {
             .send_and_read_head(&host, port, method, &safe_url, &req_buf, err_kind, secret)
             .await?;
 
-        let Some(head) = parse_http1_head(&buf, header_end_pos, err_kind, &safe_url, secret)?
+        let Some(head) =
+            parse_http1_head(&buf, header_end_pos, err_kind, &safe_url, secret, true)?
         else {
             return Ok(None);
         };
@@ -1145,6 +1714,276 @@ impl RuntimeClient {
             ));
         }
         Ok(text)
+    }
+
+    fn trace_req_custom(
+        &self,
+        method: &str,
+        safe_url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+        secrets: &[String],
+    ) {
+        if !self.trace {
+            return;
+        }
+        eprintln!("[trace] --> {} {}", method, safe_url);
+        for (k, v) in headers {
+            if is_sensitive_header(k) {
+                eprintln!("[trace]     {}: ***", k);
+            } else {
+                eprintln!("[trace]     {}: {}", k, v);
+            }
+        }
+        if let Some(b) = body {
+            eprintln!("[trace]     body: {}", redact_secrets(b, secrets));
+        }
+    }
+
+    async fn fast_http_request_full(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+        secrets: &[String],
+    ) -> Result<Option<HttpResponse>, RuntimeError> {
+        let Some((host, port, host_header, path_and_query)) = parse_plain_http_url(url) else {
+            return Ok(None);
+        };
+        let safe_url = redact_secrets(url, secrets);
+        let req_buf =
+            build_http1_request_custom(method, &path_and_query, &host_header, headers, body);
+        let secret0 = secrets.first().map(String::as_str).unwrap_or("");
+        let (mut stream, reused, mut buf, header_end_pos) = self
+            .send_and_read_head(&host, port, method, &safe_url, &req_buf, "http", secret0)
+            .await
+            .map_err(|e| RuntimeError::new("http", redact_secrets(&e.message, secrets)))?;
+
+        let Some(head) =
+            parse_http1_head(&buf, header_end_pos, "http", &safe_url, secret0, false)?
+        else {
+            return Ok(None);
+        };
+        if reused {
+            self.reused_conns.set(self.reused_conns.get() + 1);
+        }
+
+        let (body_bytes, clean_boundary) =
+            read_fast_http_body(&mut stream, &mut buf, &head, method, "http", &safe_url, secret0)
+                .await
+                .map_err(|e| RuntimeError::new("http", redact_secrets(&e.message, secrets)))?;
+        if !head.server_wants_close && clean_boundary {
+            self.return_pooled_stream(host, port, stream);
+        }
+
+        let text = String::from_utf8(body_bytes)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        Ok(Some(HttpResponse {
+            status: head.status as i64,
+            content_type: head.content_type,
+            body: text,
+            headers: head.headers,
+        }))
+    }
+
+    pub async fn http_request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+        timeout_ms: Option<u64>,
+    ) -> Result<HttpResponse, RuntimeError> {
+        let norm_method = validate_http_method(method)?;
+        let mut validated_headers = Vec::with_capacity(headers.len());
+        let mut secrets = Vec::new();
+        for (k, v) in headers {
+            let (vk, vv) = validate_http_header_pair(k, v)?;
+            if is_sensitive_header(&vk) && !vv.is_empty() {
+                secrets.push(vv.clone());
+            }
+            validated_headers.push((vk, vv));
+        }
+        let safe_url = redact_secrets(url, &secrets);
+        self.trace_req_custom(&norm_method, &safe_url, &validated_headers, body, &secrets);
+
+        let fut = async {
+            let resp = if let Some(fast_resp) = self
+                .fast_http_request_full(&norm_method, url, &validated_headers, body, &secrets)
+                .await?
+            {
+                fast_resp
+            } else {
+                self.reqwest_request_boxed(&norm_method, url, &validated_headers, body, &secrets)
+                    .await?
+            };
+            if self.trace {
+                eprintln!("[trace] <-- HTTP {}", resp.status);
+                eprintln!("[trace]     body: {}", redact_secrets(&resp.body, &secrets));
+            }
+            Ok(resp)
+        };
+
+        if let Some(ms) = timeout_ms {
+            tokio::time::timeout(Duration::from_millis(ms), fut)
+                .await
+                .map_err(|_| {
+                    RuntimeError::new(
+                        "http",
+                        format!("request {} {} timeout setelah {} ms", norm_method, safe_url, ms),
+                    )
+                })?
+        } else {
+            fut.await
+        }
+    }
+
+    pub async fn http_sse_connect(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+    ) -> Result<SseStreamHandle, RuntimeError> {
+        let norm_method = validate_http_method(method)?;
+        let mut validated_headers = Vec::with_capacity(headers.len() + 1);
+        let mut has_accept = false;
+        let mut secrets = Vec::new();
+        for (k, v) in headers {
+            let (vk, vv) = validate_http_header_pair(k, v)?;
+            if vk.eq_ignore_ascii_case("accept") {
+                has_accept = true;
+            }
+            if is_sensitive_header(&vk) && !vv.is_empty() {
+                secrets.push(vv.clone());
+            }
+            validated_headers.push((vk, vv));
+        }
+        if !has_accept {
+            validated_headers.push(("Accept".to_string(), "text/event-stream".to_string()));
+        }
+        let safe_url = redact_secrets(url, &secrets);
+        self.trace_req_custom(&norm_method, &safe_url, &validated_headers, body, &secrets);
+
+        if let Some((host, port, host_header, path_and_query)) = parse_plain_http_url(url) {
+            let req_buf = build_http1_request_custom(
+                &norm_method,
+                &path_and_query,
+                &host_header,
+                &validated_headers,
+                body,
+            );
+            let secret0 = secrets.first().map(String::as_str).unwrap_or("");
+            let (mut stream, reused, mut buf, header_end_pos) = self
+                .send_and_read_head(&host, port, &norm_method, &safe_url, &req_buf, "http", secret0)
+                .await
+                .map_err(|e| RuntimeError::new("http", redact_secrets(&e.message, &secrets)))?;
+
+            if let Some(head) = parse_http1_head(
+                &buf,
+                header_end_pos,
+                "http",
+                &safe_url,
+                secret0,
+                cfg!(feature = "tls"),
+            )? {
+                if reused {
+                    self.reused_conns.set(self.reused_conns.get() + 1);
+                }
+                if !(200..300).contains(&head.status) {
+                    let (err_bytes, clean) = read_fast_http_body(
+                        &mut stream,
+                        &mut buf,
+                        &head,
+                        &norm_method,
+                        "http",
+                        &safe_url,
+                        secret0,
+                    )
+                    .await
+                    .map_err(|e| RuntimeError::new("http", redact_secrets(&e.message, &secrets)))?;
+                    if !head.server_wants_close && clean {
+                        self.return_pooled_stream(host, port, stream);
+                    }
+                    let err_text = String::from_utf8_lossy(&err_bytes).into_owned();
+                    return Err(RuntimeError::new(
+                        "http",
+                        redact_secrets(
+                            &format!(
+                                "SSE {} {} mengembalikan status {}: {}",
+                                norm_method, safe_url, head.status, err_text
+                            ),
+                            &secrets,
+                        ),
+                    ));
+                }
+                return Ok(SseStreamHandle::from_tcp(stream, buf, &head, safe_url, secrets));
+            }
+        }
+
+        self.reqwest_sse_connect(&norm_method, url, &validated_headers, body, &safe_url, &secrets)
+            .await
+    }
+
+    #[cfg(feature = "tls")]
+    async fn reqwest_sse_connect(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+        safe_url: &str,
+        secrets: &[String],
+    ) -> Result<SseStreamHandle, RuntimeError> {
+        let req = self.build_reqwest_request(method, url, headers, body)?;
+        let resp = req.send().await.map_err(|e| {
+            let msg = format!("SSE {} {} gagal: {}", method, safe_url, e);
+            RuntimeError::new("http", redact_secrets(&msg, secrets))
+        })?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            let err_text = resp.text().await.unwrap_or_default();
+            return Err(RuntimeError::new(
+                "http",
+                redact_secrets(
+                    &format!(
+                        "SSE {} {} mengembalikan status {}: {}",
+                        method, safe_url, status, err_text
+                    ),
+                    secrets,
+                ),
+            ));
+        }
+        Ok(SseStreamHandle {
+            inner: SseStreamInner::Reqwest {
+                resp,
+                parser: GenericSseParser::new(),
+                pending: VecDeque::new(),
+                eof: false,
+                safe_url: safe_url.to_string(),
+                secrets: secrets.to_vec(),
+            },
+        })
+    }
+
+    #[cfg(not(feature = "tls"))]
+    async fn reqwest_sse_connect(
+        &self,
+        _method: &str,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: Option<&str>,
+        safe_url: &str,
+        _secrets: &[String],
+    ) -> Result<SseStreamHandle, RuntimeError> {
+        Err(RuntimeError::new(
+            "http",
+            format!(
+                "HTTPS/TLS ('{}') tidak tersedia pada runtime slim mora-rt; gunakan http:// atau build ulang tanpa --slim",
+                safe_url
+            ),
+        ))
     }
 
     fn llm_env(&self) -> Result<(String, String, String, String, usize), RuntimeError> {
@@ -1332,7 +2171,8 @@ impl RuntimeClient {
             .send_and_read_head(&host, port, "POST", &safe_url, &req_buf, "llm", api_key)
             .await?;
 
-        let Some(head) = parse_http1_head(&buf, header_end_pos, "llm", &safe_url, api_key)?
+        let Some(head) =
+            parse_http1_head(&buf, header_end_pos, "llm", &safe_url, api_key, true)?
         else {
             return Ok(None);
         };
@@ -2416,25 +3256,33 @@ pub async fn write_http_response_with_keep_alive(
 ) -> std::io::Result<()> {
     let _ = stream.set_nodelay(true);
     let reason = http_status_reason(resp.status);
-    let mut wire = Vec::with_capacity(160 + resp.content_type.len() + resp.body.len());
+    let mut wire = Vec::with_capacity(
+        160 + resp.content_type.len() + resp.headers.len() * 32 + resp.body.len(),
+    );
+    let _ = write!(
+        &mut wire,
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
+        resp.status,
+        reason,
+        resp.content_type,
+        resp.body.len()
+    );
+    for (k, v) in &resp.headers {
+        let lower = k.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "content-type" | "content-length" | "connection" | "keep-alive" | "transfer-encoding"
+        ) {
+            continue;
+        }
+        if let Ok((vk, vv)) = validate_http_header_pair(k, v) {
+            let _ = write!(&mut wire, "{}: {}\r\n", vk, vv);
+        }
+    }
     if keep_alive {
-        let _ = write!(
-            &mut wire,
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: keep-alive\r\nKeep-Alive: timeout=30, max=1000\r\n\r\n",
-            resp.status,
-            reason,
-            resp.content_type,
-            resp.body.len()
-        );
+        wire.extend_from_slice(b"Connection: keep-alive\r\nKeep-Alive: timeout=30, max=1000\r\n\r\n");
     } else {
-        let _ = write!(
-            &mut wire,
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            resp.status,
-            reason,
-            resp.content_type,
-            resp.body.len()
-        );
+        wire.extend_from_slice(b"Connection: close\r\n\r\n");
     }
     wire.extend_from_slice(resp.body.as_bytes());
     stream.write_all(&wire).await?;
@@ -2536,6 +3384,7 @@ mod tests {
             status: 201,
             content_type: "application/json".to_string(),
             body: "{\"done\":true}".to_string(),
+            headers: BTreeMap::new(),
         };
         write_http_response(&mut srv, &resp).await.unwrap();
 
@@ -2706,6 +3555,7 @@ mod tests {
                     status: 200,
                     content_type: "text/plain".to_string(),
                     body,
+                    headers: BTreeMap::new(),
                 };
                 write_http_response_with_keep_alive(&mut s1, &resp, true)
                     .await
@@ -2726,6 +3576,7 @@ mod tests {
                 status: 200,
                 content_type: "text/plain".to_string(),
                 body: "recovered-6".to_string(),
+                headers: BTreeMap::new(),
             };
             write_http_response_with_keep_alive(&mut s2, &resp6, false)
                 .await
@@ -2872,5 +3723,92 @@ MORA_DOTENV_EMPTY=
         std::env::remove_var("MORA_DOTENV_TEST_NEW_KEY");
         std::env::remove_var("MORA_DOTENV_TEST_EXISTING_KEY");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generic_sse_parser_handles_bom_crlf_multiline_id_retry_comments_and_split_chunks() {
+        let mut parser = GenericSseParser::new();
+        let mut events = Vec::new();
+        events.extend(parser.push_bytes(b"\xEF\xBB\xBF: keep-alive ping\r\n"));
+        events.extend(parser.push_bytes(b"event: ignored_no_data\n\n"));
+        // Split CRLF right between \r and \n across chunks
+        events.extend(parser.push_bytes(b"id: 42\r"));
+        events.extend(parser.push_bytes(b"\nevent: token\r\n"));
+        events.extend(parser.push_bytes(b"data: line1\rdata:line2\r\n"));
+        events.extend(parser.push_bytes(b"retry: 1500\r\n\r\n"));
+        // Event with invalid NUL id (ignored, preserves id=42) and invalid retry, default event=message
+        events.extend(parser.push_bytes(b"id: bad\0id\nretry: abc\ndata: final"));
+        events.extend(parser.finish());
+
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0],
+            SseEvent {
+                event: "token".to_string(),
+                data: "line1\nline2".to_string(),
+                id: "42".to_string(),
+                retry: Some("1500".to_string()),
+            }
+        );
+        assert_eq!(
+            events[1],
+            SseEvent {
+                event: "message".to_string(),
+                data: "final".to_string(),
+                id: "42".to_string(),
+                retry: None,
+            }
+        );
+    }
+
+    #[test]
+    fn http_validation_rejects_invalid_method_and_crlf_headers() {
+        assert_eq!(validate_http_method("patch").unwrap(), "PATCH");
+        assert!(validate_http_method("").is_err());
+        assert!(validate_http_method("GET / HTTP/1.1").is_err());
+        assert!(validate_http_method("POST\r\n").is_err());
+
+        assert_eq!(
+            validate_http_header_pair("X-Test", "val\t1").unwrap(),
+            ("X-Test".to_string(), "val\t1".to_string())
+        );
+        assert!(validate_http_header_pair("", "v").is_err());
+        assert!(validate_http_header_pair("Bad Header", "v").is_err());
+        assert!(validate_http_header_pair("X-Test", "abc\r\nInjected: 1").is_err());
+        assert!(validate_http_header_pair("X-Test", "abc\0def").is_err());
+
+        assert!(is_sensitive_header("Authorization"));
+        assert!(is_sensitive_header("x-api-key"));
+        assert!(!is_sensitive_header("Content-Type"));
+    }
+
+    #[tokio::test]
+    async fn http_response_writes_custom_headers_and_filters_framing_headers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cli = tokio::spawn(async move {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            let mut buf = Vec::new();
+            s.read_to_end(&mut buf).await.unwrap();
+            String::from_utf8(buf).unwrap()
+        });
+        let (mut srv, _) = listener.accept().await.unwrap();
+        let mut headers = BTreeMap::new();
+        headers.insert("x-custom-id".to_string(), "req-99".to_string());
+        headers.insert("content-length".to_string(), "999999".to_string());
+        headers.insert("connection".to_string(), "keep-alive".to_string());
+        let resp = HttpResponse {
+            status: 202,
+            content_type: "text/plain".to_string(),
+            body: "accepted".to_string(),
+            headers,
+        };
+        write_http_response(&mut srv, &resp).await.unwrap();
+        let raw = cli.await.unwrap();
+        assert!(raw.starts_with("HTTP/1.1 202 Status\r\n"));
+        assert!(raw.contains("Content-Length: 8\r\n"));
+        assert!(!raw.contains("999999"));
+        assert!(raw.contains("x-custom-id: req-99\r\n"));
+        assert!(raw.ends_with("accepted"));
     }
 }

@@ -411,9 +411,17 @@ pub(super) async fn eval_call(
                         let val = req.headers.get(&key).cloned().unwrap_or_default();
                         Ok(Value::Str(Rc::new(val)))
                     }
+                    (Value::Response(resp), Value::Str(name)) => {
+                        let key = name.to_ascii_lowercase();
+                        let val = resp.headers.get(&key).cloned().unwrap_or_default();
+                        Ok(Value::Str(Rc::new(val)))
+                    }
                     _ => Err(
-                        RuntimeError::new("runtime", "method '.header()' hanya untuk Request")
-                            .with_span(span),
+                        RuntimeError::new(
+                            "runtime",
+                            "method '.header()' hanya untuk Request atau Response",
+                        )
+                        .with_span(span),
                     ),
                 };
             }
@@ -1278,7 +1286,7 @@ async fn eval_optional_timeout_ms(
     Ok(Some(ms))
 }
 
-async fn chan_send_wait(ch: &ChanHandle, val: Value) -> bool {
+pub(super) async fn chan_send_wait(ch: &ChanHandle, val: Value) -> bool {
     let mut pending = Some(val);
     loop {
         let notified = ch.send_notify.notified();

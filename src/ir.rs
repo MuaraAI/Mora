@@ -4980,4 +4980,41 @@ fn main() {
             sig_err
         );
     }
+
+    #[test]
+    fn http_request_and_sse_rejected_with_e0501() {
+        let req_code = r#"
+fn main() {
+    let r = http.request("GET", "http://127.0.0.1:8080/x")
+    print(r.status)
+}
+"#;
+        let req_src = SourceFile::new("ir_http_req.mr", req_code);
+        let req_checked = check_source("ir_http_req.mr", req_code).unwrap();
+        let req_err = lower_program(&req_src, &req_checked).unwrap_err();
+        assert!(
+            req_err
+                .iter()
+                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for http.request, got {:?}",
+            req_err
+        );
+
+        let sse_code = r#"
+fn main() {
+    let c = http.sse("http://127.0.0.1:8080/events")
+    c.close()
+}
+"#;
+        let sse_src = SourceFile::new("ir_http_sse.mr", sse_code);
+        let sse_checked = check_source("ir_http_sse.mr", sse_code).unwrap();
+        let sse_err = lower_program(&sse_src, &sse_checked).unwrap_err();
+        assert!(
+            sse_err
+                .iter()
+                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for http.sse, got {:?}",
+            sse_err
+        );
+    }
 }

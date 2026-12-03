@@ -2,7 +2,7 @@
 // Copyright 2026 MuaraAI
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use crate::ast::*;
@@ -163,6 +163,7 @@ pub(super) async fn call_namespace_eval(
                 status: *status,
                 content_type: "text/plain; charset=utf-8".to_string(),
                 body: body.as_str().to_string(),
+                headers: BTreeMap::new(),
             })))
         }
         ("http", "json") => {
@@ -178,6 +179,7 @@ pub(super) async fn call_namespace_eval(
                 status: *status,
                 content_type: "application/json".to_string(),
                 body,
+                headers: BTreeMap::new(),
             })))
         }
         ("http", "response") => {
@@ -186,15 +188,176 @@ pub(super) async fn call_namespace_eval(
             else {
                 return Err(RuntimeError::new(
                     "http",
-                    "argumen http.response harus (i64, str, str)",
+                    "argumen http.response harus (i64, str, str, [map[str, str]])",
                 )
                 .with_span(span));
             };
+            let mut headers = BTreeMap::new();
+            if args.len() == 4 {
+                for (k, v) in parse_http_headers_arg(&args[3], "http.response", span)? {
+                    let lower = k.to_ascii_lowercase();
+                    headers
+                        .entry(lower)
+                        .and_modify(|existing: &mut String| {
+                            if !existing.is_empty() && !v.is_empty() {
+                                existing.push_str(", ");
+                            }
+                            existing.push_str(&v);
+                        })
+                        .or_insert(v);
+                }
+            }
             Ok(Value::Response(Rc::new(HttpResponse {
                 status: *status,
                 content_type: content_type.as_str().to_string(),
                 body: body.as_str().to_string(),
+                headers,
             })))
+        }
+        ("http", "request") => {
+            let (Value::Str(method), Value::Str(url)) = (&args[0], &args[1]) else {
+                return Err(RuntimeError::new(
+                    "http",
+                    "argumen http.request minimal (method: str, url: str)",
+                )
+                .with_span(span));
+            };
+            let headers = if args.len() >= 3 {
+                parse_http_headers_arg(&args[2], "http.request", span)?
+            } else {
+                Vec::new()
+            };
+            let body = if args.len() >= 4 {
+                let Value::Str(b) = &args[3] else {
+                    return Err(RuntimeError::new(
+                        "http",
+                        "body 'http.request' harus bertipe str",
+                    )
+                    .with_span(span));
+                };
+                Some(b.as_str())
+            } else {
+                None
+            };
+            let timeout_ms = if args.len() == 5 {
+                let Value::Int(ms) = &args[4] else {
+                    return Err(RuntimeError::new(
+                        "http",
+                        "timeout_ms 'http.request' harus bertipe i64",
+                    )
+                    .with_span(span));
+                };
+                if *ms < 0 {
+                    return Err(RuntimeError::new(
+                        "http",
+                        "timeout_ms 'http.request' harus >= 0",
+                    )
+                    .with_span(span));
+                }
+                Some(*ms as u64)
+            } else {
+                None
+            };
+            let resp = shared
+                .client
+                .http_request(method.as_str(), url.as_str(), &headers, body, timeout_ms)
+                .await
+                .map_err(|e| e.with_span(span))?;
+            Ok(Value::Response(Rc::new(resp)))
+        }
+        ("http", "sse") => {
+            let Value::Str(url) = &args[0] else {
+                return Err(
+                    RuntimeError::new("http", "URL 'http.sse' harus bertipe str").with_span(span),
+                );
+            };
+            let headers = if args.len() >= 2 {
+                parse_http_headers_arg(&args[1], "http.sse", span)?
+            } else {
+                Vec::new()
+            };
+            let body = if args.len() >= 3 {
+                let Value::Str(b) = &args[2] else {
+                    return Err(RuntimeError::new(
+                        "http",
+                        "body 'http.sse' harus bertipe str",
+                    )
+                    .with_span(span));
+                };
+                Some(b.as_str())
+            } else {
+                None
+            };
+            let method = if args.len() == 4 {
+                let Value::Str(m) = &args[3] else {
+                    return Err(RuntimeError::new(
+                        "http",
+                        "method 'http.sse' harus bertipe str",
+                    )
+                    .with_span(span));
+                };
+                m.as_str()
+            } else {
+                "GET"
+            };
+
+            let mut sse_handle = shared
+                .client
+                .http_sse_connect(method, url.as_str(), &headers, body)
+                .await
+                .map_err(|e| e.with_span(span))?;
+
+            let ch = ChanInner::new(Some(64));
+            let weak_ch = Rc::downgrade(&ch);
+            tokio::task::spawn_local(async move {
+                loop {
+                    let next_res = {
+                        let Some(strong) = weak_ch.upgrade() else {
+                            break;
+                        };
+                        if strong.state.borrow().closed {
+                            break;
+                        }
+                        tokio::select! {
+                            res = sse_handle.next_event() => res,
+                            _ = wait_chan_closed(&strong) => break,
+                        }
+                    };
+                    let Ok(Some(ev)) = next_res else {
+                        break;
+                    };
+                    let mut map = BTreeMap::new();
+                    map.insert(
+                        MapKey::Str("event".to_string()),
+                        Value::Str(Rc::new(ev.event)),
+                    );
+                    map.insert(
+                        MapKey::Str("data".to_string()),
+                        Value::Str(Rc::new(ev.data)),
+                    );
+                    map.insert(
+                        MapKey::Str("id".to_string()),
+                        Value::Str(Rc::new(ev.id)),
+                    );
+                    if let Some(retry) = ev.retry {
+                        map.insert(MapKey::Str("retry".to_string()), Value::Str(Rc::new(retry)));
+                    }
+                    let ev_val = Value::Map(Rc::new(map));
+                    let Some(strong) = weak_ch.upgrade() else {
+                        break;
+                    };
+                    if !super::calls::chan_send_wait(&strong, ev_val).await {
+                        break;
+                    }
+                }
+                if let Some(strong) = weak_ch.upgrade() {
+                    strong.state.borrow_mut().closed = true;
+                    strong.recv_notify.notify_waiters();
+                    strong.send_notify.notify_waiters();
+                }
+            });
+
+            Ok(Value::Chan(ch))
         }
         ("env", "get") => {
             let Value::Str(key) = &args[0] else {
@@ -1295,6 +1458,45 @@ fn build_proc_command(
         }
     }
     Ok(command)
+}
+
+async fn wait_chan_closed(ch: &ChanInner) {
+    loop {
+        let notified = ch.send_notify.notified();
+        let mut notified = std::pin::pin!(notified);
+        notified.as_mut().enable();
+        if ch.state.borrow().closed {
+            return;
+        }
+        notified.await;
+    }
+}
+
+fn parse_http_headers_arg(
+    val: &Value,
+    ctx_name: &str,
+    span: Span,
+) -> Result<Vec<(String, String)>, RuntimeError> {
+    let Value::Map(hdr_map) = val else {
+        return Err(
+            RuntimeError::new("http", format!("headers '{}' harus bertipe map[str, str]", ctx_name))
+                .with_span(span),
+        );
+    };
+    let mut out = Vec::with_capacity(hdr_map.len());
+    for (k, v) in hdr_map.iter() {
+        let (MapKey::Str(ks), Value::Str(vs)) = (k, v) else {
+            return Err(RuntimeError::new(
+                "http",
+                format!("headers '{}' harus bertipe map[str, str]", ctx_name),
+            )
+            .with_span(span));
+        };
+        let validated =
+            crate::runtime::validate_http_header_pair(ks, vs.as_str()).map_err(|e| e.with_span(span))?;
+        out.push(validated);
+    }
+    Ok(out)
 }
 
 fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(

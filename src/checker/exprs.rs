@@ -313,15 +313,16 @@ impl<'a> Checker<'a> {
                     },
                     Type::Request => match field.as_str() {
                         "method" | "path" | "query" | "body" => Some(Type::Str),
+                        "headers" => Some(Type::Map(Box::new(Type::Str), Box::new(Type::Str))),
                         _ => {
                             self.error(
                                 codes::E0307_UNDEFINED_SYMBOL,
                                 *field_span,
                                 format!(
-                                    "tipe 'Request' hanya memiliki field 'method', 'path', 'query', 'body', bukan '{}'",
+                                    "tipe 'Request' hanya memiliki field 'method', 'path', 'query', 'body', 'headers', bukan '{}'",
                                     field
                                 ),
-                                Some("untuk membaca header HTTP gunakan `req.header(\"Nama-Header\")`".to_string()),
+                                Some("untuk membaca satu header HTTP gunakan `req.header(\"Nama-Header\")`".to_string()),
                             );
                             None
                         }
@@ -329,15 +330,16 @@ impl<'a> Checker<'a> {
                     Type::Response => match field.as_str() {
                         "status" => Some(Type::I64),
                         "body" | "content_type" => Some(Type::Str),
+                        "headers" => Some(Type::Map(Box::new(Type::Str), Box::new(Type::Str))),
                         _ => {
                             self.error(
                                 codes::E0307_UNDEFINED_SYMBOL,
                                 *field_span,
                                 format!(
-                                    "tipe 'Response' hanya memiliki field 'status', 'body', 'content_type', bukan '{}'",
+                                    "tipe 'Response' hanya memiliki field 'status', 'body', 'content_type', 'headers', bukan '{}'",
                                     field
                                 ),
-                                None,
+                                Some("untuk membaca satu header HTTP gunakan `resp.header(\"Nama-Header\")`".to_string()),
                             );
                             None
                         }
