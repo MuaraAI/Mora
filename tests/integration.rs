@@ -8439,3 +8439,122 @@ fn p30_stage2c_morac_radix_os_and_registry_deps() {
         tamper_err
     );
 }
+
+#[test]
+fn p31_init_templates_check_fmt_test_and_run() {
+    let dir = TempDirGuard::new("init_templates_e2e");
+
+    // 1. Unknown template must fail cleanly
+    let bad_dir = dir.file("bogus_tpl");
+    let bad_init = Command::new(mora_bin())
+        .arg("init")
+        .arg(&bad_dir)
+        .args(["--template", "bogus"])
+        .output()
+        .unwrap();
+    assert!(!bad_init.status.success(), "expected unknown template to fail");
+
+    // 2. All 5 templates scaffold, check, fmt --check, and run/test/build-native
+    for tpl in ["default", "agent", "mcp", "daemon", "tensor"] {
+        let proj = dir.file(&format!("proj_{}", tpl));
+        let pkg_name = format!("demo_{}", tpl);
+        let init_out = Command::new(mora_bin())
+            .arg("init")
+            .arg(&proj)
+            .args(["--name", &pkg_name, "--template", tpl, "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            init_out.status.success(),
+            "mora init --template {} failed: {}",
+            tpl,
+            String::from_utf8_lossy(&init_out.stderr)
+        );
+        let init_val: Value = serde_json::from_slice(&init_out.stdout).unwrap();
+        assert_eq!(init_val["status"], "ok");
+        assert_eq!(init_val["template"], tpl);
+
+        let main_mr = proj.join("src/main.mr");
+        assert!(main_mr.exists());
+
+        let chk_out = Command::new(mora_bin())
+            .arg("check")
+            .arg(&main_mr)
+            .output()
+            .unwrap();
+        assert!(
+            chk_out.status.success(),
+            "mora check template '{}' failed: {}",
+            tpl,
+            String::from_utf8_lossy(&chk_out.stderr)
+        );
+
+        let fmt_out = Command::new(mora_bin())
+            .args(["fmt", "--check"])
+            .arg(&main_mr)
+            .output()
+            .unwrap();
+        assert!(
+            fmt_out.status.success(),
+            "mora fmt --check template '{}' failed: {}",
+            tpl,
+            String::from_utf8_lossy(&fmt_out.stderr)
+        );
+
+        if tpl != "default" {
+            let test_out = Command::new(mora_bin())
+                .arg("test")
+                .arg(&main_mr)
+                .output()
+                .unwrap();
+            assert!(
+                test_out.status.success(),
+                "mora test template '{}' failed: {}",
+                tpl,
+                String::from_utf8_lossy(&test_out.stderr)
+            );
+        }
+
+        if tpl != "mcp" {
+            let run_out = Command::new(mora_bin())
+                .arg("run")
+                .arg(&main_mr)
+                .env_remove("OPENAI_API_KEY")
+                .output()
+                .unwrap();
+            assert!(
+                run_out.status.success(),
+                "mora run template '{}' failed: {}",
+                tpl,
+                String::from_utf8_lossy(&run_out.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&run_out.stdout);
+            match tpl {
+                "default" => assert!(stdout.contains(&format!("Hello from {}!", pkg_name))),
+                "agent" => assert!(stdout.contains("OPENAI_API_KEY")),
+                "daemon" => assert!(stdout.contains(&format!("daemon={} ", pkg_name)) && stdout.contains("status=ready")),
+                "tensor" => assert_eq!(stdout.trim(), "sum=2.5"),
+                _ => {}
+            }
+        }
+
+        if tpl == "tensor" {
+            let nat_bin = dir.file("tensor_native_bin");
+            let nat_build = Command::new(mora_bin())
+                .args(["build", "--native"])
+                .arg(&main_mr)
+                .arg("-o")
+                .arg(&nat_bin)
+                .output()
+                .unwrap();
+            assert!(
+                nat_build.status.success(),
+                "mora build --native tensor template failed: {}",
+                String::from_utf8_lossy(&nat_build.stderr)
+            );
+            let nat_run = Command::new(&nat_bin).output().unwrap();
+            assert!(nat_run.status.success());
+            assert_eq!(String::from_utf8_lossy(&nat_run.stdout).trim(), "sum=2.5");
+        }
+    }
+}

@@ -24,8 +24,8 @@ use crate::interpreter::{run_program, run_tests_for_file};
 use crate::ir::lower_program;
 use crate::lexer::lex;
 use crate::manifest::{
-    add_dependency_spec, find_manifest, init_project, load_manifest, publish_package,
-    write_lockfile, DependencySource, DependencySpec,
+    add_dependency_spec, find_manifest, init_project_with_template, load_manifest, publish_package,
+    write_lockfile, DependencySource, DependencySpec, InitTemplate,
 };
 use crate::parser::parse;
 use crate::runtime::{load_dotenv_for_target, RuntimeConfig};
@@ -135,6 +135,9 @@ pub enum Command {
         /// Package name (defaults to directory name)
         #[arg(long)]
         name: Option<String>,
+        /// Starter template (default, agent, mcp, daemon, tensor)
+        #[arg(long, default_value = "default")]
+        template: String,
         /// Emit JSON output on stdout / diagnostics on stderr
         #[arg(long)]
         json: bool,
@@ -762,18 +765,43 @@ fn execute_clap_cli() -> ExitCode {
                 }
             }
         }
-        Command::Init { dir, name, json } => {
+        Command::Init {
+            dir,
+            name,
+            template,
+            json,
+        } => {
             let target_dir = dir.unwrap_or_else(|| PathBuf::from("."));
-            match init_project(&target_dir, name.as_deref()) {
+            let tpl = match InitTemplate::parse(&template) {
+                Ok(t) => t,
+                Err(msg) => {
+                    emit_simple_error(
+                        codes::E0204_MODULE_ERROR,
+                        "manifest",
+                        &target_dir.to_string_lossy(),
+                        msg,
+                        json,
+                    );
+                    return ExitCode::from(1);
+                }
+            };
+            match init_project_with_template(&target_dir, name.as_deref(), tpl) {
                 Ok(manifest_path) => {
                     if json {
                         let out = serde_json::json!({
                             "status": "ok",
+                            "template": tpl.as_str(),
                             "manifest": manifest_path.to_string_lossy(),
                         });
                         println!("{}", out);
-                    } else {
+                    } else if tpl == InitTemplate::Default {
                         println!("Initialized Mora package: {}", manifest_path.display());
+                    } else {
+                        println!(
+                            "Initialized Mora package ({}): {}",
+                            tpl.as_str(),
+                            manifest_path.display()
+                        );
                     }
                     ExitCode::SUCCESS
                 }

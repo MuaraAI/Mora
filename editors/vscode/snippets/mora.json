@@ -162,9 +162,9 @@
   "Mora MCP Tool": {
     "prefix": "mcptool",
     "body": [
-      "mcp.tool(\"${1:tool_name}\", \"${2:Description}\", ${3:InputSchema}, ${4:handler_fn})",
+      "mcp.tool(\"${1:tool_name}\", \"${2:Description}\", ${3:handler_fn})",
       "$0"
     ],
-    "description": "Register an MCP tool with schema validation"
+    "description": "Register an MCP tool with automatic schema validation from handler_fn"
   }
 }
