@@ -13,6 +13,7 @@ pub enum Item {
     Import(ImportDecl),
     Schema(SchemaDecl),
     Enum(EnumDecl),
+    Impl(ImplDecl),
     Fn(FnDecl),
     ExternFn(ExternFnDecl),
     Test(TestDecl),
@@ -71,6 +72,31 @@ pub struct EnumVariant {
     pub name_span: Span,
     pub fields: Vec<TypeAnn>,
     pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelfKind {
+    None,
+    Value,
+    MutValue,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImplMethod {
+    pub self_kind: SelfKind,
+    pub func: FnDecl,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImplDecl {
+    pub target: String,
+    pub target_span: Span,
+    pub methods: Vec<ImplMethod>,
+    pub span: Span,
+}
+
+pub fn impl_method_key(target: &str, method: &str) -> String {
+    format!("{}::{}", target, method)
 }
 
 #[derive(Debug, Clone)]
@@ -310,6 +336,7 @@ pub enum ExprKind {
         variant: String,
         variant_span: Span,
         args: Vec<Expr>,
+        has_parens: bool,
     },
     Match {
         scrutinee: Box<Expr>,

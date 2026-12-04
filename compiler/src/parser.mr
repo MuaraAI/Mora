@@ -506,12 +506,14 @@ fn p_parse_prefix(filename: str, tokens: list[Token], start: i64, allow_struct_l
             let variant = tokens[v_idx].text
             pos = v_idx + 1
             var args: list[Expr] = []
+            var has_parens = false
             if p_tok(tokens, pos).kind == TokKind::LParen {
+                has_parens = true
                 let arg_res = p_parse_arg_list(filename, tokens, pos)?
                 args = arg_res.exprs
                 pos = arg_res.pos
             }
-            return Ok(ParseExprRes { expr: Expr::EnumCtor(name, variant, args), pos: pos })
+            return Ok(ParseExprRes { expr: Expr::EnumCtor(name, variant, args, has_parens), pos: pos })
         }
         if allow_struct_lit && p_tok(tokens, pos).kind == TokKind::LBrace {
             pos = pos + 1
@@ -733,10 +735,228 @@ fn p_parse_stmt(filename: str, tokens: list[Token], start: i64) -> Result[ParseS
     return Ok(ParseStmtRes { stmt: Stmt::ExprStmt(lhs_res.expr), pos: cur })
 }
 
+fn p_sub_self_type(ann: TypeAnn, target: str) -> TypeAnn {
+    return match ann {
+        TypeAnn::TNamed(n) => {
+            if n == "Self" {
+                return TypeAnn::TNamed(target)
+            }
+            return TypeAnn::TNamed(n)
+        }
+        TypeAnn::TList(xs) => {
+            let nl: list[TypeAnn] = [p_sub_self_type(xs[0], target)]
+            return TypeAnn::TList(nl)
+        }
+        TypeAnn::TOption(xs) => {
+            let nl: list[TypeAnn] = [p_sub_self_type(xs[0], target)]
+            return TypeAnn::TOption(nl)
+        }
+        TypeAnn::TMap(kv) => {
+            let nl: list[TypeAnn] = [p_sub_self_type(kv[0], target), p_sub_self_type(kv[1], target)]
+            return TypeAnn::TMap(nl)
+        }
+        TypeAnn::TResult(kv) => {
+            let nl: list[TypeAnn] = [p_sub_self_type(kv[0], target), p_sub_self_type(kv[1], target)]
+            return TypeAnn::TResult(nl)
+        }
+        _ => ann
+    }
+}
+
+fn p_sub_self_pat(pat: MatchPat, target: str) -> MatchPat {
+    return match pat {
+        MatchPat::PatVariant(en, vn, bs) => {
+            if en == "Self" {
+                return MatchPat::PatVariant(target, vn, bs)
+            }
+            return MatchPat::PatVariant(en, vn, bs)
+        }
+        _ => pat
+    }
+}
+
+fn p_sub_self_expr_list(es: list[Expr], target: str) -> list[Expr] {
+    var out: list[Expr] = []
+    for e in es {
+        out.push(p_sub_self_expr(e, target))
+    }
+    return out
+}
+
+fn p_sub_self_expr(e: Expr, target: str) -> Expr {
+    return match e {
+        Expr::ListLit(xs) => Expr::ListLit(p_sub_self_expr_list(xs, target))
+        Expr::MapLit(ks, vs) => Expr::MapLit(p_sub_self_expr_list(ks, target), p_sub_self_expr_list(vs, target))
+        Expr::StructLit(sn, fns, fvs) => {
+            var rn = sn
+            if rn == "Self" {
+                rn = target
+            }
+            return Expr::StructLit(rn, fns, p_sub_self_expr_list(fvs, target))
+        }
+        Expr::Unary(op, xs) => Expr::Unary(op, p_sub_self_expr_list(xs, target))
+        Expr::Binary(op, xs) => Expr::Binary(op, p_sub_self_expr_list(xs, target))
+        Expr::Call(cs, args) => Expr::Call(p_sub_self_expr_list(cs, target), p_sub_self_expr_list(args, target))
+        Expr::Field(objs, fld) => Expr::Field(p_sub_self_expr_list(objs, target), fld)
+        Expr::Index(objs, idxs) => Expr::Index(p_sub_self_expr_list(objs, target), p_sub_self_expr_list(idxs, target))
+        Expr::EnumCtor(en, vn, args, hp) => {
+            var rn = en
+            if rn == "Self" {
+                rn = target
+            }
+            return Expr::EnumCtor(rn, vn, p_sub_self_expr_list(args, target), hp)
+        }
+        Expr::Match(scrs, arms) => {
+            var new_arms: list[MatchArm] = []
+            for arm in arms {
+                match arm {
+                    MatchArm::ArmExpr(pat, es) => {
+                        new_arms.push(MatchArm::ArmExpr(p_sub_self_pat(pat, target), p_sub_self_expr_list(es, target)))
+                    }
+                    MatchArm::ArmBlock(pat, blk) => {
+                        new_arms.push(MatchArm::ArmBlock(p_sub_self_pat(pat, target), p_sub_self_stmts(blk, target)))
+                    }
+                }
+            }
+            return Expr::Match(p_sub_self_expr_list(scrs, target), new_arms)
+        }
+        Expr::TryOp(xs) => Expr::TryOp(p_sub_self_expr_list(xs, target))
+        Expr::TypeArg(ta) => Expr::TypeArg(p_sub_self_type(ta, target))
+        _ => e
+    }
+}
+
+fn p_sub_self_stmts(stmts: list[Stmt], target: str) -> list[Stmt] {
+    var out: list[Stmt] = []
+    for s in stmts {
+        out.push(p_sub_self_stmt(s, target))
+    }
+    return out
+}
+
+fn p_sub_self_stmt(s: Stmt, target: str) -> Stmt {
+    return match s {
+        Stmt::LetStmt(m, vn, ann_opt, ve) => {
+            var na: Option[TypeAnn] = None
+            match ann_opt {
+                Some(ta) => {
+                    na = Some(p_sub_self_type(ta, target))
+                }
+                None => {}
+            }
+            return Stmt::LetStmt(m, vn, na, p_sub_self_expr(ve, target))
+        }
+        Stmt::AssignVar(vn, ve) => Stmt::AssignVar(vn, p_sub_self_expr(ve, target))
+        Stmt::AssignPath(lhs, ve) => Stmt::AssignPath(p_sub_self_expr(lhs, target), p_sub_self_expr(ve, target))
+        Stmt::IfStmt(ce, ts, es) => Stmt::IfStmt(p_sub_self_expr(ce, target), p_sub_self_stmts(ts, target), p_sub_self_stmts(es, target))
+        Stmt::WhileStmt(ce, bs) => Stmt::WhileStmt(p_sub_self_expr(ce, target), p_sub_self_stmts(bs, target))
+        Stmt::ForRangeStmt(vn, se, ee, bs) => Stmt::ForRangeStmt(vn, p_sub_self_expr(se, target), p_sub_self_expr(ee, target), p_sub_self_stmts(bs, target))
+        Stmt::ForInStmt(vn, ie, bs) => Stmt::ForInStmt(vn, p_sub_self_expr(ie, target), p_sub_self_stmts(bs, target))
+        Stmt::ReturnStmt(vo) => {
+            var nvo: Option[Expr] = None
+            match vo {
+                Some(ve) => {
+                    nvo = Some(p_sub_self_expr(ve, target))
+                }
+                None => {}
+            }
+            return Stmt::ReturnStmt(nvo)
+        }
+        Stmt::ExprStmt(e) => Stmt::ExprStmt(p_sub_self_expr(e, target))
+        _ => s
+    }
+}
+
+schema ParseImplMethodRes {
+    method: ImplMethod
+    pos: i64
+}
+
+fn p_parse_fn_item(filename: str, tokens: list[Token], start: i64, impl_target: str) -> Result[ParseImplMethodRes, str] {
+    var pos = start
+    let name_idx = p_expect_ident(filename, tokens, pos + 1, "function name", false)?
+    let fname = tokens[name_idx].text
+    pos = p_expect_kind(filename, tokens, name_idx + 1, TokKind::LParen, false)?
+    var params: list[ParamDecl] = []
+    var has_self = false
+    var mut_self = false
+    while true {
+        pos = p_skip_nl(tokens, pos)
+        if p_tok(tokens, pos).kind == TokKind::RParen {
+            pos = pos + 1
+            break
+        }
+        let cur_p = p_tok(tokens, pos)
+        if cur_p.kind == TokKind::KwVar {
+            let s_idx = p_expect_ident(filename, tokens, pos + 1, "self", false)?
+            if tokens[s_idx].text != "self" || impl_target == "" || params.len() > 0 {
+                return Err(p_err(filename, cur_p, "'var self' is only valid as first param in impl method"))
+            }
+            if p_tok(tokens, s_idx + 1).kind == TokKind::Colon {
+                return Err(p_err(filename, p_tok(tokens, s_idx + 1), "'var self' cannot have explicit type annotation"))
+            }
+            has_self = true
+            mut_self = true
+            params.push(ParamDecl { name: "self", ty: TypeAnn::TNamed(impl_target) })
+            pos = s_idx + 1
+        } else if cur_p.kind == TokKind::Ident && cur_p.text == "self" {
+            if impl_target == "" || params.len() > 0 {
+                return Err(p_err(filename, cur_p, "'self' is only valid as first param in impl method"))
+            }
+            if p_tok(tokens, pos + 1).kind == TokKind::Colon {
+                return Err(p_err(filename, p_tok(tokens, pos + 1), "'self' cannot have explicit type annotation"))
+            }
+            has_self = true
+            mut_self = false
+            params.push(ParamDecl { name: "self", ty: TypeAnn::TNamed(impl_target) })
+            pos = pos + 1
+        } else {
+            let p_idx = p_expect_ident(filename, tokens, pos, "parameter name", false)?
+            let pname = tokens[p_idx].text
+            pos = p_expect_kind(filename, tokens, p_idx + 1, TokKind::Colon, false)?
+            let pty = p_parse_type_ann(filename, tokens, pos)?
+            var final_pty = pty.ty
+            if impl_target != "" {
+                final_pty = p_sub_self_type(final_pty, impl_target)
+            }
+            params.push(ParamDecl { name: pname, ty: final_pty })
+            pos = pty.pos
+        }
+        pos = p_skip_nl(tokens, pos)
+        let sep = p_tok(tokens, pos)
+        if sep.kind == TokKind::Comma {
+            pos = pos + 1
+        } else if sep.kind == TokKind::RParen {
+            pos = pos + 1
+            break
+        } else {
+            return Err(p_err(filename, sep, "expected ',' or ')' in function parameters"))
+        }
+    }
+    pos = p_skip_nl(tokens, pos)
+    var ret_ty = TypeAnn::TVoid
+    if p_tok(tokens, pos).kind == TokKind::Arrow {
+        let rt = p_parse_type_ann(filename, tokens, pos + 1)?
+        ret_ty = rt.ty
+        if impl_target != "" {
+            ret_ty = p_sub_self_type(ret_ty, impl_target)
+        }
+        pos = rt.pos
+    }
+    let body_res = p_parse_block(filename, tokens, pos)?
+    var final_body = body_res.stmts
+    if impl_target != "" {
+        final_body = p_sub_self_stmts(final_body, impl_target)
+    }
+    let decl = FnDecl { name: fname, params: params, ret_ty: ret_ty, body: final_body }
+    return Ok(ParseImplMethodRes { method: ImplMethod { has_self: has_self, mut_self: mut_self, func: decl }, pos: body_res.pos })
+}
+
 fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
     var imports: list[str] = []
     var schemas: list[SchemaDecl] = []
     var enums: list[EnumDecl] = []
+    var impls: list[ImplDecl] = []
     var fns: list[FnDecl] = []
     var tests: list[TestDecl] = []
 
@@ -817,43 +1037,30 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
                 variants.push(VariantDecl { name: vname, fields: vfields })
             }
             enums.push(EnumDecl { name: ename, variants: variants })
-        } else if tok.kind == TokKind::KwFn {
-            let name_idx = p_expect_ident(filename, tokens, pos + 1, "function name", false)?
-            let fname = tokens[name_idx].text
-            pos = p_expect_kind(filename, tokens, name_idx + 1, TokKind::LParen, false)?
-            var params: list[ParamDecl] = []
+        } else if tok.kind == TokKind::KwImpl {
+            let t_idx = p_expect_ident(filename, tokens, pos + 1, "impl target type name", false)?
+            let tname = tokens[t_idx].text
+            pos = p_expect_kind(filename, tokens, t_idx + 1, TokKind::LBrace, true)?
+            var methods: list[ImplMethod] = []
             while true {
                 pos = p_skip_nl(tokens, pos)
-                if p_tok(tokens, pos).kind == TokKind::RParen {
+                let cur_m = p_tok(tokens, pos)
+                if cur_m.kind == TokKind::RBrace {
                     pos = pos + 1
                     break
                 }
-                let p_idx = p_expect_ident(filename, tokens, pos, "parameter name", false)?
-                let pname = tokens[p_idx].text
-                pos = p_expect_kind(filename, tokens, p_idx + 1, TokKind::Colon, false)?
-                let pty = p_parse_type_ann(filename, tokens, pos)?
-                params.push(ParamDecl { name: pname, ty: pty.ty })
-                pos = p_skip_nl(tokens, pty.pos)
-                let sep = p_tok(tokens, pos)
-                if sep.kind == TokKind::Comma {
-                    pos = pos + 1
-                } else if sep.kind == TokKind::RParen {
-                    pos = pos + 1
-                    break
-                } else {
-                    return Err(p_err(filename, sep, "expected ',' or ')' in function parameters"))
+                if cur_m.kind != TokKind::KwFn {
+                    return Err(p_err(filename, cur_m, "expected 'fn' or '}' inside impl block"))
                 }
+                let mres = p_parse_fn_item(filename, tokens, pos, tname)?
+                methods.push(mres.method)
+                pos = mres.pos
             }
-            pos = p_skip_nl(tokens, pos)
-            var ret_ty = TypeAnn::TVoid
-            if p_tok(tokens, pos).kind == TokKind::Arrow {
-                let rt = p_parse_type_ann(filename, tokens, pos + 1)?
-                ret_ty = rt.ty
-                pos = rt.pos
-            }
-            let body_res = p_parse_block(filename, tokens, pos)?
-            fns.push(FnDecl { name: fname, params: params, ret_ty: ret_ty, body: body_res.stmts })
-            pos = body_res.pos
+            impls.push(ImplDecl { target: tname, methods: methods })
+        } else if tok.kind == TokKind::KwFn {
+            let fres = p_parse_fn_item(filename, tokens, pos, "")?
+            fns.push(fres.method.func)
+            pos = fres.pos
         } else if tok.kind == TokKind::Ident && tok.text == "test" {
             let name_tok = p_tok(tokens, pos + 1)
             if name_tok.kind != TokKind::StrLit {
@@ -863,9 +1070,9 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
             tests.push(TestDecl { file: filename, name: name_tok.text, body: body_res.stmts })
             pos = body_res.pos
         } else {
-            return Err(p_err(filename, tok, "expected top-level item ('import', 'schema', 'enum', 'fn', 'test')"))
+            return Err(p_err(filename, tok, "expected top-level item ('import', 'schema', 'enum', 'impl', 'fn', 'test')"))
         }
     }
 
-    return Ok(Program { imports: imports, schemas: schemas, enums: enums, fns: fns, tests: tests })
+    return Ok(Program { imports: imports, schemas: schemas, enums: enums, impls: impls, fns: fns, tests: tests })
 }

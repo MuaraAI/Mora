@@ -172,6 +172,7 @@ fn stmt_uses_db(stmt: &Stmt) -> bool {
 pub fn program_uses_db(program: &Program) -> bool {
     program.items.iter().any(|it| match it {
         Item::Fn(f) => block_uses_db(&f.body),
+        Item::Impl(imp) => imp.methods.iter().any(|m| block_uses_db(&m.func.body)),
         Item::Test(t) => block_uses_db(&t.body),
         _ => false,
     })
@@ -259,6 +260,7 @@ fn stmt_uses_https(stmt: &Stmt) -> bool {
 pub fn program_uses_https_literal(program: &Program) -> bool {
     program.items.iter().any(|it| match it {
         Item::Fn(f) => block_uses_https(&f.body),
+        Item::Impl(imp) => imp.methods.iter().any(|m| block_uses_https(&m.func.body)),
         Item::Test(t) => block_uses_https(&t.body),
         _ => false,
     })

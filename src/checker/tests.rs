@@ -1385,3 +1385,151 @@ fn main() {
             codes::E0311_INVALID_CALL
         );
     }
+
+    #[test]
+    fn impl_methods_on_schema_and_enum_type_checks_and_errors() {
+        let ok = r#"
+schema Counter {
+    n: i64
+}
+
+impl Counter {
+    fn new(v: i64) -> Self {
+        return Self { n: v }
+    }
+
+    fn get(self) -> i64 {
+        return self.n
+    }
+
+    fn inc(var self, d: i64) -> i64 {
+        self.n = self.n + d
+        return self.n
+    }
+
+    fn len(self) -> i64 {
+        return self.n
+    }
+}
+
+enum Mode {
+    Idle,
+    Active(i64),
+}
+
+impl Mode {
+    fn active_one() -> Self {
+        return Self::Active(1)
+    }
+
+    fn val(self) -> i64 {
+        return match self {
+            Self::Idle => 0
+            Self::Active(v) => v
+        }
+    }
+
+    fn activate(var self, v: i64) {
+        self = Self::Active(v)
+    }
+}
+
+fn main() {
+    var c = Counter::new(1)
+    let _g = c.get()
+    let _n = c.inc(2)
+    let _l = c.len()
+    var m = Mode::active_one()
+    let _mv = m.val()
+    m.activate(9)
+}
+"#;
+        let res = check_code(ok);
+        assert!(res.is_ok(), "unexpected checker error: {:?}", res);
+
+        // Immutable variable calling var self -> E0308
+        let mut_on_let = r#"
+schema Counter { n: i64 }
+impl Counter {
+    fn inc(var self) { self.n = self.n + 1 }
+}
+fn main() {
+    let c = Counter { n: 0 }
+    c.inc()
+}
+"#;
+        assert_eq!(
+            check_code(mut_on_let).unwrap_err()[0].code,
+            codes::E0308_IMMUTABILITY
+        );
+
+        // Calling associated function with dot syntax -> E0311
+        let dot_assoc = r#"
+schema Point { x: i64 }
+impl Point {
+    fn zero() -> Self { return Self { x: 0 } }
+}
+fn main() {
+    let p = Point::zero()
+    let _q = p.zero()
+}
+"#;
+        assert_eq!(
+            check_code(dot_assoc).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        // Enum method colliding with variant name -> E0309
+        let enum_collision = r#"
+enum State {
+    Ready,
+}
+impl State {
+    fn Ready(self) -> i64 { return 1 }
+}
+fn main() {}
+"#;
+        assert_eq!(
+            check_code(enum_collision).unwrap_err()[0].code,
+            codes::E0309_DUPLICATE_DECL
+        );
+
+        // Unknown impl target -> E0307
+        let bad_target = r#"
+impl Missing {
+    fn ok() -> i64 { return 1 }
+}
+fn main() {}
+"#;
+        assert_eq!(
+            check_code(bad_target).unwrap_err()[0].code,
+            codes::E0307_UNDEFINED_SYMBOL
+        );
+
+        // Namespace spawn call (llm.stream) must keep working while `spawn c.inc(1)` fails E0311
+        let ok_spawn_ns = r#"
+fn main() {
+    let t = spawn llm.stream("hi")
+    let _res = join(t)
+}
+"#;
+        assert!(check_code(ok_spawn_ns).is_ok());
+
+        let bad_spawn_mut = r#"
+schema C { n: i64 }
+impl C {
+    fn inc(var self, by: i64) -> i64 {
+        self.n = self.n + by
+        return self.n
+    }
+}
+fn main() {
+    var c = C { n: 0 }
+    let _t = spawn c.inc(1)
+}
+"#;
+        assert_eq!(
+            check_code(bad_spawn_mut).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+    }

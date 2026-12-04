@@ -220,6 +220,11 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
                 ret_ty,
                 ..
             }
+            | IrInstr::CallMutSelf {
+                dst,
+                ret_ty,
+                ..
+            }
             | IrInstr::ExternCall {
                 dst,
                 ret_ty,
@@ -562,6 +567,18 @@ fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
                     roots.push(field_ty.clone());
                 }
                 IrInstr::Call { args, ret_ty, .. } | IrInstr::ExternCall { args, ret_ty, .. } => {
+                    for (_, at) in args {
+                        roots.push(at.clone());
+                    }
+                    roots.push(ret_ty.clone());
+                }
+                IrInstr::CallMutSelf {
+                    target_ty,
+                    args,
+                    ret_ty,
+                    ..
+                } => {
+                    roots.push(target_ty.clone());
                     for (_, at) in args {
                         roots.push(at.clone());
                     }

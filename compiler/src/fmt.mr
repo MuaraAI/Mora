@@ -535,7 +535,7 @@ fn fmt_is_single_line_brace_lit(st: FmtState, open_idx: i64) -> bool {
         rev_i = rev_i - 1
     }
     for ent in st.line_buf {
-        if fmt_is_word_val(ent.kind, "schema") {
+        if fmt_is_word_val(ent.kind, "schema") || fmt_is_word_val(ent.kind, "enum") || fmt_is_word_val(ent.kind, "impl") {
             return false
         }
     }

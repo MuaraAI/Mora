@@ -40,6 +40,8 @@ schema EnumInfo {
 
 schema FnSigInfo {
     name: str
+    has_self: bool
+    mut_self: bool
     param_names: list[str]
     param_types: list[MType]
     ret_ty: MType
@@ -275,7 +277,7 @@ fn c_is_untyped_ctor(e: Expr) -> bool {
         Expr::Ident(n) => n == "None"
         Expr::ListLit(xs) => xs.len() == 0
         Expr::MapLit(ks, _) => ks.len() == 0
-        Expr::EnumCtor(en, vn, _) => (en == "Option" && vn == "None") || (en == "Result" && (vn == "Ok" || vn == "Err"))
+        Expr::EnumCtor(en, vn, _, _) => (en == "Option" && vn == "None") || (en == "Result" && (vn == "Ok" || vn == "Err"))
         Expr::Call(callees, _) => {
             return match callees[0] {
                 Expr::Ident(n) => n == "Ok" || n == "Err"
@@ -1041,6 +1043,39 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
     return Err("unknown namespace '" + ns + "'")
 }
 
+fn c_check_user_sig_call(ctx: CheckCtx, fn_label: str, sig: FnSigInfo, has_recv: bool, recv_ty: MType, args: list[Expr]) -> Result[MType, str] {
+    var recv_n = 0
+    if has_recv {
+        recv_n = 1
+    }
+    let expected_args = sig.param_types.len() - recv_n
+    if args.len() != expected_args {
+        return Err("function '" + fn_label + "' expects " + str(expected_args) + " args, got " + str(args.len()))
+    }
+    var arg_types: list[MType] = []
+    if has_recv {
+        arg_types.push(recv_ty)
+    }
+    for i in 0..args.len() {
+        let pt = sig.param_types[i + recv_n]
+        let at = c_check_expr(ctx, args[i], Some(pt))?
+        arg_types.push(at)
+    }
+    var sym_bindings: map[str, Dim] = {}
+    for i in 0..arg_types.len() {
+        sym_bindings = c_collect_direct_dim_bindings(sig.param_types[i], arg_types[i], sym_bindings)
+    }
+    for i in 0..arg_types.len() {
+        sym_bindings = c_solve_linear_dim_bindings(sig.param_types[i], arg_types[i], sym_bindings)
+    }
+    let empty_eb: map[str, Dim] = {}
+    var ust = UnifyState { bindings: sym_bindings, expr_bindings: empty_eb }
+    for i in 0..arg_types.len() {
+        ust = c_unify_call_arg(fn_label, sig.param_names[i], sig.param_types[i], arg_types[i], ust)?
+    }
+    return Ok(c_substitute_type(sig.ret_ty, ust.bindings))
+}
+
 fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[MType]) -> Result[MType, str] {
     match callee {
         Expr::Field(objs, method) => {
@@ -1056,6 +1091,40 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
             }
             let no_exp: Option[MType] = None
             let obj_ty = c_check_expr(ctx, obj_expr, no_exp)?
+            let empty_p: list[str] = []
+            let empty_t: list[MType] = []
+            let empty_s: map[str, bool] = {}
+            match obj_ty {
+                MType::TSchema(tname) => {
+                    let mkey = tname + "::" + method
+                    if !ctx.fns.has(mkey) {
+                        return Err("type " + tname + " has no method ." + method + "()")
+                    }
+                    let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+                    if !sig.has_self {
+                        return Err("'" + mkey + "' has no 'self' parameter; call as " + mkey + "()")
+                    }
+                    if sig.mut_self {
+                        let _ = c_check_root_mut(ctx, obj_expr)?
+                    }
+                    return c_check_user_sig_call(ctx, mkey, sig, true, obj_ty, args)
+                }
+                MType::TEnum(tname) => {
+                    let mkey = tname + "::" + method
+                    if !ctx.fns.has(mkey) {
+                        return Err("type " + tname + " has no method ." + method + "()")
+                    }
+                    let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+                    if !sig.has_self {
+                        return Err("'" + mkey + "' has no 'self' parameter; call as " + mkey + "()")
+                    }
+                    if sig.mut_self {
+                        let _ = c_check_root_mut(ctx, obj_expr)?
+                    }
+                    return c_check_user_sig_call(ctx, mkey, sig, true, obj_ty, args)
+                }
+                _ => {}
+            }
             return match obj_ty {
                 MType::TList(elems) => {
                     if method == "push" {
@@ -1756,29 +1825,8 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
             let empty_p: list[str] = []
             let empty_t: list[MType] = []
             let empty_s: map[str, bool] = {}
-            let sig = ctx.fns.get(fn_name, FnSigInfo { name: fn_name, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
-            if args.len() != sig.param_types.len() {
-                return Err("function '" + fn_name + "' expects " + str(sig.param_types.len()) + " args, got " + str(args.len()))
-            }
-            var arg_types: list[MType] = []
-            for i in 0..args.len() {
-                let pt = sig.param_types[i]
-                let at = c_check_expr(ctx, args[i], Some(pt))?
-                arg_types.push(at)
-            }
-            var sym_bindings: map[str, Dim] = {}
-            for i in 0..args.len() {
-                sym_bindings = c_collect_direct_dim_bindings(sig.param_types[i], arg_types[i], sym_bindings)
-            }
-            for i in 0..args.len() {
-                sym_bindings = c_solve_linear_dim_bindings(sig.param_types[i], arg_types[i], sym_bindings)
-            }
-            let empty_eb: map[str, Dim] = {}
-            var ust = UnifyState { bindings: sym_bindings, expr_bindings: empty_eb }
-            for i in 0..args.len() {
-                ust = c_unify_call_arg(fn_name, sig.param_names[i], sig.param_types[i], arg_types[i], ust)?
-            }
-            return Ok(c_substitute_type(sig.ret_ty, ust.bindings))
+            let sig = ctx.fns.get(fn_name, FnSigInfo { name: fn_name, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+            return c_check_user_sig_call(ctx, fn_name, sig, false, MType::TVoid, args)
         }
         _ => {
             return Err("invalid call target")
@@ -2358,7 +2406,21 @@ fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Resul
                 _ => Err("cannot index into " + c_mtype_str(ot))
             }
         }
-        Expr::EnumCtor(en, vn, args) => {
+        Expr::EnumCtor(en, vn, args, has_parens) => {
+            let mkey = en + "::" + vn
+            if ctx.fns.has(mkey) {
+                if !has_parens {
+                    return Err("associated function '" + mkey + "' requires '()'")
+                }
+                let empty_p: list[str] = []
+                let empty_t: list[MType] = []
+                let empty_s: map[str, bool] = {}
+                let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+                if sig.mut_self {
+                    return Err("method '" + mkey + "' takes 'var self' and must be called on mutable variable")
+                }
+                return c_check_user_sig_call(ctx, mkey, sig, false, MType::TVoid, args)
+            }
             if en == "Option" {
                 if vn == "Some" {
                     if args.len() != 1 {
@@ -2813,21 +2875,56 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
             cur_sig = pr.sig_syms
         }
         let rr = c_resolve_type_ctx(f.ret_ty, "sig_return", schemas, enums, cur_sig, empty_rt)?
-        fns[f.name] = FnSigInfo { name: f.name, param_names: pnames, param_types: ptypes, ret_ty: rr.ty, sig_syms: cur_sig }
+        fns[f.name] = FnSigInfo { name: f.name, has_self: false, mut_self: false, param_names: pnames, param_types: ptypes, ret_ty: rr.ty, sig_syms: cur_sig }
+    }
+
+    for imp in prog.impls {
+        let has_schema = schemas.has(imp.target)
+        let has_enum = enums.has(imp.target)
+        if !has_schema && !has_enum {
+            return Err("impl target '" + imp.target + "' is not a declared schema or enum")
+        }
+        for m in imp.methods {
+            if has_enum {
+                let empty_vs: list[VariantInfo] = []
+                let einfo = enums.get(imp.target, EnumInfo { name: imp.target, variants: empty_vs })
+                for ev in einfo.variants {
+                    if ev.name == m.func.name {
+                        return Err("method '" + imp.target + "::" + m.func.name + "' collides with enum variant")
+                    }
+                }
+            }
+            let mkey = imp.target + "::" + m.func.name
+            if fns.has(mkey) {
+                return Err("duplicate method '" + mkey + "'")
+            }
+            var pnames: list[str] = []
+            var ptypes: list[MType] = []
+            var cur_sig: map[str, bool] = {}
+            let empty_rt: map[str, bool] = {}
+            for p in m.func.params {
+                pnames.push(p.name)
+                let pr = c_resolve_type_ctx(p.ty, "sig_param", schemas, enums, cur_sig, empty_rt)?
+                ptypes.push(pr.ty)
+                cur_sig = pr.sig_syms
+            }
+            let rr = c_resolve_type_ctx(m.func.ret_ty, "sig_return", schemas, enums, cur_sig, empty_rt)?
+            fns[mkey] = FnSigInfo { name: mkey, has_self: m.has_self, mut_self: m.mut_self, param_names: pnames, param_types: ptypes, ret_ty: rr.ty, sig_syms: cur_sig }
+        }
     }
 
     let empty_p: list[str] = []
     let empty_t: list[MType] = []
     let empty_s: map[str, bool] = {}
     if fns.has("main") {
-        let main_sig = fns.get("main", FnSigInfo { name: "main", param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+        let main_sig = fns.get("main", FnSigInfo { name: "main", has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
         if main_sig.param_types.len() != 0 || main_sig.ret_ty != MType::TVoid {
             return Err("'fn main()' must take 0 params and return void")
         }
     }
 
     for f in prog.fns {
-        let sig = fns.get(f.name, FnSigInfo { name: f.name, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+        let sig = fns.get(f.name, FnSigInfo { name: f.name, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
         var p_scope: map[str, MType] = {}
         var p_mut: map[str, bool] = {}
         for i in 0..sig.param_names.len() {
@@ -2841,6 +2938,27 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
         let bres = c_check_block(fn_ctx, f.body, false)?
         if sig.ret_ty != MType::TVoid && !bres.diverges {
             return Err("function '" + f.name + "' may exit without returning " + c_mtype_str(sig.ret_ty))
+        }
+    }
+
+    for imp in prog.impls {
+        for m in imp.methods {
+            let mkey = imp.target + "::" + m.func.name
+            let sig = fns.get(mkey, FnSigInfo { name: mkey, has_self: m.has_self, mut_self: m.mut_self, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+            var p_scope: map[str, MType] = {}
+            var p_mut: map[str, bool] = {}
+            for i in 0..sig.param_names.len() {
+                p_scope[sig.param_names[i]] = sig.param_types[i]
+                p_mut[sig.param_names[i]] = i == 0 && sig.mut_self
+            }
+            let scopes: list[map[str, MType]] = [p_scope]
+            let muts: list[map[str, bool]] = [p_mut]
+            let empty_rt2: map[str, bool] = {}
+            let fn_ctx = CheckCtx { schemas: schemas, enums: enums, fns: fns, ret_ty: sig.ret_ty, sig_syms: sig.sig_syms, runtime_syms: empty_rt2, in_loop: false, scopes: scopes, mut_scopes: muts }
+            let bres = c_check_block(fn_ctx, m.func.body, false)?
+            if sig.ret_ty != MType::TVoid && !bres.diverges {
+                return Err("method '" + mkey + "' may exit without returning " + c_mtype_str(sig.ret_ty))
+            }
         }
     }
 

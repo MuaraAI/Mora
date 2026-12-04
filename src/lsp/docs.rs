@@ -32,6 +32,7 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "Some" | "None" => Some("```mora\nSome(val) -> Option[T]  |  None: Option[T]\n```\nConstructors for the built-in `Option[T]` sum type."),
         "Ok" | "Err" => Some("```mora\nOk(val) -> Result[T, E]  |  Err(err) -> Result[T, E]\n```\nConstructors for the built-in `Result[T, E]` sum type."),
         "enum" => Some("```mora\nenum Name { Variant, Payload(T1, T2) }\n```\nDeclares a tagged union (sum type) matched exhaustively via `match`."),
+        "impl" => Some("```mora\nimpl Target {\n    fn assoc() -> Self { ... }\n    fn read(self) -> T { ... }\n    fn mutate(var self, v: U) { ... }\n}\n```\nDefines associated functions and methods (`self` / `var self`) on a `schema` or `enum`."),
         "match" => Some("```mora\nmatch expr { Pattern => body }\n```\nExhaustive pattern matching over `enum`, `Option`, `Result`, `bool`, `i64`, and `str`."),
         "ProcResult" => Some("```mora\nschema ProcResult { status: i64, stdout: str, stderr: str }\n```\nCaptured exit status, stdout, and stderr returned by `proc.run(...)`."),
         "ChildProc" => Some("```mora\nChildProc\n```\nBidirectional subprocess handle returned by `proc.spawn(...)` with `.write_line()`, `.read_line()`, `.read_stderr_line()`, `.try_read_line()`, `.close_stdin()`, `.wait()`, `.kill()`, `.pid()`, `.is_alive()`."),
@@ -292,6 +293,7 @@ pub(super) fn is_keyword_or_primitive(name: &str) -> bool {
             | "continue"
             | "schema"
             | "enum"
+            | "impl"
             | "match"
             | "select"
             | "try"

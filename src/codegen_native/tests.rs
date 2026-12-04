@@ -418,3 +418,37 @@ fn main() {
         assert!(posix_args.contains(&"-lm".to_string()));
         assert!(!posix_args.contains(&"-march=native".to_string()));
     }
+
+    #[test]
+    fn emit_c99_impl_methods_pointer_mut_self_and_assoc() {
+        let code = r#"
+schema Acc {
+    total: i64
+}
+
+impl Acc {
+    fn zero() -> Self {
+        return Self { total: 0 }
+    }
+
+    fn add(var self, d: i64) -> i64 {
+        self.total = self.total + d
+        return self.total
+    }
+}
+
+fn main() {
+    var a = Acc::zero()
+    print(a.add(9))
+}
+"#;
+        let src = SourceFile::new("impl_aot.mr", code);
+        let checked = check_source("impl_aot.mr", code).unwrap();
+        let mut ir = lower_program(&src, &checked).unwrap();
+        let _ = plan_arenas(&mut ir);
+        let c = emit_c99(&ir);
+        assert!(c.contains("mora_m3_Acc_zero("));
+        assert!(c.contains("mora_m3_Acc_add("));
+        assert!(c.contains("*p_0 = v0;"));
+        assert!(c.contains("_mora_mut_self"));
+    }

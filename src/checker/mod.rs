@@ -43,6 +43,7 @@ pub struct CheckedProgram {
     pub schemas: HashMap<String, SchemaDef>,
     pub enums: HashMap<String, EnumDef>,
     pub functions: HashMap<String, FnSig>,
+    pub method_receivers: HashMap<String, SelfKind>,
     pub resolved_type_args: HashMap<(usize, usize), Type>,
     pub ident_types: HashMap<(usize, usize), Type>,
     pub ident_defs: HashMap<(usize, usize), Span>,
@@ -64,6 +65,7 @@ pub fn check(source: &SourceFile, program: Program) -> Result<CheckedProgram, Ve
             schemas: checker.schemas,
             enums: checker.enums,
             functions: checker.functions,
+            method_receivers: checker.method_receivers,
             resolved_type_args: checker.resolved_type_args,
             ident_types: checker.ident_types,
             ident_defs: checker.ident_defs,
@@ -78,7 +80,9 @@ struct Checker<'a> {
     schemas: HashMap<String, SchemaDef>,
     enums: HashMap<String, EnumDef>,
     functions: HashMap<String, FnSig>,
+    method_receivers: HashMap<String, SelfKind>,
     fn_sig_syms: HashMap<String, HashSet<String>>,
+    current_impl_target: Option<String>,
     resolved_type_args: HashMap<(usize, usize), Type>,
     ident_types: HashMap<(usize, usize), Type>,
     ident_defs: HashMap<(usize, usize), Span>,
@@ -92,7 +96,9 @@ impl<'a> Checker<'a> {
             schemas: HashMap::new(),
             enums: HashMap::new(),
             functions: HashMap::new(),
+            method_receivers: HashMap::new(),
             fn_sig_syms: HashMap::new(),
+            current_impl_target: None,
             resolved_type_args: HashMap::new(),
             ident_types: HashMap::new(),
             ident_defs: HashMap::new(),
@@ -221,6 +227,7 @@ impl<'a> Checker<'a> {
                 | "ChildProc"
                 | "UnixListener"
                 | "UnixStream"
+                | "Self"
         )
     }
 
@@ -228,6 +235,7 @@ impl<'a> Checker<'a> {
         // Register schema and enum names first so mutual and forward references can resolve.
         let mut schema_decls = Vec::new();
         let mut enum_decls = Vec::new();
+        let mut impl_decls = Vec::new();
         let mut fn_decls = Vec::new();
         let mut extern_decls = Vec::new();
         let mut test_decls = Vec::new();
@@ -308,6 +316,7 @@ impl<'a> Checker<'a> {
                     );
                     enum_decls.push(e);
                 }
+                Item::Impl(imp) => impl_decls.push(imp),
                 Item::Fn(f) => fn_decls.push(f),
                 Item::ExternFn(ef) => extern_decls.push(ef),
                 Item::Test(t) => test_decls.push(t),
@@ -575,6 +584,87 @@ impl<'a> Checker<'a> {
             );
         }
 
+        for imp in &impl_decls {
+            let is_schema = self.schemas.contains_key(&imp.target);
+            let is_enum = self.enums.contains_key(&imp.target);
+            if !is_schema && !is_enum {
+                self.error(
+                    codes::E0307_UNDEFINED_SYMBOL,
+                    imp.target_span,
+                    format!("target impl '{}' bukan schema atau enum yang terdefinisi", imp.target),
+                    None,
+                );
+                continue;
+            }
+            self.current_impl_target = Some(imp.target.clone());
+            for method in &imp.methods {
+                let f = &method.func;
+                if is_enum
+                    && self
+                        .enums
+                        .get(&imp.target)
+                        .is_some_and(|e| e.variant_map.contains_key(&f.name))
+                {
+                    self.error(
+                        codes::E0309_DUPLICATE_DECL,
+                        f.name_span,
+                        format!(
+                            "nama method '{}::{}' bentrok dengan varian enum '{}'",
+                            imp.target, f.name, imp.target
+                        ),
+                        None,
+                    );
+                    continue;
+                }
+                let key = impl_method_key(&imp.target, &f.name);
+                if self.functions.contains_key(&key) {
+                    self.error(
+                        codes::E0309_DUPLICATE_DECL,
+                        f.name_span,
+                        format!("method '{}' sudah dideklarasikan sebelumnya", key),
+                        None,
+                    );
+                    continue;
+                }
+
+                let mut sig_syms = HashSet::new();
+                let mut params = Vec::new();
+                let mut seen_params = HashSet::new();
+                for p in &f.params {
+                    if !seen_params.insert(p.name.clone()) {
+                        self.error(
+                            codes::E0309_DUPLICATE_DECL,
+                            p.name_span,
+                            format!("parameter '{}' duplikat di method '{}'", p.name, key),
+                            None,
+                        );
+                        continue;
+                    }
+                    if let Some(ty) = self.resolve_sig_param_type(&p.ty, &mut sig_syms) {
+                        params.push((p.name.clone(), ty));
+                    }
+                }
+                let return_type = match &f.return_type {
+                    Some(rt) => self
+                        .resolve_sig_return_type(rt, &sig_syms)
+                        .unwrap_or(Type::Void),
+                    None => Type::Void,
+                };
+                self.fn_sig_syms.insert(key.clone(), sig_syms);
+                self.method_receivers.insert(key.clone(), method.self_kind);
+                self.functions.insert(
+                    key.clone(),
+                    FnSig {
+                        name: key,
+                        params,
+                        return_type,
+                        is_extern: false,
+                    },
+                );
+            }
+            self.current_impl_target = None;
+        }
+
         for f in fn_decls {
             if let (Some(sig), Some(sig_syms)) = (
                 self.functions.get(&f.name).cloned(),
@@ -582,6 +672,20 @@ impl<'a> Checker<'a> {
             ) {
                 self.check_fn_body(f, &sig, &sig_syms);
             }
+        }
+
+        for imp in impl_decls {
+            self.current_impl_target = Some(imp.target.clone());
+            for method in &imp.methods {
+                let key = impl_method_key(&imp.target, &method.func.name);
+                if let (Some(sig), Some(sig_syms)) = (
+                    self.functions.get(&key).cloned(),
+                    self.fn_sig_syms.get(&key).cloned(),
+                ) {
+                    self.check_fn_body_with_self(&method.func, &sig, &sig_syms, method.self_kind);
+                }
+            }
+            self.current_impl_target = None;
         }
 
         let mut seen_tests = HashSet::new();
@@ -697,15 +801,30 @@ impl<'a> Checker<'a> {
     }
 
     fn resolve_named_type(&mut self, name: &str, sp: Span) -> Option<Type> {
-        if self.schemas.contains_key(name) {
-            Some(Type::Schema(name.to_string()))
-        } else if self.enums.contains_key(name) {
-            Some(Type::Enum(name.to_string()))
+        let resolved_name = if name == "Self" {
+            if let Some(ref target) = self.current_impl_target {
+                target.as_str()
+            } else {
+                self.error(
+                    codes::E0307_UNDEFINED_SYMBOL,
+                    sp,
+                    "'Self' hanya dapat digunakan di dalam blok 'impl'",
+                    None,
+                );
+                return None;
+            }
+        } else {
+            name
+        };
+        if self.schemas.contains_key(resolved_name) {
+            Some(Type::Schema(resolved_name.to_string()))
+        } else if self.enums.contains_key(resolved_name) {
+            Some(Type::Enum(resolved_name.to_string()))
         } else {
             self.error(
                 codes::E0307_UNDEFINED_SYMBOL,
                 sp,
-                format!("tipe, schema, atau enum '{}' tidak ditemukan", name),
+                format!("tipe, schema, atau enum '{}' tidak ditemukan", resolved_name),
                 None,
             );
             None
@@ -1142,7 +1261,23 @@ impl<'a> Checker<'a> {
             ExprKind::TypeArg(ann) => {
                 self.resolve_body_type_ann(ann, &ctx.sig_syms, &mut ctx.runtime_syms)?
             }
-            ExprKind::Ident(name) => match name.as_str() {
+            ExprKind::Ident(name) => {
+                let effective = if name == "Self" {
+                    if let Some(ref target) = self.current_impl_target {
+                        target.as_str()
+                    } else {
+                        self.error(
+                            codes::E0307_UNDEFINED_SYMBOL,
+                            expr.span,
+                            "'Self' hanya dapat digunakan di dalam blok 'impl'",
+                            None,
+                        );
+                        return None;
+                    }
+                } else {
+                    name.as_str()
+                };
+                match effective {
                 "i64" => Type::I64,
                 "f32" => Type::F32,
                 "bool" => Type::Bool,
@@ -1164,7 +1299,8 @@ impl<'a> Checker<'a> {
                     );
                     return None;
                 }
-            },
+                }
+            }
             _ => {
                 self.error(
                     codes::E0306_TYPE_MISMATCH,

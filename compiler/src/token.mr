@@ -10,6 +10,7 @@ enum TokKind {
     KwVar
     KwSchema
     KwEnum
+    KwImpl
     KwMatch
     KwIf
     KwElse
@@ -74,6 +75,7 @@ fn tok_kind_name(k: TokKind) -> str {
         TokKind::KwVar => "'var'"
         TokKind::KwSchema => "'schema'"
         TokKind::KwEnum => "'enum'"
+        TokKind::KwImpl => "'impl'"
         TokKind::KwMatch => "'match'"
         TokKind::KwIf => "'if'"
         TokKind::KwElse => "'else'"

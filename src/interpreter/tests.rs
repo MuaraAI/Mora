@@ -1207,3 +1207,62 @@ fn main() {
         assert_eq!(out.expect("toml_parse and llm_chat unit ok"), vec!["TOML_LLM_CHAT_OK"]);
         srv.join().expect("mock llm server thread ok");
     }
+
+    #[test]
+    fn impl_methods_schema_enum_mut_self_and_spawn() {
+        let code = r#"
+schema Counter {
+    n: i64
+}
+
+impl Counter {
+    fn new(n: i64) -> Self {
+        return Self { n: n }
+    }
+
+    fn len(self) -> i64 {
+        return self.n
+    }
+
+    fn inc(var self, d: i64) -> i64 {
+        self.n = self.n + d
+        return self.n
+    }
+}
+
+enum BoxState {
+    Empty,
+    Full(i64),
+}
+
+impl BoxState {
+    fn with_val(v: i64) -> Self {
+        return Self::Full(v)
+    }
+
+    fn value(self) -> i64 {
+        return match self {
+            Self::Empty => 0
+            Self::Full(v) => v
+        }
+    }
+
+    fn fill(var self, v: i64) {
+        self = Self::Full(v)
+    }
+}
+
+fn main() {
+    var xs: list[Counter] = [Counter::new(10)]
+    let a = xs[0].inc(5)
+    var b: BoxState = BoxState::Empty
+    b.fill(42)
+    let t1 = spawn Counter::new(7)
+    let c2 = join(t1)
+    let t2 = spawn c2.len()
+    print(str(a) + ":" + str(xs[0].len()) + ":" + str(b.value()) + ":" + str(join(t2)))
+}
+"#;
+        let out = eval_code(code).expect("impl eval ok");
+        assert_eq!(out, vec!["15:15:42:7"]);
+    }

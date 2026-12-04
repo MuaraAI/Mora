@@ -160,11 +160,26 @@ impl<'a> Checker<'a> {
                 name_span,
                 fields,
             } => {
-                let Some(def) = self.schemas.get(name).cloned() else {
+                let target_name = if name == "Self" {
+                    if let Some(ref target) = self.current_impl_target {
+                        target.clone()
+                    } else {
+                        self.error(
+                            codes::E0307_UNDEFINED_SYMBOL,
+                            *name_span,
+                            "'Self' hanya dapat digunakan di dalam blok 'impl'",
+                            None,
+                        );
+                        return None;
+                    }
+                } else {
+                    name.clone()
+                };
+                let Some(def) = self.schemas.get(&target_name).cloned() else {
                     self.error(
                         codes::E0307_UNDEFINED_SYMBOL,
                         *name_span,
-                        format!("schema '{}' tidak ditemukan", name),
+                        format!("schema '{}' tidak ditemukan", target_name),
                         None,
                     );
                     return None;
@@ -175,7 +190,7 @@ impl<'a> Checker<'a> {
                         self.error(
                             codes::E0309_DUPLICATE_DECL,
                             *fspan,
-                            format!("field '{}' duplikat pada literal '{}'", fname, name),
+                            format!("field '{}' duplikat pada literal '{}'", fname, target_name),
                             None,
                         );
                         continue;
@@ -188,7 +203,7 @@ impl<'a> Checker<'a> {
                                     fval.span,
                                     format!(
                                         "tipe field '{}.{}' tidak cocok: mengharapkan {}, ditemukan {}",
-                                        name, fname, expected_fty, actual_fty
+                                        target_name, fname, expected_fty, actual_fty
                                     ),
                                     None,
                                 );
@@ -198,7 +213,7 @@ impl<'a> Checker<'a> {
                         self.error(
                             codes::E0307_UNDEFINED_SYMBOL,
                             *fspan,
-                            format!("schema '{}' tidak memiliki field '{}'", name, fname),
+                            format!("schema '{}' tidak memiliki field '{}'", target_name, fname),
                             None,
                         );
                     }
@@ -208,12 +223,12 @@ impl<'a> Checker<'a> {
                         self.error(
                             codes::E0306_TYPE_MISMATCH,
                             expr.span,
-                            format!("field '{}.{}' belum diisi", name, req_name),
+                            format!("field '{}.{}' belum diisi", target_name, req_name),
                             None,
                         );
                     }
                 }
-                Some(Type::Schema(name.clone()))
+                Some(Type::Schema(target_name))
             }
             ExprKind::TypeArg(_) => {
                 self.error(
@@ -453,16 +468,86 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Spawn(inner) => {
-                let ExprKind::Call { .. } = &inner.kind else {
-                    self.error(
-                        codes::E0311_INVALID_CALL,
-                        inner.span,
-                        "'spawn' harus diikuti pemanggilan fungsi, misalnya `spawn worker(i)`",
-                        None,
-                    );
-                    return None;
-                };
+                match &inner.kind {
+                    ExprKind::Call { .. } => {}
+                    ExprKind::EnumCtor {
+                        enum_name,
+                        enum_span,
+                        variant,
+                        has_parens: true,
+                        ..
+                    } => {
+                        let target = if enum_name == "Self" {
+                            if let Some(ref t) = self.current_impl_target {
+                                t.as_str()
+                            } else {
+                                self.error(
+                                    codes::E0307_UNDEFINED_SYMBOL,
+                                    *enum_span,
+                                    "'Self' hanya dapat digunakan di dalam blok 'impl'",
+                                    None,
+                                );
+                                return None;
+                            }
+                        } else {
+                            enum_name.as_str()
+                        };
+                        let mkey = impl_method_key(target, variant);
+                        if !self.functions.contains_key(&mkey) {
+                            self.error(
+                                codes::E0311_INVALID_CALL,
+                                inner.span,
+                                "'spawn' hanya mendukung pemanggilan fungsi atau method, bukan konstruktor enum",
+                                None,
+                            );
+                            return None;
+                        }
+                        if self.method_receivers.get(&mkey).copied() == Some(SelfKind::MutValue) {
+                            self.error(
+                                codes::E0311_INVALID_CALL,
+                                inner.span,
+                                "'spawn' tidak mendukung method yang memutasi 'var self'",
+                                None,
+                            );
+                            return None;
+                        }
+                    }
+                    _ => {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            inner.span,
+                            "'spawn' harus diikuti pemanggilan fungsi, misalnya `spawn worker(i)`",
+                            None,
+                        );
+                        return None;
+                    }
+                }
                 let inner_ty = self.check_expr(inner, None, ctx)?;
+                if let ExprKind::Call { callee, .. } = &inner.kind {
+                    if let ExprKind::Field { object, field, .. } = &callee.kind {
+                        let is_ns =
+                            matches!(&object.kind, ExprKind::Ident(ns) if ctx.lookup(ns).is_none());
+                        if !is_ns {
+                            let err_count = self.errors.len();
+                            let obj_ty = self.check_expr(object, None, ctx);
+                            self.errors.truncate(err_count);
+                            if let Some(Type::Schema(ref tname) | Type::Enum(ref tname)) = obj_ty {
+                                let mkey = impl_method_key(tname, field);
+                                if self.method_receivers.get(&mkey).copied()
+                                    == Some(SelfKind::MutValue)
+                                {
+                                    self.error(
+                                        codes::E0311_INVALID_CALL,
+                                        inner.span,
+                                        "'spawn' tidak mendukung method yang memutasi 'var self'",
+                                        None,
+                                    );
+                                    return None;
+                                }
+                            }
+                        }
+                    }
+                }
                 Some(Type::Task(Box::new(inner_ty)))
             }
             ExprKind::EnumCtor {
@@ -471,16 +556,74 @@ impl<'a> Checker<'a> {
                 variant,
                 variant_span,
                 args,
-            } => self.check_enum_ctor(
-                enum_name,
-                *enum_span,
-                variant,
-                *variant_span,
-                args,
-                expr.span,
-                expected,
-                ctx,
-            ),
+                has_parens,
+            } => {
+                let target_name = if enum_name == "Self" {
+                    if let Some(ref target) = self.current_impl_target {
+                        target.clone()
+                    } else {
+                        self.error(
+                            codes::E0307_UNDEFINED_SYMBOL,
+                            *enum_span,
+                            "'Self' hanya dapat digunakan di dalam blok 'impl'",
+                            None,
+                        );
+                        return None;
+                    }
+                } else {
+                    enum_name.clone()
+                };
+                let method_key = impl_method_key(&target_name, variant);
+                if let Some(sig) = self.functions.get(&method_key).cloned() {
+                    if !*has_parens {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            expr.span,
+                            format!(
+                                "pemanggilan '{}::{}' membutuhkan tanda kurung '()'",
+                                target_name, variant
+                            ),
+                            Some(format!("tulis `{}::{}()`", target_name, variant)),
+                        );
+                        return None;
+                    }
+                    let recv_kind = self
+                        .method_receivers
+                        .get(&method_key)
+                        .copied()
+                        .unwrap_or(SelfKind::None);
+                    if recv_kind == SelfKind::MutValue {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            expr.span,
+                            format!(
+                                "method '{}::{}' menerima 'var self' dan harus dipanggil pada variabel mutable (mis. `obj.{}()`)",
+                                target_name, variant, variant
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return self.check_user_fn_sig_call(
+                        &method_key,
+                        &sig,
+                        None,
+                        args,
+                        expr.span,
+                        ctx,
+                    );
+                }
+                self.check_enum_ctor(
+                    &target_name,
+                    *enum_span,
+                    variant,
+                    *variant_span,
+                    args,
+                    expr.span,
+                    expected,
+                    ctx,
+                )
+            }
             ExprKind::Match { scrutinee, arms } => {
                 self.check_match_expr(scrutinee, arms, expr.span, expected, ctx)
             }
@@ -1012,13 +1155,28 @@ impl<'a> Checker<'a> {
                             );
                             return (false, bindings_out);
                         };
-                        if pat_en != ename {
+                        let resolved_pat_en = if pat_en == "Self" {
+                            if let Some(ref target) = self.current_impl_target {
+                                target.as_str()
+                            } else {
+                                self.error(
+                                    codes::E0307_UNDEFINED_SYMBOL,
+                                    *pat_en_sp,
+                                    "'Self' hanya dapat digunakan di dalam blok 'impl'",
+                                    None,
+                                );
+                                return (false, bindings_out);
+                            }
+                        } else {
+                            pat_en.as_str()
+                        };
+                        if resolved_pat_en != ename {
                             self.error(
                                 codes::E0306_TYPE_MISMATCH,
                                 *pat_en_sp,
                                 format!(
                                     "pola bertipe enum '{}' tetapi scrutinee bertipe '{}'",
-                                    pat_en, ename
+                                    resolved_pat_en, ename
                                 ),
                                 None,
                             );

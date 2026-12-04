@@ -16,7 +16,7 @@ use crate::types::Dim;
 use crate::value::{ChanHandle, ChildProcHandle, MapKey, UnixListenerHandle, UnixStreamHandle, Value};
 
 use super::calls::{chan_recv_wait, eval_call, eval_spawn_call, unix_accept_wait, unix_read_line_wait};
-use super::{BoxFut, Env, Flow, SharedState};
+use super::{call_user_fn, BoxFut, Env, Flow, SharedState};
 
 pub(super) fn eval_block<'a>(
     shared: Rc<SharedState>,
@@ -539,13 +539,21 @@ pub(super) fn eval_expr<'a>(
                 Ok(Value::Map(Rc::new(out)))
             }
             ExprKind::StructLit { name, fields, .. } => {
+                let target_name = if name == "Self" {
+                    env.impl_target.clone().ok_or_else(|| {
+                        RuntimeError::new("runtime", "'Self' hanya valid di dalam blok 'impl'")
+                            .with_span(expr.span)
+                    })?
+                } else {
+                    name.clone()
+                };
                 let mut map = BTreeMap::new();
                 for (fname, _, fexpr) in fields {
                     let fval = eval_expr(shared.clone(), fexpr, env).await?;
                     map.insert(fname.clone(), fval);
                 }
                 Ok(Value::Schema {
-                    name: name.clone(),
+                    name: target_name,
                     fields: Rc::new(map),
                 })
             }
@@ -749,24 +757,38 @@ pub(super) fn eval_expr<'a>(
                     _ => Err(RuntimeError::new("runtime", "indexing tidak valid").with_span(expr.span)),
                 }
             }
-            ExprKind::Spawn(inner) => {
-                let ExprKind::Call { callee, args } = &inner.kind else {
-                    return Err(RuntimeError::new("runtime", "spawn membutuhkan call")
-                        .with_span(expr.span));
-                };
-                eval_spawn_call(shared, callee, args, env, inner.span).await
-            }
+            ExprKind::Spawn(inner) => match &inner.kind {
+                ExprKind::Call { callee, args } => {
+                    eval_spawn_call(shared, callee, args, env, inner.span).await
+                }
+                ExprKind::EnumCtor { .. } => {
+                    super::calls::eval_spawn_expr(shared, inner, env, inner.span).await
+                }
+                _ => Err(RuntimeError::new("runtime", "spawn membutuhkan call").with_span(expr.span)),
+            },
             ExprKind::EnumCtor {
                 enum_name,
                 variant,
                 args,
                 ..
             } => {
+                let target_name = if enum_name == "Self" {
+                    env.impl_target.clone().ok_or_else(|| {
+                        RuntimeError::new("runtime", "'Self' hanya valid di dalam blok 'impl'")
+                            .with_span(expr.span)
+                    })?
+                } else {
+                    enum_name.clone()
+                };
                 let mut vals = Vec::with_capacity(args.len());
                 for arg in args {
                     vals.push(eval_expr(shared.clone(), arg, env).await?);
                 }
-                if enum_name == "Option" {
+                let method_key = impl_method_key(&target_name, variant);
+                if shared.fn_decls.contains_key(&method_key) {
+                    return call_user_fn(shared, &method_key, vals, expr.span).await;
+                }
+                if target_name == "Option" {
                     match variant.as_str() {
                         "Some" => {
                             let val = vals.into_iter().next().ok_or_else(|| {
@@ -782,7 +804,7 @@ pub(super) fn eval_expr<'a>(
                         )
                         .with_span(expr.span)),
                     }
-                } else if enum_name == "Result" {
+                } else if target_name == "Result" {
                     match variant.as_str() {
                         "Ok" => {
                             let val = vals.into_iter().next().ok_or_else(|| {
@@ -806,7 +828,7 @@ pub(super) fn eval_expr<'a>(
                     }
                 } else {
                     Ok(Value::Enum {
-                        enum_name: enum_name.clone(),
+                        enum_name: target_name,
                         variant: variant.clone(),
                         fields: Rc::new(vals),
                     })
@@ -1077,7 +1099,11 @@ enum MatchOutcome {
     Flow(Flow),
 }
 
-fn match_pattern(pattern: &MatchPattern, val: &Value) -> Option<Vec<(String, Value)>> {
+fn match_pattern(
+    pattern: &MatchPattern,
+    val: &Value,
+    impl_target: Option<&str>,
+) -> Option<Vec<(String, Value)>> {
     match pattern {
         MatchPattern::Wildcard(_) => Some(Vec::new()),
         MatchPattern::IntLit(v, _) => matches!(val, Value::Int(x) if x == v).then(Vec::new),
@@ -1139,7 +1165,12 @@ fn match_pattern(pattern: &MatchPattern, val: &Value) -> Option<Vec<(String, Val
                 fields,
             } => {
                 if let Some((en, _)) = enum_name {
-                    if en != val_enum {
+                    let effective = if en == "Self" {
+                        impl_target.unwrap_or(en)
+                    } else {
+                        en.as_str()
+                    };
+                    if effective != val_enum {
                         return None;
                     }
                 }
@@ -1169,7 +1200,7 @@ fn eval_match_outcome<'a>(
     Box::pin(async move {
         let scrut_val = eval_expr(shared.clone(), scrutinee, env).await?;
         for arm in arms {
-            if let Some(bound) = match_pattern(&arm.pattern, &scrut_val) {
+            if let Some(bound) = match_pattern(&arm.pattern, &scrut_val, env.impl_target.as_deref()) {
                 env.push_scope();
                 for (bname, bval) in bound {
                     env.define(&bname, bval);

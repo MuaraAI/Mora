@@ -15,7 +15,55 @@ use crate::value::{ChanHandle, ChanInner, UnixListenerHandle, UnixStreamHandle, 
 use super::eval::{collect_lvalue_path, eval_expr, map_key_to_value, navigate_mut, value_to_map_key};
 use super::namespaces::{call_namespace_eval, eval_llm_stream_args, run_llm_stream};
 use super::server::serve_http;
-use super::{call_user_fn, Env, SharedState};
+use super::{call_user_fn, call_user_fn_inner, Env, SharedState};
+
+pub(super) async fn eval_spawn_expr(
+    shared: Rc<SharedState>,
+    expr: &Expr,
+    env: &mut Env,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    if let ExprKind::EnumCtor {
+        enum_name,
+        variant,
+        args,
+        ..
+    } = &expr.kind
+    {
+        let target_name = if enum_name == "Self" {
+            env.impl_target.clone().ok_or_else(|| {
+                RuntimeError::new("runtime", "'Self' hanya valid di dalam blok 'impl'")
+                    .with_span(span)
+            })?
+        } else {
+            enum_name.clone()
+        };
+        let method_key = impl_method_key(&target_name, variant);
+        if shared.fn_decls.contains_key(&method_key) {
+            let mut evaluated_args = Vec::with_capacity(args.len());
+            for arg in args {
+                evaluated_args.push(eval_expr(shared.clone(), arg, env).await?);
+            }
+            let handle = tokio::task::spawn_local(async move {
+                call_user_fn(shared, &method_key, evaluated_args, span).await
+            });
+            return Ok(Value::Task(Rc::new(RefCell::new(Some(handle)))));
+        }
+    }
+    Err(RuntimeError::new(
+        "runtime",
+        "spawn hanya mendukung pemanggilan fungsi, method, atau namespace (llm/http)",
+    )
+    .with_span(span))
+}
+
+fn expr_is_lvalue(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Ident(_) => true,
+        ExprKind::Index { object, .. } | ExprKind::Field { object, .. } => expr_is_lvalue(object),
+        _ => false,
+    }
+}
 
 pub(super) async fn eval_spawn_call(
     shared: Rc<SharedState>,
@@ -85,6 +133,41 @@ pub(super) async fn eval_spawn_call(
                 return Ok(Value::Task(Rc::new(RefCell::new(Some(handle)))));
             }
         }
+    }
+
+    if let ExprKind::Field { object, field, .. } = &callee.kind {
+        let obj = eval_expr(shared.clone(), object, env).await?;
+        let type_name = match &obj {
+            Value::Schema { name, .. } => Some(name.clone()),
+            Value::Enum { enum_name, .. } => Some(enum_name.clone()),
+            _ => None,
+        };
+        if let Some(tname) = type_name {
+            let method_key = impl_method_key(&tname, field);
+            if shared.fn_decls.contains_key(&method_key) {
+                if shared.method_receivers.get(&method_key).copied() == Some(SelfKind::MutValue) {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "spawn tidak mendukung method 'var self'",
+                    )
+                    .with_span(span));
+                }
+                let mut evaluated_args = Vec::with_capacity(args.len() + 1);
+                evaluated_args.push(obj);
+                for arg in args {
+                    evaluated_args.push(eval_expr(shared.clone(), arg, env).await?);
+                }
+                let handle = tokio::task::spawn_local(async move {
+                    call_user_fn(shared, &method_key, evaluated_args, span).await
+                });
+                return Ok(Value::Task(Rc::new(RefCell::new(Some(handle)))));
+            }
+        }
+        return Err(RuntimeError::new(
+            "runtime",
+            "spawn hanya mendukung pemanggilan fungsi, method, atau namespace (llm/http)",
+        )
+        .with_span(span));
     }
 
     let ExprKind::Ident(fn_name) = &callee.kind else {
@@ -317,12 +400,73 @@ pub(super) async fn eval_call(
             }
         }
 
+        // User impl method dispatch (Schema / Enum) takes precedence over built-ins.
+        let mut lvalue_cached: Option<(String, Vec<super::eval::LValueStep>)> = None;
+        let obj_val = if expr_is_lvalue(object)
+            && (field == "push"
+                || field == "remove"
+                || shared
+                    .method_receivers
+                    .iter()
+                    .any(|(k, rk)| *rk == SelfKind::MutValue && k.ends_with(&format!("::{}", field))))
+        {
+            let mut steps = Vec::new();
+            let root_name = collect_lvalue_path(shared.clone(), object, env, &mut steps).await?;
+            let slot_val = {
+                let root_slot = env.get_mut(&root_name).ok_or_else(|| {
+                    RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", root_name))
+                        .with_span(span)
+                })?;
+                navigate_mut(root_slot, &steps, span)?.clone()
+            };
+            lvalue_cached = Some((root_name, steps));
+            slot_val
+        } else {
+            eval_expr(shared.clone(), object, env).await?
+        };
+
+        if let Value::Schema { name: ref tname, .. } | Value::Enum { enum_name: ref tname, .. } =
+            obj_val
+        {
+            let method_key = impl_method_key(tname, field);
+            if shared.fn_decls.contains_key(&method_key) {
+                let mut arg_vals = Vec::with_capacity(args.len() + 1);
+                arg_vals.push(obj_val);
+                for arg in args {
+                    arg_vals.push(eval_expr(shared.clone(), arg, env).await?);
+                }
+                let (res, updated_self) =
+                    call_user_fn_inner(shared.clone(), &method_key, arg_vals, span).await?;
+                if shared.method_receivers.get(&method_key).copied() == Some(SelfKind::MutValue) {
+                    if let (Some((root_name, steps)), Some(new_self)) =
+                        (lvalue_cached, updated_self)
+                    {
+                        let root_slot = env.get_mut(&root_name).ok_or_else(|| {
+                            RuntimeError::new(
+                                "runtime",
+                                format!("variabel '{}' tidak ditemukan", root_name),
+                            )
+                            .with_span(span)
+                        })?;
+                        let slot = navigate_mut(root_slot, &steps, span)?;
+                        *slot = new_self;
+                    }
+                }
+                return Ok(res);
+            }
+        }
+
         // Method call on a value
         match field.as_str() {
             "push" => {
                 let item_val = eval_expr(shared.clone(), &args[0], env).await?;
-                let mut steps = Vec::new();
-                let root_name = collect_lvalue_path(shared, object, env, &mut steps).await?;
+                let (root_name, steps) = if let Some(cached) = lvalue_cached.take() {
+                    cached
+                } else {
+                    let mut steps = Vec::new();
+                    let root_name = collect_lvalue_path(shared, object, env, &mut steps).await?;
+                    (root_name, steps)
+                };
                 let root_slot = env.get_mut(&root_name).ok_or_else(|| {
                     RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", root_name))
                         .with_span(span)
@@ -336,8 +480,7 @@ pub(super) async fn eval_call(
                 return Ok(Value::Void);
             }
             "len" => {
-                let obj = eval_expr(shared, object, env).await?;
-                return match obj {
+                return match obj_val {
                     Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
                     Value::Map(m) => Ok(Value::Int(m.len() as i64)),
                     Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
@@ -347,10 +490,9 @@ pub(super) async fn eval_call(
                 };
             }
             "get" => {
-                let obj = eval_expr(shared.clone(), object, env).await?;
                 let key_val = eval_expr(shared.clone(), &args[0], env).await?;
                 let default_val = eval_expr(shared, &args[1], env).await?;
-                let Value::Map(m) = obj else {
+                let Value::Map(m) = obj_val else {
                     return Err(RuntimeError::new("runtime", "method '.get()' hanya untuk map")
                         .with_span(span));
                 };
@@ -358,9 +500,8 @@ pub(super) async fn eval_call(
                 return Ok(m.get(&key).cloned().unwrap_or(default_val));
             }
             "has" => {
-                let obj = eval_expr(shared.clone(), object, env).await?;
                 let key_val = eval_expr(shared, &args[0], env).await?;
-                let Value::Map(m) = obj else {
+                let Value::Map(m) = obj_val else {
                     return Err(RuntimeError::new("runtime", "method '.has()' hanya untuk map")
                         .with_span(span));
                 };
@@ -370,8 +511,13 @@ pub(super) async fn eval_call(
             "remove" => {
                 let key_val = eval_expr(shared.clone(), &args[0], env).await?;
                 let key = value_to_map_key(key_val, span)?;
-                let mut steps = Vec::new();
-                let root_name = collect_lvalue_path(shared, object, env, &mut steps).await?;
+                let (root_name, steps) = if let Some(cached) = lvalue_cached.take() {
+                    cached
+                } else {
+                    let mut steps = Vec::new();
+                    let root_name = collect_lvalue_path(shared, object, env, &mut steps).await?;
+                    (root_name, steps)
+                };
                 let root_slot = env.get_mut(&root_name).ok_or_else(|| {
                     RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", root_name))
                         .with_span(span)
@@ -387,8 +533,7 @@ pub(super) async fn eval_call(
                 return Ok(Value::Bool(removed));
             }
             "keys" => {
-                let obj = eval_expr(shared, object, env).await?;
-                let Value::Map(m) = obj else {
+                let Value::Map(m) = obj_val else {
                     return Err(RuntimeError::new("runtime", "method '.keys()' hanya untuk map")
                         .with_span(span));
                 };
@@ -397,17 +542,15 @@ pub(super) async fn eval_call(
                 )));
             }
             "values" => {
-                let obj = eval_expr(shared, object, env).await?;
-                let Value::Map(m) = obj else {
+                let Value::Map(m) = obj_val else {
                     return Err(RuntimeError::new("runtime", "method '.values()' hanya untuk map")
                         .with_span(span));
                 };
                 return Ok(Value::List(Rc::new(m.values().cloned().collect())));
             }
             "header" => {
-                let obj = eval_expr(shared.clone(), object, env).await?;
                 let hname = eval_expr(shared, &args[0], env).await?;
-                return match (obj, hname) {
+                return match (obj_val, hname) {
                     (Value::Request(req), Value::Str(name)) => {
                         let key = name.to_ascii_lowercase();
                         let val = req.headers.get(&key).cloned().unwrap_or_default();
@@ -428,8 +571,7 @@ pub(super) async fn eval_call(
                 };
             }
             "is_some" => {
-                let obj = eval_expr(shared, object, env).await?;
-                return match obj {
+                return match obj_val {
                     Value::Option(opt) => Ok(Value::Bool(opt.is_some())),
                     _ => Err(
                         RuntimeError::new("runtime", "method '.is_some()' hanya untuk Option")
@@ -438,8 +580,7 @@ pub(super) async fn eval_call(
                 };
             }
             "is_none" => {
-                let obj = eval_expr(shared, object, env).await?;
-                return match obj {
+                return match obj_val {
                     Value::Option(opt) => Ok(Value::Bool(opt.is_none())),
                     _ => Err(
                         RuntimeError::new("runtime", "method '.is_none()' hanya untuk Option")
@@ -448,8 +589,7 @@ pub(super) async fn eval_call(
                 };
             }
             "is_ok" => {
-                let obj = eval_expr(shared, object, env).await?;
-                return match obj {
+                return match obj_val {
                     Value::Result(res) => Ok(Value::Bool(res.is_ok())),
                     _ => Err(
                         RuntimeError::new("runtime", "method '.is_ok()' hanya untuk Result")
@@ -458,8 +598,7 @@ pub(super) async fn eval_call(
                 };
             }
             "is_err" => {
-                let obj = eval_expr(shared, object, env).await?;
-                return match obj {
+                return match obj_val {
                     Value::Result(res) => Ok(Value::Bool(res.is_err())),
                     _ => Err(
                         RuntimeError::new("runtime", "method '.is_err()' hanya untuk Result")
@@ -468,9 +607,8 @@ pub(super) async fn eval_call(
                 };
             }
             "unwrap_or" => {
-                let obj = eval_expr(shared.clone(), object, env).await?;
                 let default_val = eval_expr(shared, &args[0], env).await?;
-                return match obj {
+                return match obj_val {
                     Value::Option(Some(v)) => Ok(*v),
                     Value::Option(None) => Ok(default_val),
                     Value::Result(Ok(v)) => Ok(*v),
@@ -483,8 +621,7 @@ pub(super) async fn eval_call(
                 };
             }
             "ok" => {
-                let obj = eval_expr(shared, object, env).await?;
-                return match obj {
+                return match obj_val {
                     Value::Result(Ok(v)) => Ok(Value::Option(Some(v))),
                     Value::Result(Err(_)) => Ok(Value::Option(None)),
                     _ => Err(
@@ -494,8 +631,7 @@ pub(super) async fn eval_call(
                 };
             }
             "err" => {
-                let obj = eval_expr(shared, object, env).await?;
-                return match obj {
+                return match obj_val {
                     Value::Result(Ok(_)) => Ok(Value::Option(None)),
                     Value::Result(Err(e)) => Ok(Value::Option(Some(e))),
                     _ => Err(
@@ -505,21 +641,18 @@ pub(super) async fn eval_call(
                 };
             }
             "pid" => {
-                let obj = eval_expr(shared, object, env).await?;
-                let Value::ChildProc(cp) = obj else {
+                let Value::ChildProc(cp) = obj_val else {
                     return Err(RuntimeError::new("proc", "method '.pid()' hanya untuk ChildProc").with_span(span));
                 };
                 return Ok(Value::Int(cp.pid));
             }
             "is_alive" => {
-                let obj = eval_expr(shared, object, env).await?;
-                let Value::ChildProc(cp) = obj else {
+                let Value::ChildProc(cp) = obj_val else {
                     return Err(RuntimeError::new("proc", "method '.is_alive()' hanya untuk ChildProc").with_span(span));
                 };
                 return Ok(Value::Bool(check_child_alive(&cp, span)?));
             }
             "write" | "write_line" => {
-                let obj = eval_expr(shared.clone(), object, env).await?;
                 let val = eval_expr(shared, &args[0], env).await?;
                 let Value::Str(data) = val else {
                     return Err(RuntimeError::new(
@@ -528,7 +661,7 @@ pub(super) async fn eval_call(
                     )
                     .with_span(span));
                 };
-                match obj {
+                match obj_val {
                     Value::ChildProc(cp) => {
                         write_child_stdin(&cp, data.as_str(), field == "write_line", span)?;
                         return Ok(Value::Void);
@@ -547,16 +680,14 @@ pub(super) async fn eval_call(
                 }
             }
             "close_stdin" => {
-                let obj = eval_expr(shared, object, env).await?;
-                let Value::ChildProc(cp) = obj else {
+                let Value::ChildProc(cp) = obj_val else {
                     return Err(RuntimeError::new("proc", "method '.close_stdin()' hanya untuk ChildProc").with_span(span));
                 };
                 let _ = cp.stdin.borrow_mut().take();
                 return Ok(Value::Void);
             }
             "read_line" => {
-                let obj = eval_expr(shared.clone(), object, env).await?;
-                match obj {
+                match obj_val {
                     Value::ChildProc(cp) => {
                         let timeout_ms =
                             eval_optional_timeout_ms(shared, args, "read_line", "proc", span, env)
@@ -595,17 +726,15 @@ pub(super) async fn eval_call(
                 }
             }
             "read_stderr_line" => {
-                let obj = eval_expr(shared.clone(), object, env).await?;
                 let timeout_ms =
                     eval_optional_timeout_ms(shared, args, field, "proc", span, env).await?;
-                let Value::ChildProc(cp) = obj else {
+                let Value::ChildProc(cp) = obj_val else {
                     return Err(RuntimeError::new("proc", format!("method '.{}()' hanya untuk ChildProc", field)).with_span(span));
                 };
                 return read_child_pipe_line(&cp.stderr_rx, timeout_ms, field, span).await;
             }
             "accept" => {
-                let obj = eval_expr(shared.clone(), object, env).await?;
-                let Value::UnixListener(ul) = obj else {
+                let Value::UnixListener(ul) = obj_val else {
                     return Err(
                         RuntimeError::new("unix", "method '.accept()' hanya untuk UnixListener")
                             .with_span(span),
@@ -634,8 +763,7 @@ pub(super) async fn eval_call(
                 return Ok(Value::Option(acc_opt.map(Box::new)));
             }
             "path" => {
-                let obj = eval_expr(shared, object, env).await?;
-                return match obj {
+                return match obj_val {
                     Value::UnixListener(ul) => Ok(Value::Str(Rc::new(ul.path.clone()))),
                     Value::UnixStream(us) => Ok(Value::Str(Rc::new(us.path.clone()))),
                     _ => Err(RuntimeError::new(
@@ -646,8 +774,7 @@ pub(super) async fn eval_call(
                 };
             }
             "try_read_line" => {
-                let obj = eval_expr(shared, object, env).await?;
-                let Value::ChildProc(cp) = obj else {
+                let Value::ChildProc(cp) = obj_val else {
                     return Err(RuntimeError::new("proc", "method '.try_read_line()' hanya untuk ChildProc").with_span(span));
                 };
                 let Ok(mut rx) = cp.stdout_rx.try_lock() else {
@@ -659,34 +786,30 @@ pub(super) async fn eval_call(
                 };
             }
             "wait" => {
-                let obj = eval_expr(shared.clone(), object, env).await?;
                 let timeout_ms =
                     eval_optional_timeout_ms(shared, args, "wait", "proc", span, env).await?;
-                let Value::ChildProc(cp) = obj else {
+                let Value::ChildProc(cp) = obj_val else {
                     return Err(RuntimeError::new("proc", "method '.wait()' hanya untuk ChildProc").with_span(span));
                 };
                 return Ok(Value::Int(wait_child_proc(&cp, timeout_ms, span).await?));
             }
             "kill" => {
-                let obj = eval_expr(shared, object, env).await?;
-                let Value::ChildProc(cp) = obj else {
+                let Value::ChildProc(cp) = obj_val else {
                     return Err(RuntimeError::new("proc", "method '.kill()' hanya untuk ChildProc").with_span(span));
                 };
                 kill_child_proc(&cp, span)?;
                 return Ok(Value::Void);
             }
             "send" => {
-                let obj = eval_expr(shared.clone(), object, env).await?;
                 let val = eval_expr(shared, &args[0], env).await?;
-                let Value::Chan(ch) = obj else {
+                let Value::Chan(ch) = obj_val else {
                     return Err(RuntimeError::new("chan", "method '.send()' hanya untuk chan[T]").with_span(span));
                 };
                 return Ok(Value::Bool(chan_send_wait(&ch, val).await));
             }
             "try_send" => {
-                let obj = eval_expr(shared.clone(), object, env).await?;
                 let val = eval_expr(shared, &args[0], env).await?;
-                let Value::Chan(ch) = obj else {
+                let Value::Chan(ch) = obj_val else {
                     return Err(RuntimeError::new("chan", "method '.try_send()' hanya untuk chan[T]").with_span(span));
                 };
                 let sent = {
@@ -709,10 +832,9 @@ pub(super) async fn eval_call(
                 return Ok(Value::Bool(sent));
             }
             "recv" => {
-                let obj = eval_expr(shared.clone(), object, env).await?;
                 let timeout_ms =
                     eval_optional_timeout_ms(shared, args, "recv", "chan", span, env).await?;
-                let Value::Chan(ch) = obj else {
+                let Value::Chan(ch) = obj_val else {
                     return Err(RuntimeError::new("chan", "method '.recv()' hanya untuk chan[T]").with_span(span));
                 };
                 let recv_opt = match timeout_ms {
@@ -736,8 +858,7 @@ pub(super) async fn eval_call(
                 return Ok(Value::Option(recv_opt.map(Box::new)));
             }
             "try_recv" => {
-                let obj = eval_expr(shared, object, env).await?;
-                let Value::Chan(ch) = obj else {
+                let Value::Chan(ch) = obj_val else {
                     return Err(RuntimeError::new("chan", "method '.try_recv()' hanya untuk chan[T]").with_span(span));
                 };
                 let popped = {
@@ -750,8 +871,7 @@ pub(super) async fn eval_call(
                 return Ok(Value::Option(popped.map(Box::new)));
             }
             "close" => {
-                let obj = eval_expr(shared, object, env).await?;
-                match obj {
+                match obj_val {
                     Value::Chan(ch) => {
                         ch.state.borrow_mut().closed = true;
                         ch.recv_notify.notify_waiters();
@@ -782,8 +902,7 @@ pub(super) async fn eval_call(
                 }
             }
             "is_closed" => {
-                let obj = eval_expr(shared, object, env).await?;
-                let Value::Chan(ch) = obj else {
+                let Value::Chan(ch) = obj_val else {
                     return Err(RuntimeError::new("chan", "method '.is_closed()' hanya untuk chan[T]").with_span(span));
                 };
                 let closed = ch.state.borrow().closed;

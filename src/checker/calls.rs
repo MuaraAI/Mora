@@ -8,7 +8,7 @@ use crate::diagnostic::codes;
 use crate::span::Span;
 use crate::types::{format_shape, Dim, Type};
 
-use super::{Checker, FnCtx};
+use super::{Checker, FnCtx, FnSig};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_call(
@@ -31,6 +31,51 @@ impl<'a> Checker<'a> {
                 }
             }
             let obj_ty = self.check_expr(object, None, ctx)?;
+            if let Type::Schema(ref tname) | Type::Enum(ref tname) = obj_ty {
+                let method_key = impl_method_key(tname, field);
+                if let Some(sig) = self.functions.get(&method_key).cloned() {
+                    let recv_kind = self
+                        .method_receivers
+                        .get(&method_key)
+                        .copied()
+                        .unwrap_or(SelfKind::None);
+                    match recv_kind {
+                        SelfKind::None => {
+                            self.error(
+                                codes::E0311_INVALID_CALL,
+                                *field_span,
+                                format!(
+                                    "'{}::{}' adalah fungsi asosiasi tanpa receiver 'self'; panggil sebagai `{}::{}()`",
+                                    tname, field, tname, field
+                                ),
+                                None,
+                            );
+                            return None;
+                        }
+                        SelfKind::MutValue => {
+                            self.check_root_mutable(object, object.span, ctx);
+                            return self.check_user_fn_sig_call(
+                                &method_key,
+                                &sig,
+                                Some((&obj_ty, object.span)),
+                                args,
+                                span,
+                                ctx,
+                            );
+                        }
+                        SelfKind::Value => {
+                            return self.check_user_fn_sig_call(
+                                &method_key,
+                                &sig,
+                                Some((&obj_ty, object.span)),
+                                args,
+                                span,
+                                ctx,
+                            );
+                        }
+                    }
+                }
+            }
             match (obj_ty, field.as_str()) {
                 (Type::List(elem), "push") => {
                     self.check_root_mutable(object, object.span, ctx);
@@ -1687,28 +1732,47 @@ impl<'a> Checker<'a> {
             return None;
         };
 
-        if args.len() != sig.params.len() {
+        self.check_user_fn_sig_call(fn_name, &sig, None, args, span, ctx)
+    }
+
+    pub(super) fn check_user_fn_sig_call(
+        &mut self,
+        fn_label: &str,
+        sig: &FnSig,
+        receiver: Option<(&Type, Span)>,
+        args: &[Expr],
+        span: Span,
+        ctx: &mut FnCtx,
+    ) -> Option<Type> {
+        let receiver_count = usize::from(receiver.is_some());
+        let expected_user_args = sig.params.len().saturating_sub(receiver_count);
+        if args.len() != expected_user_args {
             self.error(
                 codes::E0311_INVALID_CALL,
                 span,
                 format!(
-                    "fungsi '{}' membutuhkan {} argumen, tetapi diberi {}",
-                    fn_name,
-                    sig.params.len(),
-                    args.len()
+                    "'{}' membutuhkan {} argumen, tetapi diberi {}",
+                    fn_label, expected_user_args, args.len()
                 ),
                 None,
             );
             return None;
         }
 
-        let mut arg_entries: Vec<(&str, &Type, Option<Type>, Span)> = Vec::with_capacity(args.len());
-        for ((pname, pty), arg_expr) in sig.params.iter().zip(args.iter()) {
+        let mut arg_entries: Vec<(&str, &Type, Option<Type>, Span)> =
+            Vec::with_capacity(sig.params.len());
+        let mut param_iter = sig.params.iter();
+        if let Some((recv_ty, recv_span)) = receiver {
+            if let Some((pname, pty)) = param_iter.next() {
+                arg_entries.push((pname.as_str(), pty, Some(recv_ty.clone()), recv_span));
+            }
+        }
+        for ((pname, pty), arg_expr) in param_iter.zip(args.iter()) {
             let arg_ty = self.check_expr(arg_expr, Some(pty), ctx);
             arg_entries.push((pname.as_str(), pty, arg_ty, arg_expr.span));
         }
         let mut sym_bindings: HashMap<String, Dim> = HashMap::new();
-        self.unify_call_args_two_pass(fn_name, &arg_entries, &mut sym_bindings);
+        self.unify_call_args_two_pass(fn_label, &arg_entries, &mut sym_bindings);
 
         Some(Self::substitute_type(&sig.return_type, &sym_bindings))
     }

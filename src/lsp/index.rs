@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::ast::{
     AssignTarget, Block, DimAnn, ElseBranch, Expr, ExprKind, Item, MatchArmBody, MatchPattern,
-    Program, SelectSource, Stmt, TypeAnn,
+    Program, SelectSource, SelfKind, Stmt, TypeAnn,
 };
 use crate::span::Span;
 
@@ -176,7 +176,7 @@ fn walk_expr_for_index(
             args,
             ..
         } => {
-            if enum_name != "Option" && enum_name != "Result" {
+            if enum_name != "Option" && enum_name != "Result" && enum_name != "Self" {
                 out.named_type_refs.push((enum_name.clone(), *enum_span));
             }
             for a in args {
@@ -442,6 +442,29 @@ pub(super) fn index_program(prog: &Program) -> DocAstIndex {
                     for ft in &var.fields {
                         collect_type_ann_info(ft, &mut out);
                     }
+                }
+            }
+            Item::Impl(imp) => {
+                out.named_type_refs.push((imp.target.clone(), imp.target_span));
+                for m in &imp.methods {
+                    let f = &m.func;
+                    let mut scopes = vec![HashMap::new()];
+                    for (idx, p) in f.params.iter().enumerate() {
+                        let info = LocalBindingInfo {
+                            def_span: p.name_span,
+                            is_param: true,
+                            mutable: idx == 0 && m.self_kind == SelfKind::MutValue,
+                        };
+                        out.local_defs.push((p.name_span, p.name.clone(), info));
+                        scopes[0].insert(p.name.clone(), info);
+                        if !(idx == 0 && m.self_kind != SelfKind::None) {
+                            collect_type_ann_info(&p.ty, &mut out);
+                        }
+                    }
+                    if let Some(rt) = &f.return_type {
+                        collect_type_ann_info(rt, &mut out);
+                    }
+                    walk_block_for_index(&f.body, &mut scopes, &mut out);
                 }
             }
             Item::ExternFn(ef) => {

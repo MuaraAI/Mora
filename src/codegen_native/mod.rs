@@ -46,6 +46,14 @@ pub struct NativeBuildOptions {
     pub emit_gpu: Option<PathBuf>,
 }
 
+pub(super) fn c_fn_ident(ir_name: &str) -> String {
+    if let Some((ty, method)) = ir_name.split_once("::") {
+        format!("mora_m{}_{}_{}", ty.len(), ty, method)
+    } else {
+        format!("mora_fn_{}", ir_name)
+    }
+}
+
 pub fn emit_c99(program: &IrProgram) -> String {
     emit_c99_with_options(program, false, GpuTarget::None)
 }
@@ -151,12 +159,16 @@ pub(super) fn emit_c99_definitions(
     // Function forward declarations
     for func in &program.functions {
         let mut sig = format!(
-            "static {} mora_fn_{}(MoraArenaPool *pool, size_t depth",
+            "static {} {}(MoraArenaPool *pool, size_t depth",
             c_type_mode(&func.ret_ty, uses_autograd),
-            func.name
+            c_fn_ident(&func.name)
         );
-        for (vid, pty) in &func.params {
-            let _ = write!(sig, ", {} p_{}", c_type_mode(pty, uses_autograd), vid.0);
+        for (idx, (vid, pty)) in func.params.iter().enumerate() {
+            if idx == 0 && func.mut_self {
+                let _ = write!(sig, ", {} *p_{}", c_type_mode(pty, uses_autograd), vid.0);
+            } else {
+                let _ = write!(sig, ", {} p_{}", c_type_mode(pty, uses_autograd), vid.0);
+            }
         }
         sig.push_str(");");
         let _ = writeln!(out, "{}", sig);
@@ -205,7 +217,7 @@ MORA_EXPORT void mora_free_str(char *s) {
 "#,
         );
         for func in &program.functions {
-            if func.name == "main" {
+            if func.name == "main" || func.name.contains("::") {
                 continue;
             }
             if !func.params.iter().all(|(_, ty)| is_c_abi_type(ty, false))

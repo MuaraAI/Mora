@@ -72,7 +72,7 @@ enum Expr {
     Call(list[Expr], list[Expr])
     Field(list[Expr], str)
     Index(list[Expr], list[Expr])
-    EnumCtor(str, str, list[Expr])
+    EnumCtor(str, str, list[Expr], bool)
     Match(list[Expr], list[MatchArm])
     TryOp(list[Expr])
     TypeArg(TypeAnn)
@@ -99,6 +99,17 @@ schema FnDecl {
     body: list[Stmt]
 }
 
+schema ImplMethod {
+    has_self: bool
+    mut_self: bool
+    func: FnDecl
+}
+
+schema ImplDecl {
+    target: str
+    methods: list[ImplMethod]
+}
+
 schema TestDecl {
     file: str
     name: str
@@ -109,6 +120,7 @@ schema Program {
     imports: list[str]
     schemas: list[SchemaDecl]
     enums: list[EnumDecl]
+    impls: list[ImplDecl]
     fns: list[FnDecl]
     tests: list[TestDecl]
 }

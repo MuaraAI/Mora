@@ -6,6 +6,7 @@ schema LoadState {
     visiting: map[str, bool]
     schemas: list[SchemaDecl]
     enums: list[EnumDecl]
+    impls: list[ImplDecl]
     fns: list[FnDecl]
     tests: list[TestDecl]
 }
@@ -44,6 +45,9 @@ fn load_module_rec(path: str, state: LoadState) -> Result[LoadState, str] {
     for e in prog.enums {
         cur.enums.push(e)
     }
+    for imp_decl in prog.impls {
+        cur.impls.push(imp_decl)
+    }
     for f in prog.fns {
         cur.fns.push(f)
     }
@@ -62,10 +66,11 @@ fn load_program(entry_path: str) -> Result[Program, str] {
     let empty_visiting: map[str, bool] = {}
     let empty_schemas: list[SchemaDecl] = []
     let empty_enums: list[EnumDecl] = []
+    let empty_impls: list[ImplDecl] = []
     let empty_fns: list[FnDecl] = []
     let empty_tests: list[TestDecl] = []
-    let init = LoadState { visited: empty_visited, visiting: empty_visiting, schemas: empty_schemas, enums: empty_enums, fns: empty_fns, tests: empty_tests }
+    let init = LoadState { visited: empty_visited, visiting: empty_visiting, schemas: empty_schemas, enums: empty_enums, impls: empty_impls, fns: empty_fns, tests: empty_tests }
     let final_state = load_module_rec(norm, init)?
     let no_imps: list[str] = []
-    return Ok(Program { imports: no_imps, schemas: final_state.schemas, enums: final_state.enums, fns: final_state.fns, tests: final_state.tests })
+    return Ok(Program { imports: no_imps, schemas: final_state.schemas, enums: final_state.enums, impls: final_state.impls, fns: final_state.fns, tests: final_state.tests })
 }
