@@ -525,18 +525,25 @@ impl<'a> Checker<'a> {
                 let inner_ty = self.check_expr(inner, None, ctx)?;
                 if let ExprKind::Call { callee, .. } = &inner.kind {
                     if let ExprKind::Field { object, field, .. } = &callee.kind {
-                        if let Some(Type::Schema(ref tname) | Type::Enum(ref tname)) =
-                            self.check_expr(object, None, ctx)
-                        {
-                            let mkey = impl_method_key(tname, field);
-                            if self.method_receivers.get(&mkey).copied() == Some(SelfKind::MutValue) {
-                                self.error(
-                                    codes::E0311_INVALID_CALL,
-                                    inner.span,
-                                    "'spawn' tidak mendukung method yang memutasi 'var self'",
-                                    None,
-                                );
-                                return None;
+                        let is_ns =
+                            matches!(&object.kind, ExprKind::Ident(ns) if ctx.lookup(ns).is_none());
+                        if !is_ns {
+                            let err_count = self.errors.len();
+                            let obj_ty = self.check_expr(object, None, ctx);
+                            self.errors.truncate(err_count);
+                            if let Some(Type::Schema(ref tname) | Type::Enum(ref tname)) = obj_ty {
+                                let mkey = impl_method_key(tname, field);
+                                if self.method_receivers.get(&mkey).copied()
+                                    == Some(SelfKind::MutValue)
+                                {
+                                    self.error(
+                                        codes::E0311_INVALID_CALL,
+                                        inner.span,
+                                        "'spawn' tidak mendukung method yang memutasi 'var self'",
+                                        None,
+                                    );
+                                    return None;
+                                }
                             }
                         }
                     }

@@ -1505,4 +1505,31 @@ fn main() {}
             check_code(bad_target).unwrap_err()[0].code,
             codes::E0307_UNDEFINED_SYMBOL
         );
+
+        // Namespace spawn call (llm.stream) must keep working while `spawn c.inc(1)` fails E0311
+        let ok_spawn_ns = r#"
+fn main() {
+    let t = spawn llm.stream("hi")
+    let _res = join(t)
+}
+"#;
+        assert!(check_code(ok_spawn_ns).is_ok());
+
+        let bad_spawn_mut = r#"
+schema C { n: i64 }
+impl C {
+    fn inc(var self, by: i64) -> i64 {
+        self.n = self.n + by
+        return self.n
+    }
+}
+fn main() {
+    var c = C { n: 0 }
+    let _t = spawn c.inc(1)
+}
+"#;
+        assert_eq!(
+            check_code(bad_spawn_mut).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
     }
