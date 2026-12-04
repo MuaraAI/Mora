@@ -8136,8 +8136,8 @@ fn p30_stage2c_morac_radix_os_and_registry_deps() {
         String::from_utf8_lossy(&b2.stderr)
     );
 
-    // 1. morac_s2 fmt parity on 0o/0x radix literals
-    let messy_radix_src = "fn   mask_sum()->i64{let a=0o600;let b=0O755;let c=0x1a_2b;let d=0XFF;return a+b+c+d}\nfn main(){print(mask_sum())}\n";
+    // 1. morac_s2 fmt parity on 0o/0x radix literals + multi-byte UTF-8 comments & strings
+    let messy_radix_src = "// header café 🚀\n/* blok café */\nfn   mask_sum()->i64{let a=0o600;let b=0O755;let c=0x1a_2b;let d=0XFF;return a+b+c+d}\nfn main(){print(\"café-🚀-ok:\"+str(mask_sum()))}\n";
     let messy_radix_mr = dir.file("messy_radix.mr");
     fs::write(&messy_radix_mr, messy_radix_src).unwrap();
     let mc_fmt = Command::new(&stage2_bin)
@@ -8235,7 +8235,7 @@ fn p30_stage2c_morac_radix_os_and_registry_deps() {
     let lib_manifest = lib_dir.join("mora.toml");
     fs::write(
         &lib_manifest,
-        "[package]\nname = \"regutil\"\nversion = \"0.2.0\"\nentry = \"src/lib.mr\"\ndescription = \"Stage 2c registry package\"\n\n[dependencies]\n",
+        "[package]\nname = \"regutil\"\nversion = \"0.2.0\"\nentry = \"src/lib.mr\"\ndescription = \"Stage 2c registry package (café 🚀)\"\n\n[dependencies]\n",
     )
     .unwrap();
     fs::write(
@@ -8245,7 +8245,7 @@ fn p30_stage2c_morac_radix_os_and_registry_deps() {
     .unwrap();
     fs::write(
         lib_dir.join("src/lib.mr"),
-        "fn label() -> str {\n    return \"utf8-ok\"\n}\n",
+        "// café 🚀\n/* blok café */\nfn label() -> str {\n    return \"café-🚀-ok\"\n}\n",
     )
     .unwrap();
     fs::write(
@@ -8357,7 +8357,7 @@ fn p30_stage2c_morac_radix_os_and_registry_deps() {
     assert!(app_run1.status.success());
     assert_eq!(
         String::from_utf8_lossy(&app_run1.stdout).trim(),
-        "REGUTIL_OK:utf8-ok:42"
+        "REGUTIL_OK:café-🚀-ok:42"
     );
 
     // Tampered bundle returned by server must be rejected
@@ -8410,7 +8410,7 @@ fn p30_stage2c_morac_radix_os_and_registry_deps() {
     assert!(app_run2.status.success());
     assert_eq!(
         String::from_utf8_lossy(&app_run2.stdout).trim(),
-        "REGUTIL_OK:utf8-ok:42"
+        "REGUTIL_OK:café-🚀-ok:42"
     );
 
     // Tampered .mora-pkg-sha256 in cache must be rejected against mora.lock
