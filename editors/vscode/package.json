@@ -33,6 +33,7 @@
   },
   "categories": [
     "Programming Languages",
+    "Snippets",
     "Themes"
   ],
   "icon": "icons/mora-icon-128.png",
@@ -63,6 +64,12 @@
         "language": "mora",
         "scopeName": "source.mora",
         "path": "./syntaxes/mora.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "mora",
+        "path": "./snippets/mora.json"
       }
     ],
     "themes": [

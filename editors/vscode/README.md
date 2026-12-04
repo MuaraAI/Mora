@@ -12,7 +12,7 @@ Compatible with **Antigravity IDE**, **Cursor**, **Windsurf**, **VSCodium**, **V
 - Hover information for inferred tensor shapes (`f32[Batch, D]`, `f32[?N, 1536]`), functions, schemas, Transformer operations, and assertions
 - Go to Definition across local bindings, schemas, functions, and `import "./path.mr"` modules
 - Document formatting via canonical `mora fmt`
-- Document outline symbols (`fn`, `extern fn`, `schema`, `test "..."`) and namespace dot-completions (`llm.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`)
+- Document outline symbols (`fn`, `extern fn`, `schema`, `enum`, `test "..."`), Phase 4 syntax highlighting (`select`, `chan[T]`, `0o`/`0x`, `proc.spawn`, `unix.*`, `http.request`/`sse`, `llm.chat`, `toml.parse`), code snippets, and namespace dot-completions (`llm.`, `gguf.`, `autograd.`, `http.`, `toml.`, `json.`, `fs.`, `env.`, `mcp.`, `db.`, `str.`, `time.`, `io.`, `os.`, `proc.`, `unix.`, `chan.`, `py.`)
 - Graphite & Vermilion theme (`Mora Graphite Dark`) and `.mr` file icon matching [`DESIGN.md`](https://github.com/MuaraAI/Mora/blob/main/DESIGN.md)
 
 ## Requirements

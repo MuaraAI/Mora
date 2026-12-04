@@ -1,0 +1,170 @@
+{
+  "Mora Function": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:arg: i64}) -> ${3:i64} {",
+      "\t${0:return $2}",
+      "}"
+    ],
+    "description": "Define a Mora function"
+  },
+  "Mora Main Entry": {
+    "prefix": "main",
+    "body": [
+      "fn main() {",
+      "\t${0:print(\"hello\")}",
+      "}"
+    ],
+    "description": "Mora main entry point"
+  },
+  "Mora Schema": {
+    "prefix": "schema",
+    "body": [
+      "schema ${1:Name} {",
+      "\t${2:field}: ${3:str}",
+      "}"
+    ],
+    "description": "Define a Mora schema struct"
+  },
+  "Mora Enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Status} {",
+      "\t${2:Ok}(${3:str})",
+      "\t${4:Empty}",
+      "}"
+    ],
+    "description": "Define a Mora sum type enum"
+  },
+  "Mora Match": {
+    "prefix": "match",
+    "body": [
+      "match ${1:expr} {",
+      "\tSome(${2:v}) => {",
+      "\t\t${3:print($2)}",
+      "\t}",
+      "\tNone => {",
+      "\t\t${0:print(\"none\")}",
+      "\t}",
+      "}"
+    ],
+    "description": "Exhaustive match expression/statement"
+  },
+  "Mora Test Block": {
+    "prefix": "test",
+    "body": [
+      "test \"${1:description}\" {",
+      "\t${0:assert_eq(1 + 1, 2)}",
+      "}"
+    ],
+    "description": "Define a Mora unit test block"
+  },
+  "Mora Channel": {
+    "prefix": "chan",
+    "body": [
+      "let ${1:ch}: chan[${2:str}] = chan(${3:8})",
+      "$0"
+    ],
+    "description": "Create a typed FIFO channel"
+  },
+  "Mora Select": {
+    "prefix": "select",
+    "body": [
+      "select {",
+      "\t${1:ch}.recv() => ${2:msg} {",
+      "\t\t${3:print($2)}",
+      "\t}",
+      "\ttimeout(${4:1000}) => {",
+      "\t\t${0:print(\"timeout\")}",
+      "\t}",
+      "}"
+    ],
+    "description": "Multiplex channels, child pipes, or timeouts with select"
+  },
+  "Mora Process Spawn": {
+    "prefix": "procspawn",
+    "body": [
+      "let ${1:child} = proc.spawn(\"${2:cmd}\", [${3:\"--flag\"}])",
+      "${0:let code = $1.wait(5000)}"
+    ],
+    "description": "Spawn a subprocess with bidirectional stdio pipes"
+  },
+  "Mora Signal Channel": {
+    "prefix": "sigchan",
+    "body": [
+      "let ${1:sigs} = os.signal_chan([\"SIGINT\", \"SIGTERM\"])",
+      "$0"
+    ],
+    "description": "Subscribe to OS signals via a channel"
+  },
+  "Mora Unix Socket Server": {
+    "prefix": "unixlisten",
+    "body": [
+      "let ${1:srv} = unix.listen(\"${2:/tmp/mora.sock}\", 0o600)",
+      "${0:let conn = $1.accept(5000)}"
+    ],
+    "description": "Listen on a Unix domain socket with permissions"
+  },
+  "Mora HTTP Serve": {
+    "prefix": "httpserve",
+    "body": [
+      "fn handle(req: Request) -> Response {",
+      "\treturn http.json(200, \"{\\\"ok\\\":true}\")",
+      "}",
+      "",
+      "fn main() {",
+      "\thttp.serve(\"${1:127.0.0.1:8080}\", handle, ${2:4})",
+      "}"
+    ],
+    "description": "Start a multi-worker HTTP server"
+  },
+  "Mora HTTP Request": {
+    "prefix": "httpreq",
+    "body": [
+      "let ${1:resp} = http.request(\"${2:GET}\", \"${3:https://example.com}\", ${4:{\"Accept\": \"application/json\"}}, \"\", ${5:5000})",
+      "$0"
+    ],
+    "description": "Send an HTTP request with custom headers and timeout"
+  },
+  "Mora HTTP SSE Client": {
+    "prefix": "httpsse",
+    "body": [
+      "let ${1:events} = http.sse(\"${2:https://example.com/events}\", {\"Accept\": \"text/event-stream\"})",
+      "$0"
+    ],
+    "description": "Subscribe to a Server-Sent Events stream"
+  },
+  "Mora LLM Ask": {
+    "prefix": "llmask",
+    "body": [
+      "let ${1:reply} = llm.ask(\"${2:prompt}\", ${3:OutputSchema})",
+      "$0"
+    ],
+    "description": "Structured LLM call validated against a Mora schema"
+  },
+  "Mora LLM Chat": {
+    "prefix": "llmchat",
+    "body": [
+      "let ${1:messages} = [{\"role\": \"user\", \"content\": \"${2:Hello}\"}]",
+      "let ${3:reply} = llm.chat($1, [], {\"temperature\": \"0.2\"})",
+      "$0"
+    ],
+    "description": "Multi-turn LLM chat completion"
+  },
+  "Mora TOML Parse": {
+    "prefix": "tomlparse",
+    "body": [
+      "let ${1:cfg} = toml.parse(${2:raw_toml}, ${3:ConfigSchema})",
+      "$0"
+    ],
+    "description": "Parse TOML string into a Mora schema"
+  },
+  "Mora MCP Tool": {
+    "prefix": "mcptool",
+    "body": [
+      "mcp.tool(\"${1:tool_name}\", \"${2:Description}\", ${3:InputSchema}, ${4:handler_fn})",
+      "$0"
+    ],
+    "description": "Register an MCP tool with schema validation"
+  }
+}

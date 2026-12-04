@@ -12,7 +12,7 @@ Kompatibel dengan **Antigravity IDE**, **Cursor**, **Windsurf**, **VSCodium**, *
 - Informasi hover untuk shape tensor terinferensi (`f32[Batch, D]`, `f32[?N, 1536]`), fungsi, schema, primitif Transformer, dan assertion
 - Go to Definition lintas binding lokal, schema, fungsi, dan modul `import "./path.mr"`
 - Pemformatan dokumen melalui `mora fmt` kanonik
-- Simbol outline dokumen (`fn`, `extern fn`, `schema`, `test "..."`) serta dot-completion namespace (`llm.`, `gguf.`, `autograd.`, `http.`, `json.`, `fs.`, `env.`, `py.`)
+- Simbol outline dokumen (`fn`, `extern fn`, `schema`, `enum`, `test "..."`), syntax highlighting Fase 4 (`select`, `chan[T]`, `0o`/`0x`, `proc.spawn`, `unix.*`, `http.request`/`sse`, `llm.chat`, `toml.parse`), snippet kode bawaan, serta dot-completion namespace (`llm.`, `gguf.`, `autograd.`, `http.`, `toml.`, `json.`, `fs.`, `env.`, `mcp.`, `db.`, `str.`, `time.`, `io.`, `os.`, `proc.`, `unix.`, `chan.`, `py.`)
 - Tema Graphite & Vermilion (`Mora Graphite Dark`) dan ikon file `.mr` selaras [`DESIGN_ID.md`](https://github.com/MuaraAI/Mora/blob/main/DESIGN_ID.md)
 
 ## Prasyarat

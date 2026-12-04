@@ -79,7 +79,7 @@
       "patterns": [
         {
           "name": "storage.type.primitive.mora",
-          "match": "\\b(f32|i64|bool|str|list|map|chan|Option|Result|Task|Request|Response|ProcResult|ChildProc|UnixListener|UnixStream|error)\\b"
+          "match": "\\b(f32|i64|bool|str|void|list|map|chan|Option|Result|Task|Request|Response|ProcResult|ChildProc|UnixListener|UnixStream|error)\\b"
         }
       ]
     },
@@ -95,7 +95,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.mora",
-          "match": "\\b(rmsnorm|silu|rope|embed|cache_write|kv_attention|causal_attention|zeros|ones|rand|relu|transpose|exp|log|sigmoid|tanh|softmax|argmax|sum|mean|mse_loss|cross_entropy|l2_norm|cosine_sim|topk|chan|timeout|assert|assert_eq|assert_near|print|len|str|int|float|append|join)\\b(?=\\s*\\()"
+          "match": "\\b(rmsnorm|silu|rope|embed|cache_write|kv_attention|causal_attention|swiglu_ffn|zeros|ones|rand|relu|transpose|exp|log|sigmoid|tanh|softmax|argmax|sum|mean|mse_loss|cross_entropy|l2_norm|cosine_sim|topk|chan|timeout|assert|assert_eq|assert_near|print|len|str|int|float|append|join)\\b(?=\\s*\\()"
         }
       ]
     },
@@ -123,15 +123,15 @@
         },
         {
           "name": "constant.numeric.float.mora",
-          "match": "\\b[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)?\\b"
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9][0-9_]*)?\\b"
         },
         {
           "name": "constant.numeric.float.scientific.mora",
-          "match": "\\b[0-9]+[eE][+-]?[0-9]+\\b"
+          "match": "\\b[0-9][0-9_]*[eE][+-]?[0-9][0-9_]*\\b"
         },
         {
           "name": "constant.numeric.integer.mora",
-          "match": "\\b[0-9]+\\b"
+          "match": "\\b[0-9][0-9_]*\\b"
         }
       ]
     },
