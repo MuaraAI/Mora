@@ -12,7 +12,7 @@ Didefinisikan di [`src/cli.rs`](../src/cli.rs):
 
 | Perintah | Sinopsis | Perilaku |
 | --- | --- | --- |
-| **`mora init`** | `mora init [--dir <dir>] [--name <nama>] [--entry <file.mr>] [--json]` | Menginisialisasi proyek Mora baru dengan manifest `mora.toml` beserta file entry `.mr` standar jika belum ada. |
+| **`mora init`** | `mora init [dir] [--name <nama>] [--template <default\|agent\|mcp\|daemon\|tensor>] [--json]` | Menginisialisasi proyek Mora baru dengan manifest `mora.toml` beserta file entry `src/main.mr` (default `--template default`). |
 | **`mora pkg`** | `mora pkg <list\|check\|add\|lock\|publish> ...` | Mengelola dependensi `path`/`git`/`version` registry di `mora.toml` (`add <nama> --path <dir> \| --git <url> \| --version <ver> [--registry <url>]`), memvalidasi impor (`check`), menulis SHA-256 `mora.lock`, serta menerbitkan bundel `mora-pkg-v1` (`publish`). |
 | **`mora publish`** | `mora publish [--manifest <path>] [--registry <url>] [--token <tok>] [--dry-run] [--no-verify] [--json]` | Memverifikasi paket, mengemas bundel `mora-pkg-v1` deterministik ber-SHA-256, dan mengunggahnya ke registry (`PUT /v1/packages/{name}/{version}`). |
 | **`mora check`** | `mora check [file.mr] [--json]` | Mem-parse, menyelesaikan `import` transitif (relatif `./` maupun paket `"pkg"` dari `mora.toml`), serta mengecek tipe dan shape tensor. Jika argumen file dikosongkan, otomatis memakai `[package] entry` di `mora.toml`. |

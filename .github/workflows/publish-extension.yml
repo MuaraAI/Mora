@@ -31,10 +31,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
 
@@ -60,7 +60,7 @@ jobs:
           npx --yes @vscode/vsce package --no-dependencies --out "../../${{ steps.pkg.outputs.vsix }}"
 
       - name: Upload .vsix workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: mora-vscode-extension
           path: ${{ steps.pkg.outputs.vsix }}
