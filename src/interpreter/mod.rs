@@ -77,6 +77,8 @@ impl OutputSink for VecSink {
 #[derive(Clone)]
 pub(crate) struct WorkerTemplate {
     pub(crate) fn_decls: HashMap<String, FnDecl>,
+    pub(crate) fn_impl_targets: HashMap<String, String>,
+    pub(crate) method_receivers: HashMap<String, SelfKind>,
     pub(crate) extern_fns: HashSet<String>,
     pub(crate) fn_sigs: HashMap<String, FnSig>,
     pub(crate) schemas: HashMap<String, SchemaDef>,
@@ -91,6 +93,8 @@ impl SharedState {
     pub(crate) fn to_worker_template(&self) -> WorkerTemplate {
         WorkerTemplate {
             fn_decls: self.fn_decls.clone(),
+            fn_impl_targets: self.fn_impl_targets.clone(),
+            method_receivers: self.method_receivers.clone(),
             extern_fns: self.extern_fns.clone(),
             fn_sigs: self.fn_sigs.clone(),
             schemas: self.schemas.clone(),
@@ -111,6 +115,8 @@ impl SharedState {
         let hybrid_worker = tpl.hybrid_artifact.clone().map(HybridWorkerClient::new);
         Ok(Rc::new(SharedState {
             fn_decls: tpl.fn_decls.clone(),
+            fn_impl_targets: tpl.fn_impl_targets.clone(),
+            method_receivers: tpl.method_receivers.clone(),
             extern_fns: tpl.extern_fns.clone(),
             fn_sigs: tpl.fn_sigs.clone(),
             schemas: tpl.schemas.clone(),
@@ -130,6 +136,8 @@ impl SharedState {
 
 pub(crate) struct SharedState {
     pub(crate) fn_decls: HashMap<String, FnDecl>,
+    pub(crate) fn_impl_targets: HashMap<String, String>,
+    pub(crate) method_receivers: HashMap<String, SelfKind>,
     pub(crate) extern_fns: HashSet<String>,
     pub(crate) fn_sigs: HashMap<String, FnSig>,
     pub(crate) schemas: HashMap<String, SchemaDef>,
@@ -149,6 +157,7 @@ struct Env {
     scopes: Vec<HashMap<String, Value>>,
     runtime_dims: HashMap<String, usize>,
     sig_dims: HashMap<String, usize>,
+    impl_target: Option<String>,
     early_return: Option<Value>,
 }
 
@@ -158,6 +167,7 @@ impl Env {
             scopes: vec![HashMap::new()],
             runtime_dims: HashMap::new(),
             sig_dims: HashMap::new(),
+            impl_target: None,
             early_return: None,
         }
     }
@@ -256,11 +266,19 @@ pub(crate) fn build_shared_state(
     sink: Box<dyn OutputSink>,
 ) -> Result<Rc<SharedState>, RuntimeError> {
     let mut fn_decls = HashMap::new();
+    let mut fn_impl_targets = HashMap::new();
     let mut extern_fns = HashSet::new();
     for item in &checked.program.items {
         match item {
             Item::Fn(f) => {
                 fn_decls.insert(f.name.clone(), f.clone());
+            }
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    let key = impl_method_key(&imp.target, &m.func.name);
+                    fn_decls.insert(key.clone(), m.func.clone());
+                    fn_impl_targets.insert(key, imp.target.clone());
+                }
             }
             Item::ExternFn(ef) => {
                 extern_fns.insert(ef.name.clone());
@@ -274,6 +292,8 @@ pub(crate) fn build_shared_state(
     let hybrid_worker = hybrid_artifact.clone().map(HybridWorkerClient::new);
     Ok(Rc::new(SharedState {
         fn_decls,
+        fn_impl_targets,
+        method_receivers: checked.method_receivers.clone(),
         extern_fns,
         fn_sigs: checked.functions.clone(),
         schemas: checked.schemas.clone(),
@@ -298,6 +318,19 @@ pub(crate) fn call_user_fn(
 ) -> BoxFut<'static, Result<Value, RuntimeError>> {
     let fn_name = name.to_string();
     Box::pin(async move {
+        let (ret, _) = call_user_fn_inner(shared, &fn_name, args, call_span).await?;
+        Ok(ret)
+    })
+}
+
+pub(crate) fn call_user_fn_inner(
+    shared: Rc<SharedState>,
+    name: &str,
+    args: Vec<Value>,
+    call_span: Span,
+) -> BoxFut<'static, Result<(Value, Option<Value>), RuntimeError>> {
+    let fn_name = name.to_string();
+    Box::pin(async move {
         if shared.extern_fns.contains(&fn_name) {
             return Err(RuntimeError::new(
                 "runtime",
@@ -315,6 +348,7 @@ pub(crate) fn call_user_fn(
         let sig = shared.fn_sigs.get(&fn_name).cloned();
 
         let mut env = Env::new();
+        env.impl_target = shared.fn_impl_targets.get(&fn_name).cloned();
         if let Some(s) = &sig {
             for ((_, pty), arg_val) in s.params.iter().zip(args.iter()) {
                 bind_sig_syms_only(pty, arg_val, &mut env.sig_dims)?;
@@ -331,14 +365,15 @@ pub(crate) fn call_user_fn(
         if can_offload {
             let mut guard = shared.hybrid_worker.borrow_mut();
             if let Some(worker) = guard.as_mut() {
-                return worker.call(&fn_name, &args);
+                let res = worker.call(&fn_name, &args)?;
+                return Ok((res, None));
             }
         }
         for (param, arg_val) in decl.params.iter().zip(args) {
             env.define(&param.name, arg_val);
         }
 
-        match eval_block(shared, &decl.body, &mut env).await {
+        let ret = match eval_block(shared, &decl.body, &mut env).await {
             Ok(Flow::Return(v)) => Ok(v),
             Ok(Flow::Normal) => Ok(Value::Void),
             Ok(Flow::Break | Flow::Continue) => Err(RuntimeError::new(
@@ -352,7 +387,9 @@ pub(crate) fn call_user_fn(
                     Err(err)
                 }
             }
-        }
+        }?;
+        let final_self = env.get("self").cloned();
+        Ok((ret, final_self))
     })
 }
 

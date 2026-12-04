@@ -12,6 +12,16 @@ use super::{Binding, Checker, FnCtx, FnSig};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_fn_body(&mut self, f: &FnDecl, sig: &FnSig, sig_syms: &HashSet<String>) {
+        self.check_fn_body_with_self(f, sig, sig_syms, SelfKind::None);
+    }
+
+    pub(super) fn check_fn_body_with_self(
+        &mut self,
+        f: &FnDecl,
+        sig: &FnSig,
+        sig_syms: &HashSet<String>,
+        self_kind: SelfKind,
+    ) {
         let mut ctx = FnCtx {
             sig: sig.clone(),
             sig_syms: sig_syms.clone(),
@@ -19,7 +29,7 @@ impl<'a> Checker<'a> {
             scopes: vec![HashMap::new()],
             loop_depth: 0,
         };
-        for ((pname, pty), p_ast) in sig.params.iter().zip(f.params.iter()) {
+        for (idx, ((pname, pty), p_ast)) in sig.params.iter().zip(f.params.iter()).enumerate() {
             self.ident_types
                 .insert((p_ast.name_span.line, p_ast.name_span.col), pty.clone());
             self.ident_defs
@@ -28,7 +38,7 @@ impl<'a> Checker<'a> {
                 pname.clone(),
                 Binding {
                     ty: pty.clone(),
-                    mutable: false,
+                    mutable: idx == 0 && self_kind == SelfKind::MutValue,
                     def_span: p_ast.name_span,
                 },
             );

@@ -24,12 +24,16 @@ pub(super) fn emit_fn(
     gpu: GpuTarget,
 ) {
     let mut sig = format!(
-        "static {} mora_fn_{}(MoraArenaPool *pool, size_t depth",
+        "static {} {}(MoraArenaPool *pool, size_t depth",
         c_type_mode(&func.ret_ty, uses_autograd),
-        func.name
+        super::c_fn_ident(&func.name)
     );
-    for (vid, pty) in &func.params {
-        let _ = write!(sig, ", {} p_{}", c_type_mode(pty, uses_autograd), vid.0);
+    for (idx, (vid, pty)) in func.params.iter().enumerate() {
+        if idx == 0 && func.mut_self {
+            let _ = write!(sig, ", {} *p_{}", c_type_mode(pty, uses_autograd), vid.0);
+        } else {
+            let _ = write!(sig, ", {} p_{}", c_type_mode(pty, uses_autograd), vid.0);
+        }
     }
     sig.push_str(") {");
     let _ = writeln!(out, "{}", sig);
@@ -39,14 +43,21 @@ pub(super) fn emit_fn(
 
     let mut local_tys = BTreeMap::new();
     let param_ids: BTreeSet<usize> = func.params.iter().map(|(v, _)| v.0).collect();
+    let mut_self_vid = if func.mut_self {
+        func.params.first().map(|(v, _)| v.0)
+    } else {
+        None
+    };
     for var in &func.locals {
         local_tys.insert(var.id.0, var.ty.clone());
         if param_ids.contains(&var.id.0) {
+            let deref = if mut_self_vid == Some(var.id.0) { "*" } else { "" };
             let _ = writeln!(
                 out,
-                "    {} v{} = p_{};",
+                "    {} v{} = {}p_{};",
                 c_type_mode(&var.ty, uses_autograd),
                 var.id.0,
+                deref,
                 var.id.0
             );
         } else {
@@ -1606,6 +1617,7 @@ pub(super) fn emit_fn(
                 ret_ty,
                 ..
             } => {
+                let c_name = super::c_fn_ident(callee_name);
                 let mut call_args = vec!["pool".to_string(), "depth + 1".to_string()];
                 for (r, aty) in args {
                     if uses_sys && type_contains_cow(aty, schema_map, enum_map) {
@@ -1619,21 +1631,71 @@ pub(super) fn emit_fn(
                     call_args.push(format!("r{}", r.0));
                 }
                 if *ret_ty == IrType::Void {
-                    let _ = writeln!(
-                        out,
-                        "    mora_fn_{}({});",
-                        callee_name,
-                        call_args.join(", ")
-                    );
+                    let _ = writeln!(out, "    {}({});", c_name, call_args.join(", "));
                 } else {
                     let _ = writeln!(
                         out,
-                        "    r{} = mora_fn_{}({});",
+                        "    r{} = {}({});",
                         dst.0,
-                        callee_name,
+                        c_name,
                         call_args.join(", ")
                     );
                 }
+            }
+            IrInstr::CallMutSelf {
+                dst,
+                func: callee_name,
+                target_var,
+                target_path,
+                target_ty,
+                args,
+                ret_ty,
+                ..
+            } => {
+                let c_name = super::c_fn_ident(callee_name);
+                for (r, aty) in args {
+                    if uses_sys && type_contains_cow(aty, schema_map, enum_map) {
+                        let _ = writeln!(
+                            out,
+                            "    mora_mark_shared_{}(&r{});",
+                            ir_type_mangle(aty),
+                            r.0
+                        );
+                    }
+                }
+                let root_ty = local_tys.get(&target_var.0).cloned().unwrap_or(IrType::Void);
+                let (ptr_expr, _) = lvalue_target_c_expr(
+                    *target_var,
+                    &root_ty,
+                    target_path,
+                    schema_map,
+                    enum_map,
+                    uses_autograd,
+                );
+                let c_target_ty = c_type_mode(target_ty, uses_autograd);
+                let mut call_args = vec![
+                    "pool".to_string(),
+                    "depth + 1".to_string(),
+                    "&_mora_mut_self".to_string(),
+                ];
+                for (r, _) in args {
+                    call_args.push(format!("r{}", r.0));
+                }
+                let _ = writeln!(out, "    {{");
+                let _ = writeln!(out, "        {} _mora_mut_self = *({});", c_target_ty, ptr_expr);
+                if *ret_ty == IrType::Void {
+                    let _ = writeln!(out, "        {}({});", c_name, call_args.join(", "));
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "        r{} = {}({});",
+                        dst.0,
+                        c_name,
+                        call_args.join(", ")
+                    );
+                }
+                let _ = writeln!(out, "        *({}) = _mora_mut_self;", ptr_expr);
+                let _ = writeln!(out, "    }}");
             }
             IrInstr::ExternCall {
                 dst,
@@ -1725,21 +1787,32 @@ pub(super) fn emit_fn(
                 let _ = writeln!(out, "    if (!r{}) goto L{};", cond.0, target.0);
             }
             IrInstr::Return(Some((r, _))) => {
+                if let Some(sv) = mut_self_vid {
+                    let _ = writeln!(out, "    *p_{} = v{};", sv, sv);
+                }
                 let _ = writeln!(out, "    return r{};", r.0);
             }
             IrInstr::Return(None) => {
+                if let Some(sv) = mut_self_vid {
+                    let _ = writeln!(out, "    *p_{} = v{};", sv, sv);
+                }
                 let _ = writeln!(out, "    return;");
             }
         }
     }
 
-    if func.ret_ty != IrType::Void && !matches!(func.instrs.last(), Some(IrInstr::Return(_))) {
-        let _ = writeln!(
-            out,
-            "    {{ {} _mora_fallback_ret = {}; return _mora_fallback_ret; }}",
-            c_type_mode(&func.ret_ty, uses_autograd),
-            c_zero_init_mode(&func.ret_ty, uses_autograd)
-        );
+    if !matches!(func.instrs.last(), Some(IrInstr::Return(_))) {
+        if let Some(sv) = mut_self_vid {
+            let _ = writeln!(out, "    *p_{} = v{};", sv, sv);
+        }
+        if func.ret_ty != IrType::Void {
+            let _ = writeln!(
+                out,
+                "    {{ {} _mora_fallback_ret = {}; return _mora_fallback_ret; }}",
+                c_type_mode(&func.ret_ty, uses_autograd),
+                c_zero_init_mode(&func.ret_ty, uses_autograd)
+            );
+        }
     }
 
     let _ = writeln!(out, "}}\n");

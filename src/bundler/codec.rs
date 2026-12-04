@@ -4,9 +4,10 @@
 use std::collections::HashMap;
 
 use crate::ast::{
-    AssignTarget, BinaryOp, Block, DimAnn, DimOp, ElseBranch, EnumDecl, EnumVariant, Expr,
-    ExprKind, ExternFnDecl, FnDecl, ImportDecl, Item, MatchArm, MatchArmBody, MatchPattern, Param,
-    Program, SchemaDecl, SchemaField, SelectArm, SelectSource, Stmt, TestDecl, TypeAnn, UnaryOp,
+    impl_method_key, AssignTarget, BinaryOp, Block, DimAnn, DimOp, ElseBranch, EnumDecl,
+    EnumVariant, Expr, ExprKind, ExternFnDecl, FnDecl, ImplDecl, ImplMethod, ImportDecl, Item,
+    MatchArm, MatchArmBody, MatchPattern, Param, Program, SchemaDecl, SchemaField, SelectArm,
+    SelectSource, SelfKind, Stmt, TestDecl, TypeAnn, UnaryOp,
 };
 use crate::checker::{CheckedProgram, EnumDef, FnSig, SchemaDef};
 use crate::hybrid::{HybridExportDesc, HybridNativeArtifact, HybridValKind};
@@ -642,12 +643,14 @@ impl Encoder {
                 variant,
                 variant_span,
                 args,
+                has_parens,
             } => {
                 self.write_u8(15);
                 self.write_str(enum_name)?;
                 self.write_span(*enum_span);
                 self.write_str(variant)?;
                 self.write_span(*variant_span);
+                self.write_bool(*has_parens);
                 self.write_usize(args.len());
                 for arg in args {
                     self.write_expr(arg)?;
@@ -859,6 +862,36 @@ impl Encoder {
                     self.write_span(v.span);
                 }
                 self.write_span(en.span);
+            }
+            Item::Impl(imp) => {
+                self.write_u8(6);
+                self.write_str(&imp.target)?;
+                self.write_span(imp.target_span);
+                self.write_usize(imp.methods.len());
+                for m in &imp.methods {
+                    let sk_tag = match m.self_kind {
+                        SelfKind::None => 0u8,
+                        SelfKind::Value => 1u8,
+                        SelfKind::MutValue => 2u8,
+                    };
+                    self.write_u8(sk_tag);
+                    self.write_str(&m.func.name)?;
+                    self.write_span(m.func.name_span);
+                    self.write_usize(m.func.params.len());
+                    for param in &m.func.params {
+                        self.write_param(param)?;
+                    }
+                    match &m.func.return_type {
+                        Some(ret) => {
+                            self.write_bool(true);
+                            self.write_type_ann(ret)?;
+                        }
+                        None => self.write_bool(false),
+                    }
+                    self.write_block(&m.func.body)?;
+                    self.write_span(m.func.span);
+                }
+                self.write_span(imp.span);
             }
         }
         Ok(())
@@ -1399,6 +1432,7 @@ impl<'a> Decoder<'a> {
                 let enum_span = self.read_span()?;
                 let variant = self.read_str()?;
                 let variant_span = self.read_span()?;
+                let has_parens = self.read_bool()?;
                 let count = self.read_count()?;
                 let mut args = Vec::with_capacity(count.min(1024));
                 for _ in 0..count {
@@ -1410,6 +1444,7 @@ impl<'a> Decoder<'a> {
                     variant,
                     variant_span,
                     args,
+                    has_parens,
                 }
             }
             16 => {
@@ -1612,6 +1647,52 @@ impl<'a> Decoder<'a> {
                     name,
                     name_span,
                     variants,
+                    span,
+                }))
+            }
+            6 => {
+                let target = self.read_str()?;
+                let target_span = self.read_span()?;
+                let mcount = self.read_count()?;
+                let mut methods = Vec::with_capacity(mcount.min(1024));
+                for _ in 0..mcount {
+                    let self_kind = match self.read_u8()? {
+                        0 => SelfKind::None,
+                        1 => SelfKind::Value,
+                        2 => SelfKind::MutValue,
+                        other => return Err(format!("tag SelfKind bundle V2 tidak valid: {}", other)),
+                    };
+                    let name = self.read_str()?;
+                    let name_span = self.read_span()?;
+                    let pcount = self.read_count()?;
+                    let mut params = Vec::with_capacity(pcount.min(1024));
+                    for _ in 0..pcount {
+                        params.push(self.read_param(0)?);
+                    }
+                    let return_type = if self.read_bool()? {
+                        Some(self.read_type_ann(1)?)
+                    } else {
+                        None
+                    };
+                    let body = self.read_block(1)?;
+                    let mspan = self.read_span()?;
+                    methods.push(ImplMethod {
+                        self_kind,
+                        func: FnDecl {
+                            name,
+                            name_span,
+                            params,
+                            return_type,
+                            body,
+                            span: mspan,
+                        },
+                    });
+                }
+                let span = self.read_span()?;
+                Ok(Item::Impl(ImplDecl {
+                    target,
+                    target_span,
+                    methods,
                     span,
                 }))
             }
@@ -1905,6 +1986,15 @@ pub(super) fn decode_v2_payload(bytes: &[u8]) -> Result<V2CheckedBundle, String>
         return Err("data berlebih di akhir payload bundle V2".to_string());
     }
 
+    let mut method_receivers = HashMap::new();
+    for item in &items {
+        if let Item::Impl(imp) = item {
+            for m in &imp.methods {
+                method_receivers.insert(impl_method_key(&imp.target, &m.func.name), m.self_kind);
+            }
+        }
+    }
+
     Ok(V2CheckedBundle {
         filename,
         segments,
@@ -1913,6 +2003,7 @@ pub(super) fn decode_v2_payload(bytes: &[u8]) -> Result<V2CheckedBundle, String>
             schemas,
             enums,
             functions,
+            method_receivers,
             resolved_type_args,
             ident_types: HashMap::new(),
             ident_defs: HashMap::new(),

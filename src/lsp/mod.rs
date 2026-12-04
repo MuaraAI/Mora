@@ -52,6 +52,7 @@ fn symbol_belonging_to_doc(
             Item::ExternFn(ef) => ef.name_span,
             Item::Schema(s) => s.name_span,
             Item::Enum(e) => e.name_span,
+            Item::Impl(imp) => imp.target_span,
             Item::Test(t) => t.name_span,
             Item::Import(_) => continue,
         };
@@ -119,6 +120,34 @@ fn symbol_belonging_to_doc(
                     "kind": 10,
                     "range": span_to_lsp_range(source, e.span, local_line),
                     "selectionRange": span_to_lsp_range(source, e.name_span, local_line),
+                    "children": children,
+                }));
+            }
+            Item::Impl(imp) => {
+                let children: Vec<Value> = imp
+                    .methods
+                    .iter()
+                    .map(|m| {
+                        let (_, mline) = source.locate_line(m.func.span.line);
+                        let detail = match m.self_kind {
+                            crate::ast::SelfKind::None => "associated fn",
+                            crate::ast::SelfKind::Value => "method (self)",
+                            crate::ast::SelfKind::MutValue => "method (var self)",
+                        };
+                        json!({
+                            "name": m.func.name,
+                            "detail": detail,
+                            "kind": 6,
+                            "range": span_to_lsp_range(source, m.func.span, mline),
+                            "selectionRange": span_to_lsp_range(source, m.func.name_span, mline),
+                        })
+                    })
+                    .collect();
+                syms.push(json!({
+                    "name": format!("impl {}", imp.target),
+                    "kind": 23,
+                    "range": span_to_lsp_range(source, imp.span, local_line),
+                    "selectionRange": span_to_lsp_range(source, imp.target_span, local_line),
                     "children": children,
                 }));
             }
@@ -564,12 +593,62 @@ impl LspServer {
             .pointer("/position/character")
             .and_then(|v| v.as_u64())
             .unwrap_or(0) as usize;
-        if let Some(doc_text) = self.text_for_uri(uri) {
+            if let Some(doc_text) = self.text_for_uri(uri) {
             let doc_src = SourceFile::new(uri, &doc_text);
             if let Some(line_str) = doc_src.line_text(line0 + 1) {
                 let prefix: String = line_str.chars().take(char0).collect();
-                let before_dot = prefix.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
-                if let Some(ns_part) = before_dot.strip_suffix('.') {
+                let before_ident = prefix.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+                if let Some(type_part) = before_ident.strip_suffix("::") {
+                    let tname: String = type_part
+                        .chars()
+                        .rev()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect();
+                    if let (Some(_), Ok(checked)) = self.analyze_uri(uri) {
+                        let mut type_items = Vec::new();
+                        if let Some(edef) = checked.enums.get(&tname) {
+                            for (vname, ftys) in &edef.variants {
+                                let detail = if ftys.is_empty() {
+                                    format!("enum variant {}::{}", tname, vname)
+                                } else {
+                                    let ps: Vec<String> = ftys.iter().map(|t| t.to_string()).collect();
+                                    format!("{}::{}({})", tname, vname, ps.join(", "))
+                                };
+                                type_items.push(json!({ "label": vname, "kind": 20, "detail": detail }));
+                            }
+                        }
+                        let prefix_key = format!("{}::", tname);
+                        let mut method_keys: Vec<&String> = checked
+                            .functions
+                            .keys()
+                            .filter(|k| k.starts_with(&prefix_key))
+                            .collect();
+                        method_keys.sort();
+                        for mkey in method_keys {
+                            if checked.method_receivers.get(mkey).copied()
+                                == Some(crate::ast::SelfKind::MutValue)
+                            {
+                                continue;
+                            }
+                            if let Some(sig) = checked.functions.get(mkey) {
+                                let mname = &mkey[prefix_key.len()..];
+                                let detail = format!(
+                                    "fn({}) -> {}",
+                                    sig.params.iter().map(|(n, t)| format!("{}: {}", n, t)).collect::<Vec<_>>().join(", "),
+                                    sig.return_type
+                                );
+                                type_items.push(json!({ "label": mname, "kind": 3, "detail": detail }));
+                            }
+                        }
+                        if !type_items.is_empty() {
+                            return Value::Array(type_items);
+                        }
+                    }
+                }
+                if let Some(ns_part) = before_ident.strip_suffix('.') {
                     let ns: String = ns_part
                         .chars()
                         .rev()
@@ -580,6 +659,61 @@ impl LspServer {
                         .collect();
                     if let Some(ns_items) = namespace_completions(&ns) {
                         return Value::Array(ns_items);
+                    }
+                    if let (Some(src), Ok(checked)) = self.analyze_uri(uri) {
+                        let mline = merged_line_for_uri(&src, uri, line0);
+                        let ident_start_col = ns_part.chars().count().saturating_sub(ns.chars().count()) + 1;
+                        let obj_ty = checked
+                            .ident_types
+                            .get(&(mline, ident_start_col))
+                            .or_else(|| {
+                                checked
+                                    .ident_types
+                                    .iter()
+                                    .filter(|((l, _), _)| *l <= mline)
+                                    .max_by_key(|((l, c), _)| (*l, *c))
+                                    .and_then(|(_, t)| match t {
+                                        crate::types::Type::Schema(_) | crate::types::Type::Enum(_) => Some(t),
+                                        _ => None,
+                                    })
+                            })
+                            .cloned();
+                        if let Some(crate::types::Type::Schema(ref tname) | crate::types::Type::Enum(ref tname)) = obj_ty {
+                            let mut dot_items = Vec::new();
+                            if let Some(sdef) = checked.schemas.get(tname) {
+                                for (fname, fty) in &sdef.fields {
+                                    dot_items.push(json!({
+                                        "label": fname,
+                                        "kind": 5,
+                                        "detail": format!("field: {}", fty),
+                                    }));
+                                }
+                            }
+                            let prefix_key = format!("{}::", tname);
+                            let mut method_keys: Vec<&String> = checked
+                                .functions
+                                .keys()
+                                .filter(|k| k.starts_with(&prefix_key))
+                                .collect();
+                            method_keys.sort();
+                            for mkey in method_keys {
+                                let rk = checked.method_receivers.get(mkey).copied().unwrap_or(crate::ast::SelfKind::None);
+                                if rk == crate::ast::SelfKind::None {
+                                    continue;
+                                }
+                                if let Some(sig) = checked.functions.get(mkey) {
+                                    let mname = &mkey[prefix_key.len()..];
+                                    dot_items.push(json!({
+                                        "label": mname,
+                                        "kind": 2,
+                                        "detail": format!("method -> {}", sig.return_type),
+                                    }));
+                                }
+                            }
+                            if !dot_items.is_empty() {
+                                return Value::Array(dot_items);
+                            }
+                        }
                     }
                 }
             }
@@ -592,6 +726,9 @@ impl LspServer {
             ("extern", 14, "external C ABI function"),
             ("schema", 14, "structured data type"),
             ("enum", 14, "tagged union type"),
+            ("impl", 14, "methods & associated functions block"),
+            ("self", 6, "method receiver"),
+            ("Self", 25, "enclosing impl target type"),
             ("match", 14, "exhaustive pattern matching"),
             ("import", 14, "module import"),
             ("test", 14, "test block"),
@@ -681,7 +818,7 @@ impl LspServer {
 
         if let (_, Ok(checked)) = self.analyze_uri(uri) {
             for sig in checked.functions.values() {
-                if seen.insert(sig.name.clone()) {
+                if !sig.name.contains("::") && seen.insert(sig.name.clone()) {
                     items.push(json!({ "label": sig.name, "kind": 3, "detail": "user function" }));
                 }
             }
@@ -1032,6 +1169,7 @@ impl LspServer {
                     Item::Schema(s) => (s.name.clone(), 23, s.name_span),
                     Item::Enum(e) => (e.name.clone(), 10, e.name_span),
                     Item::Test(t) => (format!("test \"{}\"", t.name), 12, t.name_span),
+                    Item::Impl(imp) => (format!("impl {}", imp.target), 23, imp.target_span),
                     Item::Import(_) => continue,
                 };
                 if !query.is_empty() && !name.to_lowercase().contains(&query) {

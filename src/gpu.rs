@@ -342,6 +342,20 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                     bump(*r);
                 }
             }
+            IrInstr::CallMutSelf {
+                target_path, args, ..
+            } => {
+                for step in target_path {
+                    match step {
+                        crate::ir::IrLValueStep::Index { idx, .. } => bump(*idx),
+                        crate::ir::IrLValueStep::MapIndex { key, .. } => bump(*key),
+                        crate::ir::IrLValueStep::Field { .. } => {}
+                    }
+                }
+                for (r, _) in args {
+                    bump(*r);
+                }
+            }
             IrInstr::JumpIfFalse { cond, .. } => bump(*cond),
             IrInstr::Return(Some((r, _))) => bump(*r),
             IrInstr::Return(None) => {}

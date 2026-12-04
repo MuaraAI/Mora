@@ -8674,3 +8674,507 @@ fn p31_init_templates_check_fmt_test_and_run() {
         }
     }
 }
+
+#[test]
+fn p32_v04_impl_methods_full_stack() {
+    let dir = TempDirGuard::new("p32_v04_impl");
+
+    // 1. Full-stack program covering schema impl, enum impl, associated fns,
+    //    immutable & var self methods, nested/indexed lvalue mutation, early return,
+    //    postfix ? mutation write-back, user method name `len`, and symbolic tensors.
+    let impl_mr = dir.file("impl_full.mr");
+    let impl_src = r#"schema Point {
+    x: i64
+    y: i64
+}
+
+impl Point {
+    fn new(x: i64, y: i64) -> Self {
+        return Self { x: x, y: y }
+    }
+
+    fn origin() -> Self {
+        return Self::new(0, 0)
+    }
+
+    fn dist_sq(self) -> i64 {
+        return self.x * self.x + self.y * self.y
+    }
+
+    fn translated(self, dx: i64, dy: i64) -> Self {
+        return Self::new(self.x + dx, self.y + dy)
+    }
+}
+
+schema Counter {
+    n: i64
+}
+
+impl Counter {
+    fn new(v: i64) -> Self {
+        return Self { n: v }
+    }
+
+    fn get(self) -> i64 {
+        return self.n
+    }
+
+    fn len(self) -> i64 {
+        return self.n * 2
+    }
+
+    fn inc(var self, by: i64) -> i64 {
+        self.n = self.n + by
+        return self.n
+    }
+
+    fn bump_or_cap(var self, cap: i64) -> i64 {
+        self.n = self.n + 1
+        if self.n >= cap {
+            return cap
+        }
+        self.n = self.n + 10
+        return self.n
+    }
+
+    fn inc_checked(var self, opt: Option[i64]) -> Option[i64] {
+        self.n = self.n + 1
+        let v = opt?
+        self.n = self.n + v
+        return Some(self.n)
+    }
+}
+
+schema Wrapper {
+    counter: Counter
+}
+
+enum Shape {
+    Circle(i64)
+    Rect(i64, i64)
+}
+
+impl Shape {
+    fn unit_circle() -> Self {
+        return Self::Circle(1)
+    }
+
+    fn area_approx(self) -> i64 {
+        return match self {
+            Self::Circle(r) => r * r * 3
+            Self::Rect(w, h) => w * h
+        }
+    }
+
+    fn scale(var self, factor: i64) {
+        self = match self {
+            Self::Circle(r) => Self::Circle(r * factor)
+            Self::Rect(w, h) => Self::Rect(w * factor, h * factor)
+        }
+    }
+}
+
+schema Linear {
+    w: f32[4, 2]
+}
+
+impl Linear {
+    fn forward(self, x: f32[B, 4]) -> f32[B, 2] {
+        return x @ self.w
+    }
+}
+
+fn main() {
+    let d1 = Point::origin().dist_sq()
+    let d2 = Point::new(1, 2).translated(2, 2).dist_sq()
+
+    var c = Counter::new(10)
+    let r_inc = c.inc(5)
+    let r_len = c.len()
+    let r_cap1 = c.bump_or_cap(16)
+    let r_cap2 = c.bump_or_cap(100)
+    let r_some = match c.inc_checked(Some(4)) {
+        Some(v) => v
+        None => -1
+    }
+    let r_none = match c.inc_checked(None) {
+        Some(v) => v
+        None => -1
+    }
+    let c_final = c.get()
+
+    var w = Wrapper { counter: Counter::new(3) }
+    let w_after = w.counter.inc(2)
+
+    var cs: list[Counter] = [Counter::new(10), Counter::new(20)]
+    let cs_after = cs[1].inc(5)
+
+    var sh = Shape::unit_circle()
+    let sh_a0 = sh.area_approx()
+    sh.scale(3)
+    let sh_a1 = sh.area_approx()
+    var rect = Shape::Rect(2, 3)
+    rect.scale(2)
+    let rect_a = rect.area_approx()
+
+    let lin = Linear { w: ones(4, 2) * 0.5 }
+    let y = lin.forward(ones(3, 4))
+    let y_sum = sum(y)
+
+    let p1 = str(d1) + ":" + str(d2) + ":" + str(r_inc) + ":" + str(r_len) + ":" + str(r_cap1)
+    let p2 = str(r_cap2) + ":" + str(r_some) + ":" + str(r_none) + ":" + str(c_final)
+    let p3 = str(w_after) + "/" + str(w.counter.get()) + ":" + str(cs_after) + "/" + str(cs[1].get())
+    let p4 = str(sh_a0) + "/" + str(sh_a1) + "/" + str(rect_a) + ":" + str(y_sum)
+    print(p1 + ":" + p2 + ":" + p3 + ":" + p4)
+}
+"#;
+    fs::write(&impl_mr, impl_src).unwrap();
+
+    // Formatter --check and idempotence on impl_full.mr
+    let fmt_chk = Command::new(mora_bin())
+        .args(["fmt", "--check"])
+        .arg(&impl_mr)
+        .output()
+        .unwrap();
+    assert!(
+        fmt_chk.status.success(),
+        "mora fmt --check failed on impl_full.mr: {}",
+        String::from_utf8_lossy(&fmt_chk.stderr)
+    );
+
+    // 2. Interpreter (`mora run`)
+    let interp_out = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&impl_mr)
+        .output()
+        .unwrap();
+    assert!(
+        interp_out.status.success(),
+        "mora run impl_full.mr failed: {}",
+        String::from_utf8_lossy(&interp_out.stderr)
+    );
+    let expected_stdout = String::from_utf8_lossy(&interp_out.stdout).trim().to_string();
+    assert_eq!(
+        expected_stdout,
+        "0:25:15:30:16:27:32:-1:33:5/5:25/25:3/27/24:12",
+        "unexpected impl_full.mr output"
+    );
+
+    // 3. V2 Bundle (`mora build`)
+    let bundle_bin = dir.file("impl_bundle_bin");
+    let bld_bundle = Command::new(mora_bin())
+        .arg("build")
+        .arg(&impl_mr)
+        .arg("-o")
+        .arg(&bundle_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld_bundle.status.success(),
+        "mora build impl_full.mr failed: {}",
+        String::from_utf8_lossy(&bld_bundle.stderr)
+    );
+    let run_bundle = Command::new(&bundle_bin).output().unwrap();
+    assert!(
+        run_bundle.status.success(),
+        "bundled impl binary failed: {}",
+        String::from_utf8_lossy(&run_bundle.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_bundle.stdout).trim(),
+        expected_stdout,
+        "V2 bundle stdout mismatch"
+    );
+
+    // 4. Rust Native C99 AOT (`mora build --native`)
+    let native_bin = dir.file("impl_native_bin");
+    let bld_native = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&impl_mr)
+        .arg("-o")
+        .arg(&native_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld_native.status.success(),
+        "mora build --native impl_full.mr failed: {}",
+        String::from_utf8_lossy(&bld_native.stderr)
+    );
+    let run_native = Command::new(&native_bin).output().unwrap();
+    assert!(
+        run_native.status.success(),
+        "native impl binary failed: {}",
+        String::from_utf8_lossy(&run_native.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_native.stdout).trim(),
+        expected_stdout,
+        "native C99 stdout mismatch"
+    );
+
+    // 5. Bytecode VM (`mora run --vm`) parity on VM-supported subset
+    let vm_mr = dir.file("impl_vm.mr");
+    fs::write(
+        &vm_mr,
+        r#"schema Point {
+    x: i64
+    y: i64
+}
+impl Point {
+    fn new(x: i64, y: i64) -> Self {
+        return Self { x: x, y: y }
+    }
+    fn translated(self, dx: i64, dy: i64) -> Self {
+        return Self::new(self.x + dx, self.y + dy)
+    }
+    fn dist_sq(self) -> i64 {
+        return self.x * self.x + self.y * self.y
+    }
+}
+schema Counter {
+    n: i64
+}
+impl Counter {
+    fn new(v: i64) -> Self {
+        return Self { n: v }
+    }
+    fn get(self) -> i64 {
+        return self.n
+    }
+    fn inc(var self, by: i64) -> i64 {
+        self.n = self.n + by
+        return self.n
+    }
+}
+schema Linear {
+    w: f32[4, 2]
+}
+impl Linear {
+    fn forward(self, x: f32[B, 4]) -> f32[B, 2] {
+        return x @ self.w
+    }
+}
+fn main() {
+    let d = Point::new(1, 2).translated(2, 2).dist_sq()
+    var c = Counter::new(4)
+    let r = c.inc(6)
+    let lin = Linear { w: ones(4, 2) * 0.5 }
+    let s = sum(lin.forward(ones(3, 4)))
+    print(str(d) + ":" + str(r) + ":" + str(c.get()) + ":" + str(s))
+}
+"#,
+    )
+    .unwrap();
+    let vm_ref = Command::new(mora_bin()).args(["run"]).arg(&vm_mr).output().unwrap();
+    assert!(vm_ref.status.success(), "mora run impl_vm failed");
+    let vm_out = Command::new(mora_bin())
+        .args(["run", "--vm"])
+        .arg(&vm_mr)
+        .output()
+        .unwrap();
+    assert!(
+        vm_out.status.success(),
+        "mora run --vm impl_vm failed: {}",
+        String::from_utf8_lossy(&vm_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&vm_out.stdout).trim(),
+        String::from_utf8_lossy(&vm_ref.stdout).trim(),
+        "Bytecode VM stdout mismatch"
+    );
+
+    // 6. Compile-time diagnostic checks via `mora check --json`
+    let bad_cases: &[(&str, &str, &str)] = &[
+        (
+            "bad_let_mut_self.mr",
+            "E0308",
+            "schema C { n: i64 }\nimpl C {\n    fn inc(var self) { self.n = self.n + 1 }\n}\nfn main() {\n    let c = C { n: 1 }\n    c.inc()\n}\n",
+        ),
+        (
+            "bad_temp_mut_self.mr",
+            "E0308",
+            "schema C { n: i64 }\nimpl C {\n    fn new(v: i64) -> Self { return Self { n: v } }\n    fn inc(var self) { self.n = self.n + 1 }\n}\nfn main() {\n    C::new(1).inc()\n}\n",
+        ),
+        (
+            "bad_dot_assoc.mr",
+            "E0311",
+            "schema C { n: i64 }\nimpl C {\n    fn new(v: i64) -> Self { return Self { n: v } }\n}\nfn main() {\n    let c = C { n: 1 }\n    let x = c.new(2)\n}\n",
+        ),
+        (
+            "bad_assoc_no_parens.mr",
+            "E0311",
+            "schema C { n: i64 }\nimpl C {\n    fn new(v: i64) -> Self { return Self { n: v } }\n}\nfn main() {\n    let f = C::new\n}\n",
+        ),
+        (
+            "bad_enum_collide.mr",
+            "E0309",
+            "enum E {\n    A\n    B(i64)\n}\nimpl E {\n    fn A(self) -> i64 { return 1 }\n}\nfn main() {}\n",
+        ),
+        (
+            "bad_self_outside.mr",
+            "E0307",
+            "fn bad(x: Self) -> i64 {\n    return 1\n}\nfn main() {}\n",
+        ),
+        (
+            "bad_unknown_target.mr",
+            "E0307",
+            "impl UnknownType {\n    fn f() -> i64 { return 1 }\n}\nfn main() {}\n",
+        ),
+    ];
+    for (fname, expected_code, code) in bad_cases {
+        let p = dir.file(fname);
+        fs::write(&p, code).unwrap();
+        let out = Command::new(mora_bin())
+            .args(["check", "--json"])
+            .arg(&p)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "expected mora check --json to fail with {} for {}",
+            expected_code,
+            fname
+        );
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            text.contains(expected_code),
+            "expected diagnostic {} for {}, got:\n{}",
+            expected_code,
+            fname,
+            text
+        );
+    }
+
+    // 7. Self-hosted morac 3-stage bootstrap fixed-point + impl compile/run + fmt parity
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let entry_mr = manifest_dir.join("compiler/src/main.mr");
+
+    let stage1_bin = dir.file("morac_stage1");
+    let b1 = Command::new(mora_bin())
+        .args(["build", "--native", "-o"])
+        .arg(&stage1_bin)
+        .arg(&entry_mr)
+        .output()
+        .unwrap();
+    assert!(
+        b1.status.success(),
+        "stage1 build failed: {}",
+        String::from_utf8_lossy(&b1.stderr)
+    );
+
+    let stage2_bin = dir.file("morac_stage2");
+    let b2 = Command::new(&stage1_bin)
+        .arg("build")
+        .arg(&entry_mr)
+        .arg("-o")
+        .arg(&stage2_bin)
+        .output()
+        .unwrap();
+    assert!(
+        b2.status.success(),
+        "stage2 build failed: {}",
+        String::from_utf8_lossy(&b2.stderr)
+    );
+
+    let stage2_c_path = dir.file("stage2.c");
+    let emit_s2 = Command::new(&stage1_bin)
+        .arg("emit-c")
+        .arg(&entry_mr)
+        .arg("-o")
+        .arg(&stage2_c_path)
+        .output()
+        .unwrap();
+    assert!(
+        emit_s2.status.success(),
+        "stage1 emit-c failed: {}",
+        String::from_utf8_lossy(&emit_s2.stderr)
+    );
+
+    let stage3_c_path = dir.file("stage3.c");
+    let emit_s3 = Command::new(&stage2_bin)
+        .arg("emit-c")
+        .arg(&entry_mr)
+        .arg("-o")
+        .arg(&stage3_c_path)
+        .output()
+        .unwrap();
+    assert!(
+        emit_s3.status.success(),
+        "stage2 emit-c failed: {}",
+        String::from_utf8_lossy(&emit_s3.stderr)
+    );
+
+    let stage2_c = fs::read_to_string(&stage2_c_path).unwrap();
+    let stage3_c = fs::read_to_string(&stage3_c_path).unwrap();
+    assert!(!stage2_c.is_empty());
+    assert_eq!(
+        stage2_c,
+        stage3_c,
+        "fixed-point mismatch: stage2.c ({} B) != stage3.c ({} B)",
+        stage2_c.len(),
+        stage3_c.len()
+    );
+
+    // Compile and run impl_full.mr via morac_stage2
+    let morac_prog_bin = dir.file("impl_morac_bin");
+    let mc_bld = Command::new(&stage2_bin)
+        .arg("build")
+        .arg(&impl_mr)
+        .arg("-o")
+        .arg(&morac_prog_bin)
+        .output()
+        .unwrap();
+    assert!(
+        mc_bld.status.success(),
+        "morac_stage2 build impl_full.mr failed: {}",
+        String::from_utf8_lossy(&mc_bld.stderr)
+    );
+    let mc_run = Command::new(&morac_prog_bin).output().unwrap();
+    assert!(
+        mc_run.status.success(),
+        "morac_stage2 impl_full binary failed: {}",
+        String::from_utf8_lossy(&mc_run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&mc_run.stdout).trim(),
+        expected_stdout,
+        "morac_stage2 stdout mismatch vs Rust mora run"
+    );
+
+    // morac_stage2 fmt vs mora fmt parity on messy impl snippet
+    let messy_impl = dir.file("messy_impl.mr");
+    fs::write(
+        &messy_impl,
+        "schema Counter{n:i64}\nimpl   Counter{fn   new(v:i64)->Self{return Self{n:v}}fn inc(var self,by:i64)->i64{self.n=self.n+by;return self.n}}\nfn main(){var c=Counter::new(1);print(c.inc(2))}\n",
+    )
+    .unwrap();
+    let mc_fmt = Command::new(&stage2_bin)
+        .args(["fmt", "--stdout"])
+        .arg(&messy_impl)
+        .output()
+        .unwrap();
+    let rs_fmt = Command::new(mora_bin())
+        .args(["fmt", "--stdout"])
+        .arg(&messy_impl)
+        .output()
+        .unwrap();
+    assert!(
+        mc_fmt.status.success(),
+        "morac_stage2 fmt failed: {}",
+        String::from_utf8_lossy(&mc_fmt.stderr)
+    );
+    assert!(
+        rs_fmt.status.success(),
+        "mora fmt failed: {}",
+        String::from_utf8_lossy(&rs_fmt.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&mc_fmt.stdout),
+        String::from_utf8_lossy(&rs_fmt.stdout),
+        "morac_stage2 fmt vs mora fmt parity mismatch on impl block"
+    );
+}

@@ -618,7 +618,7 @@ fn step(r: Result[Option[State], str]) -> i64 {
 "#;
         std::fs::write(&file, text).unwrap();
         let mut server = LspServer::new();
-        server.docs.insert(uri.clone(), text.to_string());
+        server.docs.insert(uri.to_string(), text.to_string());
 
         let syms = server.handle_document_symbol(&json!({ "textDocument": { "uri": uri } }));
         let arr = syms.as_array().unwrap();
@@ -651,4 +651,79 @@ fn step(r: Result[Option[State], str]) -> i64 {
         assert!(
             labels.contains(&"Option") && labels.contains(&"Result") && labels.contains(&"State")
         );
+    }
+
+    #[test]
+    fn lsp_impl_methods_symbols_hover_and_completions() {
+        let mut server = LspServer::new();
+        let uri = "file:///tmp/impl_lsp_test.mr";
+        let text = concat!(
+            "schema Counter {\n",
+            "    n: i64\n",
+            "}\n",
+            "impl Counter {\n",
+            "    fn new(v: i64) -> Self {\n",
+            "        return Self { n: v }\n",
+            "    }\n",
+            "    fn get(self) -> i64 {\n",
+            "        return self.n\n",
+            "    }\n",
+            "}\n",
+            "fn main() {\n",
+            "    let c = Counter::new(1)\n",
+            "    let x = c.get()\n",
+            "}\n",
+        );
+        server.docs.insert(uri.to_string(), text.to_string());
+
+        let syms = server.handle_document_symbol(&json!({
+            "textDocument": { "uri": uri }
+        }));
+        let arr = syms.as_array().unwrap();
+        let impl_sym = arr
+            .iter()
+            .find(|s| s["name"].as_str() == Some("impl Counter"))
+            .unwrap();
+        assert_eq!(impl_sym["children"].as_array().unwrap().len(), 2);
+
+        let assoc_comp = server.handle_completion(&json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 12, "character": 21 }
+        }));
+        let assoc_labels: Vec<&str> = assoc_comp
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["label"].as_str())
+            .collect();
+        assert!(
+            assoc_labels.contains(&"new") && assoc_labels.contains(&"get"),
+            "expected Counter:: completions, got {:?}",
+            assoc_labels
+        );
+
+        let dot_comp = server.handle_completion(&json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 13, "character": 14 }
+        }));
+        let dot_labels: Vec<&str> = dot_comp
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["label"].as_str())
+            .collect();
+        assert!(
+            dot_labels.contains(&"n") && dot_labels.contains(&"get"),
+            "expected c. completions, got {:?}",
+            dot_labels
+        );
+
+        let hover = server.handle_hover(&json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 3, "character": 1 }
+        }));
+        assert!(hover["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("impl Target"));
     }

@@ -61,7 +61,7 @@ fn instr_allocates_frame(instr: &IrInstr) -> bool {
         IrInstr::StrOp { out_ty, region, .. } | IrInstr::FsOp { out_ty, region, .. } => {
             *region == ArenaRegion::Frame && matches!(out_ty, IrType::Str)
         }
-        IrInstr::Call { ret_ty, region, .. } => {
+        IrInstr::Call { ret_ty, region, .. } | IrInstr::CallMutSelf { ret_ty, region, .. } => {
             *region == ArenaRegion::Frame && matches!(ret_ty, IrType::Tensor { .. } | IrType::Str)
         }
         _ => false,
@@ -135,7 +135,8 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
                 IrInstr::ListSet { var, .. }
                 | IrInstr::ListPush { var, .. }
                 | IrInstr::MapSet { var, .. }
-                | IrInstr::MapRemove { var, .. } => {
+                | IrInstr::MapRemove { var, .. }
+                | IrInstr::CallMutSelf { target_var: var, .. } => {
                     stored_arena_vars.insert(*var);
                 }
                 _ => {}
@@ -162,6 +163,7 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
                 | IrInstr::ListPush { var, .. }
                 | IrInstr::MapSet { var, .. }
                 | IrInstr::MapRemove { var, .. }
+                | IrInstr::CallMutSelf { target_var: var, .. }
                     if stored_arena_vars.contains(var) =>
                 {
                     escapes_loop = true;

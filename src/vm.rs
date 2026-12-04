@@ -353,6 +353,14 @@ pub enum VmOp {
         args: Vec<Reg>,
         has_ret: bool,
     },
+    CallMutSelf {
+        dst: Reg,
+        fn_idx: usize,
+        var: VarId,
+        path: Vec<String>,
+        args: Vec<Reg>,
+        has_ret: bool,
+    },
     Print {
         src: Reg,
     },
@@ -367,6 +375,7 @@ pub enum VmOp {
 #[derive(Debug, Clone)]
 pub struct BytecodeFn {
     pub name: String,
+    pub mut_self: bool,
     pub param_vars: Vec<VarId>,
     pub num_locals: usize,
     pub num_regs: usize,
@@ -876,6 +885,42 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                         has_ret: *ret_ty != IrType::Void,
                     });
                 }
+                IrInstr::CallMutSelf {
+                    dst,
+                    func: callee,
+                    target_var,
+                    target_path,
+                    args,
+                    ret_ty,
+                    ..
+                } => {
+                    let &fn_idx = fn_indices.get(callee).ok_or_else(|| {
+                        RuntimeError::new("runtime", format!("fungsi '{}' tidak ada di VM", callee))
+                    })?;
+                    let mut field_names = Vec::with_capacity(target_path.len());
+                    for step in target_path {
+                        match step {
+                            crate::ir::IrLValueStep::Field { field, .. } => {
+                                field_names.push(field.clone());
+                            }
+                            crate::ir::IrLValueStep::Index { .. }
+                            | crate::ir::IrLValueStep::MapIndex { .. } => {
+                                return Err(RuntimeError::new(
+                                    "native",
+                                    "mutasi elemen list[T] / map[K, V] belum didukung di --vm; gunakan interpreter atau --native",
+                                ));
+                            }
+                        }
+                    }
+                    code.push(VmOp::CallMutSelf {
+                        dst: *dst,
+                        fn_idx,
+                        var: *target_var,
+                        path: field_names,
+                        args: args.iter().map(|(r, _)| *r).collect(),
+                        has_ret: *ret_ty != IrType::Void,
+                    });
+                }
                 IrInstr::ExternCall { func: callee, .. } => {
                     return Err(RuntimeError::new(
                         "runtime",
@@ -907,6 +952,7 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
 
         functions.push(BytecodeFn {
             name: func.name.clone(),
+            mut_self: func.mut_self,
             param_vars: func.params.iter().map(|(v, _)| *v).collect(),
             num_locals: func.locals.len(),
             num_regs: func.num_regs,
@@ -920,12 +966,67 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
     })
 }
 
+fn read_vm_lvalue<'a>(
+    mut cur: &'a VmVal,
+    path: &[String],
+) -> Result<&'a VmVal, RuntimeError> {
+    for fname in path {
+        let VmVal::Schema { name, fields } = cur else {
+            return Err(RuntimeError::new("runtime", "akses field VM butuh schema"));
+        };
+        cur = fields.get(fname).ok_or_else(|| {
+            RuntimeError::new(
+                "runtime",
+                format!("schema '{}' tidak memiliki field '{}'", name, fname),
+            )
+        })?;
+    }
+    Ok(cur)
+}
+
+fn write_back_vm_lvalue(
+    locals: &mut [VmVal],
+    var: VarId,
+    path: &[String],
+    new_val: VmVal,
+) -> Result<(), RuntimeError> {
+    if path.is_empty() {
+        locals[var.0] = new_val;
+        return Ok(());
+    }
+    let mut cur = &mut locals[var.0];
+    for (i, fname) in path.iter().enumerate() {
+        let VmVal::Schema {
+            ref name,
+            ref mut fields,
+        } = cur
+        else {
+            return Err(RuntimeError::new("runtime", "field set VM butuh schema"));
+        };
+        let map = Rc::make_mut(fields);
+        if i + 1 == path.len() {
+            map.insert(fname.clone(), new_val);
+            return Ok(());
+        } else {
+            let sname = name.clone();
+            cur = map.get_mut(fname).ok_or_else(|| {
+                RuntimeError::new(
+                    "runtime",
+                    format!("schema '{}' tidak memiliki field '{}'", sname, fname),
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
 struct VmFrame {
     fn_idx: usize,
     pc: usize,
     regs: Vec<VmVal>,
     locals: Vec<VmVal>,
     ret_dst: Option<Reg>,
+    mut_self_target: Option<(VarId, Vec<String>)>,
 }
 
 pub fn run_vm_stdout(prog: &BytecodeProgram) -> Result<VmStats, RuntimeError> {
@@ -946,6 +1047,7 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
         regs: vec![VmVal::Void; main_fn.num_regs],
         locals: vec![VmVal::Void; main_fn.num_locals],
         ret_dst: None,
+        mut_self_target: None,
     }];
     let mut stats = VmStats::default();
     let mut tape = AutogradTape::new();
@@ -957,6 +1059,16 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 .pop()
                 .ok_or_else(|| RuntimeError::new("runtime", "call stack VM kosong"))?;
             let _ = popped.ret_dst;
+            if let Some((caller_var, path)) = popped.mut_self_target {
+                let updated_self = prog.functions[popped.fn_idx]
+                    .param_vars
+                    .first()
+                    .and_then(|vid| popped.locals.get(vid.0))
+                    .cloned();
+                if let (Some(caller), Some(new_self)) = (frames.last_mut(), updated_self) {
+                    write_back_vm_lvalue(&mut caller.locals, caller_var, &path, new_self)?;
+                }
+            }
             if frames.is_empty() {
                 break;
             }
@@ -1493,29 +1605,7 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
             }
             VmOp::FieldSet { var, path, val } => {
                 let new_val = frame.regs[val.0].clone();
-                let mut cur = &mut frame.locals[var.0];
-                for (i, fname) in path.iter().enumerate() {
-                    let VmVal::Schema {
-                        ref name,
-                        ref mut fields,
-                    } = cur
-                    else {
-                        return Err(RuntimeError::new("runtime", "field set VM butuh schema"));
-                    };
-                    let map = Rc::make_mut(fields);
-                    if i + 1 == path.len() {
-                        map.insert(fname.clone(), new_val);
-                        break;
-                    } else {
-                        let sname = name.clone();
-                        cur = map.get_mut(fname).ok_or_else(|| {
-                            RuntimeError::new(
-                                "runtime",
-                                format!("schema '{}' tidak memiliki field '{}'", sname, fname),
-                            )
-                        })?;
-                    }
-                }
+                write_back_vm_lvalue(&mut frame.locals, var, &path, new_val)?;
             }
             VmOp::Call {
                 dst,
@@ -1537,6 +1627,37 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                     regs: vec![VmVal::Void; callee.num_regs],
                     locals: child_locals,
                     ret_dst: if has_ret { Some(dst) } else { None },
+                    mut_self_target: None,
+                });
+            }
+            VmOp::CallMutSelf {
+                dst,
+                fn_idx,
+                var,
+                path,
+                args,
+                has_ret,
+            } => {
+                let callee = &prog.functions[fn_idx];
+                let mut child_locals = vec![VmVal::Void; callee.num_locals];
+                let self_val = read_vm_lvalue(&frame.locals[var.0], &path)?.clone();
+                let mut param_iter = callee.param_vars.iter();
+                if let Some(self_vid) = param_iter.next() {
+                    child_locals[self_vid.0] = self_val;
+                }
+                for (vid, arg_reg) in param_iter.zip(args.iter()) {
+                    child_locals[vid.0] = frame.regs[arg_reg.0].clone();
+                }
+                if frames.len() >= 4096 {
+                    return Err(RuntimeError::new("runtime", "stack overflow di Mora VM"));
+                }
+                frames.push(VmFrame {
+                    fn_idx,
+                    pc: 0,
+                    regs: vec![VmVal::Void; callee.num_regs],
+                    locals: child_locals,
+                    ret_dst: if has_ret { Some(dst) } else { None },
+                    mut_self_target: Some((var, path)),
                 });
             }
             VmOp::Print { src } => {
@@ -1558,7 +1679,22 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 let popped = frames
                     .pop()
                     .ok_or_else(|| RuntimeError::new("runtime", "call stack VM kosong"))?;
+                let mut_self_target = popped.mut_self_target;
+                let updated_self = if mut_self_target.is_some() {
+                    prog.functions[popped.fn_idx]
+                        .param_vars
+                        .first()
+                        .and_then(|vid| popped.locals.get(vid.0))
+                        .cloned()
+                } else {
+                    None
+                };
                 if let Some(caller) = frames.last_mut() {
+                    if let Some((caller_var, path)) = mut_self_target {
+                        if let Some(new_self) = updated_self {
+                            write_back_vm_lvalue(&mut caller.locals, caller_var, &path, new_self)?;
+                        }
+                    }
                     if let Some(dst) = popped.ret_dst {
                         caller.regs[dst.0] = ret_val;
                     }

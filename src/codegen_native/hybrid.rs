@@ -137,7 +137,7 @@ int main(void) {
             }
             call_args.push(format!("a_{}", idx));
         }
-        let call_expr = format!("mora_fn_{}({})", desc.name, call_args.join(", "));
+        let call_expr = format!("{}({})", super::c_fn_ident(&desc.name), call_args.join(", "));
         match desc.ret {
             HybridValKind::I64 => {
                 let _ = writeln!(

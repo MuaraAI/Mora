@@ -473,11 +473,11 @@ impl<'a> Formatter<'a> {
             .rev()
             .find(|(k, _)| !k.is_comment())
             .map(|(k, _)| k);
-        let line_has_schema = self
+        let line_has_decl_kw = self
             .line_buf
             .iter()
-            .any(|(k, _)| matches!(k, FmtKind::Word(w) if w == "schema"));
-        if line_has_schema {
+            .any(|(k, _)| matches!(k, FmtKind::Word(w) if matches!(w.as_str(), "schema" | "enum" | "impl")));
+        if line_has_decl_kw {
             return false;
         }
         let is_struct_head = matches!(
@@ -1013,5 +1013,15 @@ return http.json(200,Ping{ok:true})
             format_source("unix_daemon.mr", &formatted).unwrap(),
             formatted
         );
+    }
+
+    #[test]
+    fn format_preserves_impl_blocks_and_var_self() {
+        let code = "schema Point{x:i64}\nimpl Point{\nfn origin()->Self{return Self{x:0}}\nfn bump(var self,d:i64){self.x=self.x+d}\n}\n";
+        let formatted = format_source("impl_fmt.mr", code).expect("format ok");
+        assert!(formatted.contains("impl Point {"));
+        assert!(formatted.contains("fn bump(var self, d: i64) {"));
+        assert!(formatted.contains("Self { x: 0 }"));
+        assert_eq!(format_source("impl_fmt.mr", &formatted).unwrap(), formatted);
     }
 }

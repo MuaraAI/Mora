@@ -400,6 +400,11 @@ impl LspServer {
         for item in &prog.items {
             match item {
                 Item::Fn(f) => walk_stmts_collect(&f.body, &mut all_stmts),
+                Item::Impl(imp) => {
+                    for m in &imp.methods {
+                        walk_stmts_collect(&m.func.body, &mut all_stmts);
+                    }
+                }
                 Item::Test(t) => walk_stmts_collect(&t.body, &mut all_stmts),
                 _ => {}
             }
@@ -701,26 +706,31 @@ impl LspServer {
                 "E0308" => {
                     if let Some(var_name) = extract_immutable_var_name(msg) {
                         for item in &prog.items {
-                            let block = match item {
-                                Item::Fn(f) if {
+                            let mut candidate_blocks: Vec<&Block> = Vec::new();
+                            match item {
+                                Item::Fn(f) => {
                                     let (sl, el) = span_line_range(&doc_text, &starts, f.span);
-                                    *diag_line1 >= sl && *diag_line1 <= el
-                                } =>
-                                {
-                                    Some(&f.body)
+                                    if *diag_line1 >= sl && *diag_line1 <= el {
+                                        candidate_blocks.push(&f.body);
+                                    }
                                 }
-                                Item::Test(t) if {
+                                Item::Impl(imp) => {
+                                    for m in &imp.methods {
+                                        let (sl, el) = span_line_range(&doc_text, &starts, m.func.span);
+                                        if *diag_line1 >= sl && *diag_line1 <= el {
+                                            candidate_blocks.push(&m.func.body);
+                                        }
+                                    }
+                                }
+                                Item::Test(t) => {
                                     let (sl, el) = span_line_range(&doc_text, &starts, t.span);
-                                    *diag_line1 >= sl && *diag_line1 <= el
-                                } =>
-                                {
-                                    Some(&t.body)
+                                    if *diag_line1 >= sl && *diag_line1 <= el {
+                                        candidate_blocks.push(&t.body);
+                                    }
                                 }
-                                _ => None,
-                            };
-                            let Some(blk) = block else {
-                                continue;
-                            };
+                                _ => {}
+                            }
+                            for blk in candidate_blocks {
                             let mut fn_stmts = Vec::new();
                             walk_stmts_collect(blk, &mut fn_stmts);
                             let matching_let = fn_stmts
@@ -747,6 +757,7 @@ impl LspServer {
                                         actions.push(make_action(title, vec![edit], lsp_diag, true));
                                     }
                                 }
+                            }
                             }
                         }
                     }

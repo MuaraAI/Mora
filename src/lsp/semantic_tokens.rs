@@ -343,6 +343,7 @@ impl LspServer {
                     | TokenKind::Continue
                     | TokenKind::Schema
                     | TokenKind::Enum
+                    | TokenKind::Impl
                     | TokenKind::Match
                     | TokenKind::Try
                     | TokenKind::Catch
