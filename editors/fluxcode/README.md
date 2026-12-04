@@ -27,10 +27,10 @@ cp editors/fluxcode/extension.json ~/.fluxcode/extensions/mora/extension.json
 3. Build and install the visual pack (`Mora Graphite Dark` theme and `.mr` file icon):
 
 ```bash
-python3 editors/package-vsix.py --out editors/mora-lang-0.3.0.vsix
+python3 editors/package-vsix.py --out editors/mora-lang-0.3.1.vsix
 ```
 
-Then install `editors/mora-lang-0.3.0.vsix` from FluxCode's local VSIX installer (or copy `editors/vscode/` to `~/.fluxcode/vscode-extensions/MuaraAI.mora-lang-0.3.0`).
+Then install `editors/mora-lang-0.3.1.vsix` from FluxCode's local VSIX installer (or copy `editors/vscode/` to `~/.fluxcode/vscode-extensions/MuaraAI.mora-lang-0.3.1`).
 
 ## Current Scope Note
 

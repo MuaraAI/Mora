@@ -13,13 +13,13 @@ cargo build --release
 ./editors/antigravity/install.sh
 ```
 
-If `antigravity` is not on your `PATH`, the script generates `editors/mora-lang-0.3.0.vsix` and you can sideload it from the UI:
+If `antigravity` is not on your `PATH`, the script generates `editors/mora-lang-0.3.1.vsix` and you can sideload it from the UI:
 
 1. Open Extensions (`Ctrl+Shift+X` or `Cmd+Shift+X`).
 2. Click `...` (More Actions) at the top right of the Extensions panel.
-3. Choose **Install from VSIX...** and select `editors/mora-lang-0.3.0.vsix`.
+3. Choose **Install from VSIX...** and select `editors/mora-lang-0.3.1.vsix`.
 
-*(Alternative offline folder copy: copy `editors/vscode/` into `~/.antigravity-ide/extensions/MuaraAI.mora-lang-0.3.0`.)*
+*(Alternative offline folder copy: copy `editors/vscode/` into `~/.antigravity-ide/extensions/MuaraAI.mora-lang-0.3.1`.)*
 
 ## 2. Recommended Settings (`settings.json`)
 

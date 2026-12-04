@@ -1,6 +1,6 @@
 id = "mora"
 name = "Mora"
-version = "0.3.0"
+version = "0.3.1"
 schema_version = 1
 authors = ["MuaraAI"]
 description = "Mora (.mr) language support, Mora Graphite Dark theme, and mora lsp integration for Zed"

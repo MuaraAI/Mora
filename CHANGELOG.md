@@ -10,6 +10,22 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ---
 
+## [0.3.1] - 2026-12-04
+
+### Added
+- **Self-Hostable Package Registry Server (`registry/`, PR #23):** Added pure-Mora `mora-registry` server (`registry/src/main.mr`, `registry/mora.toml`, `registry/tests/registry_test.mr`) with SQLite WAL persistence (`db.*`), pure-Mora FIPS 180-4 SHA-256 `mora-pkg-v1` bundle validation (`path\0content\0` sorted canonical hash), bearer-token publish auth, read-auth mode, bilingual guides (`registry/README.md` / `registry/README_ID.md`), and end-to-end integration test `p29_mora_registry_server_e2e`.
+- **Stage 2c Self-Hosting `morac` Parity & Full Multi-Byte UTF-8 (`compiler/src/`, `tests/integration.rs`, PR #24, PR #25):**
+  - Added `0o`/`0O` octal and `0x`/`0X` hex integer literal lexing (`_` separators, `i64` bounds & invalid radix diagnostics in `compiler/src/lexer.mr`) and byte-exact `morac fmt` formatting (`compiler/src/fmt.mr`).
+  - Added `os.pid() -> i64` and `os.chmod(path: str, mode: i64) -> void` across `checker.mr`, `codegen_c.mr`, and `runtime_c.mr` (`mc_os_pid`, `mc_os_chmod`).
+  - Added `mora-pkg-v1` remote registry dependency resolution (`pkg = { version = "...", [registry = "..."] }`) in `compiler/src/manifest.mr` with pure-Mora JSON bundle parsing (zero `try/catch`), `curl` HTTP fetch, offline cache (`MORA_PKG_CACHE`/`MORA_HOME`/`HOME`), and SHA-256 tamper verification against `mora.lock` / `.mora-pkg-sha256`.
+  - Upgraded `compiler/src/{lexer,fmt,manifest}.mr` with synchronized character/byte cursors (`lex_utf8_width`, `mf_utf8_lead_width`) so multi-byte UTF-8 comments, string literals, and `mora.toml` manifests work identically to the Rust compiler, verified in `p30_stage2c_morac_radix_os_and_registry_deps`.
+- **VS Code Extension Grammar Updates & Snippets (`editors/vscode/`, PR #25):** Updated `syntaxes/mora.tmLanguage.json` (`_` separators in decimal/float literals, `void`, `swiglu_ffn`), added 18 Phase 4 code snippets in `editors/vscode/snippets/mora.json` (`fn`, `main`, `schema`, `enum`, `match`, `test`, `chan`, `select`, `procspawn`, `sigchan`, `unixlisten`, `httpserve`, `httpreq`, `httpsse`, `llmask`, `llmchat`, `tomlparse`, `mcptool`), and updated extension metadata and READMEs.
+
+### Fixed
+- **Release VSIX & Checksums (PR #22):** Added a deterministic `build-vsix` job in `.github/workflows/release.yml`, fixed the race condition in `.github/workflows/publish-extension.yml`, updated `packaging/README*.md`, and pinned verified `v0.3.0` SHA-256 checksums in `packaging/homebrew/mora.rb` and `packaging/arch/PKGBUILD`.
+
+---
+
 ## [0.3.0] - 2026-12-03
 
 ### Added (Phase 4 Stage 4d: Remote Package Registry Client & `mora publish`)

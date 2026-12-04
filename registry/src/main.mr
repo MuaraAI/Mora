@@ -128,7 +128,7 @@ fn handle_request(req: Request) -> Response {
             return json_err(405, "method not allowed")
         }
         let stats = get_registry_stats(cfg.db_path)
-        return http.json(200, HealthBody { ok: true, service: "mora-registry", protocol: "mora-pkg-v1", version: "0.3.0", packages: stats.packages, versions: stats.versions })
+        return http.json(200, HealthBody { ok: true, service: "mora-registry", protocol: "mora-pkg-v1", version: "0.3.1", packages: stats.packages, versions: stats.versions })
     }
 
     if segs.len() >= 2 && segs[0] == "v1" && segs[1] == "packages" {
@@ -196,7 +196,7 @@ fn handle_request(req: Request) -> Response {
 }
 
 fn print_help() {
-    print("mora-registry 0.3.0 - Self-hostable mora-pkg-v1 package registry server")
+    print("mora-registry 0.3.1 - Self-hostable mora-pkg-v1 package registry server")
     print("")
     print("Environment variables:")
     print("  MORA_REGISTRY_CONFIG           Optional path to registry.toml")
