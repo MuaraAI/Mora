@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: Apache-2.0
+# Install binary to /usr/local/bin/mora-registry and optional env overrides to /etc/mora-registry/env
+
+[Unit]
+Description=Mora Package Registry (mora-pkg-v1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=mora-registry
+WorkingDirectory=/var/lib/mora-registry
+Environment=MORA_REGISTRY_ADDR=127.0.0.1:8787
+Environment=MORA_REGISTRY_DB=/var/lib/mora-registry/mora_registry.db
+Environment=MORA_REGISTRY_WORKERS=4
+Environment=MORA_REGISTRY_MAX_BODY_BYTES=20971520
+EnvironmentFile=-/etc/mora-registry/env
+ExecStart=/usr/local/bin/mora-registry
+Restart=on-failure
+RestartSec=3
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/mora-registry
+
+[Install]
+WantedBy=multi-user.target

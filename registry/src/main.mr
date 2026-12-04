@@ -3,6 +3,7 @@ import "./sha256.mr"
 import "./validate.mr"
 import "./config.mr"
 import "./storage.mr"
+import "./web.mr"
 schema ErrorBody {
     error: str
 }
@@ -77,8 +78,16 @@ fn handle_publish(req: Request, cfg: RegistryConfig, pkg_name: str, pkg_ver: str
     if !is_authorized(req, cfg.token) {
         return json_err(401, "unauthorized: missing or invalid bearer token")
     }
+    if len(req.body) > cfg.max_body_bytes || (len(req.body) * 4 > cfg.max_body_bytes && str_utf8_byte_len(req.body) > cfg.max_body_bytes) {
+        return json_err(413, "payload too large: exceeds max_body_bytes limit (" + str(cfg.max_body_bytes) + ")")
+    }
     if !is_valid_pkg_name(pkg_name) || !is_valid_pkg_version(pkg_ver) {
         return json_err(400, "invalid package name or version in URL")
+    }
+    if !check_and_record_publish_rate(cfg.db_path, cfg.publish_rate_limit, time.now_ms()) {
+        var rl_headers: map[str, str] = {}
+        rl_headers["Retry-After"] = "60"
+        return http.response(429, "application/json", json.stringify(ErrorBody { error: "publish rate limit exceeded (" + str(cfg.publish_rate_limit) + "/min)" }), rl_headers)
     }
 
     var parsed_opt: Option[PackageBundle] = None
@@ -122,6 +131,23 @@ fn handle_publish(req: Request, cfg: RegistryConfig, pkg_name: str, pkg_ver: str
 fn handle_request(req: Request) -> Response {
     let cfg = load_config()
     let segs = split_path_segments(req.path)
+
+    if segs.len() == 0 {
+        if req.method != "GET" {
+            return json_err(405, "method not allowed")
+        }
+        if cfg.read_auth && !is_authorized(req, cfg.token) {
+            return json_err(401, "unauthorized")
+        }
+        let stats = get_registry_stats(cfg.db_path)
+        let accept = str.lower(req.header("Accept"))
+        if str.contains(accept, "application/json") && !str.contains(accept, "text/html") {
+            let endpoints = ["GET /health", "GET /v1/packages", "GET /v1/packages/{name}", "GET /v1/packages/{name}/{version}", "PUT /v1/packages/{name}/{version}"]
+            return http.json(200, IndexBody { service: "mora-registry", protocol: "mora-pkg-v1", version: "0.3.1", packages: stats.packages, versions: stats.versions, endpoints: endpoints })
+        }
+        let pkgs = list_all_packages(cfg.db_path, "")
+        return http.response(200, "text/html; charset=utf-8", render_index_html("0.3.1", stats, pkgs))
+    }
 
     if segs.len() == 1 && segs[0] == "health" {
         if req.method != "GET" {
@@ -205,7 +231,9 @@ fn print_help() {
     print("  MORA_REGISTRY_TOKEN            Bearer token for PUT publish (open if unset)")
     print("  MORA_REGISTRY_READ_AUTH        Require Bearer token on GET (true|false)")
     print("  MORA_REGISTRY_ALLOW_OVERWRITE  Allow overwriting existing versions (true|false)")
-    print("  MORA_REGISTRY_WORKERS          HTTP worker threads 1..=32 (default: 1)")
+    print("  MORA_REGISTRY_WORKERS            HTTP worker threads 1..=32 (default: 1)")
+    print("  MORA_REGISTRY_MAX_BODY_BYTES     Max PUT payload bytes 1024..=67108864 (default: 20971520)")
+    print("  MORA_REGISTRY_PUBLISH_RATE_LIMIT Max PUT publishes per 60s window (default: 0 = unlimited)")
 }
 
 fn main() {

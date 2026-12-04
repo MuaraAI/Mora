@@ -15,3 +15,9 @@ allow_overwrite = false
 
 # HTTP worker threads for http.serve (1..=32)
 workers = 2
+
+# Maximum HTTP PUT request body size in bytes (1024..=67108864; default 20 MiB)
+max_body_bytes = 20971520
+
+# Rolling 60-second PUT publish limit across the server (0 = unlimited, max 10000)
+publish_rate_limit = 0

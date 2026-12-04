@@ -55,6 +55,8 @@ schema RegistryStats {
 fn init_db(db_file: str) {
     let _t = db.exec(db_file, "CREATE TABLE IF NOT EXISTS packages (name TEXT NOT NULL, version TEXT NOT NULL, description TEXT NOT NULL, entry TEXT NOT NULL, sha256 TEXT NOT NULL, files_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL, bundle_json TEXT NOT NULL, published_at_ms INTEGER NOT NULL, downloads INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (name, version));")
     let _idx = db.exec(db_file, "CREATE INDEX IF NOT EXISTS idx_packages_name ON packages(name, published_at_ms DESC);")
+    let _rl = db.exec(db_file, "CREATE TABLE IF NOT EXISTS publish_events (ts_ms INTEGER NOT NULL);")
+    let _rl_idx = db.exec(db_file, "CREATE INDEX IF NOT EXISTS idx_publish_events_ts ON publish_events(ts_ms);")
 }
 
 fn package_exists(db_file: str, name: str, version: str) -> bool {
@@ -139,4 +141,22 @@ fn get_registry_stats(db_file: str) -> RegistryStats {
         vers = ver_rows[0].total
     }
     return RegistryStats { packages: pkgs, versions: vers }
+}
+
+fn check_and_record_publish_rate(db_file: str, limit_per_min: i64, now_ms: i64) -> bool {
+    if limit_per_min <= 0 {
+        return true
+    }
+    let cutoff = str(now_ms - 60000)
+    let _prune = db.exec_params(db_file, "DELETE FROM publish_events WHERE ts_ms < ?1", [cutoff])
+    let cnt_rows = db.query_params(db_file, "SELECT COUNT(*) AS total FROM publish_events WHERE ts_ms >= ?1", [cutoff], CountRow)
+    var current = 0
+    if cnt_rows.len() > 0 {
+        current = cnt_rows[0].total
+    }
+    if current >= limit_per_min {
+        return false
+    }
+    let _ins = db.exec_params(db_file, "INSERT INTO publish_events (ts_ms) VALUES (?1)", [str(now_ms)])
+    return true
 }

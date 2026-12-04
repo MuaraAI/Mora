@@ -3,6 +3,7 @@ import "../src/sha256.mr"
 import "../src/validate.mr"
 import "../src/storage.mr"
 import "../src/config.mr"
+import "../src/web.mr"
 fn cleanup_db(path: str) {
     try {
         if fs.exists(path) {
@@ -104,6 +105,29 @@ test "sqlite storage handles store, conflict, fetch download tracking, and queri
 
     let miss = list_all_packages(db_file, "nonexistent")
     assert_eq(miss.len(), 0)
+
+    cleanup_db(db_file)
+}
+
+test "rate limiter and web index html escaping handle limits and special chars" {
+    let db_file = "/tmp/mora_reg_unit_rl_" + str(os.pid()) + ".db"
+    cleanup_db(db_file)
+    init_db(db_file)
+
+    assert(check_and_record_publish_rate(db_file, 2, 100000))
+    assert(check_and_record_publish_rate(db_file, 2, 100500))
+    assert(!check_and_record_publish_rate(db_file, 2, 101000))
+    // Rolling 60s window expires old entries cleanly
+    assert(check_and_record_publish_rate(db_file, 2, 161001))
+
+    assert_eq(html_escape("<a&\"'b>"), "&lt;a&amp;&quot;&#39;b&gt;")
+    let stats = RegistryStats { packages: 1, versions: 2 }
+    let pkgs = [PackageSummary { name: "pkg<x>", latest_version: "0.1.0", description: "desc & \"quote\"", version_count: 2, total_downloads: 5 }]
+    let html = render_index_html("0.3.1", stats, pkgs)
+    assert(str.contains(html, "mora-registry"))
+    assert(str.contains(html, "pkg&lt;x&gt;"))
+    assert(str.contains(html, "desc &amp; &quot;quote&quot;"))
+    assert_eq(str_utf8_byte_len("café 🚀"), 10)
 
     cleanup_db(db_file)
 }
