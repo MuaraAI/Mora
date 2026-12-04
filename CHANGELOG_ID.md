@@ -10,6 +10,22 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ---
 
+## [0.3.1] - 2026-12-04
+
+### Ditambahkan
+- **Server Registry Paket Mandiri (`registry/`, PR #23):** Menambahkan server `mora-registry` murni Mora (`registry/src/main.mr`, `registry/mora.toml`, `registry/tests/registry_test.mr`) dengan penyimpanan SQLite WAL (`db.*`), validasi bundel `mora-pkg-v1` & SHA-256 FIPS 180-4 murni Mora (`path\0content\0` terurut kanonik), autentikasi bearer publish, mode read-auth opsional, panduan dwibahasa (`registry/README.md` / `registry/README_ID.md`), dan pengujian E2E `p29_mora_registry_server_e2e`.
+- **Paritas Kompiler Self-Hosting `morac` Tahap 2c & UTF-8 Penuh (`compiler/src/`, `tests/integration.rs`, PR #24, PR #25):**
+  - Menambahkan lexing literal integer oktal `0o`/`0O` dan heksadesimal `0x`/`0X` (pemisah `_`, validasi batas `i64` & radix tak valid di `compiler/src/lexer.mr`) serta format identik `morac fmt` (`compiler/src/fmt.mr`).
+  - Menambahkan `os.pid() -> i64` dan `os.chmod(path: str, mode: i64) -> void` pada `checker.mr`, `codegen_c.mr`, dan `runtime_c.mr` (`mc_os_pid`, `mc_os_chmod`).
+  - Menambahkan resolusi dependensi registry jarak jauh `mora-pkg-v1` (`pkg = { version = "...", [registry = "..."] }`) pada `compiler/src/manifest.mr` dengan parser JSON murni Mora (tanpa `try/catch`), transport HTTP lewat `curl`, cache offline (`MORA_PKG_CACHE`/`MORA_HOME`/`HOME`), serta verifikasi SHA-256 anti-tamper terhadap `mora.lock` / `.mora-pkg-sha256`.
+  - Memperbarui `compiler/src/{lexer,fmt,manifest}.mr` dengan kursor karakter/byte tersinkron (`lex_utf8_width`, `mf_utf8_lead_width`) agar komentar, literal string, dan `mora.toml` UTF-8 multi-byte bekerja identik dengan kompiler Rust, teruji di `p30_stage2c_morac_radix_os_and_registry_deps`.
+- **Update Grammar & Snippet Ekstensi VS Code (`editors/vscode/`, PR #25):** Memperbarui `syntaxes/mora.tmLanguage.json` (pemisah `_` di literal angka desimal/float, `void`, `swiglu_ffn`), menambahkan 18 snippet kode Fase 4 pada `editors/vscode/snippets/mora.json` (`fn`, `main`, `schema`, `enum`, `match`, `test`, `chan`, `select`, `procspawn`, `sigchan`, `unixlisten`, `httpserve`, `httpreq`, `httpsse`, `llmask`, `llmchat`, `tomlparse`, `mcptool`), dan memperbarui metadata serta README ekstensi.
+
+### Diperbaiki
+- **VSIX Rilis & Checksum (PR #22):** Menambahkan job deterministik `build-vsix` pada `.github/workflows/release.yml`, memperbaiki race condition pada `.github/workflows/publish-extension.yml`, memperbarui `packaging/README*.md`, serta menyematkan checksum SHA-256 terverifikasi `v0.3.0` di `packaging/homebrew/mora.rb` dan `packaging/arch/PKGBUILD`.
+
+---
+
 ## [0.3.0] - 2026-12-03
 
 ### Ditambahkan (Fase 4 Tahap 4d: Klien Registry Paket Jarak Jauh & `mora publish`)

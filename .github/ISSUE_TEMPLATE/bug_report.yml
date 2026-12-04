@@ -28,7 +28,7 @@ body:
     attributes:
       label: Mora Version, OS & CPU
       description: Output of `mora --version`, `uname -a`, and C compiler version if using `--native`
-      placeholder: "mora 0.3.0, Linux x86_64, gcc 14"
+      placeholder: "mora 0.3.1, Linux x86_64, gcc 14"
     validations:
       required: true
 
