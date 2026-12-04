@@ -11,8 +11,16 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <process.h>
+#else
 #include <pthread.h>
 #include <unistd.h>
+#endif
 
 #if defined(__AVX2__)
 #include <immintrin.h>
@@ -20,11 +28,19 @@
 #include <arm_neon.h>
 #endif
 
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(_MSC_VER)
+#define MORA_RESTRICT __restrict
+#elif defined(__GNUC__) || defined(__clang__)
 #define MORA_RESTRICT __restrict__
-#define MORA_EXPORT __attribute__((visibility("default")))
 #else
 #define MORA_RESTRICT
+#endif
+
+#if defined(_WIN32)
+#define MORA_EXPORT __declspec(dllexport)
+#elif defined(__GNUC__) || defined(__clang__)
+#define MORA_EXPORT __attribute__((visibility("default")))
+#else
 #define MORA_EXPORT
 #endif
 
@@ -907,6 +923,20 @@ typedef struct {
     size_t row_end;
 } MoraMatmulTask;
 
+#if defined(_WIN32)
+static INIT_ONCE g_mora_cpus_once = INIT_ONCE_STATIC_INIT;
+static long g_mora_online_cpus = 1;
+
+static BOOL CALLBACK mora_init_online_cpus_win32(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    if (si.dwNumberOfProcessors >= 1u) {
+        g_mora_online_cpus = (long)si.dwNumberOfProcessors;
+    }
+    return TRUE;
+}
+#else
 static pthread_once_t g_mora_cpus_once = PTHREAD_ONCE_INIT;
 static long g_mora_online_cpus = 1;
 
@@ -916,6 +946,7 @@ static void mora_init_online_cpus(void) {
     if (cpus >= 1) g_mora_online_cpus = cpus;
 #endif
 }
+#endif
 
 static size_t mora_num_threads(void) {
     const char *env = getenv("MORA_NUM_THREADS");
@@ -926,7 +957,11 @@ static size_t mora_num_threads(void) {
             return v > 32 ? 32u : (size_t)v;
         }
     }
+#if defined(_WIN32)
+    InitOnceExecuteOnce(&g_mora_cpus_once, mora_init_online_cpus_win32, NULL, NULL);
+#else
     pthread_once(&g_mora_cpus_once, mora_init_online_cpus);
+#endif
     if (g_mora_online_cpus >= 1) {
         return g_mora_online_cpus > 32 ? 32u : (size_t)g_mora_online_cpus;
     }
@@ -957,10 +992,17 @@ static void mora_matmul_2d_stripe(const MoraMatmulTask *task) {
     }
 }
 
+#if defined(_WIN32)
+static unsigned __stdcall mora_matmul_worker_win32(void *arg) {
+    mora_matmul_2d_stripe((const MoraMatmulTask *)arg);
+    return 0u;
+}
+#else
 static void *mora_matmul_worker(void *arg) {
     mora_matmul_2d_stripe((const MoraMatmulTask *)arg);
     return NULL;
 }
+#endif
 
 static MoraTensor mora_matmul_tensor(MoraArena *a, MoraTensor lhs, MoraTensor rhs) {
     if (lhs.rank == 2 && rhs.rank == 2) {
@@ -987,7 +1029,6 @@ static MoraTensor mora_matmul_tensor(MoraArena *a, MoraTensor lhs, MoraTensor rh
             mora_matmul_2d_stripe(&task);
             return out;
         }
-        pthread_t tids[32];
         bool spawned[32];
         MoraMatmulTask tasks[32];
         size_t base = m / threads;
@@ -1006,6 +1047,27 @@ static MoraTensor mora_matmul_tensor(MoraArena *a, MoraTensor lhs, MoraTensor rh
             spawned[t] = false;
             cursor += rows;
         }
+#if defined(_WIN32)
+        HANDLE tids[32];
+        for (size_t t = 0; t + 1u < threads; t++) {
+            uintptr_t h = _beginthreadex(NULL, 0u, mora_matmul_worker_win32, &tasks[t], 0u, NULL);
+            if (h != 0u) {
+                tids[t] = (HANDLE)h;
+                spawned[t] = true;
+            } else {
+                tids[t] = NULL;
+                mora_matmul_2d_stripe(&tasks[t]);
+            }
+        }
+        mora_matmul_2d_stripe(&tasks[threads - 1u]);
+        for (size_t t = 0; t + 1u < threads; t++) {
+            if (spawned[t]) {
+                WaitForSingleObject(tids[t], INFINITE);
+                CloseHandle(tids[t]);
+            }
+        }
+#else
+        pthread_t tids[32];
         for (size_t t = 0; t + 1u < threads; t++) {
             if (pthread_create(&tids[t], NULL, mora_matmul_worker, &tasks[t]) == 0) {
                 spawned[t] = true;
@@ -1017,6 +1079,7 @@ static MoraTensor mora_matmul_tensor(MoraArena *a, MoraTensor lhs, MoraTensor rh
         for (size_t t = 0; t + 1u < threads; t++) {
             if (spawned[t]) pthread_join(tids[t], NULL);
         }
+#endif
         return out;
     }
     if (lhs.rank == 2 && rhs.rank == 1) {

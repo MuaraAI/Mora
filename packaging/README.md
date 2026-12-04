@@ -54,4 +54,4 @@ pacman -Qpi ./dist/mora-0.3.1-1-x86_64.pkg.tar.zst
 
 ## 4. Platform Note for Windows `--native`
 
-The `mora.exe` compiler/runtime CLI (`check`, `run`, `--vm`, `build`, `test`, `fmt`, `lsp`) runs natively on Windows `x86_64`. However, `mora build --native` and `--shared` currently emit C99 code using `<pthread.h>` and invoke `cc -std=c99 -O3 -pthread` ([`src/codegen_native.rs`](../src/codegen_native.rs)), so AOT C99 compilation on Windows requires MinGW-w64 / MSYS2 / WSL until a native Win32 thread backend is added.
+The `mora.exe` compiler/runtime CLI (`check`, `run`, `--vm`, `build`, `test`, `fmt`, `lsp`) runs natively on Windows `x86_64`. `mora build --native` and `--shared` also emit native Win32 threading (`_beginthreadex` / `InitOnceExecuteOnce`) and auto-detect `cl` (MSVC Build Tools), `clang`, `gcc`, or `MORA_CC` on Windows (only `C99_OS_RUNTIME` `proc.run` subprocessing remains POSIX-specific).

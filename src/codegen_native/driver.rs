@@ -119,6 +119,112 @@ pub fn compile_native(
     invoke_c_compiler(&c_code, output_path, opts.shared, opts.portable, &opts.links, opts.gpu)
 }
 
+fn is_msvc_binary(bin: &str) -> bool {
+    let fname = bin
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(bin)
+        .to_ascii_lowercase();
+    matches!(fname.as_str(), "cl" | "cl.exe")
+}
+
+fn command_exists_in_path(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    for dir in std::env::split_paths(&path_var) {
+        if dir.join(bin).is_file() || dir.join(format!("{}.exe", bin)).is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn select_c_compiler(override_cc: Option<&str>, is_windows: bool) -> (String, bool) {
+    if let Some(raw) = override_cc.map(str::trim).filter(|s| !s.is_empty()) {
+        return (raw.to_string(), is_msvc_binary(raw));
+    }
+    if !is_windows {
+        return ("cc".to_string(), false);
+    }
+    for cand in ["cl", "clang", "gcc", "cc"] {
+        if command_exists_in_path(cand) {
+            return (cand.to_string(), cand == "cl");
+        }
+    }
+    ("cc".to_string(), false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn configure_c_compiler_args(
+    cmd: &mut Command,
+    is_msvc: bool,
+    is_windows: bool,
+    tmp_c: &Path,
+    output_path: &Path,
+    shared: bool,
+    portable: bool,
+    links: &[String],
+    gpu: GpuTarget,
+) {
+    if is_msvc {
+        cmd.arg("/nologo").arg("/O2").arg("/std:c11");
+        if shared {
+            cmd.arg("/LD");
+        }
+        cmd.arg(format!("/Fe:{}", output_path.display()));
+        cmd.arg(tmp_c);
+        for link in links {
+            if link.starts_with('/')
+                || link.ends_with(".lib")
+                || link.ends_with(".obj")
+                || link.ends_with(".c")
+                || link.ends_with(".dll")
+            {
+                cmd.arg(link);
+            } else if let Some(rest) = link.strip_prefix("-l") {
+                cmd.arg(format!("{}.lib", rest));
+            } else {
+                cmd.arg(format!("{}.lib", link));
+            }
+        }
+        return;
+    }
+
+    cmd.arg("-std=c99").arg("-O3");
+    if !is_windows {
+        cmd.arg("-pthread");
+    }
+    if !portable {
+        cmd.arg("-march=native");
+    }
+    if shared {
+        cmd.arg("-shared");
+        if !is_windows {
+            cmd.arg("-fPIC");
+        }
+    }
+    cmd.arg("-o").arg(output_path).arg(tmp_c);
+    for link in links {
+        if link.starts_with('-')
+            || link.ends_with(".c")
+            || link.ends_with(".o")
+            || link.ends_with(".a")
+            || link.ends_with(".so")
+            || link.ends_with(".lib")
+            || link.ends_with(".dll")
+        {
+            cmd.arg(link);
+        } else {
+            cmd.arg(format!("-l{}", link));
+        }
+    }
+    cmd.arg("-lm");
+    if !is_windows && matches!(gpu, GpuTarget::Auto | GpuTarget::Vulkan) {
+        cmd.arg("-ldl");
+    }
+}
+
 pub(super) fn invoke_c_compiler(
     c_code: &str,
     output_path: &Path,
@@ -138,6 +244,10 @@ pub(super) fn invoke_c_compiler(
     fs::write(&tmp_c, c_code)
         .map_err(|e| BuildError::Io(format!("gagal menulis file C sementara: {}", e)))?;
 
+    let is_windows = cfg!(target_os = "windows");
+    let env_cc = std::env::var("MORA_CC").ok();
+    let (cc_bin, is_msvc) = select_c_compiler(env_cc.as_deref(), is_windows);
+
     let mut cmd = match gpu {
         GpuTarget::Cuda => {
             let mut c = Command::new("nvcc");
@@ -145,6 +255,20 @@ pub(super) fn invoke_c_compiler(
             if shared {
                 c.arg("-Xcompiler").arg("-fPIC").arg("-shared");
             }
+            c.arg("-o").arg(output_path).arg(&tmp_c);
+            for link in links {
+                if link.starts_with('-')
+                    || link.ends_with(".c")
+                    || link.ends_with(".o")
+                    || link.ends_with(".a")
+                    || link.ends_with(".so")
+                {
+                    c.arg(link);
+                } else {
+                    c.arg(format!("-l{}", link));
+                }
+            }
+            c.arg("-lm");
             c
         }
         GpuTarget::Metal => {
@@ -158,38 +282,26 @@ pub(super) fn invoke_c_compiler(
             if shared {
                 c.arg("-shared").arg("-fPIC");
             }
+            c.arg("-o").arg(output_path).arg(&tmp_c);
+            c.arg("-lm");
             c
         }
         _ => {
-            let mut c = Command::new("cc");
-            c.arg("-std=c99").arg("-O3").arg("-pthread");
-            if !portable {
-                c.arg("-march=native");
-            }
-            if shared {
-                c.arg("-shared").arg("-fPIC");
-            }
+            let mut c = Command::new(&cc_bin);
+            configure_c_compiler_args(
+                &mut c,
+                is_msvc,
+                is_windows,
+                &tmp_c,
+                output_path,
+                shared,
+                portable,
+                links,
+                gpu,
+            );
             c
         }
     };
-    cmd.arg("-o").arg(output_path).arg(&tmp_c);
-    for link in links {
-        if link.starts_with('-')
-            || link.ends_with(".c")
-            || link.ends_with(".o")
-            || link.ends_with(".a")
-            || link.ends_with(".so")
-        {
-            cmd.arg(link);
-        } else {
-            cmd.arg(format!("-l{}", link));
-        }
-    }
-    cmd.arg("-lm");
-    #[cfg(not(target_os = "windows"))]
-    if matches!(gpu, GpuTarget::Auto | GpuTarget::Vulkan) {
-        cmd.arg("-ldl");
-    }
     let status = cmd.output();
 
     let _ = fs::remove_file(&tmp_c);
@@ -212,11 +324,17 @@ pub(super) fn invoke_c_compiler(
             let hint = match gpu {
                 GpuTarget::Cuda => {
                     "gagal menjalankan `nvcc` (gunakan `--emit-c --gpu=cuda` / `--emit-gpu out.cu` atau `--gpu=vulkan`)"
+                        .to_string()
                 }
                 GpuTarget::Metal => {
                     "gagal menjalankan `clang++` Metal SDK (gunakan `--emit-c --gpu=metal` / `--emit-gpu out.metal` di macOS, atau `--gpu=vulkan`)"
+                        .to_string()
                 }
-                _ => "gagal menjalankan compiler C (`cc`)",
+                _ if is_windows => format!(
+                    "gagal menjalankan compiler C `{}` (pasang Visual Studio / MSVC Build Tools `cl`, `clang`, atau `gcc`, atau set `MORA_CC`)",
+                    cc_bin
+                ),
+                _ => format!("gagal menjalankan compiler C (`{}`; dapat diubah lewat `MORA_CC`)", cc_bin),
             };
             Err(BuildError::Io(format!("{}: {}", hint, e)))
         }
