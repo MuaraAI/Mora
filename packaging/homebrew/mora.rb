@@ -1,35 +1,35 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 MuaraAI
 # Template Homebrew formula for MuaraAI/homebrew-tap (`brew install muaraai/tap/mora`).
-# Checksums verified against v0.3.0 GitHub Release SHA256SUMS.txt.
+# Checksums verified against v0.3.1 GitHub Release SHA256SUMS.txt.
 
 class Mora < Formula
   desc "AI-first programming language with compile-time tensor shapes and native agent primitives"
   homepage "https://github.com/MuaraAI/Mora"
-  version "0.3.0"
+  version "0.3.1"
   license "Apache-2.0"
 
   on_macos do
     on_arm do
       url "https://github.com/MuaraAI/Mora/releases/download/v#{version}/mora-#{version}-aarch64-apple-darwin.tar.gz"
-      sha256 "a55953ff2f388ed3131bd9240c6f91a38d3d4c0e766e85f35ab151d5ad32d973"
+      sha256 "54b7868b223ca520a37bc601e4e06de3dc6a9dec948e1239a1dbb0d5fa259bf5"
     end
 
     on_intel do
       url "https://github.com/MuaraAI/Mora/releases/download/v#{version}/mora-#{version}-x86_64-apple-darwin.tar.gz"
-      sha256 "db55b3ede78c40173c1c104b820024e2788175fd47afec82d12e9553bed733cd"
+      sha256 "7b9e169b007f73c3e33bcf18c630cf604dc979a43066f1e8925c47a02232ca92"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/MuaraAI/Mora/releases/download/v#{version}/mora-#{version}-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "d1c7fb1d9455cd269fa551afb02532c991a28d3e15bdb660e458ff53d0e2de20"
+      sha256 "0eafaa4e50288d6867c56d58b63cb7022a79924d5ce20c0e3001566c21d99120"
     end
 
     on_intel do
       url "https://github.com/MuaraAI/Mora/releases/download/v#{version}/mora-#{version}-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "a05c09741f1dcf15b8dbee20634606acf9580bb8581fc9c5d8b990061a934b77"
+      sha256 "a334b6cb495b6aa0e43f1186151f3d4fac1f5b2debc1e1d0a8e4f2083c71995b"
     end
   end
 

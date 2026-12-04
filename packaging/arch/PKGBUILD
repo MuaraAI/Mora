@@ -1,6 +1,6 @@
 # Maintainer: MuaraAI <admin@muaraai.com>
 pkgname=mora-bin
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc="AI-first programming language with compile-time tensor shapes, autograd, C99 auto-SIMD AOT, GGUF, and structured agent primitives"
 arch=('x86_64' 'aarch64')
@@ -11,11 +11,11 @@ optdepends=('gcc: C99 native AOT compilation via mora build --native'
             'python: isolated py.eval/py.call interop bridge')
 provides=('mora')
 conflicts=('mora')
-# Checksums verified against v0.3.0 GitHub Release SHA256SUMS.txt (re-run `updpkgsums` on future bumps).
+# Checksums verified against v0.3.1 GitHub Release SHA256SUMS.txt (re-run `updpkgsums` on future bumps).
 source_x86_64=("https://github.com/MuaraAI/Mora/releases/download/v${pkgver}/mora-${pkgver}-x86_64-unknown-linux-gnu.tar.gz")
 source_aarch64=("https://github.com/MuaraAI/Mora/releases/download/v${pkgver}/mora-${pkgver}-aarch64-unknown-linux-gnu.tar.gz")
-sha256sums_x86_64=('a05c09741f1dcf15b8dbee20634606acf9580bb8581fc9c5d8b990061a934b77')
-sha256sums_aarch64=('d1c7fb1d9455cd269fa551afb02532c991a28d3e15bdb660e458ff53d0e2de20')
+sha256sums_x86_64=('a334b6cb495b6aa0e43f1186151f3d4fac1f5b2debc1e1d0a8e4f2083c71995b')
+sha256sums_aarch64=('0eafaa4e50288d6867c56d58b63cb7022a79924d5ce20c0e3001566c21d99120')
 
 package() {
   install -Dm755 "${srcdir}/mora" "${pkgdir}/usr/bin/mora"
