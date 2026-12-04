@@ -120,13 +120,44 @@ fn mf_is_path_import(raw_spec: str) -> bool {
     return str.starts_with(raw_spec, "./") || str.starts_with(raw_spec, "../") || str.starts_with(raw_spec, "/") || str.ends_with(raw_spec, ".mr")
 }
 
+fn mf_utf8_lead_width(b0: i64) -> i64 {
+    if b0 < 128 {
+        return 1
+    }
+    if b0 < 224 {
+        return 2
+    }
+    if b0 < 240 {
+        return 3
+    }
+    return 4
+}
+
+fn mf_str_utf8_bytes(msg: str) -> list[i64] {
+    var out: list[i64] = []
+    let nchars = len(msg)
+    var bpos = 0
+    for _ in 0..nchars {
+        let b0 = str.byte_at(msg, bpos)
+        let w = mf_utf8_lead_width(b0)
+        for j in 0..w {
+            out.push(str.byte_at(msg, bpos + j))
+        }
+        bpos = bpos + w
+    }
+    return out
+}
+
 fn mf_split_first_byte(s: str, target_byte: i64) -> Option[list[str]] {
     let n = len(s)
-    for i in 0..n {
-        if str.byte_at(s, i) == target_byte {
-            let pair: list[str] = [str.slice(s, 0, i), str.slice(s, i + 1, n)]
+    var bpos = 0
+    for cpos in 0..n {
+        let b0 = str.byte_at(s, bpos)
+        if b0 == target_byte {
+            let pair: list[str] = [str.slice(s, 0, cpos), str.slice(s, cpos + 1, n)]
             return Some(pair)
         }
+        bpos = bpos + mf_utf8_lead_width(b0)
     }
     let no_pair: Option[list[str]] = None
     return no_pair
@@ -136,9 +167,7 @@ fn mf_strip_quotes_outer(s: str) -> str {
     let t = str.trim(s)
     let n = len(t)
     if n >= 2 {
-        let b0 = str.byte_at(t, 0)
-        let b1 = str.byte_at(t, n - 1)
-        if (b0 == 34 && b1 == 34) || (b0 == 39 && b1 == 39) {
+        if (str.starts_with(t, "\"") && str.ends_with(t, "\"")) || (str.starts_with(t, "'") && str.ends_with(t, "'")) {
             return str.slice(t, 1, n - 1)
         }
     }
@@ -150,8 +179,10 @@ fn mf_strip_comment(raw: str) -> str {
     var in_dq = false
     var in_sq = false
     var esc = false
-    for i in 0..n {
-        let b = str.byte_at(raw, i)
+    var bpos = 0
+    for cpos in 0..n {
+        let b = str.byte_at(raw, bpos)
+        bpos = bpos + mf_utf8_lead_width(b)
         if esc {
             esc = false
             continue
@@ -172,7 +203,7 @@ fn mf_strip_comment(raw: str) -> str {
             } else if b == 39 {
                 in_sq = true
             } else if b == 35 {
-                return str.trim(str.slice(raw, 0, i))
+                return str.trim(str.slice(raw, 0, cpos))
             }
         }
     }
@@ -182,13 +213,19 @@ fn mf_strip_comment(raw: str) -> str {
 fn mf_parse_toml_str(raw: str, line_no: i64) -> Result[str, str] {
     let s = str.trim(raw)
     let n = len(s)
-    if n >= 2 && str.byte_at(s, 0) == 34 && str.byte_at(s, n - 1) == 34 {
+    if n >= 2 && str.starts_with(s, "\"") && str.ends_with(s, "\"") {
         var chars: list[str] = []
-        var i = 1
-        while i < n - 1 {
-            let b = str.byte_at(s, i)
-            if b == 92 && i + 1 < n - 1 {
-                let eb = str.byte_at(s, i + 1)
+        var cpos = 1
+        var bpos = 1
+        var seg_start = 1
+        while cpos < n - 1 {
+            let b = str.byte_at(s, bpos)
+            if b == 92 && cpos + 1 < n - 1 {
+                if cpos > seg_start {
+                    chars.push(str.slice(s, seg_start, cpos))
+                }
+                let eb = str.byte_at(s, bpos + 1)
+                let ew = mf_utf8_lead_width(eb)
                 if eb == 110 {
                     chars.push("\n")
                 } else if eb == 114 {
@@ -199,18 +236,25 @@ fn mf_parse_toml_str(raw: str, line_no: i64) -> Result[str, str] {
                     chars.push("\"")
                 } else if eb == 92 {
                     chars.push("\\")
-                } else {
+                } else if eb < 128 {
                     chars.push("\\" + str.from_byte(eb))
+                } else {
+                    chars.push("\\" + str.slice(s, cpos + 1, cpos + 2))
                 }
-                i = i + 2
+                bpos = bpos + 1 + ew
+                cpos = cpos + 2
+                seg_start = cpos
             } else {
-                chars.push(str.from_byte(b))
-                i = i + 1
+                bpos = bpos + mf_utf8_lead_width(b)
+                cpos = cpos + 1
             }
+        }
+        if cpos > seg_start {
+            chars.push(str.slice(s, seg_start, cpos))
         }
         return Ok(str.join(chars, ""))
     }
-    if n >= 2 && str.byte_at(s, 0) == 39 && str.byte_at(s, n - 1) == 39 {
+    if n >= 2 && str.starts_with(s, "'") && str.ends_with(s, "'") {
         return Ok(str.slice(s, 1, n - 1))
     }
     return Err("mora.toml line " + str(line_no) + ": expected quoted string, found '" + s + "'")
@@ -223,8 +267,10 @@ fn mf_split_inline_pairs(body: str, line_no: i64) -> Result[list[list[str]], str
     var in_sq = false
     var esc = false
     let n = len(body)
-    for i in 0..n {
-        let b = str.byte_at(body, i)
+    var bpos = 0
+    for cpos in 0..n {
+        let b = str.byte_at(body, bpos)
+        bpos = bpos + mf_utf8_lead_width(b)
         if esc {
             esc = false
             continue
@@ -245,7 +291,7 @@ fn mf_split_inline_pairs(body: str, line_no: i64) -> Result[list[list[str]], str
             } else if b == 39 {
                 in_sq = true
             } else if b == 44 {
-                let item = str.trim(str.slice(body, start, i))
+                let item = str.trim(str.slice(body, start, cpos))
                 if item != "" {
                     let kv = match mf_split_first_byte(item, 61) {
                         Some(p) => p
@@ -256,7 +302,7 @@ fn mf_split_inline_pairs(body: str, line_no: i64) -> Result[list[list[str]], str
                     let pair: list[str] = [str.trim(kv[0]), str.trim(kv[1])]
                     pairs.push(pair)
                 }
-                start = i + 1
+                start = cpos + 1
             }
         }
     }
@@ -660,34 +706,6 @@ fn mf_u32_hex(w: i64, p2: list[i64]) -> str {
     return s
 }
 
-fn mf_utf8_lead_width(b0: i64) -> i64 {
-    if b0 < 128 {
-        return 1
-    }
-    if b0 < 224 {
-        return 2
-    }
-    if b0 < 240 {
-        return 3
-    }
-    return 4
-}
-
-fn mf_str_utf8_bytes(msg: str) -> list[i64] {
-    var out: list[i64] = []
-    let nchars = len(msg)
-    var bpos = 0
-    for _ in 0..nchars {
-        let b0 = str.byte_at(msg, bpos)
-        let w = mf_utf8_lead_width(b0)
-        for j in 0..w {
-            out.push(str.byte_at(msg, bpos + j))
-        }
-        bpos = bpos + w
-    }
-    return out
-}
-
 fn mf_sha256_bytes_hex(raw_bytes: list[i64]) -> str {
     let p2 = mf_u32_pow2()
     let m32 = p2[32]
@@ -807,18 +825,25 @@ fn mf_git_cache_root() -> str {
     return "/tmp/mora-git-cache"
 }
 
-fn mf_git_slug(dep_name: str, url: str) -> str {
+fn mf_sanitize_pkg_slug(dep_name: str) -> str {
     var chars: list[str] = []
-    for i in 0..len(dep_name) {
-        let b = str.byte_at(dep_name, i)
+    let nchars = len(dep_name)
+    var bpos = 0
+    for _ in 0..nchars {
+        let b = str.byte_at(dep_name, bpos)
         if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 {
             chars.push(str.from_byte(b))
         } else {
             chars.push("_")
         }
+        bpos = bpos + mf_utf8_lead_width(b)
     }
+    return str.join(chars, "")
+}
+
+fn mf_git_slug(dep_name: str, url: str) -> str {
     let dig = mf_sha256_hex(url)
-    return str.join(chars, "") + "-" + str.slice(dig, 0, 16)
+    return mf_sanitize_pkg_slug(dep_name) + "-" + str.slice(dig, 0, 16)
 }
 
 fn mf_run_git(args: list[str], idx_path: str, ctx: str) -> Result[str, str] {
@@ -1008,11 +1033,12 @@ fn mf_hex_val(b: i64) -> i64 {
 }
 
 fn mf_is_hex64(s: str) -> bool {
-    if len(s) != 64 {
+    let bytes = mf_str_utf8_bytes(s)
+    if bytes.len() != 64 {
         return false
     }
-    for i in 0..64 {
-        if mf_hex_val(str.byte_at(s, i)) < 0 {
+    for b in bytes {
+        if mf_hex_val(b) < 0 {
             return false
         }
     }
@@ -1021,12 +1047,12 @@ fn mf_is_hex64(s: str) -> bool {
 
 fn mf_validate_pkg_version(ver: str, line_no: i64, dep_name: str) -> Result[str, str] {
     let t = str.trim(ver)
-    let n = len(t)
+    let bytes = mf_str_utf8_bytes(t)
+    let n = bytes.len()
     if n == 0 || n > 128 {
         return Err("mora.toml line " + str(line_no) + ": invalid version '" + ver + "' on '" + dep_name + "'")
     }
-    for i in 0..n {
-        let b = str.byte_at(t, i)
+    for b in bytes {
         let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 95 || b == 43 || b == 45
         if !ok {
             return Err("mora.toml line " + str(line_no) + ": invalid version '" + ver + "' on '" + dep_name + "'")
@@ -1594,11 +1620,11 @@ fn mf_curl_get_json(endpoint: str, dep_name: str, version: str, reg_url: str) ->
     }
     let body = str.slice(raw_out, 0, last_nl_cpos)
     let status_str = str.trim(str.slice(raw_out, last_nl_cpos + 1, total_chars))
-    if len(status_str) == 0 {
+    let sbytes = mf_str_utf8_bytes(status_str)
+    if sbytes.len() == 0 {
         return Err("missing HTTP status code from registry " + reg_url)
     }
-    for i in 0..len(status_str) {
-        let sb = str.byte_at(status_str, i)
+    for sb in sbytes {
         if sb < 48 || sb > 57 {
             return Err("invalid HTTP status '" + status_str + "' from registry " + reg_url)
         }
@@ -1608,19 +1634,6 @@ fn mf_curl_get_json(endpoint: str, dep_name: str, version: str, reg_url: str) ->
         return Err("failed to download '" + dep_name + "@" + version + "' from registry " + reg_url + " (HTTP " + status_str + "): " + str.trim(body))
     }
     return Ok(body)
-}
-
-fn mf_sanitize_pkg_slug(dep_name: str) -> str {
-    var chars: list[str] = []
-    for i in 0..len(dep_name) {
-        let b = str.byte_at(dep_name, i)
-        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 {
-            chars.push(str.from_byte(b))
-        } else {
-            chars.push("_")
-        }
-    }
-    return str.join(chars, "")
 }
 
 fn mf_resolve_registry_root(dep: DepSpec, lock_map: map[str, LockDep]) -> Result[str, str] {

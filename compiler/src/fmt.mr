@@ -166,83 +166,100 @@ fn fmt_is_unary_prefix_ctx(k: FmtKind) -> bool {
 fn fmt_scan_items(content: str) -> list[FmtKind] {
     var items: list[FmtKind] = []
     let n = len(content)
-    var pos = 0
-    while pos < n {
-        let b = str.byte_at(content, pos)
+    var cpos = 0
+    var bpos = 0
+    while cpos < n {
+        let b = str.byte_at(content, bpos)
         if b == 32 || b == 9 || b == 13 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             continue
         }
         if b == 10 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::Newline)
             continue
         }
-        if b == 47 && pos + 1 < n {
-            let b2 = str.byte_at(content, pos + 1)
+        if b == 47 && cpos + 1 < n {
+            let b2 = str.byte_at(content, bpos + 1)
             if b2 == 47 {
-                let start = pos
-                pos = pos + 2
-                while pos < n && str.byte_at(content, pos) != 10 {
-                    pos = pos + 1
-                }
-                var end_c = pos
-                while end_c > start {
-                    let cb = str.byte_at(content, end_c - 1)
-                    if cb == 32 || cb == 9 || cb == 13 {
-                        end_c = end_c - 1
-                    } else {
+                let start_c = cpos
+                bpos = bpos + 2
+                cpos = cpos + 2
+                var end_c = cpos
+                while cpos < n {
+                    let cb = str.byte_at(content, bpos)
+                    if cb == 10 {
                         break
                     }
+                    bpos = bpos + lex_utf8_width(cb)
+                    cpos = cpos + 1
+                    if cb != 32 && cb != 9 && cb != 13 {
+                        end_c = cpos
+                    }
                 }
-                items.push(FmtKind::LineComment(str.slice(content, start, end_c)))
+                items.push(FmtKind::LineComment(str.slice(content, start_c, end_c)))
                 continue
             }
             if b2 == 42 {
-                let start = pos
-                pos = pos + 2
+                let start_c = cpos
+                bpos = bpos + 2
+                cpos = cpos + 2
                 var depth = 1
-                while pos < n && depth > 0 {
-                    if str.byte_at(content, pos) == 47 && pos + 1 < n && str.byte_at(content, pos + 1) == 42 {
-                        pos = pos + 2
+                while cpos < n && depth > 0 {
+                    let cb = str.byte_at(content, bpos)
+                    if cb == 47 && cpos + 1 < n && str.byte_at(content, bpos + 1) == 42 {
+                        bpos = bpos + 2
+                        cpos = cpos + 2
                         depth = depth + 1
-                    } else if str.byte_at(content, pos) == 42 && pos + 1 < n && str.byte_at(content, pos + 1) == 47 {
-                        pos = pos + 2
+                    } else if cb == 42 && cpos + 1 < n && str.byte_at(content, bpos + 1) == 47 {
+                        bpos = bpos + 2
+                        cpos = cpos + 2
                         depth = depth - 1
                     } else {
-                        pos = pos + 1
+                        bpos = bpos + lex_utf8_width(cb)
+                        cpos = cpos + 1
                     }
                 }
-                items.push(FmtKind::BlockComment(str.slice(content, start, pos)))
+                items.push(FmtKind::BlockComment(str.slice(content, start_c, cpos)))
                 continue
             }
         }
         if b == 34 {
-            let start = pos
-            pos = pos + 1
-            while pos < n {
-                let sb = str.byte_at(content, pos)
-                if sb == 92 && pos + 1 < n {
-                    pos = pos + 2
+            let start_c = cpos
+            bpos = bpos + 1
+            cpos = cpos + 1
+            while cpos < n {
+                let sb = str.byte_at(content, bpos)
+                if sb == 92 && cpos + 1 < n {
+                    bpos = bpos + 1
+                    cpos = cpos + 1
+                    let eb = str.byte_at(content, bpos)
+                    bpos = bpos + lex_utf8_width(eb)
+                    cpos = cpos + 1
                 } else if sb == 34 {
-                    pos = pos + 1
+                    bpos = bpos + 1
+                    cpos = cpos + 1
                     break
                 } else {
-                    pos = pos + 1
+                    bpos = bpos + lex_utf8_width(sb)
+                    cpos = cpos + 1
                 }
             }
-            items.push(FmtKind::StrLit(str.slice(content, start, pos)))
+            items.push(FmtKind::StrLit(str.slice(content, start_c, cpos)))
             continue
         }
         if b >= 48 && b <= 57 {
-            let start = pos
-            if b == 48 && pos + 1 < n {
-                let pb = str.byte_at(content, pos + 1)
+            let start_c = cpos
+            if b == 48 && cpos + 1 < n {
+                let pb = str.byte_at(content, bpos + 1)
                 if pb == 120 || pb == 88 || pb == 111 || pb == 79 {
                     let is_hex = pb == 120 || pb == 88
-                    pos = pos + 2
-                    while pos < n {
-                        let nb = str.byte_at(content, pos)
+                    bpos = bpos + 2
+                    cpos = cpos + 2
+                    while cpos < n {
+                        let nb = str.byte_at(content, bpos)
                         var valid_radix = false
                         if is_hex {
                             valid_radix = (nb >= 48 && nb <= 57) || (nb >= 97 && nb <= 102) || (nb >= 65 && nb <= 70) || nb == 95
@@ -250,185 +267,225 @@ fn fmt_scan_items(content: str) -> list[FmtKind] {
                             valid_radix = (nb >= 48 && nb <= 55) || nb == 95
                         }
                         if valid_radix {
-                            pos = pos + 1
+                            bpos = bpos + 1
+                            cpos = cpos + 1
                         } else {
                             break
                         }
                     }
-                    items.push(FmtKind::Number(str.slice(content, start, pos)))
+                    items.push(FmtKind::Number(str.slice(content, start_c, cpos)))
                     continue
                 }
             }
-            while pos < n {
-                let nb = str.byte_at(content, pos)
+            while cpos < n {
+                let nb = str.byte_at(content, bpos)
                 if (nb >= 48 && nb <= 57) || nb == 95 {
-                    pos = pos + 1
+                    bpos = bpos + 1
+                    cpos = cpos + 1
                 } else {
                     break
                 }
             }
-            if pos + 1 < n && str.byte_at(content, pos) == 46 {
-                let nb2 = str.byte_at(content, pos + 1)
+            if cpos + 1 < n && str.byte_at(content, bpos) == 46 {
+                let nb2 = str.byte_at(content, bpos + 1)
                 if nb2 >= 48 && nb2 <= 57 {
-                    pos = pos + 1
-                    while pos < n {
-                        let nb3 = str.byte_at(content, pos)
+                    bpos = bpos + 1
+                    cpos = cpos + 1
+                    while cpos < n {
+                        let nb3 = str.byte_at(content, bpos)
                         if (nb3 >= 48 && nb3 <= 57) || nb3 == 95 {
-                            pos = pos + 1
+                            bpos = bpos + 1
+                            cpos = cpos + 1
                         } else {
                             break
                         }
                     }
                 }
             }
-            if pos < n && (str.byte_at(content, pos) == 101 || str.byte_at(content, pos) == 69) {
+            if cpos < n && (str.byte_at(content, bpos) == 101 || str.byte_at(content, bpos) == 69) {
                 var valid_exp = false
-                if pos + 1 < n {
-                    let eb = str.byte_at(content, pos + 1)
+                if cpos + 1 < n {
+                    let eb = str.byte_at(content, bpos + 1)
                     if eb >= 48 && eb <= 57 {
                         valid_exp = true
-                    } else if (eb == 43 || eb == 45) && pos + 2 < n {
-                        let eb2 = str.byte_at(content, pos + 2)
+                    } else if (eb == 43 || eb == 45) && cpos + 2 < n {
+                        let eb2 = str.byte_at(content, bpos + 2)
                         if eb2 >= 48 && eb2 <= 57 {
                             valid_exp = true
                         }
                     }
                 }
                 if valid_exp {
-                    pos = pos + 1
-                    if pos < n && (str.byte_at(content, pos) == 43 || str.byte_at(content, pos) == 45) {
-                        pos = pos + 1
+                    bpos = bpos + 1
+                    cpos = cpos + 1
+                    if cpos < n && (str.byte_at(content, bpos) == 43 || str.byte_at(content, bpos) == 45) {
+                        bpos = bpos + 1
+                        cpos = cpos + 1
                     }
-                    while pos < n {
-                        let eb3 = str.byte_at(content, pos)
+                    while cpos < n {
+                        let eb3 = str.byte_at(content, bpos)
                         if (eb3 >= 48 && eb3 <= 57) || eb3 == 95 {
-                            pos = pos + 1
+                            bpos = bpos + 1
+                            cpos = cpos + 1
                         } else {
                             break
                         }
                     }
                 }
             }
-            items.push(FmtKind::Number(str.slice(content, start, pos)))
+            items.push(FmtKind::Number(str.slice(content, start_c, cpos)))
             continue
         }
         if is_alpha_byte(b) {
-            let start = pos
-            while pos < n && is_alnum_byte(str.byte_at(content, pos)) {
-                pos = pos + 1
+            let start_c = cpos
+            while cpos < n && is_alnum_byte(str.byte_at(content, bpos)) {
+                bpos = bpos + 1
+                cpos = cpos + 1
             }
-            items.push(FmtKind::Word(str.slice(content, start, pos)))
+            items.push(FmtKind::Word(str.slice(content, start_c, cpos)))
             continue
         }
         if b == 43 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::Plus)
         } else if b == 45 {
-            if pos + 1 < n && str.byte_at(content, pos + 1) == 62 {
-                pos = pos + 2
+            if cpos + 1 < n && str.byte_at(content, bpos + 1) == 62 {
+                bpos = bpos + 2
+                cpos = cpos + 2
                 items.push(FmtKind::Arrow)
             } else {
-                pos = pos + 1
+                bpos = bpos + 1
+                cpos = cpos + 1
                 items.push(FmtKind::Minus)
             }
         } else if b == 42 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::Star)
         } else if b == 47 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::Slash)
         } else if b == 37 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::Percent)
         } else if b == 64 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::At)
         } else if b == 61 {
-            if pos + 1 < n && str.byte_at(content, pos + 1) == 61 {
-                pos = pos + 2
+            if cpos + 1 < n && str.byte_at(content, bpos + 1) == 61 {
+                bpos = bpos + 2
+                cpos = cpos + 2
                 items.push(FmtKind::EqEq)
-            } else if pos + 1 < n && str.byte_at(content, pos + 1) == 62 {
-                pos = pos + 2
+            } else if cpos + 1 < n && str.byte_at(content, bpos + 1) == 62 {
+                bpos = bpos + 2
+                cpos = cpos + 2
                 items.push(FmtKind::FatArrow)
             } else {
-                pos = pos + 1
+                bpos = bpos + 1
+                cpos = cpos + 1
                 items.push(FmtKind::Eq)
             }
         } else if b == 33 {
-            if pos + 1 < n && str.byte_at(content, pos + 1) == 61 {
-                pos = pos + 2
+            if cpos + 1 < n && str.byte_at(content, bpos + 1) == 61 {
+                bpos = bpos + 2
+                cpos = cpos + 2
                 items.push(FmtKind::BangEq)
             } else {
-                pos = pos + 1
+                bpos = bpos + 1
+                cpos = cpos + 1
                 items.push(FmtKind::Bang)
             }
         } else if b == 60 {
-            if pos + 1 < n && str.byte_at(content, pos + 1) == 61 {
-                pos = pos + 2
+            if cpos + 1 < n && str.byte_at(content, bpos + 1) == 61 {
+                bpos = bpos + 2
+                cpos = cpos + 2
                 items.push(FmtKind::LtEq)
             } else {
-                pos = pos + 1
+                bpos = bpos + 1
+                cpos = cpos + 1
                 items.push(FmtKind::Lt)
             }
         } else if b == 62 {
-            if pos + 1 < n && str.byte_at(content, pos + 1) == 61 {
-                pos = pos + 2
+            if cpos + 1 < n && str.byte_at(content, bpos + 1) == 61 {
+                bpos = bpos + 2
+                cpos = cpos + 2
                 items.push(FmtKind::GtEq)
             } else {
-                pos = pos + 1
+                bpos = bpos + 1
+                cpos = cpos + 1
                 items.push(FmtKind::Gt)
             }
-        } else if b == 38 && pos + 1 < n && str.byte_at(content, pos + 1) == 38 {
-            pos = pos + 2
+        } else if b == 38 && cpos + 1 < n && str.byte_at(content, bpos + 1) == 38 {
+            bpos = bpos + 2
+            cpos = cpos + 2
             items.push(FmtKind::AndAnd)
-        } else if b == 124 && pos + 1 < n && str.byte_at(content, pos + 1) == 124 {
-            pos = pos + 2
+        } else if b == 124 && cpos + 1 < n && str.byte_at(content, bpos + 1) == 124 {
+            bpos = bpos + 2
+            cpos = cpos + 2
             items.push(FmtKind::OrOr)
         } else if b == 46 {
-            if pos + 1 < n && str.byte_at(content, pos + 1) == 46 {
-                pos = pos + 2
+            if cpos + 1 < n && str.byte_at(content, bpos + 1) == 46 {
+                bpos = bpos + 2
+                cpos = cpos + 2
                 items.push(FmtKind::DotDot)
             } else {
-                pos = pos + 1
+                bpos = bpos + 1
+                cpos = cpos + 1
                 items.push(FmtKind::Dot)
             }
         } else if b == 44 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::Comma)
         } else if b == 58 {
-            if pos + 1 < n && str.byte_at(content, pos + 1) == 58 {
-                pos = pos + 2
+            if cpos + 1 < n && str.byte_at(content, bpos + 1) == 58 {
+                bpos = bpos + 2
+                cpos = cpos + 2
                 items.push(FmtKind::ColonColon)
             } else {
-                pos = pos + 1
+                bpos = bpos + 1
+                cpos = cpos + 1
                 items.push(FmtKind::Colon)
             }
         } else if b == 63 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::Question)
         } else if b == 40 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::LParen)
         } else if b == 41 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::RParen)
         } else if b == 123 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::LBrace)
         } else if b == 125 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::RBrace)
         } else if b == 91 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::LBracket)
         } else if b == 93 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::RBracket)
         } else if b == 59 {
-            pos = pos + 1
+            bpos = bpos + 1
+            cpos = cpos + 1
             items.push(FmtKind::Semicolon)
         } else {
-            pos = pos + 1
+            bpos = bpos + lex_utf8_width(b)
+            cpos = cpos + 1
         }
     }
     return items
