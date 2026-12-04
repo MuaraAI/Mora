@@ -7878,14 +7878,14 @@ fn p29_mora_registry_server_e2e() {
         }
     }
 
-    fn http_get_sync(addr: &str, path: &str) -> Result<(u16, String), String> {
+    fn http_get_sync_with_accept(addr: &str, path: &str, accept: &str) -> Result<(u16, String), String> {
         let mut stream = std::net::TcpStream::connect(addr).map_err(|e| e.to_string())?;
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .map_err(|e| e.to_string())?;
         let req = format!(
-            "GET {} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
-            path, addr
+            "GET {} HTTP/1.1\r\nHost: {}\r\nAccept: {}\r\nConnection: close\r\n\r\n",
+            path, addr, accept
         );
         stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
         let mut raw = String::new();
@@ -7900,6 +7900,10 @@ fn p29_mora_registry_server_e2e() {
             .and_then(|s| s.parse::<u16>().ok())
             .ok_or_else(|| format!("missing HTTP status line: {}", head))?;
         Ok((status, body.to_string()))
+    }
+
+    fn http_get_sync(addr: &str, path: &str) -> Result<(u16, String), String> {
+        http_get_sync_with_accept(addr, path, "application/json")
     }
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -8043,6 +8047,118 @@ fn p29_mora_registry_server_e2e() {
     let det_val: Value = serde_json::from_str(&det_body).unwrap();
     assert_eq!(det_val["name"], "reg_math");
     assert_eq!(det_val["versions"][0]["sha256"], expected_sha);
+
+    // 6b. Web/JSON index at GET /
+    let (idx_html_st, idx_html) = http_get_sync_with_accept(&bind_addr, "/", "text/html").unwrap();
+    assert_eq!(idx_html_st, 200);
+    assert!(idx_html.contains("<!doctype html>"));
+    assert!(idx_html.contains("mora-registry"));
+    assert!(idx_html.contains("reg_math"));
+
+    let (idx_json_st, idx_json_body) =
+        http_get_sync_with_accept(&bind_addr, "/", "application/json").unwrap();
+    assert_eq!(idx_json_st, 200);
+    let idx_val: Value = serde_json::from_str(&idx_json_body).unwrap();
+    assert_eq!(idx_val["service"], "mora-registry");
+    assert_eq!(idx_val["packages"], 1);
+
+    // 6c. Guarded server validates max_body_bytes (413) and rolling publish rate limit (429)
+    let probe2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let guard_addr = probe2.local_addr().unwrap().to_string();
+    drop(probe2);
+    let guard_db = dir.file("registry_guard.db");
+    let guard_child = Command::new(&reg_bin)
+        .env("MORA_REGISTRY_ADDR", &guard_addr)
+        .env("MORA_REGISTRY_DB", &guard_db)
+        .env("MORA_REGISTRY_TOKEN", token)
+        .env("MORA_REGISTRY_MAX_BODY_BYTES", "1024")
+        .env("MORA_REGISTRY_PUBLISH_RATE_LIMIT", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn guarded mora-registry");
+    let _guard_srv = ChildGuard(guard_child);
+
+    let mut guard_healthy = false;
+    let g_deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < g_deadline {
+        if let Ok((200, _)) = http_get_sync(&guard_addr, "/health") {
+            guard_healthy = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(guard_healthy, "guarded mora-registry failed to pass /health");
+    let guard_url = format!("http://{}", guard_addr);
+
+    let big_dir = dir.file("big_pkg");
+    fs::create_dir_all(big_dir.join("src")).unwrap();
+    let big_manifest = big_dir.join("mora.toml");
+    fs::write(
+        &big_manifest,
+        "[package]\nname = \"big_pkg\"\nversion = \"0.1.0\"\nentry = \"src/lib.mr\"\n",
+    )
+    .unwrap();
+    fs::write(
+        big_dir.join("src/lib.mr"),
+        format!("// {}\nfn big() -> i64 {{\n    return 1\n}}\n", "x".repeat(1200)),
+    )
+    .unwrap();
+    let big_pub = Command::new(mora_bin())
+        .args(["publish", "--manifest"])
+        .arg(&big_manifest)
+        .args(["--registry", &guard_url, "--token", token])
+        .output()
+        .unwrap();
+    assert!(!big_pub.status.success(), "oversized publish should fail with 413");
+    assert!(
+        String::from_utf8_lossy(&big_pub.stderr).contains("413"),
+        "expected HTTP 413, got: {}",
+        String::from_utf8_lossy(&big_pub.stderr)
+    );
+
+    let small1_dir = dir.file("sm1");
+    fs::create_dir_all(small1_dir.join("src")).unwrap();
+    let small1_manifest = small1_dir.join("mora.toml");
+    fs::write(
+        &small1_manifest,
+        "[package]\nname = \"sm1\"\nversion = \"0.1.0\"\nentry = \"src/lib.mr\"\n",
+    )
+    .unwrap();
+    fs::write(small1_dir.join("src/lib.mr"), "fn a() -> i64 {\n    return 1\n}\n").unwrap();
+    let sm1_pub = Command::new(mora_bin())
+        .args(["publish", "--manifest"])
+        .arg(&small1_manifest)
+        .args(["--registry", &guard_url, "--token", token])
+        .output()
+        .unwrap();
+    assert!(
+        sm1_pub.status.success(),
+        "first small publish failed: {}",
+        String::from_utf8_lossy(&sm1_pub.stderr)
+    );
+
+    let small2_dir = dir.file("sm2");
+    fs::create_dir_all(small2_dir.join("src")).unwrap();
+    let small2_manifest = small2_dir.join("mora.toml");
+    fs::write(
+        &small2_manifest,
+        "[package]\nname = \"sm2\"\nversion = \"0.1.0\"\nentry = \"src/lib.mr\"\n",
+    )
+    .unwrap();
+    fs::write(small2_dir.join("src/lib.mr"), "fn b() -> i64 {\n    return 2\n}\n").unwrap();
+    let sm2_pub = Command::new(mora_bin())
+        .args(["publish", "--manifest"])
+        .arg(&small2_manifest)
+        .args(["--registry", &guard_url, "--token", token])
+        .output()
+        .unwrap();
+    assert!(!sm2_pub.status.success(), "second rapid publish should fail with 429");
+    assert!(
+        String::from_utf8_lossy(&sm2_pub.stderr).contains("429"),
+        "expected HTTP 429, got: {}",
+        String::from_utf8_lossy(&sm2_pub.stderr)
+    );
 
     // 7. Consumer project installs, locks, checks, and executes from mora-registry
     let app_dir = dir.file("consumer");

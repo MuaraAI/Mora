@@ -176,6 +176,24 @@ fn append_utf8_bytes(dst: list[i64], s: str) -> list[i64] {
     return out
 }
 
+fn str_utf8_byte_len(s: str) -> i64 {
+    let char_len = len(s)
+    var bpos = 0
+    for _c in 0..char_len {
+        let b0 = str.byte_at(s, bpos)
+        if b0 < 128 {
+            bpos = bpos + 1
+        } else if b0 < 224 {
+            bpos = bpos + 2
+        } else if b0 < 240 {
+            bpos = bpos + 3
+        } else {
+            bpos = bpos + 4
+        }
+    }
+    return bpos
+}
+
 fn sha256_bytes_hex(input_bytes: list[i64]) -> str {
     let p2 = sha_u32_pow2()
     let x4 = sha_nibble_xor_table()

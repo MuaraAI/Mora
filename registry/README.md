@@ -53,6 +53,8 @@ Load defaults, optional TOML file (`MORA_REGISTRY_CONFIG`; see [`registry.exampl
 | `MORA_REGISTRY_READ_AUTH` | `read_auth` | `false` | Require Bearer token on `GET /v1/packages*` endpoints too |
 | `MORA_REGISTRY_ALLOW_OVERWRITE` | `allow_overwrite` | `false` | Return `409 Conflict` if `name@version` already exists unless `true` |
 | `MORA_REGISTRY_WORKERS` | `workers` | `1` (max `32`) | OS worker thread count for `http.serve` |
+| `MORA_REGISTRY_MAX_BODY_BYTES` | `max_body_bytes` | `20971520` (`20 MiB`) | Max `PUT` payload size in bytes (`1024..=67108864`, returns `413`) |
+| `MORA_REGISTRY_PUBLISH_RATE_LIMIT` | `publish_rate_limit` | `0` (unlimited) | Rolling 60s `PUT` publish cap across the server (`0..=10000`, returns `429`) |
 
 ---
 
@@ -60,15 +62,32 @@ Load defaults, optional TOML file (`MORA_REGISTRY_CONFIG`; see [`registry.exampl
 
 | Method & Path | Auth | Behavior |
 | --- | --- | --- |
+| `GET /` | Optional (`read_auth`) | Serves the HTML package index (or JSON metadata when `Accept: application/json`) |
 | `GET /health` | Public | Returns `{ ok, service, protocol, version, packages, versions }` |
 | `GET /v1/packages[?q=filter]` | Optional (`read_auth`) | Lists packages sorted by name with `latest_version`, `version_count`, and `total_downloads` |
 | `GET /v1/packages/{name}` | Optional (`read_auth`) | Lists published versions and SHA-256 digests for `{name}` (`404` if missing) |
 | `GET /v1/packages/{name}/{version}` | Optional (`read_auth`) | Returns stored `mora-pkg-v1` JSON bundle (`X-Mora-Pkg-Sha256`, `Cache-Control: immutable`) and increments download count |
-| `PUT /v1/packages/{name}/{version}` | Bearer (`token`) | Validates path safety + `mora.toml` presence + canonical UTF-8 SHA-256 (`400` on mismatch, `401` on bad token, `409` on duplicate version, `201` on success) |
+| `PUT /v1/packages/{name}/{version}` | Bearer (`token`) | Enforces `max_body_bytes` (`413`) + rate limit (`429`) + path safety + `mora.toml` + canonical UTF-8 SHA-256 (`400` invalid, `401` bad token, `409` duplicate, `201` ok) |
 
 ---
 
-## 4. Testing
+## 4. Production Deployment (`Docker` & `systemd`)
+
+```bash
+# Container image (multi-stage build with non-root user and /data SQLite volume)
+docker build -f registry/Dockerfile -t mora-registry:0.3.1 .
+docker run -d --name mora-registry -p 8787:8787 \
+  -e MORA_REGISTRY_TOKEN=replace-with-strong-secret \
+  -v mora-registry-data:/data mora-registry:0.3.1
+
+# Linux systemd host install (expects binary at /usr/local/bin/mora-registry)
+sudo cp registry/deploy/mora-registry.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now mora-registry
+```
+
+---
+
+## 5. Testing
 
 ```bash
 mora check registry/src/main.mr

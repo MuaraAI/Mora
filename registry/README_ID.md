@@ -53,6 +53,8 @@ Membaca nilai default, file TOML opsional (`MORA_REGISTRY_CONFIG`; lihat [`regis
 | `MORA_REGISTRY_READ_AUTH` | `read_auth` | `false` | Mewajibkan token Bearer juga pada endpoint `GET /v1/packages*` |
 | `MORA_REGISTRY_ALLOW_OVERWRITE` | `allow_overwrite` | `false` | Mengembalikan `409 Conflict` bila `name@version` sudah ada kecuali diset `true` |
 | `MORA_REGISTRY_WORKERS` | `workers` | `1` (maks `32`) | Jumlah worker thread OS untuk `http.serve` |
+| `MORA_REGISTRY_MAX_BODY_BYTES` | `max_body_bytes` | `20971520` (`20 MiB`) | Batas ukuran payload `PUT` dalam byte (`1024..=67108864`, mengembalikan `413`) |
+| `MORA_REGISTRY_PUBLISH_RATE_LIMIT` | `publish_rate_limit` | `0` (tanpa batas) | Batas `PUT` publish per 60 detik bergulir (`0..=10000`, mengembalikan `429`) |
 
 ---
 
@@ -60,15 +62,32 @@ Membaca nilai default, file TOML opsional (`MORA_REGISTRY_CONFIG`; lihat [`regis
 
 | Method & Path | Autentikasi | Perilaku |
 | --- | --- | --- |
+| `GET /` | Opsional (`read_auth`) | Menyajikan halaman indeks paket HTML (atau JSON jika `Accept: application/json`) |
 | `GET /health` | Publik | Mengembalikan `{ ok, service, protocol, version, packages, versions }` |
 | `GET /v1/packages[?q=filter]` | Opsional (`read_auth`) | Daftar paket terurut beserta `latest_version`, `version_count`, dan `total_downloads` |
 | `GET /v1/packages/{name}` | Opsional (`read_auth`) | Daftar versi & hash SHA-256 milik `{name}` (`404` jika belum ada) |
 | `GET /v1/packages/{name}/{version}` | Opsional (`read_auth`) | Mengirim bundel JSON `mora-pkg-v1` (`X-Mora-Pkg-Sha256`, `Cache-Control: immutable`) & menaikkan counter unduhan |
-| `PUT /v1/packages/{name}/{version}` | Bearer (`token`) | Memvalidasi keamanan path + keberadaan `mora.toml` + SHA-256 UTF-8 kanonik (`400` jika tidak valid, `401` token salah, `409` versi duplikat, `201` sukses) |
+| `PUT /v1/packages/{name}/{version}` | Bearer (`token`) | Mengecek `max_body_bytes` (`413`) + rate limit (`429`) + keamanan path + `mora.toml` + SHA-256 UTF-8 kanonik (`400` tak valid, `401` token salah, `409` duplikat, `201` sukses) |
 
 ---
 
-## 4. Pengujian
+## 4. Deployment Produksi (`Docker` & `systemd`)
+
+```bash
+# Build image kontainer (multi-stage build dengan user non-root dan volume SQLite /data)
+docker build -f registry/Dockerfile -t mora-registry:0.3.1 .
+docker run -d --name mora-registry -p 8787:8787 \
+  -e MORA_REGISTRY_TOKEN=ganti-dengan-secret-kuat \
+  -v mora-registry-data:/data mora-registry:0.3.1
+
+# Pemasangan layanan systemd di host Linux (binary di /usr/local/bin/mora-registry)
+sudo cp registry/deploy/mora-registry.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now mora-registry
+```
+
+---
+
+## 5. Pengujian
 
 ```bash
 mora check registry/src/main.mr

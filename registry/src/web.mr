@@ -1,0 +1,35 @@
+// Web/JSON index page rendering for mora-registry.
+import "./storage.mr"
+schema IndexBody {
+    service: str
+    protocol: str
+    version: str
+    packages: i64
+    versions: i64
+    endpoints: list[str]
+}
+
+fn html_escape(s: str) -> str {
+    var out = str.replace(s, "&", "&amp;")
+    out = str.replace(out, "<", "&lt;")
+    out = str.replace(out, ">", "&gt;")
+    out = str.replace(out, "\"", "&quot;")
+    out = str.replace(out, "'", "&#39;")
+    return out
+}
+
+fn render_index_html(version: str, stats: RegistryStats, pkgs: list[PackageSummary]) -> str {
+    var rows_html = ""
+    if pkgs.len() == 0 {
+        rows_html = "<tr><td colspan=\"4\" class=\"muted\">No packages published yet.</td></tr>"
+    } else {
+        for pkg in pkgs {
+            let safe_name = html_escape(pkg.name)
+            let safe_ver = html_escape(pkg.latest_version)
+            let safe_desc = html_escape(pkg.description)
+            rows_html = rows_html + "<tr><td><a href=\"/v1/packages/" + safe_name + "\">" + safe_name + "</a></td><td><code>" + safe_ver + "</code> (" + str(pkg.version_count) + ")</td><td>" + safe_desc + "</td><td>" + str(pkg.total_downloads) + "</td></tr>\n"
+        }
+    }
+
+    return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>mora-registry</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#0E1012;color:#F2F0EC;max-width:860px;margin:2rem auto;padding:0 1rem;line-height:1.5}h1{margin:0 0 .25rem;color:#E5481F}.muted{color:#9AA0A6}code,pre{background:#181B20;padding:.15rem .35rem;border-radius:4px}table{width:100%;border-collapse:collapse;margin-top:1rem}th,td{text-align:left;padding:.6rem .75rem;border-bottom:1px solid #262A31}th{color:#9AA0A6;font-weight:600}a{color:#F2F0EC}</style></head><body><h1>mora-registry</h1><p class=\"muted\">Protocol <code>mora-pkg-v1</code> &middot; v" + html_escape(version) + " &middot; " + str(stats.packages) + " packages &middot; " + str(stats.versions) + " versions</p><p>Endpoints: <a href=\"/health\"><code>GET /health</code></a> &middot; <a href=\"/v1/packages\"><code>GET /v1/packages</code></a> &middot; <code>PUT /v1/packages/{name}/{version}</code></p><table><thead><tr><th>Package</th><th>Latest</th><th>Description</th><th>Downloads</th></tr></thead><tbody>" + rows_html + "</tbody></table></body></html>\n"
+}
