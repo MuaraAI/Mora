@@ -334,3 +334,87 @@ fn main() {
         assert!(c.contains("mora_eq_O_i64_E"));
         assert!(c.contains("mora_mark_shared_E4_Expr"));
     }
+
+    #[test]
+    fn emit_c99_includes_win32_and_posix_threading_guards() {
+        let code = r#"
+fn main() {
+    let a = zeros(4, 4)
+    let b = ones(4, 4)
+    print(sum(a @ b))
+}
+"#;
+        let src = SourceFile::new("win32_threads_test.mr", code);
+        let chk = check_source("win32_threads_test.mr", code).unwrap();
+        let mut ir = lower_program(&src, &chk).unwrap();
+        let _ = plan_arenas(&mut ir);
+        let c = emit_c99(&ir);
+        assert!(c.contains("#if defined(_WIN32)"));
+        assert!(c.contains("InitOnceExecuteOnce"));
+        assert!(c.contains("_beginthreadex"));
+        assert!(c.contains("WaitForSingleObject"));
+        assert!(c.contains("__declspec(dllexport)"));
+        assert!(c.contains("pthread_once"));
+        assert!(c.contains("pthread_create"));
+        assert!(c.contains("pthread_join"));
+    }
+
+    #[test]
+    fn driver_formats_msvc_and_posix_c_compiler_args() {
+        use std::ffi::OsStr;
+        use std::path::Path;
+        use std::process::Command;
+
+        let (ov_msvc, is_msvc) = super::driver::select_c_compiler(Some("C:\\MSVC\\cl.exe"), true);
+        assert_eq!(ov_msvc, "C:\\MSVC\\cl.exe");
+        assert!(is_msvc);
+
+        let (ov_posix, is_msvc_posix) = super::driver::select_c_compiler(Some("clang"), false);
+        assert_eq!(ov_posix, "clang");
+        assert!(!is_msvc_posix);
+
+        let mut msvc_cmd = Command::new("cl.exe");
+        super::driver::configure_c_compiler_args(
+            &mut msvc_cmd,
+            true,
+            true,
+            Path::new("tmp.c"),
+            Path::new("out.dll"),
+            true,
+            false,
+            &["user32".to_string()],
+            crate::gpu::GpuTarget::None,
+        );
+        let msvc_args: Vec<String> = msvc_cmd
+            .get_args()
+            .map(|a: &OsStr| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(msvc_args.contains(&"/nologo".to_string()));
+        assert!(msvc_args.contains(&"/O2".to_string()));
+        assert!(msvc_args.contains(&"/LD".to_string()));
+        assert!(msvc_args.contains(&"/Fe:out.dll".to_string()));
+        assert!(msvc_args.contains(&"user32.lib".to_string()));
+        assert!(!msvc_args.iter().any(|a| a.contains("pthread") || a == "-lm"));
+
+        let mut posix_cmd = Command::new("cc");
+        super::driver::configure_c_compiler_args(
+            &mut posix_cmd,
+            false,
+            false,
+            Path::new("tmp.c"),
+            Path::new("out"),
+            false,
+            true,
+            &[],
+            crate::gpu::GpuTarget::None,
+        );
+        let posix_args: Vec<String> = posix_cmd
+            .get_args()
+            .map(|a: &OsStr| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(posix_args.contains(&"-std=c99".to_string()));
+        assert!(posix_args.contains(&"-O3".to_string()));
+        assert!(posix_args.contains(&"-pthread".to_string()));
+        assert!(posix_args.contains(&"-lm".to_string()));
+        assert!(!posix_args.contains(&"-march=native".to_string()));
+    }

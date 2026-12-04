@@ -54,4 +54,4 @@ pacman -Qpi ./dist/mora-0.3.1-1-x86_64.pkg.tar.zst
 
 ## 4. Catatan Platform untuk `--native` di Windows
 
-CLI kompiler & runtime `mora.exe` (`check`, `run`, `--vm`, `build`, `test`, `fmt`, `lsp`) berjalan native penuh di Windows `x86_64`. Khusus `mora build --native` dan `--shared` saat ini menghasilkan source C99 yang memakai `<pthread.h>` dan memanggil `cc -std=c99 -O3 -pthread` ([`src/codegen_native.rs`](../src/codegen_native.rs)), sehingga kompilasi AOT C99 di Windows memerlukan MinGW-w64 / MSYS2 / WSL hingga backend thread Win32 native ditambahkan.
+CLI kompiler & runtime `mora.exe` (`check`, `run`, `--vm`, `build`, `test`, `fmt`, `lsp`) berjalan native penuh di Windows `x86_64`. `mora build --native` dan `--shared` kini juga memancarkan threading Win32 native (`_beginthreadex` / `InitOnceExecuteOnce`) serta mendeteksi otomatis `cl` (MSVC Build Tools), `clang`, `gcc`, atau `MORA_CC` di Windows (hanya `C99_OS_RUNTIME` subproses `proc.run` yang tetap khusus POSIX).
