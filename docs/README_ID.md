@@ -10,7 +10,7 @@
 
 > Bahasa: [English](README.md) | **Bahasa Indonesia**
 
-Selamat datang di dokumentasi teknis lengkap **Mora (`.mr`)**, bahasa pemrograman AI-first dari **MuaraAI** (`v0.3.0`, Apache-2.0).
+Selamat datang di dokumentasi teknis lengkap **Mora (`.mr`)**, bahasa pemrograman AI-first dari **MuaraAI** (`v0.4.0`, Apache-2.0).
 
 ---
 
@@ -33,13 +33,13 @@ Selamat datang di dokumentasi teknis lengkap **Mora (`.mr`)**, bahasa pemrograma
 | --- | --- | --- | --- |
 | **Pusat Dokumentasi** | [README_ID.md](README_ID.md) | [README.md](README.md) | Peta navigasi & jalur baca |
 | **Memulai Cepat** | [getting-started_ID.md](getting-started_ID.md) | [getting-started.md](getting-started.md) | Build dari source, tur 5 menit check/run/test/build/native, setup `.env` |
-| **Panduan Bahasa** | [language-guide_ID.md](language-guide_ID.md) | [language-guide.md](language-guide.md) | Sintaks `{ }`, `import` + `mora.toml`, `schema`/`enum`/`Option`/`Result`/`match`/`?`, CoW `let`/`var`, `map`/`chan`, `test`, `fmt` |
+| **Panduan Bahasa** | [language-guide_ID.md](language-guide_ID.md) | [language-guide.md](language-guide.md) | Sintaks `{ }`, `import` + `mora.toml`, `schema`/`enum`/`impl`/`Option`/`Result`/`match`/`?`, CoW `let`/`var`, `map`/`chan`, `test`, `fmt` |
 | **Tensor, Transformer & Autograd** | [tensors-and-autograd_ID.md](tensors-and-autograd_ID.md) | [tensors-and-autograd.md](tensors-and-autograd.md) | Shape literal/aljabar simbolik/`?N`, `@` & broadcasting, aktivasi/loss, 7 op Transformer, `autograd.*`, GGUF |
 | **AI Agent & Stdlib** | [agents-and-stdlib_ID.md](agents-and-stdlib_ID.md) | [agents-and-stdlib.md](agents-and-stdlib.md) | `llm.ask`/`chat`/`stream`/`embed`, `mcp.*`, `db.*`, `http.request`/`sse`/`serve`, `toml.parse`, `chan[T]`/`select`, `proc.*`, `unix.*`, `os.*`, `fs.*`, `py.*` |
 | **Native AOT, VM & C FFI** | [native-aot-and-vm_ID.md](native-aot-and-vm_ID.md) | [native-aot-and-vm.md](native-aot-and-vm.md) | Matriks backend (`E0501`), Mora IR, `--hybrid` offload, Arena Planner, `--vm`, `--native`/`--shared`, `extern fn`, GGUF C99, `morac` |
 | **CLI, Diagnostik & LSP** | [cli-and-diagnostics_ID.md](cli-and-diagnostics_ID.md) | [cli-and-diagnostics.md](cli-and-diagnostics.md) | Semua subperintah/flag (`pkg`/`publish`/`--hybrid`), env var, tabel kode `E0101`-`E0501`, `--json`, LSP 3.17 |
 | **Benchmark & Metodologi** | [benchmarks_ID.md](benchmarks_ID.md) | [benchmarks.md](benchmarks.md) | Suite 1 AI Agent, Suite 2 Compute Native, dan Suite 3 MCP Server |
-| **Cakupan & Roadmap** | [roadmap_ID.md](roadmap_ID.md) | [roadmap.md](roadmap.md) | Fase 1-4 selesai (`v0.3.0`), cakupan jujur, dan peningkatan berikutnya |
+| **Cakupan & Roadmap** | [roadmap_ID.md](roadmap_ID.md) | [roadmap.md](roadmap.md) | Fase 1-4 selesai, ekosistem Fase 5 (`v0.4.0`) & method `impl`, cakupan jujur, dan peningkatan berikutnya |
 
 ---
 

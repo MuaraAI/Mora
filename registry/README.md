@@ -75,10 +75,10 @@ Load defaults, optional TOML file (`MORA_REGISTRY_CONFIG`; see [`registry.exampl
 
 ```bash
 # Container image (multi-stage build with non-root user and /data SQLite volume)
-docker build -f registry/Dockerfile -t mora-registry:0.3.1 .
+docker build -f registry/Dockerfile -t mora-registry:0.4.0 .
 docker run -d --name mora-registry -p 8787:8787 \
   -e MORA_REGISTRY_TOKEN=replace-with-strong-secret \
-  -v mora-registry-data:/data mora-registry:0.3.1
+  -v mora-registry-data:/data mora-registry:0.4.0
 
 # Linux systemd host install (expects binary at /usr/local/bin/mora-registry)
 sudo cp registry/deploy/mora-registry.service /etc/systemd/system/

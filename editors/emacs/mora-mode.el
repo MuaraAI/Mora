@@ -20,12 +20,12 @@
 (defconst mora-font-lock-keywords
   (let* ((kw-re (regexp-opt '("if" "else" "while" "for" "in" "break" "continue"
                               "return" "try" "catch" "spawn" "match" "select"
-                              "default" "fn" "extern" "schema" "enum" "import"
-                              "test" "let" "var") 'symbols))
+                              "default" "fn" "extern" "schema" "enum" "impl"
+                              "import" "test" "let" "var") 'symbols))
          (type-re (regexp-opt '("f32" "i64" "bool" "str" "list" "map" "chan"
                                 "Option" "Result" "Task" "Request" "Response"
                                 "ProcResult" "ChildProc" "UnixListener"
-                                "UnixStream" "error") 'symbols))
+                                "UnixStream" "error" "Self") 'symbols))
          (ns-re (concat "\\b"
                         (regexp-opt '("llm" "http" "json" "toml" "fs" "env"
                                       "gguf" "autograd" "py" "mcp" "db" "str"
@@ -33,15 +33,16 @@
                                     t)
                         "\\s-*\\."))
          (builtin-re (regexp-opt '("rmsnorm" "silu" "rope" "embed" "cache_write"
-                                   "kv_attention" "causal_attention" "zeros" "ones"
-                                   "rand" "relu" "transpose" "exp" "log" "sigmoid"
-                                   "tanh" "softmax" "argmax" "sum" "mean" "mse_loss"
+                                   "kv_attention" "causal_attention" "swiglu_ffn"
+                                   "zeros" "ones" "rand" "relu" "transpose"
+                                   "exp" "log" "sigmoid" "tanh" "softmax"
+                                   "argmax" "sum" "mean" "mse_loss"
                                    "cross_entropy" "l2_norm" "cosine_sim" "topk"
                                    "chan" "timeout" "assert" "assert_eq"
                                    "assert_near" "print" "len" "str" "int"
                                    "float" "append" "join")
                                  'symbols))
-         (const-re (regexp-opt '("true" "false" "Some" "None" "Ok" "Err") 'symbols)))
+         (const-re (regexp-opt '("true" "false" "Some" "None" "Ok" "Err" "self") 'symbols)))
     `((,kw-re . font-lock-keyword-face)
       (,type-re . font-lock-type-face)
       (,ns-re 1 font-lock-preprocessor-face)

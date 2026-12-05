@@ -6,7 +6,7 @@
 
 > Bahasa: [English](README.md) | **Bahasa Indonesia**
 
-Mora adalah bahasa pemrograman dari MuaraAI (`v0.3.0`, Apache-2.0) untuk menulis AI agent, orkestrator daemon, MCP server, dan komputasi tensor CPU/GPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur & tool-calling multi-turn (`schema`, `llm.ask`, `llm.chat`, `llm.stream`), tipe sum `enum` / `Option[T]` / `Result[T, E]` dengan `match` exhaustive serta propagasi `?`, konkurensi terstruktur (`spawn`/`join`, `chan[T]`, `select`), pipe stdio subproses (`proc.spawn`), Unix domain socket (`unix.*`), HTTP/SSE berkustomisasi header (`http.request`/`http.sse`), parser TOML (`toml.parse`), SQLite + vector store tersemat (`db.*`), MCP server (`mcp.*`), serta dependensi `mora.toml`/`mora.lock` (`path`, `git`, dan registry `mora publish`) langsung di inti bahasa, dilengkapi kompiler *self-hosting* `morac` 13 modul (`compiler/`), lalu mengkompilasinya menjadi bundel AST biner `mora-rt` mandiri (`1.60-4.14 MiB`) atau executable C99 native `~49 KiB` (`--native`).
+Mora adalah bahasa pemrograman dari MuaraAI (`v0.4.0`, Apache-2.0) untuk menulis AI agent, orkestrator daemon, MCP server, dan komputasi tensor CPU/GPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur & tool-calling multi-turn (`schema`, `llm.ask`, `llm.chat`, `llm.stream`), blok `impl` & method pada `schema` / `enum` (`Type::fn`, `self`, `var self`, `Self`), tipe sum `enum` / `Option[T]` / `Result[T, E]` dengan `match` exhaustive serta propagasi `?`, konkurensi terstruktur (`spawn`/`join`, `chan[T]`, `select`), pipe stdio subproses (`proc.spawn`), Unix domain socket (`unix.*`), HTTP/SSE berkustomisasi header (`http.request`/`http.sse`), parser TOML (`toml.parse`), SQLite + vector store tersemat (`db.*`), MCP server (`mcp.*`), starter `mora init --template`, serta dependensi `mora.toml`/`mora.lock` (`path`, `git`, dan registry `mora publish`) langsung di inti bahasa, dilengkapi kompiler *self-hosting* `morac` 13 modul (`compiler/`), lalu mengkompilasinya menjadi bundel AST biner `mora-rt` mandiri (`1.60-4.14 MiB`) atau executable C99 native `~49 KiB` (`--native`, `pthread` POSIX & Win32 `_beginthreadex`).
 
 ## Masalah yang Dipecahkan & Cara Kerja Mora
 
@@ -190,7 +190,7 @@ Di Windows (`x86_64` PowerShell, otomatis menambahkan lokasi ke User `PATH`):
 irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
 ```
 
-Tersedia juga installer GUI Windows (`mora-0.3.0-setup-x86_64.exe`), paket `.deb` (`amd64` atau `arm64`), paket `pacman` Arch/CachyOS (`.pkg.tar.zst`), dan arsip `.tar.gz` di halaman [GitHub Releases](https://github.com/MuaraAI/Mora/releases) (rincian lengkap di [`packaging/README_ID.md`](packaging/README_ID.md)). Catatan: arsip rilis kini ikut menyertakan `mora`, `mora-rt`, dan `mora-rt-slim`.
+Tersedia juga installer GUI Windows (`mora-0.4.0-setup-x86_64.exe`), paket `.deb` (`amd64` atau `arm64`), paket `pacman` Arch/CachyOS (`.pkg.tar.zst`), dan arsip `.tar.gz` di halaman [GitHub Releases](https://github.com/MuaraAI/Mora/releases) (rincian lengkap di [`packaging/README_ID.md`](packaging/README_ID.md)). Catatan: arsip rilis kini ikut menyertakan `mora`, `mora-rt`, dan `mora-rt-slim`.
 
 ### Build dari Source
 

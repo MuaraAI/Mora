@@ -17,7 +17,7 @@ Guide for writing valid **Mora** code that passes `mora check` on the first run 
 mora check [file.mr] [--json]               # Parse, resolve imports + mora.toml, verify types + shapes
 mora run [file.mr] [--trace] [--vm] [--hybrid] [-- <args...>] # Run via Interpreter, Bytecode VM, or Hybrid offload
 mora build [file.mr] -o app [--slim] [--hybrid]               # Bundle project + runtime (MORA_BUNDLE_V02!)
-mora init [dir] [--name pkg] [--json]       # Scaffold mora.toml + src/main.mr
+mora init [dir] [--name pkg] [--template T] # Scaffold mora.toml + src/main.mr (default|agent|mcp|daemon|tensor)
 mora pkg <list|check|add|lock|publish> ...  # Manage path/git/registry dependencies + SHA-256 mora.lock
 mora publish [--registry url] [--dry-run]   # Publish mora-pkg-v1 package bundle to registry
 mora fmt file.mr... [--check]               # Canonical formatting (preserves comments)
@@ -27,7 +27,7 @@ mora lsp                                    # LSP 3.17 server over stdio (used b
 
 ## Syntax, Modules & Value Semantics (Copy-on-Write)
 
-- Use `{ }` **without semicolons (`;`)**. Top-level items may ONLY be: `import "..."`, `schema`, `enum`, `fn`, `extern fn`, or `test "name" { ... }` (`fn main()` is required for `run`/`build`, optional for `mora test`).
+- Use `{ }` **without semicolons (`;`)**. Top-level items may ONLY be: `import "..."`, `schema`, `enum`, `impl`, `fn`, `extern fn`, or `test "name" { ... }` (`fn main()` is required for `run`/`build`, optional for `mora test`).
 - **Test assertions:** `assert(cond[, msg])`, `assert_eq(left, right)` (matching type), and `assert_near(a: f32, b: f32, tol: f32)` (failures raise `E0408` / `e.kind == "assertion"`).
 - **Multi-file & package `import`:** `import "./rel/path.mr"` resolves relative to the importing file; `import "pkg"` / `import "pkg/sub"` resolves `[dependencies]` (`path`, `git`, or registry `version`) from the nearest `mora.toml`. Diamond imports are deduplicated automatically; missing paths, undeclared packages, or import cycles fail with `E0204`. Errors map cleanly back to the original `file:line`.
 - **Functions:** MUST declare `-> ReturnType` when returning a value (omitting `->` means `void`).
@@ -38,6 +38,9 @@ mora lsp                                    # LSP 3.17 server over stdio (used b
   - `match val { Action::Reply(s) => s, Action::Empty => "none" }` verifies exhaustiveness statically (`E0310`).
   - `Option[T]` / `Result[T, E]` methods: `.is_some()`, `.is_none()`, `.is_ok()`, `.is_err()`, `.unwrap_or(default)`, `.ok()`, `.err()`.
   - Postfix `expr?` propagates `None`/`Err` from `Option[T]`/`Result[T, E]` functions (bypasses `try/catch`; return type checked via `E0306`).
+- **Methods & `impl` blocks (`schema` & `enum`):**
+  - `impl Layer { fn new(d: i64) -> Self { ... }, fn run(self, x: f32[B, 4]) -> f32[B, 2] { ... }, fn step(var self) { ... } }`.
+  - Associated functions use `Type::fn(...)`; `Self` resolves to the target type; `var self` requires a mutable `var` receiver (`E0308` on `let`) and performs copy-in/copy-out write-back; user methods shadow built-ins cleanly.
 - **Mutability & Copy-on-Write:**
   - `let x = 1` is immutable; `var x = 1` is mutable (`x = 2`, `xs.push(v)`, `xs[0] = v`, `m["k"] = 1`, `m.remove("k")`, `s.field = v`).
   - Empty lists and empty maps MUST declare an explicit type: `var items: list[str] = []`, `var counts: map[str, i64] = {}`.

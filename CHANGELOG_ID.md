@@ -10,6 +10,24 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ---
 
+## [0.4.0] - 2026-12-05
+
+### Ditambahkan
+- **Blok `impl` & Method pada `schema` dan `enum` (PR #31):** Menambahkan dukungan penuh `impl Target { ... }` di Lexer, Parser, Type/Shape Checker, Interpreter, Bundler V2 (`MORA_BUNDLE_V02!`), IR/Arena Planner/GPU/Bytecode VM, C99 AOT native (`mora_m<len>_<T>_<m>`), Formatter, LSP 3.17 (hover, simbol outline, completion `Type::`/`obj.`), dan `morac` *self-hosted* 3 tahap (`mc_m<len>_<T>_<m>`, terverifikasi di `p32_v04_impl_methods_full_stack`):
+  - Fungsi/konstruktor asosiasi (`Type::fn(...)`), resolusi `Self` di tipe, struct literal, dan varian (`Self::Variant`), method immutabel `self`, serta method mutasi `var self` (`E0308` pada `let`, write-back copy-in/copy-out pada field bersarang, elemen list terindeks, `return` awal, `spawn`, dan postfix `?`).
+  - Nama method pengguna mendahului method built-in tanpa bentrok (mis. `.len()`, `.get()`) dan menyatukan dimensi tensor simbolik (`f32[B, 4] -> f32[B, 2]`).
+  - Menambahkan contoh idiomatik [`examples/impl_methods.mr`](examples/impl_methods.mr) dan menyelaraskan grammar/snippet editor (`editors/vscode/`, `editors/neovim/`, `editors/emacs/`).
+- **Threading Win32 Native & Driver Compiler C Windows (PR #30):** Mengganti `#include <pthread.h>`/`<unistd.h>` tanpa syarat di [`src/codegen_native/runtime/preamble.c`](src/codegen_native/runtime/preamble.c) dengan guard `_WIN32` (`_beginthreadex`, `InitOnceExecuteOnce`, `__declspec(dllexport)`) vs POSIX, serta memperbarui `src/codegen_native/driver.rs` untuk mendeteksi otomatis `MORA_CC`, MSVC `cl`, `clang`, atau `gcc` dengan flag kompilasi yang sesuai.
+- **Paket Produksi `mora-registry` (PR #29):** Menambahkan [`registry/Dockerfile`](registry/Dockerfile), unit `systemd` [`registry/deploy/mora-registry.service`](registry/deploy/mora-registry.service), penjaga batas ukuran `max_body_bytes` (`413`) serta rate limit publish 60 detik (`429` + `Retry-After`), dan halaman indeks HTML/JSON di `GET /` (`registry/src/web.mr`).
+- **Templat Proyek `mora init --template` (PR #28):** Menambahkan `--template <default|agent|mcp|daemon|tensor>` ke `mora init` (`src/manifest.rs`, `src/cli.rs`) untuk langsung membuat `mora.toml` + `src/main.mr` + blok `test` terformat rapi untuk proyek AI agent, MCP server, daemon orchestrator, maupun tensor native (`p31_init_templates_check_fmt_test_and_run`).
+
+### Diubah & Pemaketan
+- **Modernisasi GitHub Actions Node 24 (PR #28):** Memperbarui workflow CI dan rilis ke aksi kompatibel Node 24 (`actions/checkout@v5`, `actions/setup-node@v5`, `actions/upload-artifact@v6`, `actions/download-artifact@v7`, `actions/github-script@v8`).
+- **Pinning Checksum Terverifikasi (PR #27):** Menyematkan hash SHA-256 `v0.3.1` terverifikasi di [`packaging/homebrew/mora.rb`](packaging/homebrew/mora.rb) dan [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD).
+- **Sinkronisasi Dokumentasi Dwibahasa & AI Skills:** Memperbarui `README*.md`, `SKILL.md`, `skills/mora*/SKILL.md`, `llms.txt`, dan `docs/*` (EN + ID) untuk `v0.4.0` (method `impl`, `--template`, `MORA_CC`, C99 Win32 native, dan status Fase 5).
+
+---
+
 ## [0.3.1] - 2026-12-04
 
 ### Ditambahkan

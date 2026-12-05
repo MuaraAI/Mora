@@ -75,10 +75,10 @@ Membaca nilai default, file TOML opsional (`MORA_REGISTRY_CONFIG`; lihat [`regis
 
 ```bash
 # Build image kontainer (multi-stage build dengan user non-root dan volume SQLite /data)
-docker build -f registry/Dockerfile -t mora-registry:0.3.1 .
+docker build -f registry/Dockerfile -t mora-registry:0.4.0 .
 docker run -d --name mora-registry -p 8787:8787 \
   -e MORA_REGISTRY_TOKEN=ganti-dengan-secret-kuat \
-  -v mora-registry-data:/data mora-registry:0.3.1
+  -v mora-registry-data:/data mora-registry:0.4.0
 
 # Pemasangan layanan systemd di host Linux (binary di /usr/local/bin/mora-registry)
 sudo cp registry/deploy/mora-registry.service /etc/systemd/system/

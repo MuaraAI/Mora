@@ -36,6 +36,34 @@
     ],
     "description": "Define a Mora sum type enum"
   },
+  "Mora Impl Block": {
+    "prefix": "impl",
+    "body": [
+      "impl ${1:Type} {",
+      "\tfn new(${2:val: i64}) -> Self {",
+      "\t\treturn $1 { ${3:field}: $2 }",
+      "\t}",
+      "",
+      "\tfn get(self) -> ${4:i64} {",
+      "\t\treturn self.$3",
+      "\t}",
+      "",
+      "\tfn update(var self, ${5:delta: i64}) {",
+      "\t\t${0:self.$3 = self.$3 + $5}",
+      "\t}",
+      "}"
+    ],
+    "description": "Define an impl block with associated constructor, immutable method, and var self mutating method"
+  },
+  "Mora Impl Method": {
+    "prefix": "method",
+    "body": [
+      "fn ${1:name}(${2:self}) -> ${3:i64} {",
+      "\t${0:return self.value}",
+      "}"
+    ],
+    "description": "Define a method inside an impl block"
+  },
   "Mora Match": {
     "prefix": "match",
     "body": [

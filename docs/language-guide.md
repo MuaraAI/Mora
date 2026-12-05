@@ -14,6 +14,7 @@ Mora (`.mr`) combines concise brace syntax, Copy-on-Write (CoW) value semantics,
   - `import "./rel/path.mr"` or `import "pkg"`
   - `schema Name { ... }`
   - `enum Name { Variant, Payload(T1, T2) }`
+  - `impl Name { fn ... }`
   - `fn name(...) -> Ret { ... }` (omit `-> Ret` for `void`)
   - `extern fn name(...) -> Ret`
   - `test "description" { ... }`
@@ -115,11 +116,41 @@ Mora enforces explicit mutability with value semantics (Copy-on-Write):
 
 ---
 
-## 5. Functions & Expressions
+## 5. Functions, Expressions & `impl` Methods
 
 - Functions returning a value **must** declare `-> ReturnType`; omitting `->` declares `void`.
 - Missing return paths in non-`void` functions are rejected statically (`E0310`).
 - Operators: arithmetic `+`, `-`, `*`, `/` (scalars & elementwise broadcasting tensors), matrix multiplication `@`, comparisons `==`, `!=`, `<`, `<=`, `>`, `>=`, and boolean `&&`, `||`, `!`.
+
+### `impl` Blocks & Methods (`schema` and `enum`)
+
+Attach associated constructors and methods directly to any `schema` or `enum` with `impl Name { ... }`:
+
+```text
+schema Counter {
+    value: i64
+}
+
+impl Counter {
+    fn new(start: i64) -> Self {
+        return Counter { value: start }
+    }
+
+    fn get(self) -> i64 {
+        return self.value
+    }
+
+    fn add(var self, delta: i64) -> i64 {
+        self.value = self.value + delta
+        return self.value
+    }
+}
+```
+
+- **Associated functions (`Type::fn(...)`):** Functions inside `impl` without a `self` receiver are called as `Counter::new(10)`. `Self` resolves to the target `schema` or `enum` across types, struct literals, and variant paths (`Self::Variant`).
+- **Immutable methods (`self`):** Called on any `let` or `var` value (`c.get()`), receiving a read-only CoW snapshot of `self`. User-defined method names shadow built-in collection/string methods cleanly on user types.
+- **Mutating methods (`var self`):** Require a mutable `var` receiver (`var c = Counter::new(0); c.add(5)`, or mutable nested fields / list elements) and reject `let` receivers statically with `E0308`. Updates copy back cleanly across early `return` and `?` propagation.
+- **Symbolic tensor methods:** Method signatures on `schema` / `enum` support symbolic tensor dimensions (e.g. `fn forward(self, x: f32[B, 4]) -> f32[B, 2]`), unified per call site and compiled natively across Interpreter, `--vm`, `--native`, and self-hosted `morac`.
 
 ---
 

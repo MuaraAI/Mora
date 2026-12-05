@@ -349,7 +349,7 @@ fn cmd_run(args: list[str]) -> i64 {
 }
 
 fn print_usage() {
-    print("morac 0.3.1 (Stage 2c Self-Hosting Mora Compiler)")
+    print("morac 0.4.0 (Stage 2c Self-Hosting Mora Compiler)")
     print("Usage:")
     print("  morac check [file.mr]")
     print("  morac run [file.mr] [-- <args...>]")
@@ -367,7 +367,7 @@ fn run_cli(args: list[str]) -> i64 {
     }
     let cmd = args[0]
     if cmd == "version" || cmd == "--version" || cmd == "-V" {
-        print("morac 0.3.1")
+        print("morac 0.4.0")
         return 0
     }
     if cmd == "help" || cmd == "--help" || cmd == "-h" {

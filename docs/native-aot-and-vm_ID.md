@@ -12,7 +12,7 @@ Ketiga mode eksekusi memakai parser, resolver `import`, dan static shape checker
 
 | Fitur Bahasa | Interpreter (`mora run` / bundle) | Bytecode VM (`--vm`) | Native C99 AOT (`--native` / `--shared`) |
 | --- | --- | --- | --- |
-| Fungsi, `schema` (termasuk field `str`, `list[T]`, `map[K, V]`, `ProcResult`, `schema` bersarang), kontrol alur (`if`, `while`, `for 0..n`), `import` | Ya | Numerik/Tensor/`schema` dasar (`list`/`map`/`ProcResult` -> `E0501`) | Ya |
+| Fungsi, `schema` (termasuk field `str`, `list[T]`, `map[K, V]`, `ProcResult`, `schema` bersarang), blok `impl` (`Type::fn`, `self`, `var self`), kontrol alur (`if`, `while`, `for 0..n`), `import` | Ya | Numerik/Tensor/`schema`/`impl` dasar (`list`/`map`/`ProcResult` -> `E0501`) | Ya |
 | `list[T]`, `map[K, V]`, `for .. in list[T]`, `.push`, `append`, `.get`/`.has`/`.remove`/`.keys`/`.values`, `enum` (termasuk `list[Self]`/`map[K, Self]`), `Option[T]`, `Result[T, E]`, `match` exhaustive, postfix `?`, `str.*` (`split`, `replace`, `slice`, `join`, `byte_at`, `from_byte`, ...), `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`, `io.{eprint, read_line}` | Ya | `E0501` | Ya (`C99_SYS_RUNTIME` / `C99_OS_RUNTIME` kondisional, nol overhead jika tak dipakai) |
 | Tensor `f32[...]`, `@`, broadcasting `+ - * /`, aktivasi, loss | Ya | Ya | Ya (Auto-SIMD AVX2/NEON + `pthread`) |
 | 7 op Transformer (`silu`, `rmsnorm`, `embed`, `rope`, `cache_write`, `kv_attention`, `causal_attention`) | Ya | Ya | Ya |
@@ -62,8 +62,8 @@ Pada source C99 yang dihasilkan (`src/codegen_native/`):
 
 Catatan: Mora juga menyertakan kompiler *self-hosting* `morac` 13 modul berpenulisan murni Mora di [`compiler/`](../compiler/mora.toml) yang mengkompilasi executable native C99 (lengkap dengan pengecek shape simbolik `E0301`-`E0305`, op NN/Transformer, autograd, GGUF, `fmt`, `test`, `run`, serta `mora.toml`/`mora.lock`) dan mereplikasi dirinya identik (`stage2.c == stage3.c`).
 - Perkalian matriks 2D memakai kernel *cache-blocked* yang ramah auto-vectorization kompiler (**AVX2/FMA** di x86_64, **ARM NEON** di AArch64 dengan `--native`, atau vektorisasi portabel dengan `--portable`).
-- Worker thread otomatis memparalelkan baris lewat POSIX threads (`pthread_create`) saat `threads > 1 && m >= 16 && (m * k * n) >= 262144`.
-- Atur batas thread saat runtime dengan **`MORA_NUM_THREADS`** (`1..=32`; default membaca `_SC_NPROCESSORS_ONLN`, fallback `1`):
+- Worker thread otomatis memparalelkan baris lewat POSIX threads (`pthread_create`) atau thread Win32 native (`_beginthreadex` dan `InitOnceExecuteOnce` di Windows) saat `threads > 1 && m >= 16 && (m * k * n) >= 262144`. `driver.rs` mendeteksi otomatis `MORA_CC`, MSVC `cl`, `clang`, atau `gcc`/`cc`.
+- Atur batas thread saat runtime dengan **`MORA_NUM_THREADS`** (`1..=32`; default membaca `_SC_NPROCESSORS_ONLN` di POSIX / jumlah CPU aktif di Windows, fallback `1`):
 
 ```bash
 MORA_NUM_THREADS=1 ./mlp_native

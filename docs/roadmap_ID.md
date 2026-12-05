@@ -1,18 +1,18 @@
-# Cakupan Jujur v0.3, Skenario Paling Cocok & Roadmap
+# Cakupan Jujur v0.4, Skenario Paling Cocok & Roadmap
 
 > Bahasa: [English](roadmap.md) | **Bahasa Indonesia**
 
-Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.3.0**, kapan sebaiknya tidak memilih Mora terlebih dulu, dan ringkasan pencapaian Fase 1-4.
+Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.4.0**, kapan sebaiknya tidak memilih Mora terlebih dulu, dan ringkasan pencapaian Fase 1-4 serta Fase 5.
 
 ---
 
-## 1. Skenario Terbaik untuk Mora v0.3.0 Saat Ini
+## 1. Skenario Terbaik untuk Mora v0.4.0 Saat Ini
 
 1. **AI Agent CLI Cepat, MCP Server, Ekstraktor JSON Ketat & Gateway Edge:**
    - Binary bundle tunggal (`mora build`) kini berukuran **`~3.74 MiB`** dengan `mora-rt` penuh (`3,917,344 B`) atau **`~1.20 MiB`** (stub `1,258,424 B` / bundle `1,258,853 B`, **`72.9%` lebih kecil** dari CLI penuh `4,645,408 B`) lewat `--slim` / `--no-default-features`, disertai cold-start MCP IDE `6.03 ms` dan Peak RSS `~6.4 MiB` (`6.94 ms` di baseline Suite 1), jauh mengungguli `bun --compile` (`109.2 MB`), Node (`~79–104 MiB` RSS), serta Python (`~14–60 MiB` RSS).
    - Validasi JSON schema ketat + retry otomatis (`llm.ask(prompt, Schema)`), SSE token streaming (`llm.stream`), konkurensi tanpa `async`/`await` (`spawn`/`join`), pool koneksi HTTP/1.1 keep-alive, `http.serve` multi-worker, SQLite WAL + store vektor `f32` tersemat (`db.*`), serta MCP server `mcp.*` memangkas drastis boilerplate (`44–92 LOC` vs `166–366 LOC`) tanpa dependensi eksternal.
 2. **Binary Inferensi Tensor, Autograd & GGUF Offline (`--native`, `--gpu`):**
-   - `mora build --native` mengkompilasi MLP, Transformer, loop training autograd, serta loader `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K` (`Q4_K_M`)/`Q6_K` GGUF menjadi ELF mandiri **`~49.2–74 KiB`** yang hanya menautkan `libc`/`libm`/`libpthread` sistem.
+   - `mora build --native` mengkompilasi MLP, Transformer, alur method `impl`, loop training autograd, serta loader `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K` (`Q4_K_M`)/`Q6_K` GGUF menjadi ELF mandiri **`~49.2–74 KiB`** yang hanya menautkan `libc`/`libm`/`libpthread` sistem (atau executable Win32 `_beginthreadex` native di Windows melalui `cl`/`clang`/`gcc`/`MORA_CC`).
    - Menambahkan `--gpu` (`auto` / `vulkan`) menurunkan subgraf terfusi `MatMul + Bias + Aktivasi` (`GPU_MATMUL_FUSED`) dan operasi tensor ke shader compute SPIR-V Vulkan 1.0 secara live (`~63.2 KiB` ELF, nol dependensi `<vulkan/vulkan.h>` lewat dynamic loading `libvulkan.so.1`, dengan fallback otomatis CPU AVX2/NEON saat `MORA_GPU=0` atau tanpa GPU), sementara `--gpu=cuda` / `--gpu=metal` / `--emit-gpu` menghasilkan kernel dan runtime CUDA C++ serta Metal.
    - Berkat GEMM *cache-blocked* multi-core `pthread` + AVX2/FMA (atau ARM NEON) serta reset Arena O(1) per iterasi, `--native` mengungguli Mojo 1.2 SIMD 1-thread, NumPy OpenBLAS, Julia cold JIT, dan PyTorch CPU pada komputasi MLP dense sambil menjaga jaminan shape compile-time (`E0301`–`E0304`).
 3. **Kernel Aman-Shape yang Diekspor ke C & Python (`--shared`):**
@@ -22,10 +22,10 @@ Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.3.0**, kap
 
 ---
 
-## 2. Keterbatasan Jujur v0.3
+## 2. Keterbatasan Jujur v0.4
 
 - **Cakupan Komputasi GPU:** Vulkan 1.0 Compute (`--gpu=vulkan` / `--gpu=auto`) mengeksekusi kernel GPU secara live untuk `GPU_MATMUL_FUSED`, `MatMul` 2D@2D, dan operasi elemen berbentuk sama; `--gpu=cuda` dan `--gpu=metal` memancarkan source runtime `.cu` / `.mm` serta kernel `--emit-gpu` (kompilasi host membutuhkan NVIDIA `nvcc` atau Metal SDK macOS). Training multi-GPU terdistribusi dan serving LLM skala besar tetap lebih tepat di PyTorch, JAX, atau engine inferensi khusus.
-- **Pemisahan Interpreter vs Native (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, `json.*` non-literal, `toml.*`, `py.*`, `gguf.save`, `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, dan `try`/`catch` berjalan di Interpreter/Bundler (`E0501` di `--vm`/`--native`), sementara `str.*`, `list[T]`, `map[K, V]`, `for-in`, `schema` penuh, `enum` (termasuk AST rekursif via `list[Self]`/`map[K, Self]`), `Option[T]`, `Result[T, E]`, `match` exhaustive, operator postfix `?`, `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`/`ProcResult`, dan `io.{eprint, read_line}` dikompilasi langsung ke C99 mandiri lewat `--native` (`C99_SYS_RUNTIME` / `C99_OS_RUNTIME`).
+- **Pemisahan Interpreter vs Native (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, `json.*` non-literal, `toml.*`, `py.*`, `gguf.save`, `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, dan `try`/`catch` berjalan di Interpreter/Bundler (`E0501` di `--vm`/`--native`), sementara `str.*`, `list[T]`, `map[K, V]`, `for-in`, `schema` penuh, `enum` (termasuk AST rekursif via `list[Self]`/`map[K, Self]`), blok/method `impl` (`Type::fn`, `self`, `var self`), `Option[T]`, `Result[T, E]`, `match` exhaustive, operator postfix `?`, `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`/`ProcResult`, dan `io.{eprint, read_line}` dikompilasi langsung ke C99 mandiri lewat `--native` (`C99_SYS_RUNTIME` / `C99_OS_RUNTIME`).
 - **Cakupan Orkestrasi Daemon & Sistem (Fase 4 Selesai):** Tahap 0.1 (`map[K, V]`, `proc.run`, `os.args`/`os.exit`, byte `str`), Tahap 0.2a (`--native` C99 untuk `str.*`, `list[T]`, `for-in`, dan `schema` penuh), Tahap 0.2b (`--native` C99 untuk `map[K, V]`, `fs.*`, `os.{args, exit}`, `proc.run`, dan `io.{eprint, read_line}`), Tahap 0.2c (`--native` C99 untuk `enum`, `Option[T]`, `Result[T, E]`, `match` exhaustive, dan postfix `?`), Tahap 1 (`compiler/`, kompiler *self-hosting* `morac` murni `.mr` dengan bootstrap *fixed-point* 3 tahap), Tahap 2a (pengecek shape tensor simbolik `E0301`-`E0305`, kernel NN/Transformer, autograd reverse-mode, dan reader GGUF `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K`/`Q6_K` di dalam `morac`), Tahap 2b (`morac fmt`, `morac test`, `morac run`, dan resolusi dependensi `path` + `git` `mora.toml`/`mora.lock` di 13 modul `.mr`), Tahap 2c (paritas `morac` untuk literal integer `0o`/`0x`, `os.pid()`/`os.chmod()`, dan resolusi dependensi registry jarak jauh `mora-pkg-v1` dengan verifikasi SHA-256 serta cache offline), Tahap 3a (`proc.spawn` / `ChildProc` pipe stdio baris demi baris non-blocking, timeout, dan `kill()` process-group), Tahap 3b (`chan[T]` kanal bertipe + `select` *cancel-safe* adil), Tahap 4a (`os.{chmod, pid, signal_chan}` & Unix domain socket `unix.*`), Tahap 4b (`http.request`, `http.sse`, header `Request`/`Response`), Tahap 4c (tool calling multi-turn `llm.chat`, `toml.parse`, dan dekode `Option[T]` JSON/TOML), serta Tahap 4d (`mora publish` / `mora pkg publish`, `mora pkg add --version [--registry]`, dan verifikasi cache/lockfile SHA-256 `mora-pkg-v1`) seluruhnya sudah selesai.
 
 ---

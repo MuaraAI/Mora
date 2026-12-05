@@ -2,7 +2,7 @@
 
 > Bahasa: [English](cli-and-diagnostics.md) | **Bahasa Indonesia**
 
-Seluruh kompiler, bundler, backend native AOT, manajer paket (`mora.toml`/`mora.lock`), formatter, test runner, dan server bahasa Mora tersedia dalam binary `mora` (`v0.3.0`, build rilis `5,465,056 B` termasuk SQLite & SPIR-V 1.0), ditemani binary runner ringan terpisah `mora-rt` (`4,343,392 B` penuh dengan TLS + SQLite, atau `1,678,256 B` / `~1.60 MiB` via `--no-default-features`).
+Seluruh kompiler, bundler, backend native AOT, manajer paket (`mora.toml`/`mora.lock`), formatter, test runner, dan server bahasa Mora tersedia dalam binary `mora` (`v0.4.0`; baseline `v0.3.0` tercatat `5,465,056 B` termasuk SQLite & SPIR-V 1.0), ditemani binary runner ringan terpisah `mora-rt` (`4,343,392 B` penuh dengan TLS + SQLite, atau `1,678,256 B` / `~1.60 MiB` via `--no-default-features`).
 
 ---
 
@@ -39,7 +39,8 @@ Menjalankan `./app` langsung mendukung `--trace` dan `--json` di awal via `split
 | `MORA_LLM_MAX_RETRIES` | `2` (maks `5`) | Interpreter | Batas retry otomatis saat validasi `Schema` ketat gagal |
 | `MORA_HTTP_WORKERS` | `1` (maks `32`) | Interpreter | Jumlah worker OS default untuk `http.serve` / `mcp.serve_http` |
 | `MORA_PYTHON_BIN` | `python3` | Interpreter | Path executable Python untuk `py.eval` / `py.call` |
-| `MORA_NUM_THREADS` | CPU online (`1..=32`) | Native AOT | Jumlah thread worker maksimum untuk GEMM `pthread` multi-core |
+| `MORA_CC` | Auto (`cc`/`cl`/`clang`/`gcc`) | Native AOT | Override driver kompiler C yang dipakai `--native` dan `--shared` |
+| `MORA_NUM_THREADS` | CPU online (`1..=32`) | Native AOT | Jumlah thread worker maksimum untuk GEMM `pthread` / Win32 multi-core |
 | `MORA_GPU` | `1` (aktif saat dikompilasi `--gpu`) | Native GPU | Set ke `0` untuk menonaktifkan GPU dan memakai fallback CPU AVX2/NEON |
 | `MORA_GPU_TRACE` | `0` | Native GPU | Set ke `1` untuk mencetak info perangkat Vulkan serta statistik dispatch/fallback ke `stderr` |
 | `MORA_GPU_MIN_OPS` | `131072` FLOP / `65536` elemen | Native GPU | Ambang batas minimum FLOP matmul atau panjang tensor sebelum dikirim ke GPU |

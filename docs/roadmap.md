@@ -1,18 +1,18 @@
-# Honest v0.3 Scope, Best-Fit Workloads & Roadmap
+# Honest v0.4 Scope, Best-Fit Workloads & Roadmap
 
 > Language: **English** | [Bahasa Indonesia](roadmap_ID.md)
 
-This document states what **Mora v0.3.0** already delivers reliably today, where it is not yet the right tool, and the completed Phase 1-4 roadmap status.
+This document states what **Mora v0.4.0** already delivers reliably today, where it is not yet the right tool, and the completed Phase 1-4 plus Phase 5 roadmap status.
 
 ---
 
-## 1. Where Mora v0.3.0 Shines Today
+## 1. Where Mora v0.4.0 Shines Today
 
 1. **Fast-Starting CLI AI Agents, MCP Servers, Structured Extractors & Edge Gateways:**
    - Single-binary bundles (`mora build`) measure **`~3.74 MiB`** with full `mora-rt` (`3,917,344 B` runtime stub) or **`~1.20 MiB`** (`1,258,424 B` stub / `1,258,853 B` app bundle, `72.9%` smaller than full `4,645,408 B` `mora` CLI) with `--slim` / `--no-default-features`, paired with `6.03 ms` IDE MCP cold-start and `~6.4 MiB` Peak RSS (`6.94 ms` on Suite 1 baseline), outperforming `bun --compile` (`109.2 MB`), Node (`~79–104 MiB` RSS), and Python (`~14–60 MiB` RSS).
    - Built-in strict JSON schema validation + automatic retries (`llm.ask(prompt, Schema)`), SSE token streaming (`llm.stream`), cooperative concurrency (`spawn`/`join` without `async`/`await`), persistent HTTP/1.1 keep-alive connection pooling, multi-worker HTTP server (`http.serve`), embedded WAL SQLite + `f32` vector BLOB store (`db.*`), and first-class `mcp.*` stdio/HTTP MCP servers drastically shrink boilerplate (`44–92 LOC` vs `166–366 LOC`) with zero external dependencies.
 2. **Offline CPU/GPU Tensor, Autograd & Quantized GGUF Binaries (`--native`, `--gpu`):**
-   - `mora build --native` compiles `.mr` MLPs, Transformers, reverse-mode autograd loops, and `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K` (`Q4_K_M`)/`Q6_K` GGUF loaders down to standalone **`~49.2–74 KiB`** ELF executables linking only system `libc`/`libm`/`libpthread`.
+   - `mora build --native` compiles `.mr` MLPs, Transformers, `impl` method pipelines, reverse-mode autograd loops, and `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K` (`Q4_K_M`)/`Q6_K` GGUF loaders down to standalone **`~49.2–74 KiB`** ELF executables linking only system `libc`/`libm`/`libpthread` (or native Win32 `_beginthreadex` executables on Windows via `cl`/`clang`/`gcc`/`MORA_CC`).
    - Adding `--gpu` (`auto` / `vulkan`) lowers fused `MatMul + Bias + Activation` subgraphs (`GPU_MATMUL_FUSED`) and tensor ops onto live Vulkan 1.0 SPIR-V compute shaders (`~63.2 KiB` ELF, zero `<vulkan/vulkan.h>` dependency via `libvulkan.so.1` dynamic loading, automatic CPU AVX2/NEON fallback on `MORA_GPU=0` or headless hosts), while `--gpu=cuda` / `--gpu=metal` / `--emit-gpu` generate CUDA C++ and Metal compute kernels & runtimes.
    - With multi-core `pthread` cache-blocked GEMM + AVX2/FMA (or ARM NEON) and O(1) Arena loop resets, `--native` outperforms Mojo 1.2 single-thread SIMD, NumPy OpenBLAS, Julia cold JIT, and PyTorch CPU on local dense MLP compute while preserving compile-time tensor shape guarantees (`E0301`–`E0304`).
 3. **Compile-Time Shape-Verified Kernels Exported to C & Python (`--shared`):**
@@ -22,10 +22,10 @@ This document states what **Mora v0.3.0** already delivers reliably today, where
 
 ---
 
-## 2. Honest v0.3 Limitations
+## 2. Honest v0.4 Limitations
 
 - **GPU Compute Scope:** Vulkan 1.0 Compute (`--gpu=vulkan` / `--gpu=auto`) executes live GPU kernels across `GPU_MATMUL_FUSED`, 2D@2D `MatMul`, and matching-shape elementwise ops; `--gpu=cuda` and `--gpu=metal` emit compilable `.cu` / `.mm` runtimes and `--emit-gpu` kernels (host compilation requires NVIDIA `nvcc` or macOS Xcode Metal SDK). Distributed multi-GPU training and high-throughput LLM serving still belong in PyTorch, JAX, or dedicated inference engines.
-- **Interpreter/Native split (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, non-literal `json.*`, `toml.*`, `py.*`, `gguf.save`, `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, and `try`/`catch` execute in the Interpreter / Bundler (`E0501` under `--vm`/`--native`), while `str.*`, `list[T]`, `map[K, V]`, `for-in`, full `schema`, `enum` (including recursive ASTs via `list[Self]`/`map[K, Self]`), `Option[T]`, `Result[T, E]`, exhaustive `match`, postfix `?`, `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`/`ProcResult`, and `io.{eprint, read_line}` compile directly to standalone C99 via `--native` (`C99_SYS_RUNTIME` / `C99_OS_RUNTIME`).
+- **Interpreter/Native split (`E0501`):** `llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, non-literal `json.*`, `toml.*`, `py.*`, `gguf.save`, `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `l2_norm`/`cosine_sim`/`topk`, `spawn`/`join`, and `try`/`catch` execute in the Interpreter / Bundler (`E0501` under `--vm`/`--native`), while `str.*`, `list[T]`, `map[K, V]`, `for-in`, full `schema`, `enum` (including recursive ASTs via `list[Self]`/`map[K, Self]`), `impl` blocks/methods (`Type::fn`, `self`, `var self`), `Option[T]`, `Result[T, E]`, exhaustive `match`, postfix `?`, `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`/`ProcResult`, and `io.{eprint, read_line}` compile directly to standalone C99 via `--native` (`C99_SYS_RUNTIME` / `C99_OS_RUNTIME`).
 - **Daemon & Systems Orchestration Scope (Phase 4 Complete):** Stage 0.1 (`map[K, V]`, `proc.run`, `os.args`/`os.exit`, `str` byte ops), Stage 0.2a (`--native` C99 for `str.*`, `list[T]`, `for-in`, full `schema`), Stage 0.2b (`--native` C99 for `map[K, V]`, `fs.*`, `os.{args, exit}`, `proc.run`, `io.{eprint, read_line}`), Stage 0.2c (`--native` C99 for `enum`, `Option[T]`, `Result[T, E]`, exhaustive `match`, postfix `?`), Stage 1 (`compiler/`, pure-Mora self-hosting `morac` passing 3-stage fixed-point bootstrap), Stage 2a (`morac` compile-time `f32[...]` tensor shape algebra `E0301`-`E0305`, NN/Transformer kernels, reverse-mode autograd, and `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q4_K`/`Q6_K` GGUF reader), Stage 2b (`morac fmt`, `morac test`, `morac run`, and `mora.toml`/`mora.lock` `path` + `git` dependency resolution across 13 `.mr` modules), Stage 2c (`morac` parity for `0o`/`0x` integer literals, `os.pid()`/`os.chmod()`, and `mora-pkg-v1` remote registry dependency resolution with SHA-256 verification and offline cache), Stage 3a (`proc.spawn` / `ChildProc` non-blocking line-by-line stdio pipes, timeouts, and process-group `kill()`), Stage 3b (`chan[T]` typed channels + fair cancel-safe `select`), Stage 4a (`os.{chmod, pid, signal_chan}` & `unix.*` domain sockets), Stage 4b (`http.request`, `http.sse`, `Request`/`Response` headers), Stage 4c (`llm.chat` multi-turn tool calling, `toml.parse`, `Option[T]` JSON/TOML schema decoding), and Stage 4d (`mora publish` / `mora pkg publish`, `mora pkg add --version [--registry]`, and `mora-pkg-v1` SHA-256 cache/lockfile verification) are all complete.
 
 ---
