@@ -212,7 +212,28 @@ pub(super) fn emit_c99_definitions_mode(
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        let _ = writeln!(out, "extern {} {}({});", c_type(&ef.ret_ty), ef.name, param_list);
+        let is_msvc_std_math = matches!(
+            ef.name.as_str(),
+            "hypotf"
+                | "sinf"
+                | "cosf"
+                | "tanf"
+                | "sqrtf"
+                | "expf"
+                | "logf"
+                | "powf"
+                | "fabsf"
+                | "floorf"
+                | "ceilf"
+                | "atan2f"
+        );
+        if is_msvc_std_math {
+            let _ = writeln!(out, "#if !defined(_MSC_VER)");
+            let _ = writeln!(out, "extern {} {}({});", c_type(&ef.ret_ty), ef.name, param_list);
+            let _ = writeln!(out, "#endif");
+        } else {
+            let _ = writeln!(out, "extern {} {}({});", c_type(&ef.ret_ty), ef.name, param_list);
+        }
     }
     if !program.extern_fns.is_empty() {
         out.push('\n');
@@ -435,10 +456,12 @@ MORA_EXPORT void mora_free_str(char *s) {
         let ag_cleanup = if uses_autograd { "\n    mora_ag_free();" } else { "" };
         let db_cleanup = if uses_db { "\n    mora_db_free();" } else { "" };
         let sys_cleanup = if uses_sys { "\n    mora_sys_free();" } else { "" };
+        let win_bin_stdio = "\n#if defined(_WIN32)\n    _setmode(_fileno(stdout), _O_BINARY);\n    _setmode(_fileno(stderr), _O_BINARY);\n#endif";
         if uses_os {
             let _ = writeln!(
                 out,
-                "int main(int argc, char **argv) {{\n    g_mora_argc = argc;\n    g_mora_argv = argv;\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
+                "int main(int argc, char **argv) {{{}\n    g_mora_argc = argc;\n    g_mora_argv = argv;\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
+                win_bin_stdio,
                 ag_cleanup,
                 gpu_cleanup,
                 db_cleanup,
@@ -447,7 +470,8 @@ MORA_EXPORT void mora_free_str(char *s) {
         } else {
             let _ = writeln!(
                 out,
-                "int main(void) {{\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
+                "int main(void) {{{}\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
+                win_bin_stdio,
                 ag_cleanup,
                 gpu_cleanup,
                 db_cleanup,

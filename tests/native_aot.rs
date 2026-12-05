@@ -5,6 +5,10 @@ mod common;
 #[allow(unused_imports)]
 use common::*;
 
+fn exe_file(dir: &TempDirGuard, name: &str) -> PathBuf {
+    dir.file(&format!("{}{}", name, std::env::consts::EXE_SUFFIX))
+}
+
 #[test]
 fn p2_ir_arena_and_native_aot_compile_and_run() {
     let dir = TempDirGuard::new("p2_native");
@@ -42,7 +46,7 @@ fn p2_ir_arena_and_native_aot_compile_and_run() {
     assert!(c_src.contains("mora_fn_linear_relu"));
 
     // 3. `--native` compiles `linear_relu.mr` and runs identically to interpreter
-    let lin_native = dir.file("linear_relu_native");
+    let lin_native = exe_file(&dir, "linear_relu_native");
     let bld_lin = Command::new(mora_bin())
         .arg("build")
         .arg(&lin_file)
@@ -68,7 +72,7 @@ fn p2_ir_arena_and_native_aot_compile_and_run() {
         .unwrap();
     assert!(mlp_interp.status.success());
 
-    let mlp_native = dir.file("mlp_bench_native");
+    let mlp_native = exe_file(&dir, "mlp_bench_native");
     let bld_mlp = Command::new(mora_bin())
         .arg("build")
         .arg(&mlp_file)
@@ -90,7 +94,7 @@ fn p2_ir_arena_and_native_aot_compile_and_run() {
     );
 
     // 5. Unsupported runtime-only program (`mini_rag.mr`) fails `--native` cleanly with E0501
-    let rag_native = dir.file("mini_rag_native");
+    let rag_native = exe_file(&dir, "mini_rag_native");
     let bld_rag = Command::new(mora_bin())
         .arg("build")
         .arg(&rag_file)
@@ -165,7 +169,7 @@ fn main() {
     assert!(String::from_utf8_lossy(&interp_fail.stderr).contains("extern"));
 
     // Compile and link with helper.c cleanly
-    let ffi_bin = dir.file("ffi_app");
+    let ffi_bin = exe_file(&dir, "ffi_app");
     let bld = Command::new(mora_bin())
         .arg("build")
         .arg(&ffi_mr)
@@ -187,8 +191,8 @@ fn main() {
 
     // Verify native AVX2/FMA (-march=native default) vs --portable produce identical output on mlp_bench
     let mlp_file = repo_path("examples/mlp_bench.mr");
-    let nat_bin = dir.file("mlp_nat");
-    let port_bin = dir.file("mlp_port");
+    let nat_bin = exe_file(&dir, "mlp_nat");
+    let port_bin = exe_file(&dir, "mlp_port");
     assert!(Command::new(mora_bin())
         .args(["build", mlp_file.to_str().unwrap(), "-o", nat_bin.to_str().unwrap(), "--native"])
         .output()
@@ -231,7 +235,7 @@ fn p2_2_bytecode_vm_matches_interpreter_and_native() {
             .args(["run", mr.to_str().unwrap(), "--vm"])
             .output()
             .unwrap();
-        let nat_bin = dir.file(&format!("nat_{}", idx));
+        let nat_bin = exe_file(&dir, &format!("nat_{}", idx));
         let bld = Command::new(mora_bin())
             .args([
                 "build",
@@ -307,7 +311,7 @@ fn main() {
 fn p9_slim_mora_rt_bundle_build_and_run() {
     let dir = TempDirGuard::new("p9_mora_rt");
     let mr = dir.file("app.mr");
-    let out_bin = dir.file("app_bundled");
+    let out_bin = exe_file(&dir, "app_bundled");
 
     fs::write(
         &mr,
@@ -393,7 +397,7 @@ fn main() {
 fn p12_native_tahap0_2a_str_list_for_in_and_schema() {
     let dir = TempDirGuard::new("tahap0_2a_native");
     let script = dir.file("mini_compiler_subset.mr");
-    let native_bin = dir.file("mini_compiler_subset_bin");
+    let native_bin = exe_file(&dir, "mini_compiler_subset_bin");
 
     let code = r#"
 schema Program {
@@ -601,15 +605,42 @@ fn p13_native_tahap0_2b_map_fs_os_proc_io() {
 
     let dir = TempDirGuard::new("tahap0_2b_native");
     let script = dir.file("sys_parity.mr");
-    let native_bin = dir.file("sys_parity_bin");
+    let native_bin = exe_file(&dir, "sys_parity_bin");
 
-    let code = r#"
-schema Entry {
+    #[cfg(windows)]
+    let proc_block = {
+        let ok_ps1 = dir.file("proc_ok.ps1");
+        let fail_ps1 = dir.file("proc_fail.ps1");
+        fs::write(
+            &ok_ps1,
+            "[Console]::Out.Write(('out:{0}:{1}' -f $args[0], $env:MORA_ENV_VAL))\n[Console]::Error.Write(('err:{0}' -f $env:MORA_ENV_VAL))\n",
+        )
+        .unwrap();
+        fs::write(
+            &fail_ps1,
+            "[Console]::Out.WriteLine('fail-out')\n[Console]::Error.WriteLine('fail-err')\nexit 7\n",
+        )
+        .unwrap();
+        let ok_p = ok_ps1.to_string_lossy().replace('\\', "/");
+        let fail_p = fail_ps1.to_string_lossy().replace('\\', "/");
+        format!(
+            "    let p_ok: ProcResult = proc.run(\"powershell\", [\"-NoProfile\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", \"{}\", \"argX\"], {{ \"MORA_ENV_VAL\": \"mora123\" }})\n    let p_same: ProcResult = proc.run(\"powershell\", [\"-NoProfile\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", \"{}\", \"argX\"], {{ \"MORA_ENV_VAL\": \"mora123\" }})\n    let p_fail: ProcResult = proc.run(\"powershell\", [\"-NoProfile\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", \"{}\"], {{}})\n",
+            ok_p, ok_p, fail_p
+        )
+    };
+    #[cfg(not(windows))]
+    let proc_block = r#"    let p_ok: ProcResult = proc.run("/bin/sh", ["-c", "printf 'out:%s:%s' \"$1\" \"$MORA_ENV_VAL\"; printf 'err:%s' \"$MORA_ENV_VAL\" >&2", "sh", "argX"], { "MORA_ENV_VAL": "mora123" })
+    let p_same: ProcResult = proc.run("/bin/sh", ["-c", "printf 'out:%s:%s' \"$1\" \"$MORA_ENV_VAL\"; printf 'err:%s' \"$MORA_ENV_VAL\" >&2", "sh", "argX"], { "MORA_ENV_VAL": "mora123" })
+    let p_fail: ProcResult = proc.run("/bin/sh", ["-c", "echo fail-out; echo fail-err >&2; exit 7"], {})
+"#.to_string();
+
+    let code = format!(r#"
+schema Entry {{
     tag: str
     count: i64
-}
+}}
 
-fn run_all() {
+fn run_all() {{
     let args: list[str] = os.args()
     let work: str = args[0]
     let line1: str = io.read_line()
@@ -619,8 +650,8 @@ fn run_all() {
     io.eprint("ERR_MSG:" + line1)
     io.eprint(123)
 
-    // 1. Maps: str/i64/bool keys, duplicate keys, empty {}, CoW isolation, nested schema/list mutation
-    var scores: map[str, i64] = { "beta": 20, "alpha": 10, "alpha": 15 }
+    // 1. Maps: str/i64/bool keys, duplicate keys, empty {{}}, CoW isolation, nested schema/list mutation
+    var scores: map[str, i64] = {{ "beta": 20, "alpha": 10, "alpha": 15 }}
     let snap_scores: map[str, i64] = scores
     scores["gamma"] = 30
     scores["beta"] = 25
@@ -630,20 +661,20 @@ fn run_all() {
     print("MAP_OPS=" + str(scores.len()) + "|" + str(len(scores)) + "|" + str(scores.has("beta")) + "|" + str(scores.has("alpha")) + "|" + str(scores.get("beta", -1)) + "|" + str(scores.get("missing", -1)) + "|" + str(rem_hit) + "|" + str(rem_miss))
     print("KEYS=" + str(scores.keys()) + " VALS=" + str(scores.values()))
 
-    let empty_m: map[str, i64] = {}
-    print("EMPTY_EQ=" + str(str(empty_m) == "{}") + "|" + str(empty_m.len() == 0) + "|" + str(str(scores) == str(snap_scores)) + "|" + str(str(scores) != str(snap_scores)))
+    let empty_m: map[str, i64] = {{}}
+    print("EMPTY_EQ=" + str(str(empty_m) == "{{}}") + "|" + str(empty_m.len() == 0) + "|" + str(str(scores) == str(snap_scores)) + "|" + str(str(scores) != str(snap_scores)))
 
-    let imap: map[i64, str] = { 10: "ten", -2: "neg", 0: "zero" }
+    let imap: map[i64, str] = {{ 10: "ten", -2: "neg", 0: "zero" }}
     print("IMAP=" + str(imap) + " K=" + str(imap.keys()) + " V=" + str(imap[-2]))
 
-    var bmap: map[bool, list[i64]] = { true: [1, 2], false: [9] }
+    var bmap: map[bool, list[i64]] = {{ true: [1, 2], false: [9] }}
     let bsnap: map[bool, list[i64]] = bmap
     bmap[true].push(3)
     var vals_view: list[list[i64]] = bmap.values()
     vals_view[0].push(99)
     print("BMAP=" + str(bmap) + " BSNAP=" + str(bsnap) + " VALVIEW=" + str(vals_view))
 
-    var smap: map[str, Entry] = { "k": Entry { tag: "init", count: 1 } }
+    var smap: map[str, Entry] = {{ "k": Entry {{ tag: "init", count: 1 }} }}
     let ssnap: map[str, Entry] = smap
     smap["k"].count = 42
     print("SMAP=" + str(smap) + " SSNAP=" + str(ssnap))
@@ -665,18 +696,15 @@ fn run_all() {
     print("FS_AFTER_RM_DIR=" + str(fs.exists(work + "/sub")))
 
     // 3. Process execution
-    let p_ok: ProcResult = proc.run("/bin/sh", ["-c", "printf 'out:%s:%s' \"$1\" \"$MORA_ENV_VAL\"; printf 'err:%s' \"$MORA_ENV_VAL\" >&2", "sh", "argX"], { "MORA_ENV_VAL": "mora123" })
-    let p_same: ProcResult = proc.run("/bin/sh", ["-c", "printf 'out:%s:%s' \"$1\" \"$MORA_ENV_VAL\"; printf 'err:%s' \"$MORA_ENV_VAL\" >&2", "sh", "argX"], { "MORA_ENV_VAL": "mora123" })
-    let p_fail: ProcResult = proc.run("/bin/sh", ["-c", "echo fail-out; echo fail-err >&2; exit 7"], {})
-    print("PROC_OK=" + str(p_ok) + "|" + str(p_ok.status) + "|" + p_ok.stdout + "|" + p_ok.stderr)
+{proc_block}    print("PROC_OK=" + str(p_ok) + "|" + str(p_ok.status) + "|" + p_ok.stdout + "|" + p_ok.stderr)
     print("PROC_FAIL=" + str(p_fail.status) + "|" + str.trim(p_fail.stdout) + "|" + str.trim(p_fail.stderr))
     print("PROC_EQ=" + str(str(p_ok) == str(p_same)) + "|" + str(p_ok.status != p_fail.status))
-}
+}}
 
-fn main() {
+fn main() {{
     run_all()
-}
-"#;
+}}
+"#, proc_block = proc_block);
     fs::write(&script, code).unwrap();
 
     let interp_work = dir.file("work_interp");
@@ -766,7 +794,7 @@ fn main() {
 
     // 4. os.exit(42) flushes stdout/stderr and returns exact code
     let exit_mr = dir.file("exit_code.mr");
-    let exit_bin = dir.file("exit_code_bin");
+    let exit_bin = exe_file(&dir, "exit_code_bin");
     fs::write(
         &exit_mr,
         "fn main() {\n    print(\"before_exit\")\n    io.eprint(\"err_before_exit\")\n    os.exit(42)\n    print(\"after_exit\")\n}\n",
@@ -788,7 +816,7 @@ fn main() {
 
     // 5. proc.run on nonexistent binary fails at runtime with E0401
     let bad_proc_mr = dir.file("bad_proc.mr");
-    let bad_proc_bin = dir.file("bad_proc_bin");
+    let bad_proc_bin = exe_file(&dir, "bad_proc_bin");
     fs::write(
         &bad_proc_mr,
         "fn main() {\n    let r = proc.run(\"__mora_nonexistent_cmd_xyz__\", [])\n    print(r.status)\n}\n",
@@ -867,7 +895,7 @@ fn p14_v2_binary_ast_bundle_no_plaintext_and_parity() {
     let dir = TempDirGuard::new("p14_v2_bundle");
     let lib_mr = dir.file("lib_secret.mr");
     let app_mr = dir.file("app.mr");
-    let out_bin = dir.file("app_v2_bin");
+    let out_bin = exe_file(&dir, "app_v2_bin");
     let sentinel = "MORA_V2_PROMPT_SENTINEL_77412";
 
     fs::write(
@@ -954,8 +982,8 @@ fn p14_v2_binary_ast_bundle_no_plaintext_and_parity() {
 fn p17_hybrid_native_offload_agent_plus_tensor_kernels() {
     let dir = TempDirGuard::new("p17_hybrid_offload");
     let app_mr = dir.file("agent_hybrid.mr");
-    let native_bin = dir.file("agent_native_fail");
-    let hybrid_bin = dir.file("agent_hybrid_bin");
+    let native_bin = exe_file(&dir, "agent_native_fail");
+    let hybrid_bin = exe_file(&dir, "agent_hybrid_bin");
 
     fs::write(
         &app_mr,
@@ -1114,9 +1142,9 @@ fn p19_native_enums_option_result_match_and_try_op() {
     let app_mr = dir.file("compiler_ast.mr");
     let try_catch_mr = dir.file("try_catch_q.mr");
     let cycle_mr = dir.file("cycle_enum.mr");
-    let bundle_bin = dir.file("compiler_ast_v2");
-    let hybrid_bin = dir.file("compiler_ast_hybrid");
-    let native_bin = dir.file("compiler_ast_native");
+    let bundle_bin = exe_file(&dir, "compiler_ast_v2");
+    let hybrid_bin = exe_file(&dir, "compiler_ast_hybrid");
+    let native_bin = exe_file(&dir, "compiler_ast_native");
 
     let app_src = r#"enum Expr {
     Num(i64)
@@ -1493,9 +1521,9 @@ fn main() {
 fn p34_native_cached_runtime_and_fast_flag() {
     let dir = TempDirGuard::new("p34_native_cache");
     let mr = dir.file("app.mr");
-    let bin1 = dir.file("app1");
-    let bin2 = dir.file("app2");
-    let bin_fast = dir.file("app_fast");
+    let bin1 = exe_file(&dir, "app1");
+    let bin2 = exe_file(&dir, "app2");
+    let bin_fast = exe_file(&dir, "app_fast");
 
     fs::write(
         &mr,
@@ -1540,7 +1568,7 @@ fn main() {
 fn p35_native_aot_time_crypto_json_db_vec() {
     let dir = TempDirGuard::new("p35_native_prod");
     let mr = dir.file("prod_test.mr");
-    let bin = dir.file("prod_test_bin");
+    let bin = exe_file(&dir, "prod_test_bin");
     let db_path = dir.file("test.sqlite");
     let db_path_str = db_path.to_string_lossy().replace('\\', "/");
 
@@ -1706,7 +1734,7 @@ fn p36_native_aot_mcp_and_http_serve() {
         .join("mcp")
         .join("mora")
         .join("second_brain.mr");
-    let brain_bin = dir.file("second_brain_native");
+    let brain_bin = exe_file(&dir, "second_brain_native");
     let brain_db = dir.file("second_brain.db");
 
     let bld_brain = Command::new(mora_bin())
@@ -1775,7 +1803,7 @@ fn p36_native_aot_mcp_and_http_serve() {
 
     // --- Subtest B: Native AOT http.serve with http.text, http.json, http.response, req.header, keep-alive ---
     let http_mr = dir.file("http_srv.mr");
-    let http_bin = dir.file("http_srv_bin");
+    let http_bin = exe_file(&dir, "http_srv_bin");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
 
