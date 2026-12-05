@@ -10,6 +10,14 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ---
 
+## [0.4.1] - 2026-12-05
+
+### Added
+- **Production Server & Second-Brain Stdlib Primitives (Phase 5 Priority 5, PR #38):** Added `crypto` namespace (`crypto.sha256`, `crypto.ct_eq`, `crypto.random_hex`, `crypto.uuid4`), `time.now_iso()` UTC RFC-3339 timestamps, `http.query_param(query, key) -> Option[str]`, `mcp.dispatch_jsonrpc(body, name, ver) -> str` for single-port REST + auth + MCP servers under `http.serve`, and batched scoped vector retrieval `db.load_vecs_by_keys(path, table, keys)` (`f32[?N, ?D]`), with LSP 3.17 hover/completions/`E0304`/`E0501` support and integration suite `p33_second_brain_stdlib_primitives`.
+- **5-Page Mora Language Portal, Domain Installer Proxy & Technical SEO (`website/`, PR #36, PR #37):** Redesigned `website/` into a multi-page language portal (`index.html`, `docs.html`, `stdlib.html`, `benchmarks.html`, `download.html`, custom `404.html`), added transparent Vercel installer rewrites (`/install.sh`, `/install`, `/install.ps1` on `mora.muaraai.com`), `robots.txt`, `sitemap.xml`, `llms.txt`, `og-card.png`, and JSON-LD `@graph` schemas.
+
+---
+
 ## [0.4.0] - 2026-12-05
 
 ### Added

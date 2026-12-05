@@ -10,6 +10,14 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ---
 
+## [0.4.1] - 2026-12-05
+
+### Ditambahkan
+- **Primitif Stdlib Server Produksi & Second-Brain (Fase 5 Prioritas 5, PR #38):** Menambahkan namespace `crypto` (`crypto.sha256`, `crypto.ct_eq`, `crypto.random_hex`, `crypto.uuid4`), stempel waktu UTC RFC-3339 `time.now_iso()`, `http.query_param(query, key) -> Option[str]`, `mcp.dispatch_jsonrpc(body, name, ver) -> str` untuk server satu port REST + auth + MCP di `http.serve`, serta pemuatan vektor batch `db.load_vecs_by_keys(path, table, keys)` (`f32[?N, ?D]`), lengkap dengan hover/completion LSP 3.17, `E0304`/`E0501`, dan suite uji `p33_second_brain_stdlib_primitives`.
+- **Portal Bahasa Mora 5 Halaman, Proxy Installer Domain & SEO Teknis (`website/`, PR #36, PR #37):** Merancang ulang `website/` menjadi portal multi-halaman (`index.html`, `docs.html`, `stdlib.html`, `benchmarks.html`, `download.html`, `404.html`), menambahkan rewrite installer domain (`/install.sh`, `/install`, `/install.ps1`), `robots.txt`, `sitemap.xml`, `llms.txt`, `og-card.png`, dan skema JSON-LD `@graph`.
+
+---
+
 ## [0.4.0] - 2026-12-05
 
 ### Ditambahkan
