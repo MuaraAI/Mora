@@ -3,7 +3,9 @@
 
 mod driver;
 mod emit_fn;
+mod emit_ops;
 mod hybrid;
+mod serde_helpers;
 mod sys_types;
 #[cfg(test)]
 mod tests;
@@ -22,10 +24,10 @@ pub use driver::compile_native;
 pub use hybrid::{compile_hybrid_worker, emit_c99_hybrid_worker};
 
 use emit_fn::emit_fn;
+use serde_helpers::{emit_server_adapters, emit_sys_type_helpers};
 use sys_types::{
-    c_type, c_type_mode, emit_composite_typedefs, emit_server_adapters, emit_sys_type_helpers,
-    is_c_abi_type, program_uses_db, program_uses_http, program_uses_mcp, program_uses_os,
-    program_uses_prod, program_uses_sys,
+    c_type, c_type_mode, emit_composite_typedefs, is_c_abi_type, program_uses_db,
+    program_uses_http, program_uses_mcp, program_uses_os, program_uses_prod, program_uses_sys,
 };
 
 pub(super) static TMP_C_COUNTER: AtomicUsize = AtomicUsize::new(0);

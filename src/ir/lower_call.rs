@@ -1,0 +1,1753 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use std::collections::HashMap;
+
+use crate::ast::*;
+use crate::diagnostic::{codes, Diagnostic};
+use crate::span::Span;
+use crate::types::{Dim, Type};
+
+use super::lower_expr::{dim_ann_to_dim, substitute_dims};
+use super::lower_stmt::FnLowerer;
+use super::types::*;
+
+impl<'a, 'b> FnLowerer<'a, 'b> {
+    pub(super) fn lower_call(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        span: Span,
+        expected: Option<&Type>,
+    ) -> (Reg, Type) {
+        if let ExprKind::Field { object, field, .. } = &callee.kind {
+            if let ExprKind::Ident(ns) = &object.kind {
+                if self.lookup_var(ns).is_none() {
+                    match (ns.as_str(), field.as_str()) {
+                        ("env", "get") => {
+                            let (key, _) = self.lower_expr(&args[0]);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::EnvGet {
+                                dst,
+                                key,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Str);
+                        }
+                        ("env", "get_or") => {
+                            let (key, _) = self.lower_expr(&args[0]);
+                            let (default, _) = self.lower_expr(&args[1]);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::EnvGetOr {
+                                dst,
+                                key,
+                                default,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Str);
+                        }
+                        ("gguf", "meta") => {
+                            let (path, _) = self.lower_expr(&args[0]);
+                            let (key, _) = self.lower_expr(&args[1]);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::GgufMeta {
+                                dst,
+                                path,
+                                key,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Str);
+                        }
+                        ("gguf", "load") => {
+                            let (path, _) = self.lower_expr(&args[0]);
+                            let (name, _) = self.lower_expr(&args[1]);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::GgufLoad {
+                                dst,
+                                path,
+                                name,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (
+                                dst,
+                                Type::UncheckedTensor {
+                                    rank: None,
+                                    source: "gguf.load".to_string(),
+                                },
+                            );
+                        }
+                        ("autograd", "reset") => {
+                            self.instrs.push(IrInstr::AutogradReset);
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("autograd", "track") => {
+                            let (src, ty) = self.lower_expr(&args[0]);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::AutogradTrack {
+                                dst,
+                                src,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, ty);
+                        }
+                        ("autograd", "detach") => {
+                            let (src, ty) = self.lower_expr(&args[0]);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::AutogradDetach {
+                                dst,
+                                src,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, ty);
+                        }
+                        ("autograd", "backward") => {
+                            let (loss, _) = self.lower_expr(&args[0]);
+                            self.instrs.push(IrInstr::AutogradBackward { loss });
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("autograd", "grad") => {
+                            let (src, ty) = self.lower_expr(&args[0]);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::AutogradGrad {
+                                dst,
+                                src,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, ty);
+                        }
+                        ("json", "parse") => {
+                            if args.len() == 2 {
+                                if let (
+                                    ExprKind::StrLit(raw),
+                                    ExprKind::TypeArg(TypeAnn::Tensor(dim_anns, _)),
+                                ) = (&args[0].kind, &args[1].kind)
+                                {
+                                    match crate::runtime::parse_json_tensor_literal(
+                                        raw,
+                                        dim_anns.len(),
+                                    ) {
+                                        Ok(tensor) => {
+                                            let mut shape_ok = true;
+                                            for (axis, (ann, &actual)) in
+                                                dim_anns.iter().zip(tensor.shape.iter()).enumerate()
+                                            {
+                                                if let Dim::Lit(expected) = dim_ann_to_dim(ann) {
+                                                    if actual != expected {
+                                                        self.parent.errors.push(
+                                                            Diagnostic::from_source(
+                                                                codes::E0402_SHAPE_RUNTIME,
+                                                                "shape",
+                                                                format!(
+                                                                    "dimensi tensor literal json.parse pada axis {} tidak cocok: mengharapkan {}, ditemukan {}",
+                                                                    axis, expected, actual
+                                                                ),
+                                                                self.parent.source,
+                                                                args[0].span,
+                                                                None,
+                                                            ),
+                                                        );
+                                                        shape_ok = false;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            if !shape_ok {
+                                                return (self.alloc_reg(), Type::Void);
+                                            }
+                                            let out_ty = Type::Tensor(
+                                                tensor
+                                                    .shape
+                                                    .iter()
+                                                    .map(|&d| Dim::Lit(d))
+                                                    .collect(),
+                                            );
+                                            let dst = self.alloc_reg();
+                                            self.instrs.push(IrInstr::TensorConst {
+                                                dst,
+                                                shape: tensor.shape,
+                                                data: tensor.data,
+                                                region: ArenaRegion::Frame,
+                                            });
+                                            return (dst, out_ty);
+                                        }
+                                        Err(e) => {
+                                            let code = if e.kind == "shape" {
+                                                codes::E0402_SHAPE_RUNTIME
+                                            } else {
+                                                codes::E0403_JSON
+                                            };
+                                            self.parent.errors.push(Diagnostic::from_source(
+                                                code,
+                                                &e.kind,
+                                                e.message,
+                                                self.parent.source,
+                                                args[0].span,
+                                                None,
+                                            ));
+                                            return (self.alloc_reg(), Type::Void);
+                                        }
+                                    }
+                                }
+                                if let Some(target_sem_ty) = self.resolve_ir_type_arg(&args[1]) {
+                                    let expected_dims = match &target_sem_ty {
+                                        Type::Tensor(dims) => dims
+                                            .iter()
+                                            .map(|d| match d {
+                                                Dim::Lit(n) => *n as i64,
+                                                _ => -1,
+                                            })
+                                            .collect(),
+                                        _ => Vec::new(),
+                                    };
+                                    if expected_dims.len() > 2 {
+                                        self.parent.unsupported(span, "json.parse() tensor rank > 2");
+                                        return (self.alloc_reg(), Type::Void);
+                                    }
+                                    let (raw, _) =
+                                        self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                    let target_ty =
+                                        self.parent.type_to_ir(&target_sem_ty, args[1].span);
+                                    let dst = self.alloc_reg();
+                                    self.instrs.push(IrInstr::JsonParse {
+                                        dst,
+                                        raw,
+                                        target_ty,
+                                        expected_dims,
+                                        region: ArenaRegion::Frame,
+                                    });
+                                    return (dst, target_sem_ty);
+                                }
+                            }
+                            self.parent.unsupported(span, "json.parse()");
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("json", "stringify") => {
+                            let (mut src, src_sem_ty) = self.lower_expr(&args[0]);
+                            src = self.coerce_shape_to_list(src);
+                            let src_ty = self.parent.type_to_ir(&src_sem_ty, args[0].span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::JsonStringify {
+                                dst,
+                                src,
+                                src_ty,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Str);
+                        }
+                        ("str", member) => {
+                            let str_list_ty = Type::List(Box::new(Type::Str));
+                            let (op, out_sem, arg_expected): (StrOpKind, Type, Vec<Option<Type>>) =
+                                match member {
+                                    "split" => (StrOpKind::Split, str_list_ty.clone(), vec![None, None]),
+                                    "contains" => (StrOpKind::Contains, Type::Bool, vec![None, None]),
+                                    "starts_with" => (StrOpKind::StartsWith, Type::Bool, vec![None, None]),
+                                    "ends_with" => (StrOpKind::EndsWith, Type::Bool, vec![None, None]),
+                                    "lower" => (StrOpKind::Lower, Type::Str, vec![None]),
+                                    "upper" => (StrOpKind::Upper, Type::Str, vec![None]),
+                                    "trim" => (StrOpKind::Trim, Type::Str, vec![None]),
+                                    "replace" => (StrOpKind::Replace, Type::Str, vec![None, None, None]),
+                                    "slice" => (StrOpKind::Slice, Type::Str, vec![None, None, None]),
+                                    "join" => (StrOpKind::Join, Type::Str, vec![Some(str_list_ty), None]),
+                                    "byte_at" => (StrOpKind::ByteAt, Type::I64, vec![None, None]),
+                                    "from_byte" => (StrOpKind::FromByte, Type::Str, vec![None]),
+                                    _ => {
+                                        self.parent.unsupported(span, &format!("str.{}()", member));
+                                        return (self.alloc_reg(), Type::Void);
+                                    }
+                                };
+                            let mut lowered_args = Vec::with_capacity(args.len());
+                            for (idx, a) in args.iter().enumerate() {
+                                let exp = arg_expected.get(idx).and_then(|o| o.as_ref());
+                                let (ar, _) = self.lower_expr_expected(a, exp);
+                                lowered_args.push(ar);
+                            }
+                            let out_ir = self.parent.type_to_ir(&out_sem, span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::StrOp {
+                                dst,
+                                op,
+                                args: lowered_args,
+                                out_ty: out_ir,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
+                        ("fs", member) => {
+                            let str_list_ty = Type::List(Box::new(Type::Str));
+                            let (op, out_sem) = match member {
+                                "read" => (FsOpKind::Read, Type::Str),
+                                "write" => (FsOpKind::Write, Type::Void),
+                                "exists" => (FsOpKind::Exists, Type::Bool),
+                                "list_dir" => (FsOpKind::ListDir, str_list_ty),
+                                "mkdir" => (FsOpKind::Mkdir, Type::Void),
+                                "remove" => (FsOpKind::Remove, Type::Void),
+                                "is_dir" => (FsOpKind::IsDir, Type::Bool),
+                                _ => {
+                                    self.parent.unsupported(span, &format!("fs.{}()", member));
+                                    return (self.alloc_reg(), Type::Void);
+                                }
+                            };
+                            let mut lowered_args = Vec::with_capacity(args.len());
+                            for a in args {
+                                let (ar, _) = self.lower_expr(a);
+                                lowered_args.push(ar);
+                            }
+                            let out_ir = self.parent.type_to_ir(&out_sem, span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::FsOp {
+                                dst,
+                                op,
+                                args: lowered_args,
+                                out_ty: out_ir,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
+                        ("os", "args") => {
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::OsArgs { dst });
+                            return (dst, Type::List(Box::new(Type::Str)));
+                        }
+                        ("os", "exit") => {
+                            let (code, _) = self.lower_expr(&args[0]);
+                            self.instrs.push(IrInstr::OsExit { code });
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("os", "pid") => {
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::OsPid { dst });
+                            return (dst, Type::I64);
+                        }
+                        ("os", "chmod") => {
+                            let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (mode, _) = self.lower_expr_expected(&args[1], Some(&Type::I64));
+                            self.instrs.push(IrInstr::OsChmod { path, mode });
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("proc", "run") => {
+                            let (cmd, _) = self.lower_expr(&args[0]);
+                            let str_list_ty = Type::List(Box::new(Type::Str));
+                            let (mut raw_args, _) =
+                                self.lower_expr_expected(&args[1], Some(&str_list_ty));
+                            raw_args = self.coerce_shape_to_list(raw_args);
+                            let env = if args.len() == 3 {
+                                let env_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                                let (er, _) = self.lower_expr_expected(&args[2], Some(&env_ty));
+                                Some(er)
+                            } else {
+                                None
+                            };
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::ProcRun {
+                                dst,
+                                cmd,
+                                args: raw_args,
+                                env,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::ProcResult);
+                        }
+                        ("io", "eprint") => {
+                            let (src, ty) = self.lower_expr(&args[0]);
+                            let ir_ty = if self.reg_is_shape_list.contains(&src) {
+                                IrType::ShapeList
+                            } else {
+                                self.parent.type_to_ir(&ty, args[0].span)
+                            };
+                            self.instrs.push(IrInstr::Eprint { src, ty: ir_ty });
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("io", "read_line") => {
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::IoReadLine {
+                                dst,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Str);
+                        }
+                        ("time", member) => {
+                            let (op, out_sem, arg_expected): (TimeOpKind, Type, Vec<Option<Type>>) =
+                                match member {
+                                    "now_ms" => (TimeOpKind::NowMs, Type::I64, vec![]),
+                                    "now_iso" => (TimeOpKind::NowIso, Type::Str, vec![]),
+                                    "sleep_ms" => (TimeOpKind::SleepMs, Type::Void, vec![Some(Type::I64)]),
+                                    _ => {
+                                        self.parent
+                                            .unsupported(span, &format!("time.{}()", member));
+                                        return (self.alloc_reg(), Type::Void);
+                                    }
+                                };
+                            let mut arg_regs = Vec::with_capacity(args.len());
+                            for (i, a) in args.iter().enumerate() {
+                                let exp = arg_expected.get(i).and_then(|e| e.as_ref());
+                                let (r, _) = self.lower_expr_expected(a, exp);
+                                arg_regs.push(r);
+                            }
+                            let dst = self.alloc_reg();
+                            let out_ty = self.parent.type_to_ir(&out_sem, span);
+                            self.instrs.push(IrInstr::TimeOp {
+                                dst,
+                                op,
+                                args: arg_regs,
+                                out_ty,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
+                        ("crypto", member) => {
+                            let (op, out_sem, arg_expected): (CryptoOpKind, Type, Vec<Option<Type>>) =
+                                match member {
+                                    "sha256" => (CryptoOpKind::Sha256, Type::Str, vec![Some(Type::Str)]),
+                                    "ct_eq" => (
+                                        CryptoOpKind::CtEq,
+                                        Type::Bool,
+                                        vec![Some(Type::Str), Some(Type::Str)],
+                                    ),
+                                    "random_hex" => {
+                                        (CryptoOpKind::RandomHex, Type::Str, vec![Some(Type::I64)])
+                                    }
+                                    "uuid4" => (CryptoOpKind::Uuid4, Type::Str, vec![]),
+                                    _ => {
+                                        self.parent
+                                            .unsupported(span, &format!("crypto.{}()", member));
+                                        return (self.alloc_reg(), Type::Void);
+                                    }
+                                };
+                            let mut arg_regs = Vec::with_capacity(args.len());
+                            for (i, a) in args.iter().enumerate() {
+                                let exp = arg_expected.get(i).and_then(|e| e.as_ref());
+                                let (r, _) = self.lower_expr_expected(a, exp);
+                                arg_regs.push(r);
+                            }
+                            let dst = self.alloc_reg();
+                            let out_ty = self.parent.type_to_ir(&out_sem, span);
+                            self.instrs.push(IrInstr::CryptoOp {
+                                dst,
+                                op,
+                                args: arg_regs,
+                                out_ty,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
+                        ("http", "query_param") => {
+                            let (query, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (key, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpQueryParam {
+                                dst,
+                                query,
+                                key,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Option(Box::new(Type::Str)));
+                        }
+                        ("http", "text") => {
+                            let (status, _) = self.lower_expr_expected(&args[0], Some(&Type::I64));
+                            let (body, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpMakeResponse {
+                                dst,
+                                status,
+                                content_type: None,
+                                body,
+                                body_json_ty: None,
+                                headers: None,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Response);
+                        }
+                        ("http", "json") => {
+                            let (status, _) = self.lower_expr_expected(&args[0], Some(&Type::I64));
+                            let (mut body, val_sem) = self.lower_expr(&args[1]);
+                            body = self.coerce_shape_to_list(body);
+                            let val_ir = self.parent.type_to_ir(&val_sem, args[1].span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpMakeResponse {
+                                dst,
+                                status,
+                                content_type: None,
+                                body,
+                                body_json_ty: Some(val_ir),
+                                headers: None,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Response);
+                        }
+                        ("http", "response") => {
+                            let (status, _) = self.lower_expr_expected(&args[0], Some(&Type::I64));
+                            let (ct, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                            let (body, _) = self.lower_expr_expected(&args[2], Some(&Type::Str));
+                            let hdr_map_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                            let headers = if args.len() == 4 {
+                                let (hr, _) = self.lower_expr_expected(&args[3], Some(&hdr_map_ty));
+                                Some(hr)
+                            } else {
+                                None
+                            };
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpMakeResponse {
+                                dst,
+                                status,
+                                content_type: Some(ct),
+                                body,
+                                body_json_ty: None,
+                                headers,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Response);
+                        }
+                        ("http", "serve") => {
+                            let ExprKind::Ident(handler_fn) = &args[1].kind else {
+                                self.parent.unsupported(span, "http.serve()");
+                                return (self.alloc_reg(), Type::Void);
+                            };
+                            let (addr, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let workers = if args.len() == 3 {
+                                let (wr, _) = self.lower_expr_expected(&args[2], Some(&Type::I64));
+                                Some(wr)
+                            } else {
+                                None
+                            };
+                            self.instrs.push(IrInstr::HttpServe {
+                                addr,
+                                handler_fn: handler_fn.clone(),
+                                workers,
+                            });
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("mcp", "tool") => {
+                            let ExprKind::Ident(handler_fn) = &args[2].kind else {
+                                self.parent.unsupported(span, "mcp.tool()");
+                                return (self.alloc_reg(), Type::Void);
+                            };
+                            let Some(sig) = self.parent.checked.functions.get(handler_fn).cloned() else {
+                                self.parent.unsupported(span, "mcp.tool()");
+                                return (self.alloc_reg(), Type::Void);
+                            };
+                            let input_schema = sig.params.first().and_then(|(_, pt)| match pt {
+                                Type::Schema(s) => Some(s.clone()),
+                                _ => None,
+                            });
+                            let input_json_schema = if let Some(ref sname) = input_schema {
+                                match crate::runtime::schema_to_json_schema(
+                                    sname,
+                                    &self.parent.checked.schemas,
+                                ) {
+                                    Ok(v) => {
+                                        serde_json::to_string(&v).unwrap_or_else(|_| "{}".to_string())
+                                    }
+                                    Err(_) => {
+                                        self.parent
+                                            .unsupported(span, &format!("mcp.tool({})", sname));
+                                        return (self.alloc_reg(), Type::Void);
+                                    }
+                                }
+                            } else {
+                                serde_json::json!({
+                                    "type": "object",
+                                    "properties": {},
+                                    "additionalProperties": false
+                                })
+                                .to_string()
+                            };
+                            let ret_ty = self.parent.type_to_ir(&sig.return_type, span);
+                            let (name, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (description, _) =
+                                self.lower_expr_expected(&args[1], Some(&Type::Str));
+                            self.instrs.push(IrInstr::McpRegisterTool {
+                                name,
+                                description,
+                                handler_fn: handler_fn.clone(),
+                                input_schema,
+                                input_json_schema,
+                                ret_ty,
+                            });
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("mcp", "dispatch_jsonrpc") => {
+                            let (body, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (server_name, _) =
+                                self.lower_expr_expected(&args[1], Some(&Type::Str));
+                            let (server_version, _) =
+                                self.lower_expr_expected(&args[2], Some(&Type::Str));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::McpDispatchJsonrpc {
+                                dst,
+                                body,
+                                server_name,
+                                server_version,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Str);
+                        }
+                        ("mcp", "serve_stdio") => {
+                            let (server_name, _) =
+                                self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (server_version, _) =
+                                self.lower_expr_expected(&args[1], Some(&Type::Str));
+                            self.instrs.push(IrInstr::McpServeStdio {
+                                server_name,
+                                server_version,
+                            });
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("mcp", "serve_http") => {
+                            let (addr, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (server_name, _) =
+                                self.lower_expr_expected(&args[1], Some(&Type::Str));
+                            let (server_version, _) =
+                                self.lower_expr_expected(&args[2], Some(&Type::Str));
+                            let workers = if args.len() == 4 {
+                                let (wr, _) = self.lower_expr_expected(&args[3], Some(&Type::I64));
+                                Some(wr)
+                            } else {
+                                None
+                            };
+                            self.instrs.push(IrInstr::McpServeHttp {
+                                addr,
+                                server_name,
+                                server_version,
+                                workers,
+                            });
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("db", member) => {
+                            let str_list_ty = Type::List(Box::new(Type::Str));
+                            match member {
+                                "exec" => {
+                                    let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                    let (sql, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                                    let dst = self.alloc_reg();
+                                    self.instrs.push(IrInstr::DbOp {
+                                        dst,
+                                        op: DbOpKind::Exec,
+                                        args: vec![path, sql],
+                                        schema: None,
+                                        out_ty: IrType::I64,
+                                        region: ArenaRegion::Frame,
+                                    });
+                                    return (dst, Type::I64);
+                                }
+                                "exec_params" => {
+                                    let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                    let (sql, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                                    let (mut params, _) =
+                                        self.lower_expr_expected(&args[2], Some(&str_list_ty));
+                                    params = self.coerce_shape_to_list(params);
+                                    let dst = self.alloc_reg();
+                                    self.instrs.push(IrInstr::DbOp {
+                                        dst,
+                                        op: DbOpKind::ExecParams,
+                                        args: vec![path, sql, params],
+                                        schema: None,
+                                        out_ty: IrType::I64,
+                                        region: ArenaRegion::Frame,
+                                    });
+                                    return (dst, Type::I64);
+                                }
+                                "query" => {
+                                    let Some(Type::Schema(sname)) = self.resolve_ir_type_arg(&args[2]) else {
+                                        self.parent.unsupported(span, "db.query()");
+                                        return (self.alloc_reg(), Type::Void);
+                                    };
+                                    let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                    let (sql, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                                    let out_sem = Type::List(Box::new(Type::Schema(sname.clone())));
+                                    let out_ty = self.parent.type_to_ir(&out_sem, span);
+                                    let dst = self.alloc_reg();
+                                    self.instrs.push(IrInstr::DbOp {
+                                        dst,
+                                        op: DbOpKind::Query,
+                                        args: vec![path, sql],
+                                        schema: Some(sname),
+                                        out_ty,
+                                        region: ArenaRegion::Frame,
+                                    });
+                                    return (dst, out_sem);
+                                }
+                                "query_params" => {
+                                    let Some(Type::Schema(sname)) = self.resolve_ir_type_arg(&args[3]) else {
+                                        self.parent.unsupported(span, "db.query_params()");
+                                        return (self.alloc_reg(), Type::Void);
+                                    };
+                                    let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                    let (sql, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                                    let (mut params, _) =
+                                        self.lower_expr_expected(&args[2], Some(&str_list_ty));
+                                    params = self.coerce_shape_to_list(params);
+                                    let out_sem = Type::List(Box::new(Type::Schema(sname.clone())));
+                                    let out_ty = self.parent.type_to_ir(&out_sem, span);
+                                    let dst = self.alloc_reg();
+                                    self.instrs.push(IrInstr::DbOp {
+                                        dst,
+                                        op: DbOpKind::QueryParams,
+                                        args: vec![path, sql, params],
+                                        schema: Some(sname),
+                                        out_ty,
+                                        region: ArenaRegion::Frame,
+                                    });
+                                    return (dst, out_sem);
+                                }
+                                "put_vec" => {
+                                    let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                    let (table, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                                    let (key, _) = self.lower_expr_expected(&args[2], Some(&Type::Str));
+                                    let (vec_r, _) = self.lower_expr(&args[3]);
+                                    let dst = self.alloc_reg();
+                                    self.instrs.push(IrInstr::DbOp {
+                                        dst,
+                                        op: DbOpKind::PutVec,
+                                        args: vec![path, table, key, vec_r],
+                                        schema: None,
+                                        out_ty: IrType::Void,
+                                        region: ArenaRegion::Frame,
+                                    });
+                                    return (dst, Type::Void);
+                                }
+                                "get_vec" => {
+                                    let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                    let (table, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                                    let (key, _) = self.lower_expr_expected(&args[2], Some(&Type::Str));
+                                    let dst = self.alloc_reg();
+                                    let out_ty = IrType::Tensor { rank: 1 };
+                                    self.instrs.push(IrInstr::DbOp {
+                                        dst,
+                                        op: DbOpKind::GetVec,
+                                        args: vec![path, table, key],
+                                        schema: None,
+                                        out_ty,
+                                        region: ArenaRegion::Frame,
+                                    });
+                                    return (
+                                        dst,
+                                        Type::UncheckedTensor {
+                                            rank: Some(1),
+                                            source: "db.get_vec".to_string(),
+                                        },
+                                    );
+                                }
+                                "load_vecs" => {
+                                    let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                    let (table, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                                    let dst = self.alloc_reg();
+                                    let out_ty = IrType::Tensor { rank: 2 };
+                                    self.instrs.push(IrInstr::DbOp {
+                                        dst,
+                                        op: DbOpKind::LoadVecs,
+                                        args: vec![path, table],
+                                        schema: None,
+                                        out_ty,
+                                        region: ArenaRegion::Frame,
+                                    });
+                                    return (
+                                        dst,
+                                        Type::UncheckedTensor {
+                                            rank: Some(2),
+                                            source: "db.load_vecs".to_string(),
+                                        },
+                                    );
+                                }
+                                "load_vecs_by_keys" => {
+                                    let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                    let (table, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                                    let (mut keys, _) =
+                                        self.lower_expr_expected(&args[2], Some(&str_list_ty));
+                                    keys = self.coerce_shape_to_list(keys);
+                                    let dst = self.alloc_reg();
+                                    let out_ty = IrType::Tensor { rank: 2 };
+                                    self.instrs.push(IrInstr::DbOp {
+                                        dst,
+                                        op: DbOpKind::LoadVecsByKeys,
+                                        args: vec![path, table, keys],
+                                        schema: None,
+                                        out_ty,
+                                        region: ArenaRegion::Frame,
+                                    });
+                                    return (
+                                        dst,
+                                        Type::UncheckedTensor {
+                                            rank: Some(2),
+                                            source: "db.load_vecs_by_keys".to_string(),
+                                        },
+                                    );
+                                }
+                                "vec_keys" => {
+                                    let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                    let (table, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                                    let out_sem = str_list_ty;
+                                    let out_ty = self.parent.type_to_ir(&out_sem, span);
+                                    let dst = self.alloc_reg();
+                                    self.instrs.push(IrInstr::DbOp {
+                                        dst,
+                                        op: DbOpKind::VecKeys,
+                                        args: vec![path, table],
+                                        schema: None,
+                                        out_ty,
+                                        region: ArenaRegion::Frame,
+                                    });
+                                    return (dst, out_sem);
+                                }
+                                "delete_vec" => {
+                                    let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                    let (table, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                                    let (key, _) = self.lower_expr_expected(&args[2], Some(&Type::Str));
+                                    let dst = self.alloc_reg();
+                                    self.instrs.push(IrInstr::DbOp {
+                                        dst,
+                                        op: DbOpKind::DeleteVec,
+                                        args: vec![path, table, key],
+                                        schema: None,
+                                        out_ty: IrType::Bool,
+                                        region: ArenaRegion::Frame,
+                                    });
+                                    return (dst, Type::Bool);
+                                }
+                                _ => {
+                                    self.parent
+                                        .unsupported(span, &format!("db.{}()", member));
+                                    return (self.alloc_reg(), Type::Void);
+                                }
+                            }
+                        }
+                        _ if matches!(
+                            ns.as_str(),
+                            "llm"
+                                | "http"
+                                | "toml"
+                                | "env"
+                                | "fs"
+                                | "gguf"
+                                | "py"
+                                | "io"
+                                | "os"
+                                | "proc"
+                                | "chan"
+                                | "unix"
+                        ) =>
+                        {
+                            self.parent
+                                .unsupported(span, &format!("{}.{}()", ns, field));
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(Type::Schema(tname) | Type::Enum(tname)) = self.infer_lvalue_type(object) {
+                let mkey = impl_method_key(&tname, field);
+                if let Some(sig) = self.parent.checked.functions.get(&mkey).cloned() {
+                    if self.parent.checked.method_receivers.get(&mkey).copied()
+                        == Some(SelfKind::MutValue)
+                    {
+                        if let Some((var_id, target_sem_ty, steps, _)) =
+                            self.lower_lvalue_path(object)
+                        {
+                            let target_ir = self.parent.type_to_ir(&target_sem_ty, span);
+                            return self.lower_fn_sig_call(
+                                &mkey,
+                                &sig,
+                                Some(target_sem_ty),
+                                None,
+                                args,
+                                span,
+                                Some((var_id, steps, target_ir)),
+                            );
+                        }
+                        return (self.alloc_reg(), Type::Void);
+                    }
+                    let (obj_reg, obj_ty) = self.lower_expr(object);
+                    return self.lower_fn_sig_call(
+                        &mkey,
+                        &sig,
+                        Some(obj_ty),
+                        Some(obj_reg),
+                        args,
+                        span,
+                        None,
+                    );
+                }
+            }
+            if field == "push" && matches!(self.infer_lvalue_type(object), Some(Type::List(_))) {
+                if let Some((var_id, Type::List(elem_sem), steps, _)) =
+                    self.lower_lvalue_path(object)
+                {
+                    let (mut val_reg, _) = self.lower_expr_expected(&args[0], Some(&elem_sem));
+                    val_reg = self.coerce_shape_to_list(val_reg);
+                    let elem_ir = self.parent.type_to_ir(&elem_sem, span);
+                    self.instrs.push(IrInstr::ListPush {
+                        var: var_id,
+                        path: steps,
+                        val: val_reg,
+                        elem_ty: elem_ir,
+                    });
+                    return (self.alloc_reg(), Type::Void);
+                }
+            }
+            if field == "remove" && matches!(self.infer_lvalue_type(object), Some(Type::Map(_, _))) {
+                if let Some((var_id, Type::Map(k_sem, v_sem), steps, _)) =
+                    self.lower_lvalue_path(object)
+                {
+                    let (key_r, _) = self.lower_expr_expected(&args[0], Some(&k_sem));
+                    let key_ir = self.parent.type_to_ir(&k_sem, span);
+                    let val_ir = self.parent.type_to_ir(&v_sem, span);
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::MapRemove {
+                        dst,
+                        var: var_id,
+                        path: steps,
+                        key: key_r,
+                        key_ty: key_ir,
+                        val_ty: val_ir,
+                    });
+                    return (dst, Type::Bool);
+                }
+            }
+            if matches!(
+                field.as_str(),
+                "len"
+                    | "get"
+                    | "has"
+                    | "keys"
+                    | "values"
+                    | "is_some"
+                    | "is_none"
+                    | "is_ok"
+                    | "is_err"
+                    | "unwrap_or"
+                    | "ok"
+                    | "err"
+                    | "header"
+            ) {
+                let (obj_reg, obj_ty) = self.lower_expr(object);
+                if let Type::Schema(ref tname) | Type::Enum(ref tname) = obj_ty {
+                    let mkey = impl_method_key(tname, field);
+                    if let Some(sig) = self.parent.checked.functions.get(&mkey).cloned() {
+                        return self.lower_fn_sig_call(
+                            &mkey,
+                            &sig,
+                            Some(obj_ty),
+                            Some(obj_reg),
+                            args,
+                            span,
+                            None,
+                        );
+                    }
+                }
+                match (field.as_str(), obj_ty) {
+                    ("len", Type::Str) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::StrLen { dst, src: obj_reg });
+                        return (dst, Type::I64);
+                    }
+                    ("len", Type::List(_)) if self.reg_is_shape_list.contains(&obj_reg) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::ShapeLen { dst, src: obj_reg });
+                        return (dst, Type::I64);
+                    }
+                    ("len", Type::List(_)) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::ListLen { dst, src: obj_reg });
+                        return (dst, Type::I64);
+                    }
+                    ("len", Type::Map(_, _)) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::MapLen { dst, src: obj_reg });
+                        return (dst, Type::I64);
+                    }
+                    ("header", ref hdr_ty @ (Type::Request | Type::Response)) => {
+                        let is_response = matches!(hdr_ty, Type::Response);
+                        let (name_r, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::HttpHeaderGet {
+                            dst,
+                            src: obj_reg,
+                            is_response,
+                            name: name_r,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Str);
+                    }
+                    ("get", Type::Map(k_sem, v_sem)) => {
+                        let (key_r, _) = self.lower_expr_expected(&args[0], Some(&k_sem));
+                        let (mut def_r, _) = self.lower_expr_expected(&args[1], Some(&v_sem));
+                        def_r = self.coerce_shape_to_list(def_r);
+                        let key_ir = self.parent.type_to_ir(&k_sem, span);
+                        let val_ir = self.parent.type_to_ir(&v_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::MapGetOr {
+                            dst,
+                            map: obj_reg,
+                            key: key_r,
+                            default: def_r,
+                            key_ty: key_ir,
+                            val_ty: val_ir,
+                        });
+                        return (dst, *v_sem);
+                    }
+                    ("has", Type::Map(k_sem, _)) => {
+                        let (key_r, _) = self.lower_expr_expected(&args[0], Some(&k_sem));
+                        let key_ir = self.parent.type_to_ir(&k_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::MapHas {
+                            dst,
+                            map: obj_reg,
+                            key: key_r,
+                            key_ty: key_ir,
+                        });
+                        return (dst, Type::Bool);
+                    }
+                    ("keys", Type::Map(k_sem, _)) => {
+                        let key_ir = self.parent.type_to_ir(&k_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::MapKeys {
+                            dst,
+                            map: obj_reg,
+                            key_ty: key_ir,
+                        });
+                        return (dst, Type::List(k_sem));
+                    }
+                    ("values", Type::Map(_, v_sem)) => {
+                        let val_ir = self.parent.type_to_ir(&v_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::MapValues {
+                            dst,
+                            map: obj_reg,
+                            val_ty: val_ir,
+                        });
+                        return (dst, Type::List(v_sem));
+                    }
+                    ("is_some" | "is_none", obj_ty @ Type::Option(_)) => {
+                        let target_tag = if field == "is_some" { 1i64 } else { 0i64 };
+                        let sum_ir = self.parent.type_to_ir(&obj_ty, span);
+                        let tag_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::SumTag {
+                            dst: tag_r,
+                            src: obj_reg,
+                            sum_ty: sum_ir,
+                        });
+                        let lit_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::ConstInt {
+                            dst: lit_r,
+                            val: target_tag,
+                        });
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::Binary {
+                            dst,
+                            op: BinaryOp::Eq,
+                            lhs: tag_r,
+                            rhs: lit_r,
+                            lhs_ty: IrType::I64,
+                            rhs_ty: IrType::I64,
+                            out_ty: IrType::Bool,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Bool);
+                    }
+                    ("is_ok" | "is_err", obj_ty @ Type::Result(_, _)) => {
+                        let target_tag = if field == "is_ok" { 0i64 } else { 1i64 };
+                        let sum_ir = self.parent.type_to_ir(&obj_ty, span);
+                        let tag_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::SumTag {
+                            dst: tag_r,
+                            src: obj_reg,
+                            sum_ty: sum_ir,
+                        });
+                        let lit_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::ConstInt {
+                            dst: lit_r,
+                            val: target_tag,
+                        });
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::Binary {
+                            dst,
+                            op: BinaryOp::Eq,
+                            lhs: tag_r,
+                            rhs: lit_r,
+                            lhs_ty: IrType::I64,
+                            rhs_ty: IrType::I64,
+                            out_ty: IrType::Bool,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Bool);
+                    }
+                    ("unwrap_or", obj_ty @ (Type::Option(_) | Type::Result(_, _))) => {
+                        let (ok_sem, ok_tag) = match &obj_ty {
+                            Type::Option(inner) => (inner.as_ref().clone(), 1usize),
+                            Type::Result(ok, _) => (ok.as_ref().clone(), 0usize),
+                            _ => unreachable!(),
+                        };
+                        let (mut def_r, _) = self.lower_expr_expected(&args[0], Some(&ok_sem));
+                        def_r = self.coerce_shape_to_list(def_r);
+                        let sum_ir = self.parent.type_to_ir(&obj_ty, span);
+                        let ok_ir = self.parent.type_to_ir(&ok_sem, span);
+                        let res_var = self.alloc_temp_var("__unwrap_or", ok_ir.clone());
+                        self.instrs.push(IrInstr::StoreVar {
+                            var: res_var,
+                            src: def_r,
+                            ty: ok_ir.clone(),
+                        });
+                        let tag_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::SumTag {
+                            dst: tag_r,
+                            src: obj_reg,
+                            sum_ty: sum_ir.clone(),
+                        });
+                        let lit_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::ConstInt {
+                            dst: lit_r,
+                            val: ok_tag as i64,
+                        });
+                        let cmp_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::Binary {
+                            dst: cmp_r,
+                            op: BinaryOp::Eq,
+                            lhs: tag_r,
+                            rhs: lit_r,
+                            lhs_ty: IrType::I64,
+                            rhs_ty: IrType::I64,
+                            out_ty: IrType::Bool,
+                            region: ArenaRegion::Frame,
+                        });
+                        let done_lbl = self.alloc_label();
+                        self.instrs.push(IrInstr::JumpIfFalse {
+                            cond: cmp_r,
+                            target: done_lbl,
+                        });
+                        let val_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::SumField {
+                            dst: val_r,
+                            src: obj_reg,
+                            sum_ty: sum_ir,
+                            tag: ok_tag,
+                            field_idx: 0,
+                            field_ty: ok_ir.clone(),
+                        });
+                        self.instrs.push(IrInstr::StoreVar {
+                            var: res_var,
+                            src: val_r,
+                            ty: ok_ir.clone(),
+                        });
+                        self.instrs.push(IrInstr::Label(done_lbl));
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::LoadVar {
+                            dst,
+                            var: res_var,
+                            ty: ok_ir,
+                        });
+                        return (dst, ok_sem);
+                    }
+                    ("ok" | "err", obj_ty @ Type::Result(_, _)) => {
+                        let (target_tag, out_sem) = match &obj_ty {
+                            Type::Result(ok_sem, err_sem) if field == "ok" => {
+                                (0usize, ok_sem.as_ref().clone())
+                            }
+                            Type::Result(_, err_sem) => (1usize, err_sem.as_ref().clone()),
+                            _ => unreachable!(),
+                        };
+                        let sum_ir = self.parent.type_to_ir(&obj_ty, span);
+                        let out_ir = self.parent.type_to_ir(&out_sem, span);
+                        let opt_ir = IrType::Option(Box::new(out_ir.clone()));
+                        let res_var = self.alloc_temp_var("__res_opt", opt_ir.clone());
+                        let tag_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::SumTag {
+                            dst: tag_r,
+                            src: obj_reg,
+                            sum_ty: sum_ir.clone(),
+                        });
+                        let lit_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::ConstInt {
+                            dst: lit_r,
+                            val: target_tag as i64,
+                        });
+                        let cmp_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::Binary {
+                            dst: cmp_r,
+                            op: BinaryOp::Eq,
+                            lhs: tag_r,
+                            rhs: lit_r,
+                            lhs_ty: IrType::I64,
+                            rhs_ty: IrType::I64,
+                            out_ty: IrType::Bool,
+                            region: ArenaRegion::Frame,
+                        });
+                        let none_lbl = self.alloc_label();
+                        let done_lbl = self.alloc_label();
+                        self.instrs.push(IrInstr::JumpIfFalse {
+                            cond: cmp_r,
+                            target: none_lbl,
+                        });
+                        let val_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::SumField {
+                            dst: val_r,
+                            src: obj_reg,
+                            sum_ty: sum_ir,
+                            tag: target_tag,
+                            field_idx: 0,
+                            field_ty: out_ir.clone(),
+                        });
+                        let some_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::OptionSome {
+                            dst: some_r,
+                            val: val_r,
+                            inner_ty: out_ir.clone(),
+                        });
+                        self.instrs.push(IrInstr::StoreVar {
+                            var: res_var,
+                            src: some_r,
+                            ty: opt_ir.clone(),
+                        });
+                        self.instrs.push(IrInstr::Jump(done_lbl));
+                        self.instrs.push(IrInstr::Label(none_lbl));
+                        let none_r = self.alloc_reg();
+                        self.instrs.push(IrInstr::OptionNone {
+                            dst: none_r,
+                            inner_ty: out_ir,
+                        });
+                        self.instrs.push(IrInstr::StoreVar {
+                            var: res_var,
+                            src: none_r,
+                            ty: opt_ir.clone(),
+                        });
+                        self.instrs.push(IrInstr::Label(done_lbl));
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::LoadVar {
+                            dst,
+                            var: res_var,
+                            ty: opt_ir,
+                        });
+                        return (dst, Type::Option(Box::new(out_sem)));
+                    }
+                    _ => {}
+                }
+                self.parent.unsupported(span, &format!("method .{}()", field));
+                return (self.alloc_reg(), Type::Void);
+            }
+            let (obj_reg, obj_ty) = self.lower_expr(object);
+            if let Type::Schema(ref tname) | Type::Enum(ref tname) = obj_ty {
+                let mkey = impl_method_key(tname, field);
+                if let Some(sig) = self.parent.checked.functions.get(&mkey).cloned() {
+                    return self.lower_fn_sig_call(
+                        &mkey,
+                        &sig,
+                        Some(obj_ty),
+                        Some(obj_reg),
+                        args,
+                        span,
+                        None,
+                    );
+                }
+            }
+            self.parent.unsupported(span, &format!("method .{}()", field));
+            return (self.alloc_reg(), Type::Void);
+        }
+
+        let ExprKind::Ident(fn_name) = &callee.kind else {
+            self.parent.unsupported(span, "pemanggilan ekspresi dinamis");
+            return (self.alloc_reg(), Type::Void);
+        };
+
+        match fn_name.as_str() {
+            "Some" => self.lower_option_some(&args[0], span, expected),
+            "Ok" => self.lower_result_ok(&args[0], span, expected),
+            "Err" => self.lower_result_err(&args[0], span, expected),
+            "print" => {
+                let (src, ty) = self.lower_expr(&args[0]);
+                let ir_ty = if self.reg_is_shape_list.contains(&src) {
+                    IrType::ShapeList
+                } else {
+                    self.parent.type_to_ir(&ty, args[0].span)
+                };
+                self.instrs.push(IrInstr::Print { src, ty: ir_ty });
+                (self.alloc_reg(), Type::Void)
+            }
+            "len" => {
+                let (src, ty) = self.lower_expr(&args[0]);
+                let dst = self.alloc_reg();
+                match ty {
+                    Type::Str => {
+                        self.instrs.push(IrInstr::StrLen { dst, src });
+                        (dst, Type::I64)
+                    }
+                    Type::List(_) if self.reg_is_shape_list.contains(&src) => {
+                        self.instrs.push(IrInstr::ShapeLen { dst, src });
+                        (dst, Type::I64)
+                    }
+                    Type::List(_) => {
+                        self.instrs.push(IrInstr::ListLen { dst, src });
+                        (dst, Type::I64)
+                    }
+                    Type::Map(_, _) => {
+                        self.instrs.push(IrInstr::MapLen { dst, src });
+                        (dst, Type::I64)
+                    }
+                    _ => {
+                        self.instrs.push(IrInstr::ShapeLen { dst, src });
+                        (dst, Type::I64)
+                    }
+                }
+            }
+            "str" => {
+                let (src, ty) = self.lower_expr(&args[0]);
+                let ir_ty = if self.reg_is_shape_list.contains(&src) {
+                    IrType::ShapeList
+                } else {
+                    self.parent.type_to_ir(&ty, args[0].span)
+                };
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::ToStr {
+                    dst,
+                    src,
+                    src_ty: ir_ty,
+                    region: ArenaRegion::Frame,
+                });
+                (dst, Type::Str)
+            }
+            "int" => {
+                let (src, ty) = self.lower_expr(&args[0]);
+                let ir_ty = self.parent.type_to_ir(&ty, args[0].span);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::CastInt {
+                    dst,
+                    src,
+                    src_ty: ir_ty,
+                });
+                (dst, Type::I64)
+            }
+            "float" => {
+                let (src, ty) = self.lower_expr(&args[0]);
+                let ir_ty = self.parent.type_to_ir(&ty, args[0].span);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::CastFloat {
+                    dst,
+                    src,
+                    src_ty: ir_ty,
+                });
+                (dst, Type::F32)
+            }
+            "zeros" | "ones" | "rand" => {
+                let mut dim_regs = Vec::with_capacity(args.len());
+                let mut dims = Vec::with_capacity(args.len());
+                for (idx, a) in args.iter().enumerate() {
+                    let (dr, _) = self.lower_expr(a);
+                    dim_regs.push(dr);
+                    if let ExprKind::IntLit(n) = a.kind {
+                        dims.push(Dim::Lit(n as usize));
+                    } else {
+                        dims.push(Dim::Runtime(format!("d{}", idx)));
+                    }
+                }
+                let dst = self.alloc_reg();
+                let instr = match fn_name.as_str() {
+                    "zeros" => IrInstr::TensorZeros {
+                        dst,
+                        dims: dim_regs,
+                        region: ArenaRegion::Frame,
+                    },
+                    "ones" => IrInstr::TensorOnes {
+                        dst,
+                        dims: dim_regs,
+                        region: ArenaRegion::Frame,
+                    },
+                    _ => IrInstr::TensorRand {
+                        dst,
+                        dims: dim_regs,
+                        region: ArenaRegion::Frame,
+                    },
+                };
+                self.instrs.push(instr);
+                (dst, Type::Tensor(dims))
+            }
+            "relu" | "exp" | "log" | "sigmoid" | "silu" | "tanh" | "softmax" => {
+                let (src, ty) = self.lower_expr(&args[0]);
+                let dst = self.alloc_reg();
+                let instr = match fn_name.as_str() {
+                    "relu" => IrInstr::TensorRelu {
+                        dst,
+                        src,
+                        region: ArenaRegion::Frame,
+                    },
+                    "exp" => IrInstr::TensorExp {
+                        dst,
+                        src,
+                        region: ArenaRegion::Frame,
+                    },
+                    "log" => IrInstr::TensorLog {
+                        dst,
+                        src,
+                        region: ArenaRegion::Frame,
+                    },
+                    "sigmoid" => IrInstr::TensorSigmoid {
+                        dst,
+                        src,
+                        region: ArenaRegion::Frame,
+                    },
+                    "silu" => IrInstr::TensorSilu {
+                        dst,
+                        src,
+                        region: ArenaRegion::Frame,
+                    },
+                    "tanh" => IrInstr::TensorTanh {
+                        dst,
+                        src,
+                        region: ArenaRegion::Frame,
+                    },
+                    _ => IrInstr::TensorSoftmax {
+                        dst,
+                        src,
+                        region: ArenaRegion::Frame,
+                    },
+                };
+                self.instrs.push(instr);
+                (dst, ty)
+            }
+            "rmsnorm" => {
+                let (x, ty) = self.lower_expr(&args[0]);
+                let (weight, _) = self.lower_expr(&args[1]);
+                let (eps, _) = self.lower_expr(&args[2]);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorRmsNorm {
+                    dst,
+                    x,
+                    weight,
+                    eps,
+                    region: ArenaRegion::Frame,
+                });
+                (dst, ty)
+            }
+            "embed" => {
+                let (table, tbl_ty) = self.lower_expr(&args[0]);
+                let (id, _) = self.lower_expr(&args[1]);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorEmbed {
+                    dst,
+                    table,
+                    id,
+                    region: ArenaRegion::Frame,
+                });
+                let out_ty = match tbl_ty {
+                    Type::Tensor(d) if d.len() == 2 => Type::Tensor(vec![d[1].clone()]),
+                    other => other,
+                };
+                (dst, out_ty)
+            }
+            "rope" => {
+                let (x, ty) = self.lower_expr(&args[0]);
+                let (pos, _) = self.lower_expr(&args[1]);
+                let (theta, _) = self.lower_expr(&args[2]);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorRope {
+                    dst,
+                    x,
+                    pos,
+                    theta,
+                    region: ArenaRegion::Frame,
+                });
+                (dst, ty)
+            }
+            "cache_write" => {
+                let (cache, ty) = self.lower_expr(&args[0]);
+                let (pos, _) = self.lower_expr(&args[1]);
+                let (row, _) = self.lower_expr(&args[2]);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorCacheWrite {
+                    dst,
+                    cache,
+                    pos,
+                    row,
+                    region: ArenaRegion::Frame,
+                });
+                (dst, ty)
+            }
+            "kv_attention" => {
+                let (q, ty) = self.lower_expr(&args[0]);
+                let (k_cache, _) = self.lower_expr(&args[1]);
+                let (v_cache, _) = self.lower_expr(&args[2]);
+                let (kv_len, _) = self.lower_expr(&args[3]);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorKvAttention {
+                    dst,
+                    q,
+                    k_cache,
+                    v_cache,
+                    kv_len,
+                    region: ArenaRegion::Frame,
+                });
+                (dst, ty)
+            }
+            "causal_attention" => {
+                let (q, ty) = self.lower_expr(&args[0]);
+                let (k, _) = self.lower_expr(&args[1]);
+                let (v, _) = self.lower_expr(&args[2]);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorCausalAttention {
+                    dst,
+                    q,
+                    k,
+                    v,
+                    region: ArenaRegion::Frame,
+                });
+                (dst, ty)
+            }
+            "transpose" => {
+                let (src, ty) = self.lower_expr(&args[0]);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorTranspose {
+                    dst,
+                    src,
+                    region: ArenaRegion::Frame,
+                });
+                let out_ty = match ty {
+                    Type::Tensor(d) if d.len() == 2 => {
+                        Type::Tensor(vec![d[1].clone(), d[0].clone()])
+                    }
+                    other => other,
+                };
+                (dst, out_ty)
+            }
+            "argmax" => {
+                let (src, _) = self.lower_expr(&args[0]);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorArgmax { dst, src });
+                (dst, Type::I64)
+            }
+            "sum" => {
+                let (src, _) = self.lower_expr(&args[0]);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorSum { dst, src });
+                (dst, Type::F32)
+            }
+            "mean" => {
+                let (src, _) = self.lower_expr(&args[0]);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorMean { dst, src });
+                (dst, Type::F32)
+            }
+            "mse_loss" => {
+                let (pred, _) = self.lower_expr(&args[0]);
+                let (target, _) = self.lower_expr(&args[1]);
+                let dst = self.alloc_reg();
+                self.instrs
+                    .push(IrInstr::TensorMseLoss { dst, pred, target });
+                (dst, Type::F32)
+            }
+            "cross_entropy" => {
+                let (logits, _) = self.lower_expr(&args[0]);
+                let (targets, _) = self.lower_expr(&args[1]);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorCrossEntropy {
+                    dst,
+                    logits,
+                    targets,
+                });
+                (dst, Type::F32)
+            }
+            "env" => {
+                let (key, _) = self.lower_expr(&args[0]);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::EnvGet {
+                    dst,
+                    key,
+                    region: ArenaRegion::Frame,
+                });
+                (dst, Type::Str)
+            }
+            "append" => {
+                let (raw_list, list_ty) = self.lower_expr(&args[0]);
+                let list_reg = self.coerce_shape_to_list(raw_list);
+                let Type::List(elem_sem) = list_ty else {
+                    self.parent.unsupported(span, "append()");
+                    return (self.alloc_reg(), Type::Void);
+                };
+                let (mut val_reg, _) = self.lower_expr_expected(&args[1], Some(&elem_sem));
+                val_reg = self.coerce_shape_to_list(val_reg);
+                let elem_ir = self.parent.type_to_ir(&elem_sem, span);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::ListAppend {
+                    dst,
+                    list: list_reg,
+                    val: val_reg,
+                    elem_ty: elem_ir,
+                });
+                (dst, Type::List(elem_sem))
+            }
+            "l2_norm" => {
+                let (src, src_ty) = self.lower_expr(&args[0]);
+                let out_sem = match &src_ty {
+                    Type::Tensor(dims) if dims.len() == 2 => Type::Tensor(vec![dims[0].clone()]),
+                    Type::UncheckedTensor { rank: Some(2), .. } => Type::UncheckedTensor {
+                        rank: Some(1),
+                        source: "l2_norm".to_string(),
+                    },
+                    _ => Type::F32,
+                };
+                let out_ty = self.parent.type_to_ir(&out_sem, span);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorL2Norm {
+                    dst,
+                    src,
+                    out_ty,
+                    region: ArenaRegion::Frame,
+                });
+                (dst, out_sem)
+            }
+            "cosine_sim" => {
+                let (a, a_ty) = self.lower_expr(&args[0]);
+                let (b, b_ty) = self.lower_expr(&args[1]);
+                let ra = match &a_ty {
+                    Type::Tensor(d) => Some(d.len()),
+                    Type::UncheckedTensor { rank, .. } => *rank,
+                    _ => None,
+                };
+                let rb = match &b_ty {
+                    Type::Tensor(d) => Some(d.len()),
+                    Type::UncheckedTensor { rank, .. } => *rank,
+                    _ => None,
+                };
+                let out_sem = match (ra, rb) {
+                    (Some(2), Some(2)) => match (&a_ty, &b_ty) {
+                        (Type::Tensor(ad), Type::Tensor(bd)) => {
+                            Type::Tensor(vec![ad[0].clone(), bd[0].clone()])
+                        }
+                        _ => Type::UncheckedTensor {
+                            rank: Some(2),
+                            source: "cosine_sim".to_string(),
+                        },
+                    },
+                    (Some(2), Some(1)) => match &a_ty {
+                        Type::Tensor(ad) => Type::Tensor(vec![ad[0].clone()]),
+                        _ => Type::UncheckedTensor {
+                            rank: Some(1),
+                            source: "cosine_sim".to_string(),
+                        },
+                    },
+                    _ => Type::F32,
+                };
+                let out_ty = self.parent.type_to_ir(&out_sem, span);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorCosineSim {
+                    dst,
+                    a,
+                    b,
+                    out_ty,
+                    region: ArenaRegion::Frame,
+                });
+                (dst, out_sem)
+            }
+            "topk" => {
+                let (scores, _) = self.lower_expr(&args[0]);
+                let (k, _) = self.lower_expr_expected(&args[1], Some(&Type::I64));
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorTopk {
+                    dst,
+                    scores,
+                    k,
+                    region: ArenaRegion::Frame,
+                });
+                (dst, Type::List(Box::new(Type::I64)))
+            }
+            "join" | "assert" | "assert_eq" | "assert_near" => {
+                self.parent.unsupported(span, &format!("{}()", fn_name));
+                (self.alloc_reg(), Type::Void)
+            }
+            _ => {
+                let sig = self.parent.checked.functions.get(fn_name).cloned();
+                let Some(sig) = sig else {
+                    self.parent.unsupported(span, fn_name);
+                    return (self.alloc_reg(), Type::Void);
+                };
+                self.lower_fn_sig_call(fn_name, &sig, None, None, args, span, None)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn lower_fn_sig_call(
+        &mut self,
+        fn_key: &str,
+        sig: &crate::checker::FnSig,
+        receiver_sem_ty: Option<Type>,
+        receiver_reg: Option<Reg>,
+        args: &[Expr],
+        span: Span,
+        mut_receiver: Option<(VarId, Vec<IrLValueStep>, IrType)>,
+    ) -> (Reg, Type) {
+        let mut sym_map: HashMap<String, Dim> = HashMap::new();
+        let has_receiver = receiver_sem_ty.is_some();
+        let mut lowered_args = Vec::with_capacity(args.len() + usize::from(receiver_reg.is_some()));
+        let mut arg_types = Vec::with_capacity(args.len() + usize::from(has_receiver));
+        let mut param_iter = sig.params.iter();
+        if let Some(recv_ty) = receiver_sem_ty {
+            if let Some((_, pty)) = param_iter.next() {
+                if let Some(r_reg) = receiver_reg {
+                    let ir_ty = self.parent.type_to_ir(&recv_ty, span);
+                    lowered_args.push((r_reg, ir_ty));
+                }
+                arg_types.push((pty.clone(), recv_ty));
+            }
+        }
+        for ((_, pty), a) in param_iter.zip(args.iter()) {
+            let (mut ar, aty) = self.lower_expr_expected(a, Some(pty));
+            if matches!(pty, Type::List(_)) {
+                ar = self.coerce_shape_to_list(ar);
+            }
+            let ir_ty = self.parent.type_to_ir(&aty, a.span);
+            lowered_args.push((ar, ir_ty));
+            arg_types.push((pty.clone(), aty));
+        }
+        for (pty, aty) in &arg_types {
+            if let (Type::Tensor(pd), Type::Tensor(ad)) = (pty, aty) {
+                for (p_dim, a_dim) in pd.iter().zip(ad.iter()) {
+                    if let Dim::Sym(s) = p_dim {
+                        sym_map.entry(s.clone()).or_insert_with(|| a_dim.clone());
+                    }
+                }
+            }
+        }
+        for (pty, aty) in &arg_types {
+            if let (Type::Tensor(pd), Type::Tensor(ad)) = (pty, aty) {
+                for (p_dim, a_dim) in pd.iter().zip(ad.iter()) {
+                    if matches!(p_dim, Dim::BinOp { .. }) {
+                        if let Dim::Lit(target) = a_dim {
+                            let sub = p_dim.substitute(&sym_map);
+                            if let Some((sym, val)) = sub.solve_linear_eq(*target) {
+                                sym_map.entry(sym).or_insert(Dim::Lit(val));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let ret_sem = substitute_dims(&sig.return_type, &sym_map);
+        let ret_ir = self.parent.type_to_ir(&ret_sem, span);
+        let dst = self.alloc_reg();
+        if let Some((target_var, target_path, target_ty)) = mut_receiver {
+            self.instrs.push(IrInstr::CallMutSelf {
+                dst,
+                func: fn_key.to_string(),
+                target_var,
+                target_path,
+                target_ty,
+                args: lowered_args,
+                ret_ty: ret_ir,
+                region: ArenaRegion::Frame,
+            });
+        } else if sig.is_extern {
+            self.instrs.push(IrInstr::ExternCall {
+                dst,
+                func: fn_key.to_string(),
+                args: lowered_args,
+                ret_ty: ret_ir,
+            });
+        } else {
+            self.instrs.push(IrInstr::Call {
+                dst,
+                func: fn_key.to_string(),
+                args: lowered_args,
+                ret_ty: ret_ir,
+                region: ArenaRegion::Frame,
+            });
+        }
+        (dst, ret_sem)
+    }
+}
