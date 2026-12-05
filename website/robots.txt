@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /install
+Disallow: /install.sh
+Disallow: /install.ps1
+
+Sitemap: https://mora.muaraai.com/sitemap.xml
