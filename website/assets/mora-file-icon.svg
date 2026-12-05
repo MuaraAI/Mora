@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <title>Mora (.mr) File Icon</title>
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="#16191D" stroke="#2A2F37" stroke-width="2"/>
+  <g transform="translate(8 8) scale(0.75)">
+    <path d="M 5.00 55.00 L 5.00 19.30 A 10.30 10.30 0 0 1 24.71 15.11 L 30.25 27.55 L 25.60 38.00 L 16.94 18.57 A 1.80 1.80 0 0 0 13.50 19.30 L 13.50 55.00 Z" fill="#F2F0EC"/>
+    <path d="M 59.00 55.00 L 59.00 19.30 A 10.30 10.30 0 0 0 39.29 15.11 L 27.35 41.93 L 32.00 52.38 L 47.06 18.57 A 1.80 1.80 0 0 1 50.50 19.30 L 50.50 55.00 Z" fill="#E5481F"/>
+  </g>
+</svg>

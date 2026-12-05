@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 196 48" width="196" height="48" fill="none">
+  <title>Mora Wordmark Light</title>
+  <g transform="translate(6 6) scale(0.5625)">
+    <path d="M 5.00 55.00 L 5.00 19.30 A 10.30 10.30 0 0 1 24.71 15.11 L 30.25 27.55 L 25.60 38.00 L 16.94 18.57 A 1.80 1.80 0 0 0 13.50 19.30 L 13.50 55.00 Z" fill="#121417"/>
+    <path d="M 59.00 55.00 L 59.00 19.30 A 10.30 10.30 0 0 0 39.29 15.11 L 27.35 41.93 L 32.00 52.38 L 47.06 18.57 A 1.80 1.80 0 0 1 50.50 19.30 L 50.50 55.00 Z" fill="#BD3510"/>
+  </g>
+  <text x="54" y="34" fill="#121417" font-family="'Space Grotesk', 'Fira Sans', 'DejaVu Sans', sans-serif" font-size="34" font-weight="700" letter-spacing="-1.2">mora</text>
+</svg>
