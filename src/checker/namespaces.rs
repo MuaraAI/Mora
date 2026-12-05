@@ -1697,6 +1697,120 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Str)
             }
+            ("ffi", "null") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.null' tidak menerima argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Ptr)
+            }
+            ("ffi", "is_null") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.is_null' membutuhkan 1 argumen (p: Ptr), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Ptr, "pointer 'ffi.is_null'", ctx);
+                Some(Type::Bool)
+            }
+            ("ffi", "to_int") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.to_int' membutuhkan 1 argumen (p: Ptr), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Ptr, "pointer 'ffi.to_int'", ctx);
+                Some(Type::I64)
+            }
+            ("ffi", "from_int") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.from_int' membutuhkan 1 argumen (addr: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "alamat 'ffi.from_int'", ctx);
+                Some(Type::Ptr)
+            }
+            ("ffi", "callback") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.callback' membutuhkan 1 argumen (fn_name), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let ExprKind::Ident(fn_name) = &args[0].kind else {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        args[0].span,
+                        "argumen 'ffi.callback' harus berupa nama fungsi",
+                        None,
+                    );
+                    return None;
+                };
+                let Some(sig) = self.functions.get(fn_name).cloned() else {
+                    self.error(
+                        codes::E0307_UNDEFINED_SYMBOL,
+                        args[0].span,
+                        format!("fungsi callback '{}' tidak ditemukan", fn_name),
+                        None,
+                    );
+                    return None;
+                };
+                if sig.is_extern || fn_name == "main" {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        args[0].span,
+                        format!("'ffi.callback' hanya menerima fungsi Mora (bukan extern fn atau main), ditemukan '{}'", fn_name),
+                        None,
+                    );
+                    return None;
+                }
+                for (pname, pty) in &sig.params {
+                    if !self.is_c_ffi_type(pty, false) {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!(
+                                "parameter '{}' ({}) pada callback '{}' tidak didukung di ABI C",
+                                pname, pty, fn_name
+                            ),
+                            Some("callback C hanya mendukung tipe ABI C: i64, f32, bool, str, Ptr, f32[...], dan schema C-ABI datar".to_string()),
+                        );
+                    }
+                }
+                if !self.is_c_ffi_type(&sig.return_type, true) {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!(
+                            "tipe kembalian callback '{}' ({}) tidak didukung di ABI C",
+                            fn_name, sig.return_type
+                        ),
+                        Some("callback C hanya mendukung tipe ABI C: i64, f32, bool, str, Ptr, void, f32[...], dan schema C-ABI datar".to_string()),
+                    );
+                }
+                Some(Type::Ptr)
+            }
             ("autograd", "reset") => {
                 if !args.is_empty() {
                     self.error(

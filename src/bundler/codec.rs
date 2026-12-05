@@ -217,6 +217,7 @@ impl Encoder {
             }
             Type::UnixListener => self.write_u8(20),
             Type::UnixStream => self.write_u8(21),
+            Type::Ptr => self.write_u8(22),
         }
         Ok(())
     }
@@ -334,6 +335,10 @@ impl Encoder {
             }
             TypeAnn::UnixStream(sp) => {
                 self.write_u8(17);
+                self.write_span(*sp);
+            }
+            TypeAnn::Ptr(sp) => {
+                self.write_u8(18);
                 self.write_span(*sp);
             }
         }
@@ -1115,6 +1120,7 @@ impl<'a> Decoder<'a> {
             19 => Ok(Type::Chan(Box::new(self.read_type(depth + 1)?))),
             20 => Ok(Type::UnixListener),
             21 => Ok(Type::UnixStream),
+            22 => Ok(Type::Ptr),
             tag => Err(format!("tag Type bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1187,6 +1193,7 @@ impl<'a> Decoder<'a> {
             )),
             16 => Ok(TypeAnn::UnixListener(self.read_span()?)),
             17 => Ok(TypeAnn::UnixStream(self.read_span()?)),
+            18 => Ok(TypeAnn::Ptr(self.read_span()?)),
             tag => Err(format!("tag TypeAnn bundle V2 tidak valid: {}", tag)),
         }
     }

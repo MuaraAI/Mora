@@ -107,6 +107,7 @@ impl<'a> Lowerer<'a> {
             Type::Bool => IrType::Bool,
             Type::Str => IrType::Str,
             Type::Void => IrType::Void,
+            Type::Ptr => IrType::Ptr,
             Type::Tensor(dims) => IrType::Tensor { rank: dims.len() },
             Type::UncheckedTensor { rank, .. } => IrType::Tensor {
                 rank: rank.unwrap_or(1),
@@ -163,6 +164,7 @@ impl<'a> Lowerer<'a> {
             | Type::F32
             | Type::Bool
             | Type::Str
+            | Type::Ptr
             | Type::Tensor(_)
             | Type::UncheckedTensor { .. }
             | Type::ProcResult

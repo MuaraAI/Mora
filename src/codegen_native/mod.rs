@@ -26,8 +26,9 @@ pub use hybrid::{compile_hybrid_worker, emit_c99_hybrid_worker};
 use emit_fn::emit_fn;
 use serde_helpers::{emit_server_adapters, emit_sys_type_helpers};
 use sys_types::{
-    c_type, c_type_mode, emit_composite_typedefs, is_c_abi_type, program_uses_db,
-    program_uses_http, program_uses_mcp, program_uses_os, program_uses_prod, program_uses_sys,
+    c_type, c_type_mode, emit_c_header_schema_typedefs, emit_composite_typedefs, is_c_abi_type,
+    program_uses_db, program_uses_http, program_uses_mcp, program_uses_os, program_uses_prod,
+    program_uses_sys,
 };
 
 pub(super) static TMP_C_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -317,12 +318,19 @@ MORA_EXPORT void mora_free_str(char *s) {
 
 "#,
         );
+        let mut schema_map = BTreeMap::new();
+        for s in &program.schemas {
+            schema_map.insert(s.name.clone(), s);
+        }
         for func in &program.functions {
             if func.name == "main" || func.name.contains("::") {
                 continue;
             }
-            if !func.params.iter().all(|(_, ty)| is_c_abi_type(ty, false))
-                || !is_c_abi_type(&func.ret_ty, true)
+            if !func
+                .params
+                .iter()
+                .all(|(_, ty)| is_c_abi_type(ty, &schema_map, false))
+                || !is_c_abi_type(&func.ret_ty, &schema_map, true)
             {
                 continue;
             }
@@ -513,12 +521,21 @@ void mora_free_str(char *s);
 "#,
     );
 
+    let mut schema_map = BTreeMap::new();
+    for s in &program.schemas {
+        schema_map.insert(s.name.clone(), s);
+    }
+    emit_c_header_schema_typedefs(&mut out, program, &schema_map);
+
     for func in &program.functions {
-        if func.name == "main" {
+        if func.name == "main" || func.name.contains("::") {
             continue;
         }
-        if !func.params.iter().all(|(_, ty)| is_c_abi_type(ty, false))
-            || !is_c_abi_type(&func.ret_ty, true)
+        if !func
+            .params
+            .iter()
+            .all(|(_, ty)| is_c_abi_type(ty, &schema_map, false))
+            || !is_c_abi_type(&func.ret_ty, &schema_map, true)
         {
             continue;
         }

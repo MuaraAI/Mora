@@ -87,6 +87,7 @@ pub enum IrType {
     Bool,
     Str,
     Void,
+    Ptr,
     Tensor { rank: usize },
     ShapeList,
     List(Box<IrType>),
@@ -108,6 +109,7 @@ impl fmt::Display for IrType {
             IrType::Bool => write!(f, "bool"),
             IrType::Str => write!(f, "str"),
             IrType::Void => write!(f, "void"),
+            IrType::Ptr => write!(f, "ptr"),
             IrType::Tensor { rank } => write!(f, "tensor<{}>", rank),
             IrType::ShapeList => write!(f, "shape"),
             IrType::List(inner) => write!(f, "list<{}>", inner),
@@ -213,6 +215,25 @@ impl fmt::Display for TimeOpKind {
             TimeOpKind::NowMs => write!(f, "NOW_MS"),
             TimeOpKind::NowIso => write!(f, "NOW_ISO"),
             TimeOpKind::SleepMs => write!(f, "SLEEP_MS"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiOpKind {
+    Null,
+    IsNull,
+    ToInt,
+    FromInt,
+}
+
+impl fmt::Display for FfiOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FfiOpKind::Null => write!(f, "NULL"),
+            FfiOpKind::IsNull => write!(f, "IS_NULL"),
+            FfiOpKind::ToInt => write!(f, "TO_INT"),
+            FfiOpKind::FromInt => write!(f, "FROM_INT"),
         }
     }
 }
@@ -802,6 +823,17 @@ pub enum IrInstr {
         dst: Reg,
         func: String,
         args: Vec<(Reg, IrType)>,
+        ret_ty: IrType,
+    },
+    FfiOp {
+        dst: Reg,
+        op: FfiOpKind,
+        arg: Option<Reg>,
+    },
+    FfiCallback {
+        dst: Reg,
+        func: String,
+        params: Vec<IrType>,
         ret_ty: IrType,
     },
     TimeOp {

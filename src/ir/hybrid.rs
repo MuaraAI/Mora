@@ -41,6 +41,8 @@ fn instr_is_hybrid_pure(instr: &IrInstr) -> bool {
             | IrInstr::AutogradBackward { .. }
             | IrInstr::AutogradGrad { .. }
             | IrInstr::ExternCall { .. }
+            | IrInstr::FfiOp { .. }
+            | IrInstr::FfiCallback { .. }
             | IrInstr::CallMutSelf { .. }
             | IrInstr::TimeOp { .. }
             | IrInstr::CryptoOp { .. }

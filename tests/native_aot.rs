@@ -1928,3 +1928,183 @@ fn main() {{
     assert_eq!(b2, "secret:halo mora");
     drop(srv);
 }
+
+#[test]
+fn p37_native_c_abi_ffi_ptr_struct_callback_and_manifest() {
+    let dir = TempDirGuard::new("p37_c_abi_ffi");
+    let proj = dir.file("ffi_proj");
+    fs::create_dir_all(proj.join("src")).unwrap();
+    fs::create_dir_all(proj.join("csrc").join("include")).unwrap();
+
+    fs::write(
+        proj.join("csrc").join("include").join("bridge.h"),
+        r#"#ifndef MORA_BRIDGE_TEST_H
+#define MORA_BRIDGE_TEST_H
+#include <stdint.h>
+#ifndef MORA_SCHEMA_Rect_DEFINED
+#define MORA_SCHEMA_Rect_DEFINED
+typedef struct MoraSchema_Rect {
+    int64_t f_x;
+    int64_t f_y;
+    int64_t f_w;
+    int64_t f_h;
+} MoraSchema_Rect;
+#endif
+#endif
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        proj.join("csrc").join("bridge.c"),
+        r#"#include <stdlib.h>
+#include <stdint.h>
+#include "bridge.h"
+
+#ifndef MORA_FFI_SCALE
+#define MORA_FFI_SCALE 1
+#endif
+
+typedef struct {
+    int64_t val;
+} OpaqueHandle;
+
+void *c_handle_new(int64_t v) {
+    OpaqueHandle *h = (OpaqueHandle *)malloc(sizeof(OpaqueHandle));
+    h->val = v * (int64_t)MORA_FFI_SCALE;
+    return (void *)h;
+}
+
+int64_t c_handle_get(void *ptr) {
+    if (!ptr) return -1;
+    return ((OpaqueHandle *)ptr)->val;
+}
+
+void c_handle_free(void *ptr) {
+    free(ptr);
+}
+
+MoraSchema_Rect c_rect_grow(MoraSchema_Rect r, int64_t delta) {
+    MoraSchema_Rect out;
+    out.f_x = r.f_x;
+    out.f_y = r.f_y;
+    out.f_w = r.f_w + delta;
+    out.f_h = r.f_h + delta;
+    return out;
+}
+
+typedef int64_t (*mora_cb_fn_t)(int64_t, int64_t, void *);
+
+int64_t c_apply_cb(void *cb_ptr, int64_t a, int64_t b, void *ctx) {
+    union {
+        void *p;
+        mora_cb_fn_t fn;
+    } conv;
+    conv.p = cb_ptr;
+    return conv.fn(a, b, ctx);
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        proj.join("mora.toml"),
+        r#"[package]
+name = "ffi_proj"
+version = "0.1.0"
+entry = "src/main.mr"
+
+[dependencies]
+
+[native]
+sources = ["csrc/bridge.c"]
+include_dirs = ["csrc/include"]
+cflags = ["-DMORA_FFI_SCALE=3"]
+"#,
+    )
+    .unwrap();
+
+    let main_mr = proj.join("src").join("main.mr");
+    fs::write(
+        &main_mr,
+        r#"schema Rect {
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+}
+
+extern fn c_handle_new(v: i64) -> Ptr
+extern fn c_handle_get(p: Ptr) -> i64
+extern fn c_handle_free(p: Ptr)
+extern fn c_rect_grow(r: Rect, delta: i64) -> Rect
+extern fn c_apply_cb(cb: Ptr, a: i64, b: i64, ctx: Ptr) -> i64
+
+fn scale_rect_area(r: Rect) -> i64 {
+    return r.w * r.h
+}
+
+fn on_combine(a: i64, b: i64, ctx: Ptr) -> i64 {
+    return (a + b) * c_handle_get(ctx)
+}
+
+fn main() {
+    let n = ffi.null()
+    print("NULL=" + str(ffi.is_null(n)) + "|" + str(n))
+
+    let h = c_handle_new(10)
+    print("HANDLE=" + str(ffi.is_null(h)) + "|" + str(c_handle_get(h)))
+
+    let r1 = Rect { x: 1, y: 2, w: 5, h: 6 }
+    let r2 = c_rect_grow(r1, 4)
+    print("RECT=" + str(r2.x) + "," + str(r2.y) + "," + str(r2.w) + "," + str(r2.h))
+
+    let cb = ffi.callback(on_combine)
+    let res = c_apply_cb(cb, 3, 4, h)
+    print("CB=" + str(res))
+
+    let raw_addr = ffi.to_int(h)
+    let round_ptr = ffi.from_int(raw_addr)
+    print("ROUND=" + str(h == round_ptr) + "|" + str(c_handle_get(round_ptr)))
+
+    c_handle_free(h)
+}
+"#,
+    )
+    .unwrap();
+
+    let out_bin = exe_file(&dir, "ffi_proj_bin");
+    let hdr_out = dir.file("ffi_proj_exports.h");
+    let bld = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&main_mr)
+        .arg("--emit-header")
+        .arg(&hdr_out)
+        .arg("-o")
+        .arg(&out_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld.status.success(),
+        "C-ABI FFI build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&bld.stdout),
+        String::from_utf8_lossy(&bld.stderr)
+    );
+
+    let hdr_txt = fs::read_to_string(&hdr_out).unwrap();
+    assert!(hdr_txt.contains("MORA_SCHEMA_Rect_DEFINED"));
+    assert!(hdr_txt.contains("typedef struct MoraSchema_Rect {"));
+    assert!(hdr_txt.contains("int64_t mora_scale_rect_area(MoraSchema_Rect p_0);"));
+
+    let run_out = Command::new(&out_bin).output().unwrap();
+    assert!(
+        run_out.status.success(),
+        "ffi_proj_bin failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run_out.stdout);
+    assert_eq!(
+        stdout,
+        "NULL=true|null\nHANDLE=false|30\nRECT=1,2,9,10\nCB=210\nROUND=true|30\n"
+    );
+}

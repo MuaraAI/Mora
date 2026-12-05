@@ -580,3 +580,99 @@ fn main() {
         assert!(msvc_args.contains(&"ws2_32.lib".to_string()));
         assert!(msvc_args.contains(&"bcrypt.lib".to_string()));
     }
+
+    #[test]
+    fn emit_c99_ptr_struct_callback_header_and_compiler_flags() {
+        let code = r#"
+schema Rect {
+    w: i64
+    h: i64
+}
+
+extern fn c_area(r: Rect, cb: Ptr) -> i64
+
+fn mul_cb(a: i64, b: i64, ctx: Ptr) -> i64 {
+    if ffi.is_null(ctx) {
+        return a * b
+    }
+    return a * b + ffi.to_int(ctx)
+}
+
+fn export_rect(w: i64, h: i64) -> Rect {
+    return Rect { w: w, h: h }
+}
+
+fn main() {
+    let cb = ffi.callback(mul_cb)
+    let p = ffi.from_int(5)
+    let r = Rect { w: 3, h: 4 }
+    print(c_area(r, cb))
+    print(str(p))
+}
+"#;
+        let src = SourceFile::new("ffi_rich.mr", code);
+        let checked = check_source("ffi_rich.mr", code).unwrap();
+        let mut ir = lower_program(&src, &checked).unwrap();
+        let _ = plan_arenas(&mut ir);
+        let c = emit_c99(&ir);
+
+        assert!(c.contains("MORA_SCHEMA_Rect_DEFINED"));
+        assert!(c.contains("extern int64_t c_area(MoraSchema_Rect arg_0, void * arg_1);"));
+        assert!(c.contains("static int64_t mora_cb_mul_cb(int64_t p_0, int64_t p_1, void * p_2);"));
+        assert!(c.contains("static int64_t mora_cb_mul_cb(int64_t p_0, int64_t p_1, void * p_2) {"));
+        assert!(c.contains("_cb.f = mora_cb_mul_cb;"));
+
+        let hdr = emit_c_header(&ir);
+        assert!(hdr.contains("MORA_SCHEMA_Rect_DEFINED"));
+        assert!(hdr.contains("MoraSchema_Rect mora_export_rect(int64_t p_0, int64_t p_1);"));
+
+        let mut msvc_cmd = std::process::Command::new("cl.exe");
+        super::driver::configure_c_compiler_args(
+            &mut msvc_cmd,
+            true,
+            true,
+            std::path::Path::new("tmp.c"),
+            std::path::Path::new("out.exe"),
+            false,
+            false,
+            false,
+            &[
+                "-I/inc/a".to_string(),
+                "-DFOO=2".to_string(),
+                "-L/lib/a".to_string(),
+                "widget".to_string(),
+            ],
+            crate::gpu::GpuTarget::None,
+        );
+        let msvc_args: Vec<String> = msvc_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(msvc_args.contains(&"/I/inc/a".to_string()));
+        assert!(msvc_args.contains(&"/DFOO=2".to_string()));
+        assert!(msvc_args.contains(&"widget.lib".to_string()));
+        let link_pos = msvc_args.iter().position(|a| a == "/link").unwrap();
+        let libpath_pos = msvc_args.iter().position(|a| a == "/LIBPATH:/lib/a").unwrap();
+        assert!(libpath_pos > link_pos);
+
+        let mut mac_cmd = std::process::Command::new("cc");
+        super::driver::configure_c_compiler_args(
+            &mut mac_cmd,
+            false,
+            false,
+            std::path::Path::new("tmp.c"),
+            std::path::Path::new("out"),
+            false,
+            true,
+            false,
+            &["-framework".to_string(), "Foundation".to_string()],
+            crate::gpu::GpuTarget::None,
+        );
+        let mac_args: Vec<String> = mac_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(mac_args.contains(&"-framework".to_string()));
+        assert!(mac_args.contains(&"Foundation".to_string()));
+        assert!(!mac_args.contains(&"-lFoundation".to_string()));
+    }

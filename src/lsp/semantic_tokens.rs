@@ -371,6 +371,7 @@ impl LspServer {
                                 | "ChildProc"
                                 | "UnixListener"
                                 | "UnixStream"
+                                | "Ptr"
                                 | "chan"
                                 | "error"
                                 | "void"

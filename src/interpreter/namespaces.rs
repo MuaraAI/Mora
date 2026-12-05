@@ -65,6 +65,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "delete_vec"
             )
             | ("crypto", "sha256" | "ct_eq" | "random_hex" | "uuid4")
+            | ("ffi", "null" | "is_null" | "to_int" | "from_int" | "callback")
             | ("autograd", "reset" | "track" | "detach" | "backward" | "grad")
             | ("py", "eval" | "call")
     )
@@ -1099,6 +1100,33 @@ pub(super) fn call_namespace_sync(
             );
             Some(Ok(Value::Str(Rc::new(uuid))))
         }
+        ("ffi", "null") => Some(Ok(Value::Ptr(0))),
+        ("ffi", "is_null") => match args.first() {
+            Some(Value::Ptr(addr)) => Some(Ok(Value::Bool(*addr == 0))),
+            _ => Some(Err(
+                RuntimeError::new("ffi", "'ffi.is_null' membutuhkan argumen bertipe Ptr")
+                    .with_span(span),
+            )),
+        },
+        ("ffi", "to_int") => match args.first() {
+            Some(Value::Ptr(addr)) => Some(Ok(Value::Int(*addr as i64))),
+            _ => Some(Err(
+                RuntimeError::new("ffi", "'ffi.to_int' membutuhkan argumen bertipe Ptr")
+                    .with_span(span),
+            )),
+        },
+        ("ffi", "from_int") => match args.first() {
+            Some(Value::Int(n)) => Some(Ok(Value::Ptr(*n as usize))),
+            _ => Some(Err(
+                RuntimeError::new("ffi", "'ffi.from_int' membutuhkan argumen bertipe i64")
+                    .with_span(span),
+            )),
+        },
+        ("ffi", "callback") => Some(Err(RuntimeError::new(
+            "native_only",
+            "'ffi.callback' hanya didukung oleh `mora build --native`",
+        )
+        .with_span(span))),
         ("autograd", "reset") => {
             shared.tape.borrow_mut().reset();
             Some(Ok(Value::Void))

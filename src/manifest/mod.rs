@@ -101,10 +101,107 @@ impl DependencySpec {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NativeTargetConfig {
+    pub sources: Vec<String>,
+    pub include_dirs: Vec<String>,
+    pub lib_dirs: Vec<String>,
+    pub libs: Vec<String>,
+    pub cflags: Vec<String>,
+}
+
+impl NativeTargetConfig {
+    pub fn is_empty(&self) -> bool {
+        self.sources.is_empty()
+            && self.include_dirs.is_empty()
+            && self.lib_dirs.is_empty()
+            && self.libs.is_empty()
+            && self.cflags.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NativeManifestConfig {
+    pub common: NativeTargetConfig,
+    pub linux: NativeTargetConfig,
+    pub macos: NativeTargetConfig,
+    pub windows: NativeTargetConfig,
+}
+
+impl NativeManifestConfig {
+    pub fn is_empty(&self) -> bool {
+        self.common.is_empty()
+            && self.linux.is_empty()
+            && self.macos.is_empty()
+            && self.windows.is_empty()
+    }
+
+    pub fn resolved_flags_for_target(&self, manifest_dir: &Path, target_os: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let target_cfg = match target_os {
+            "linux" => Some(&self.linux),
+            "macos" => Some(&self.macos),
+            "windows" => Some(&self.windows),
+            _ => None,
+        };
+        let layers: Vec<&NativeTargetConfig> = std::iter::once(&self.common)
+            .chain(target_cfg)
+            .collect();
+
+        for layer in &layers {
+            for s in &layer.sources {
+                let p = if Path::new(s).is_absolute() {
+                    PathBuf::from(s)
+                } else {
+                    normalize_path(&manifest_dir.join(s))
+                };
+                out.push(p.to_string_lossy().into_owned());
+            }
+            for inc in &layer.include_dirs {
+                let p = if Path::new(inc).is_absolute() {
+                    PathBuf::from(inc)
+                } else {
+                    normalize_path(&manifest_dir.join(inc))
+                };
+                out.push(format!("-I{}", p.display()));
+            }
+            for ld in &layer.lib_dirs {
+                let p = if Path::new(ld).is_absolute() {
+                    PathBuf::from(ld)
+                } else {
+                    normalize_path(&manifest_dir.join(ld))
+                };
+                out.push(format!("-L{}", p.display()));
+            }
+            for cf in &layer.cflags {
+                out.push(cf.clone());
+            }
+            for lib in &layer.libs {
+                if lib.starts_with('-')
+                    || lib.starts_with('/')
+                    || lib.ends_with(".lib")
+                    || lib.ends_with(".a")
+                    || lib.ends_with(".so")
+                    || lib.ends_with(".dll")
+                    || lib.ends_with(".o")
+                    || lib.ends_with(".obj")
+                    || lib.ends_with(".c")
+                {
+                    out.push(lib.clone());
+                } else {
+                    out.push(format!("-l{}", lib));
+                }
+            }
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoraManifest {
     pub package: PackageMeta,
     pub dependencies: BTreeMap<String, DependencySpec>,
+    pub native: NativeManifestConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,12 +390,70 @@ fn split_inline_table_pairs(body: &str) -> Result<Vec<(String, String)>, String>
     Ok(pairs)
 }
 
+fn parse_toml_str_array(raw: &str, line_no: usize) -> Result<Vec<String>, String> {
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with('[') && trimmed.ends_with(']')) {
+        return Err(format!(
+            "mora.toml baris {}: mengharapkan array string `[...]`, ditemukan '{}'",
+            line_no, trimmed
+        ));
+    }
+    let body = trimmed[1..trimmed.len() - 1].trim();
+    if body.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    let mut start = 0usize;
+    let mut in_dq = false;
+    let mut in_sq = false;
+    let mut esc = false;
+    for (i, &b) in body.as_bytes().iter().enumerate() {
+        if esc {
+            esc = false;
+            continue;
+        }
+        if in_dq {
+            if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_dq = false;
+            }
+        } else if in_sq {
+            if b == b'\'' {
+                in_sq = false;
+            }
+        } else {
+            match b {
+                b'"' => in_dq = true,
+                b'\'' => in_sq = true,
+                b',' => {
+                    let item = body[start..i].trim();
+                    if !item.is_empty() {
+                        items.push(parse_toml_str(item, line_no)?);
+                    }
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    let tail = body[start..].trim();
+    if !tail.is_empty() {
+        items.push(parse_toml_str(tail, line_no)?);
+    }
+    Ok(items)
+}
+
 pub fn parse_manifest(src: &str) -> Result<MoraManifest, String> {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Section {
         None,
         Package,
         Dependencies,
+        NativeCommon,
+        NativeLinux,
+        NativeMacos,
+        NativeWindows,
     }
 
     let mut sec = Section::None;
@@ -307,6 +462,7 @@ pub fn parse_manifest(src: &str) -> Result<MoraManifest, String> {
     let mut entry = "src/main.mr".to_string();
     let mut description = String::new();
     let mut dependencies = BTreeMap::new();
+    let mut native = NativeManifestConfig::default();
 
     for (idx, raw_line) in src.lines().enumerate() {
         let line_no = idx + 1;
@@ -319,9 +475,13 @@ pub fn parse_manifest(src: &str) -> Result<MoraManifest, String> {
             sec = match hdr {
                 "package" => Section::Package,
                 "dependencies" => Section::Dependencies,
+                "native" => Section::NativeCommon,
+                "native.linux" => Section::NativeLinux,
+                "native.macos" => Section::NativeMacos,
+                "native.windows" => Section::NativeWindows,
                 other => {
                     return Err(format!(
-                        "mora.toml baris {}: section '[{}]' tidak dikenal (gunakan [package] atau [dependencies])",
+                        "mora.toml baris {}: section '[{}]' tidak dikenal (gunakan [package], [dependencies], atau [native*])",
                         line_no, other
                     ));
                 }
@@ -423,6 +583,32 @@ pub fn parse_manifest(src: &str) -> Result<MoraManifest, String> {
                     );
                 }
             }
+            Section::NativeCommon
+            | Section::NativeLinux
+            | Section::NativeMacos
+            | Section::NativeWindows => {
+                let target = match sec {
+                    Section::NativeCommon => &mut native.common,
+                    Section::NativeLinux => &mut native.linux,
+                    Section::NativeMacos => &mut native.macos,
+                    Section::NativeWindows => &mut native.windows,
+                    _ => unreachable!(),
+                };
+                let arr = parse_toml_str_array(val, line_no)?;
+                match key {
+                    "sources" => target.sources = arr,
+                    "include_dirs" => target.include_dirs = arr,
+                    "lib_dirs" => target.lib_dirs = arr,
+                    "libs" => target.libs = arr,
+                    "cflags" => target.cflags = arr,
+                    other => {
+                        return Err(format!(
+                            "mora.toml baris {}: field [native] '{}' tidak dikenal",
+                            line_no, other
+                        ));
+                    }
+                }
+            }
         }
     }
 
@@ -438,6 +624,7 @@ pub fn parse_manifest(src: &str) -> Result<MoraManifest, String> {
             description,
         },
         dependencies,
+        native,
     })
 }
 
@@ -617,6 +804,31 @@ pub fn render_manifest(m: &MoraManifest) -> String {
         }
         out.push_str(&format!("{} = {{ {} }}\n", name, fields.join(", ")));
     }
+    let write_native_sec = |out: &mut String, hdr: &str, cfg: &NativeTargetConfig| {
+        if cfg.is_empty() {
+            return;
+        }
+        out.push_str(&format!("\n[{}]\n", hdr));
+        let emit_arr = |out: &mut String, key: &str, vals: &[String]| {
+            if vals.is_empty() {
+                return;
+            }
+            let quoted: Vec<String> = vals
+                .iter()
+                .map(|v| format!("\"{}\"", escape_toml_str(v)))
+                .collect();
+            out.push_str(&format!("{} = [{}]\n", key, quoted.join(", ")));
+        };
+        emit_arr(out, "sources", &cfg.sources);
+        emit_arr(out, "include_dirs", &cfg.include_dirs);
+        emit_arr(out, "lib_dirs", &cfg.lib_dirs);
+        emit_arr(out, "libs", &cfg.libs);
+        emit_arr(out, "cflags", &cfg.cflags);
+    };
+    write_native_sec(&mut out, "native", &m.native.common);
+    write_native_sec(&mut out, "native.linux", &m.native.linux);
+    write_native_sec(&mut out, "native.macos", &m.native.macos);
+    write_native_sec(&mut out, "native.windows", &m.native.windows);
     out
 }
 

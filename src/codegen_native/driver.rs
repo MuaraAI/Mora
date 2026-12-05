@@ -245,9 +245,17 @@ pub(crate) fn configure_c_compiler_args(
         }
         cmd.arg(format!("/Fe:{}", output_path.display()));
         cmd.arg(tmp_c);
+        let mut linker_flags = Vec::new();
         for link in links {
             if let Some(rest) = link.strip_prefix("/I").or_else(|| link.strip_prefix("-I")) {
                 cmd.arg(format!("/I{}", rest));
+            } else if let Some(rest) = link.strip_prefix("/D").or_else(|| link.strip_prefix("-D")) {
+                cmd.arg(format!("/D{}", rest));
+            } else if let Some(rest) = link
+                .strip_prefix("-L")
+                .or_else(|| link.strip_prefix("/LIBPATH:"))
+            {
+                linker_flags.push(format!("/LIBPATH:{}", rest));
             } else if link.starts_with('/')
                 || link.ends_with(".lib")
                 || link.ends_with(".obj")
@@ -259,6 +267,12 @@ pub(crate) fn configure_c_compiler_args(
                 cmd.arg(format!("{}.lib", rest));
             } else {
                 cmd.arg(format!("{}.lib", link));
+            }
+        }
+        if !linker_flags.is_empty() {
+            cmd.arg("/link");
+            for lf in linker_flags {
+                cmd.arg(lf);
             }
         }
         return;
@@ -278,9 +292,22 @@ pub(crate) fn configure_c_compiler_args(
         }
     }
     cmd.arg("-o").arg(output_path).arg(tmp_c);
+    let mut prev_is_framework = false;
     for link in links {
-        if let Some(rest) = link.strip_prefix("/I") {
+        if prev_is_framework {
+            cmd.arg(link);
+            prev_is_framework = false;
+            continue;
+        }
+        if link == "-framework" {
+            cmd.arg(link);
+            prev_is_framework = true;
+        } else if let Some(rest) = link.strip_prefix("/I") {
             cmd.arg(format!("-I{}", rest));
+        } else if let Some(rest) = link.strip_prefix("/D") {
+            cmd.arg(format!("-D{}", rest));
+        } else if let Some(rest) = link.strip_prefix("/LIBPATH:") {
+            cmd.arg(format!("-L{}", rest));
         } else if link.starts_with('-')
             || link.ends_with(".c")
             || link.ends_with(".o")
@@ -626,6 +653,9 @@ pub(super) fn invoke_c_compiler_with(
         }
         _ => {
             let mut c = Command::new(cc_bin);
+            if let Some(dir) = &msvc_obj_dir {
+                c.arg(format!("/Fo:{}/", dir.display()));
+            }
             configure_c_compiler_args(
                 &mut c,
                 is_msvc,
@@ -638,9 +668,6 @@ pub(super) fn invoke_c_compiler_with(
                 links,
                 gpu,
             );
-            if let Some(dir) = &msvc_obj_dir {
-                c.arg(format!("/Fo:{}/", dir.display()));
-            }
             c
         }
     };

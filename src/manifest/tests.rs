@@ -655,3 +655,57 @@ threads = 8
             );
         }
     }
+
+    #[test]
+    fn manifest_native_section_parse_render_and_target_flags() {
+        let raw = r#"
+[package]
+name = "ffi_app"
+version = "0.2.0"
+entry = "src/main.mr"
+
+[dependencies]
+
+[native]
+sources = ["csrc/bridge.c"]
+include_dirs = ["csrc/include"]
+lib_dirs = ["csrc/lib"]
+libs = ["m", "mywidget"]
+cflags = ["-DENABLE_WIDGET=1"]
+
+[native.linux]
+libs = ["dl"]
+
+[native.macos]
+cflags = ["-framework", "Foundation"]
+
+[native.windows]
+libs = ["user32"]
+"#;
+        let parsed = parse_manifest(raw).unwrap();
+        assert_eq!(parsed.native.common.sources, vec!["csrc/bridge.c"]);
+        assert_eq!(parsed.native.common.include_dirs, vec!["csrc/include"]);
+        assert_eq!(parsed.native.linux.libs, vec!["dl"]);
+        assert_eq!(parsed.native.macos.cflags, vec!["-framework", "Foundation"]);
+        assert_eq!(parsed.native.windows.libs, vec!["user32"]);
+
+        let rendered = render_manifest(&parsed);
+        let reparsed = parse_manifest(&rendered).unwrap();
+        assert_eq!(reparsed.native, parsed.native);
+
+        let root = Path::new("/proj/app");
+        let linux_flags = parsed.native.resolved_flags_for_target(root, "linux");
+        assert!(linux_flags.iter().any(|f| f.ends_with("csrc/bridge.c") || f.ends_with("csrc\\bridge.c")));
+        assert!(linux_flags.iter().any(|f| f.starts_with("-I") && f.contains("include")));
+        assert!(linux_flags.iter().any(|f| f.starts_with("-L") && f.contains("lib")));
+        assert!(linux_flags.contains(&"-DENABLE_WIDGET=1".to_string()));
+        assert!(linux_flags.contains(&"-lmywidget".to_string()));
+        assert!(linux_flags.contains(&"-ldl".to_string()));
+
+        let mac_flags = parsed.native.resolved_flags_for_target(root, "macos");
+        assert!(mac_flags.contains(&"-framework".to_string()));
+        assert!(mac_flags.contains(&"Foundation".to_string()));
+
+        let win_flags = parsed.native.resolved_flags_for_target(root, "windows");
+        assert!(win_flags.contains(&"-luser32".to_string()));
+    }

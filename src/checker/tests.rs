@@ -1533,3 +1533,69 @@ fn main() {
             codes::E0311_INVALID_CALL
         );
     }
+
+    #[test]
+    fn ffi_ptr_c_abi_schema_and_callback_validation() {
+        let ok = r#"
+schema Point {
+    x: i64
+    y: i64
+}
+
+schema BoxedPoint {
+    origin: Point
+    handle: Ptr
+}
+
+extern fn c_create_box(p: BoxedPoint) -> Ptr
+extern fn c_invoke(cb: Ptr, a: i64) -> i64
+
+fn on_event(x: i64, ctx: Ptr) -> i64 {
+    if ffi.is_null(ctx) {
+        return x + 1
+    }
+    return x + ffi.to_int(ctx)
+}
+
+fn main() {
+    let n = ffi.null()
+    let p = ffi.from_int(42)
+    let raw = ffi.to_int(p)
+    let cb = ffi.callback(on_event)
+    let bp = BoxedPoint { origin: Point { x: 1, y: 2 }, handle: n }
+    let h = c_create_box(bp)
+    let r = c_invoke(cb, raw)
+    print(ffi.is_null(h))
+    print(h == n)
+    print(r)
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad_schema_extern = r#"
+schema NonCAbi {
+    items: list[i64]
+}
+extern fn take_bad(x: NonCAbi) -> i64
+fn main() {
+    print(1)
+}
+"#;
+        assert_eq!(
+            check_code(bad_schema_extern).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let bad_cb = r#"
+fn bad_sig(xs: list[i64]) -> i64 {
+    return len(xs)
+}
+fn main() {
+    let _p = ffi.callback(bad_sig)
+}
+"#;
+        assert_eq!(
+            check_code(bad_cb).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }

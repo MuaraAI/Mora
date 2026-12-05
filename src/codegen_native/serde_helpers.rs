@@ -7,7 +7,8 @@ use std::fmt::Write as _;
 use crate::ir::{IrEnum, IrInstr, IrProgram, IrSchema, IrType};
 
 use super::sys_types::{
-    c_type_mode, collect_ir_type_rec, collect_program_root_types, ir_type_mangle, type_contains_cow,
+    c_type, c_type_mode, collect_ir_type_rec, collect_program_root_types, ir_type_mangle,
+    type_contains_cow,
 };
 
 pub(super) fn emit_sys_type_helpers(
@@ -158,6 +159,9 @@ pub(super) fn emit_sys_type_helpers(
                     out,
                     "    return strcmp(a ? a : \"\", b ? b : \"\") == 0;"
                 );
+            }
+            IrType::Ptr => {
+                let _ = writeln!(out, "    return a == b;");
             }
             IrType::ShapeList => {
                 let _ = writeln!(
@@ -314,6 +318,12 @@ pub(super) fn emit_sys_type_helpers(
                 let _ = writeln!(
                     out,
                     "    if (quote_str) mora_sb_push_quoted_str(sb, v); else mora_sb_push_str(sb, v);"
+                );
+            }
+            IrType::Ptr => {
+                let _ = writeln!(
+                    out,
+                    "    if (!v) mora_sb_push_str(sb, \"null\"); else {{ char tmp[32]; snprintf(tmp, sizeof(tmp), \"0x%llx\", (unsigned long long)(uintptr_t)v); mora_sb_push_str(sb, tmp); }}"
                 );
             }
             IrType::ShapeList => {
@@ -636,6 +646,12 @@ fn emit_json_and_db_helpers(
                 IrType::Void => {
                     let _ = writeln!(out, "    (void)v; mora_sb_push_str(sb, \"null\");");
                 }
+                IrType::Ptr => {
+                    let _ = writeln!(
+                        out,
+                        "    if (!v) mora_sb_push_str(sb, \"null\"); else {{ char tmp[32]; snprintf(tmp, sizeof(tmp), \"\\\"0x%llx\\\"\", (unsigned long long)(uintptr_t)v); mora_sb_push_str(sb, tmp); }}"
+                    );
+                }
             }
             let _ = writeln!(out, "}}\n");
         }
@@ -940,6 +956,7 @@ pub(super) fn emit_server_adapters(
 ) {
     let mut http_handlers: BTreeMap<String, ()> = BTreeMap::new();
     let mut mcp_tools: BTreeMap<String, (Option<String>, IrType)> = BTreeMap::new();
+    let mut ffi_callbacks: BTreeMap<String, (Vec<IrType>, IrType)> = BTreeMap::new();
 
     for func in &program.functions {
         for instr in &func.instrs {
@@ -957,9 +974,75 @@ pub(super) fn emit_server_adapters(
                         .entry(handler_fn.clone())
                         .or_insert_with(|| (input_schema.clone(), ret_ty.clone()));
                 }
+                IrInstr::FfiCallback {
+                    func: cb_fn,
+                    params,
+                    ret_ty,
+                    ..
+                } => {
+                    ffi_callbacks
+                        .entry(cb_fn.clone())
+                        .or_insert_with(|| (params.clone(), ret_ty.clone()));
+                }
                 _ => {}
             }
         }
+    }
+
+    for (cb_fn, (params, ret_ty)) in &ffi_callbacks {
+        let cf = super::c_fn_ident(cb_fn);
+        let c_params = if params.is_empty() {
+            "void".to_string()
+        } else {
+            params
+                .iter()
+                .enumerate()
+                .map(|(i, pt)| format!("{} p_{}", c_type(pt), i))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let sig = format!("static {} mora_cb_{}({})", c_type(ret_ty), cb_fn, c_params);
+        if forward_only {
+            let _ = writeln!(out, "{};", sig);
+            continue;
+        }
+        let _ = writeln!(out, "{} {{", sig);
+        let _ = writeln!(out, "    MoraArenaPool pool = {{NULL, 0}};");
+        let mut call_args = vec!["&pool".to_string(), "1".to_string()];
+        for (i, pt) in params.iter().enumerate() {
+            if uses_autograd {
+                match pt {
+                    IrType::F32 => call_args.push(format!("mora_ag_float(p_{})", i)),
+                    IrType::Tensor { .. } => call_args.push(format!("mora_ag_wrap(p_{})", i)),
+                    _ => call_args.push(format!("p_{}", i)),
+                }
+            } else {
+                call_args.push(format!("p_{}", i));
+            }
+        }
+        let call_expr = format!("{}({})", cf, call_args.join(", "));
+        match ret_ty {
+            IrType::Void => {
+                let _ = writeln!(out, "    {};", call_expr);
+                let _ = writeln!(out, "    mora_pool_free(&pool);");
+            }
+            IrType::F32 if uses_autograd => {
+                let _ = writeln!(out, "    float res = {}.val;", call_expr);
+                let _ = writeln!(out, "    mora_pool_free(&pool);");
+                let _ = writeln!(out, "    return res;");
+            }
+            IrType::Tensor { .. } if uses_autograd => {
+                let _ = writeln!(out, "    MoraTensor res = {}.t;", call_expr);
+                let _ = writeln!(out, "    mora_pool_free(&pool);");
+                let _ = writeln!(out, "    return res;");
+            }
+            other => {
+                let _ = writeln!(out, "    {} res = {};", c_type(other), call_expr);
+                let _ = writeln!(out, "    mora_pool_free(&pool);");
+                let _ = writeln!(out, "    return res;");
+            }
+        }
+        let _ = writeln!(out, "}}\n");
     }
 
     for handler_fn in http_handlers.keys() {
@@ -1045,7 +1128,7 @@ pub(super) fn emit_server_adapters(
         let _ = writeln!(out, "}}\n");
     }
 
-    if forward_only && (!http_handlers.is_empty() || !mcp_tools.is_empty()) {
+    if forward_only && (!http_handlers.is_empty() || !mcp_tools.is_empty() || !ffi_callbacks.is_empty()) {
         out.push('\n');
     }
 }
