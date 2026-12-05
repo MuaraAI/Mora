@@ -1266,3 +1266,127 @@ fn main() {
         let out = eval_code(code).expect("impl eval ok");
         assert_eq!(out, vec!["15:15:42:7"]);
     }
+
+    #[test]
+    fn sync_fast_path_loop_recursion_and_shadowing() {
+        let code = r#"
+schema BoxVal {
+    v: i64
+}
+
+impl BoxVal {
+    fn add_to(var self, d: i64) -> i64 {
+        self.v = self.v + d
+        return self.v
+    }
+}
+
+fn fib(n: i64) -> i64 {
+    if n <= 1 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn try_opt(flag: bool) -> Option[i64] {
+    var base: Option[i64] = None
+    if flag {
+        base = Some(10)
+    }
+    let v = base?
+    return Some(v + 5)
+}
+
+fn try_res(flag: bool) -> Result[i64, str] {
+    var base: Result[i64, str] = Err("boom")
+    if flag {
+        base = Ok(20)
+    }
+    let v = base?
+    return Ok(v + 2)
+}
+
+fn test_match_flow(items: list[i64]) -> i64 {
+    var sum = 0
+    for x in items {
+        let step = match x {
+            0 => { continue }
+            99 => { break }
+            _ => x * 2
+        }
+        sum = sum + step
+    }
+    return sum
+}
+
+fn main() {
+    var x = 100
+    if true {
+        let x = 7
+        assert_eq(x, 7)
+    }
+    assert_eq(x, 100)
+
+    for i in 0..5 {
+        let shadow = i * 10
+        x = x + shadow
+    }
+    assert_eq(x, 200)
+
+    var b = BoxVal { v: 3 }
+    assert_eq(b.add_to(4), 7)
+    assert_eq(b.v, 7)
+
+    assert_eq(fib(8), 21)
+    assert_eq(try_opt(true).unwrap_or(-1), 15)
+    assert(try_opt(false).is_none())
+    assert_eq(try_res(true).unwrap_or(-1), 22)
+    assert(try_res(false).is_err())
+    assert_eq(test_match_flow([1, 0, 2, 99, 10]), 6)
+
+    var caught = ""
+    try {
+        let _r = fs.read("/nonexistent_mora_sync_fastpath_check_xyz.txt")
+        assert(false, "expected fs error")
+    } catch e {
+        caught = e.kind
+    }
+    assert_eq(caught, "runtime")
+    print("SYNC_FASTPATH_OK")
+}
+"#;
+        let out = eval_code(code).expect("sync_fast_path_loop_recursion_and_shadowing ok");
+        assert_eq!(out, vec!["SYNC_FASTPATH_OK"]);
+    }
+
+    #[test]
+    fn sync_called_from_async_and_async_called_from_sync() {
+        let code = r#"
+fn sync_helper(a: i64, b: i64) -> i64 {
+    var acc = 0
+    for i in 0..a {
+        acc = acc + b + i
+    }
+    return acc
+}
+
+fn async_wrapper(ms: i64) -> i64 {
+    time.sleep_ms(ms)
+    return sync_helper(4, 10)
+}
+
+fn calls_async(ms: i64) -> i64 {
+    return async_wrapper(ms) + 1
+}
+
+fn main() {
+    let t1 = spawn calls_async(1)
+    let t2 = spawn sync_helper(3, 5)
+    let r1 = join(t1)
+    let r2 = join(t2)
+    print(str(r1) + ":" + str(r2))
+}
+"#;
+        let out = eval_code(code).expect("sync/async interoperability ok");
+        assert_eq!(out, vec!["47:18"]);
+    }

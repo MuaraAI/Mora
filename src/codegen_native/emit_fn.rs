@@ -739,6 +739,8 @@ pub(super) fn emit_fn(
                     | IrType::Map(_, _)
                     | IrType::Schema(_)
                     | IrType::ProcResult
+                    | IrType::Request
+                    | IrType::Response
                     | IrType::Option(_)
                     | IrType::Result(_, _)
                     | IrType::Enum(_) => {
@@ -1420,6 +1422,8 @@ pub(super) fn emit_fn(
                 | IrType::Map(_, _)
                 | IrType::Schema(_)
                 | IrType::ProcResult
+                | IrType::Request
+                | IrType::Response
                 | IrType::Option(_)
                 | IrType::Result(_, _)
                 | IrType::Enum(_) => {
@@ -1436,6 +1440,458 @@ pub(super) fn emit_fn(
                     out,
                     "    r{} = mora_io_read_line(&g_mora_sys_arena);",
                     dst.0
+                );
+            }
+            IrInstr::TimeOp { dst, op, args, .. } => match op {
+                crate::ir::TimeOpKind::NowMs => {
+                    let _ = writeln!(out, "    r{} = mora_time_now_ms();", dst.0);
+                }
+                crate::ir::TimeOpKind::NowIso => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_time_now_iso(&g_mora_sys_arena);",
+                        dst.0
+                    );
+                }
+                crate::ir::TimeOpKind::SleepMs => {
+                    let _ = writeln!(out, "    mora_time_sleep_ms(r{});", args[0].0);
+                }
+            },
+            IrInstr::CryptoOp { dst, op, args, .. } => match op {
+                crate::ir::CryptoOpKind::Sha256 => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_sha256(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
+                    );
+                }
+                crate::ir::CryptoOpKind::CtEq => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_ct_eq(r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                crate::ir::CryptoOpKind::RandomHex => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_random_hex(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
+                    );
+                }
+                crate::ir::CryptoOpKind::Uuid4 => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_uuid4(&g_mora_sys_arena);",
+                        dst.0
+                    );
+                }
+            },
+            IrInstr::HttpQueryParam { dst, query, key, .. } => {
+                let opt_ct =
+                    c_type_mode(&IrType::Option(Box::new(IrType::Str)), uses_autograd);
+                let _ = writeln!(
+                    out,
+                    "    {{ bool _found = false; const char *_v = mora_http_query_param_raw(&g_mora_sys_arena, r{}, r{}, &_found); r{} = _found ? ({}){{ .tag = 1u, .val = _v }} : ({}){{ .tag = 0u }}; }}",
+                    query.0, key.0, dst.0, opt_ct, opt_ct
+                );
+            }
+            IrInstr::TensorL2Norm {
+                dst, src, out_ty, ..
+            } => {
+                let ts = if uses_autograd {
+                    format!("r{}.t", src.0)
+                } else {
+                    format!("r{}", src.0)
+                };
+                if *out_ty == IrType::F32 {
+                    if uses_autograd {
+                        let _ = writeln!(
+                            out,
+                            "    r{} = (MoraAgF32){{ mora_tensor_l2_norm_scalar({}), 0.0f, -1, false }};",
+                            dst.0, ts
+                        );
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_tensor_l2_norm_scalar({});",
+                            dst.0, ts
+                        );
+                    }
+                } else if uses_autograd {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = (MoraAgTensor){{ mora_tensor_l2_norm_rows(&g_mora_sys_arena, {}), -1, false }};",
+                        dst.0, ts
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_tensor_l2_norm_rows(&g_mora_sys_arena, {});",
+                        dst.0, ts
+                    );
+                }
+            }
+            IrInstr::TensorCosineSim {
+                dst, a, b, out_ty, ..
+            } => {
+                let ta = if uses_autograd {
+                    format!("r{}.t", a.0)
+                } else {
+                    format!("r{}", a.0)
+                };
+                let tb = if uses_autograd {
+                    format!("r{}.t", b.0)
+                } else {
+                    format!("r{}", b.0)
+                };
+                match out_ty {
+                    IrType::F32 => {
+                        if uses_autograd {
+                            let _ = writeln!(
+                                out,
+                                "    r{} = (MoraAgF32){{ mora_tensor_cosine_sim_scalar({}, {}), 0.0f, -1, false }};",
+                                dst.0, ta, tb
+                            );
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "    r{} = mora_tensor_cosine_sim_scalar({}, {});",
+                                dst.0, ta, tb
+                            );
+                        }
+                    }
+                    IrType::Tensor { rank: 1 } => {
+                        if uses_autograd {
+                            let _ = writeln!(
+                                out,
+                                "    r{} = (MoraAgTensor){{ mora_tensor_cosine_sim_2d(&g_mora_sys_arena, {}, {}), -1, false }};",
+                                dst.0, ta, tb
+                            );
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "    r{} = mora_tensor_cosine_sim_2d(&g_mora_sys_arena, {}, {});",
+                                dst.0, ta, tb
+                            );
+                        }
+                    }
+                    _ => {
+                        if uses_autograd {
+                            let _ = writeln!(
+                                out,
+                                "    r{} = (MoraAgTensor){{ mora_tensor_cosine_sim_mat(&g_mora_sys_arena, {}, {}), -1, false }};",
+                                dst.0, ta, tb
+                            );
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "    r{} = mora_tensor_cosine_sim_mat(&g_mora_sys_arena, {}, {});",
+                                dst.0, ta, tb
+                            );
+                        }
+                    }
+                }
+            }
+            IrInstr::TensorTopk { dst, scores, k, .. } => {
+                let ts = if uses_autograd {
+                    format!("r{}.t", scores.0)
+                } else {
+                    format!("r{}", scores.0)
+                };
+                let _ = writeln!(out, "    r{} = mora_tensor_topk({}, r{});", dst.0, ts, k.0);
+            }
+            IrInstr::JsonStringify {
+                dst, src, src_ty, ..
+            } => {
+                let m = ir_type_mangle(src_ty);
+                let _ = writeln!(
+                    out,
+                    "    {{ MoraStrBuf _sb; mora_sb_init(&_sb); mora_json_write_{}(&_sb, r{}); r{} = mora_sb_finish(&g_mora_sys_arena, &_sb); }}",
+                    m, src.0, dst.0
+                );
+            }
+            IrInstr::JsonParse {
+                dst,
+                raw,
+                target_ty,
+                expected_dims,
+                ..
+            } => {
+                match target_ty {
+                    IrType::Tensor { rank: 1 } => {
+                        let exp0 = expected_dims.first().copied().unwrap_or(-1);
+                        let assign = if uses_autograd {
+                            format!("r{} = (MoraAgTensor){{ _t, -1, false }};", dst.0)
+                        } else {
+                            format!("r{} = _t;", dst.0)
+                        };
+                        let _ = writeln!(
+                            out,
+                            "    {{ MoraJsonCur _cur = {{ r{} ? r{} : \"\" }}; MoraTensor _t = mora_json_parse_tensor_1d(&_cur, &g_mora_sys_arena, {}LL); mora_json_ws(&_cur); if (*_cur.p != '\\0') mora_json_fail(\"json: karakter sisa tidak valid\"); {} }}",
+                            raw.0, raw.0, exp0, assign
+                        );
+                    }
+                    IrType::Tensor { rank: 2 } => {
+                        let exp0 = expected_dims.first().copied().unwrap_or(-1);
+                        let exp1 = expected_dims.get(1).copied().unwrap_or(-1);
+                        let assign = if uses_autograd {
+                            format!("r{} = (MoraAgTensor){{ _t, -1, false }};", dst.0)
+                        } else {
+                            format!("r{} = _t;", dst.0)
+                        };
+                        let _ = writeln!(
+                            out,
+                            "    {{ MoraJsonCur _cur = {{ r{} ? r{} : \"\" }}; MoraTensor _t = mora_json_parse_tensor_2d(&_cur, &g_mora_sys_arena, {}LL, {}LL); mora_json_ws(&_cur); if (*_cur.p != '\\0') mora_json_fail(\"json: karakter sisa tidak valid\"); {} }}",
+                            raw.0, raw.0, exp0, exp1, assign
+                        );
+                    }
+                    IrType::Void => {
+                        let _ = writeln!(
+                            out,
+                            "    {{ MoraJsonCur _cur = {{ r{} ? r{} : \"\" }}; mora_json_read_void(&_cur, &g_mora_sys_arena); mora_json_ws(&_cur); if (*_cur.p != '\\0') mora_json_fail(\"json: karakter sisa tidak valid\"); }}",
+                            raw.0, raw.0
+                        );
+                    }
+                    other => {
+                        let m = ir_type_mangle(other);
+                        let _ = writeln!(
+                            out,
+                            "    {{ MoraJsonCur _cur = {{ r{} ? r{} : \"\" }}; r{} = mora_json_read_{}(&_cur, &g_mora_sys_arena); mora_json_ws(&_cur); if (*_cur.p != '\\0') mora_json_fail(\"json: karakter sisa tidak valid\"); }}",
+                            raw.0, raw.0, dst.0, m
+                        );
+                    }
+                }
+            }
+            IrInstr::DbOp {
+                dst,
+                op,
+                args,
+                schema,
+                ..
+            } => match op {
+                crate::ir::DbOpKind::Exec => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_db_exec(r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                crate::ir::DbOpKind::ExecParams => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_db_exec_params(r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0
+                    );
+                }
+                crate::ir::DbOpKind::Query => {
+                    let sname = schema.as_deref().unwrap_or("");
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_db_query_{}(&g_mora_sys_arena, r{}, r{}, (MoraList){{NULL}}, false);",
+                        dst.0, sname, args[0].0, args[1].0
+                    );
+                }
+                crate::ir::DbOpKind::QueryParams => {
+                    let sname = schema.as_deref().unwrap_or("");
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_db_query_{}(&g_mora_sys_arena, r{}, r{}, r{}, true);",
+                        dst.0, sname, args[0].0, args[1].0, args[2].0
+                    );
+                }
+                crate::ir::DbOpKind::PutVec => {
+                    let tv = if uses_autograd {
+                        format!("r{}.t", args[3].0)
+                    } else {
+                        format!("r{}", args[3].0)
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    mora_db_put_vec(r{}, r{}, r{}, {});",
+                        args[0].0, args[1].0, args[2].0, tv
+                    );
+                }
+                crate::ir::DbOpKind::GetVec => {
+                    let call = format!(
+                        "mora_db_get_vec(&g_mora_sys_arena, r{}, r{}, r{})",
+                        args[0].0, args[1].0, args[2].0
+                    );
+                    if uses_autograd {
+                        let _ = writeln!(
+                            out,
+                            "    r{} = (MoraAgTensor){{ {}, -1, false }};",
+                            dst.0, call
+                        );
+                    } else {
+                        let _ = writeln!(out, "    r{} = {};", dst.0, call);
+                    }
+                }
+                crate::ir::DbOpKind::LoadVecs => {
+                    let call = format!(
+                        "mora_db_load_vecs(&g_mora_sys_arena, r{}, r{})",
+                        args[0].0, args[1].0
+                    );
+                    if uses_autograd {
+                        let _ = writeln!(
+                            out,
+                            "    r{} = (MoraAgTensor){{ {}, -1, false }};",
+                            dst.0, call
+                        );
+                    } else {
+                        let _ = writeln!(out, "    r{} = {};", dst.0, call);
+                    }
+                }
+                crate::ir::DbOpKind::LoadVecsByKeys => {
+                    let call = format!(
+                        "mora_db_load_vecs_by_keys(&g_mora_sys_arena, r{}, r{}, r{})",
+                        args[0].0, args[1].0, args[2].0
+                    );
+                    if uses_autograd {
+                        let _ = writeln!(
+                            out,
+                            "    r{} = (MoraAgTensor){{ {}, -1, false }};",
+                            dst.0, call
+                        );
+                    } else {
+                        let _ = writeln!(out, "    r{} = {};", dst.0, call);
+                    }
+                }
+                crate::ir::DbOpKind::VecKeys => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_db_vec_keys(&g_mora_sys_arena, r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                crate::ir::DbOpKind::DeleteVec => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_db_delete_vec(r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0
+                    );
+                }
+            },
+            IrInstr::TensorIndex { dst, src, idx } => {
+                let ts = if uses_autograd {
+                    format!("r{}.t", src.0)
+                } else {
+                    format!("r{}", src.0)
+                };
+                let assign = if uses_autograd {
+                    format!("r{} = (MoraAgFloat){{ _ti.data[_ix], -1, 0u }};", dst.0)
+                } else {
+                    format!("r{} = _ti.data[_ix];", dst.0)
+                };
+                let _ = writeln!(
+                    out,
+                    "    {{ MoraTensor _ti = {}; int64_t _ix = r{}; if (_ix < 0 || (size_t)_ix >= _ti.len) {{ fprintf(stderr, \"error[E0401]: indeks tensor %lld di luar batas (%zu)\\n\", (long long)_ix, _ti.len); exit(1); }} {} }}",
+                    ts, idx.0, assign
+                );
+            }
+            IrInstr::HttpHeaderGet { dst, src, name, .. } => {
+                let _ = writeln!(
+                    out,
+                    "    {{ bool _hf = false; r{} = mora_http_header_get(&g_mora_sys_arena, r{}.f_headers, r{}, &_hf); (void)_hf; }}",
+                    dst.0, src.0, name.0
+                );
+            }
+            IrInstr::HttpMakeResponse {
+                dst,
+                status,
+                content_type,
+                body,
+                body_json_ty,
+                headers,
+                ..
+            } => {
+                if let Some(bt) = body_json_ty {
+                    let m = ir_type_mangle(bt);
+                    let _ = writeln!(
+                        out,
+                        "    {{ MoraStrBuf _sb; mora_sb_init(&_sb); mora_json_write_{}(&_sb, r{}); const char *_jb = mora_sb_finish(&g_mora_sys_arena, &_sb); r{} = mora_http_make_response(r{}, \"application/json\", _jb, (MoraMap){{NULL}}, false); }}",
+                        m, body.0, dst.0, status.0
+                    );
+                } else {
+                    let ct_expr = content_type
+                        .map(|r| format!("r{}", r.0))
+                        .unwrap_or_else(|| "\"text/plain; charset=utf-8\"".to_string());
+                    let (hdr_expr, has_hdr) = if let Some(hr) = headers {
+                        (format!("r{}", hr.0), "true")
+                    } else {
+                        ("(MoraMap){NULL}".to_string(), "false")
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_http_make_response(r{}, {}, r{}, {}, {});",
+                        dst.0, status.0, ct_expr, body.0, hdr_expr, has_hdr
+                    );
+                }
+            }
+            IrInstr::HttpServe {
+                addr,
+                handler_fn,
+                workers,
+            } => {
+                let w = workers
+                    .map(|r| format!("r{}", r.0))
+                    .unwrap_or_else(|| "0LL".to_string());
+                let _ = writeln!(
+                    out,
+                    "    mora_http_serve_raw(pool, r{}, mora_http_adapter_{}, {});",
+                    addr.0, handler_fn, w
+                );
+            }
+            IrInstr::McpRegisterTool {
+                name,
+                description,
+                handler_fn,
+                input_json_schema,
+                ..
+            } => {
+                let esc = escape_c_str(input_json_schema);
+                let _ = writeln!(
+                    out,
+                    "    mora_mcp_register_tool(r{}, r{}, {}, mora_mcp_adapter_{});",
+                    name.0, description.0, esc, handler_fn
+                );
+            }
+            IrInstr::McpDispatchJsonrpc {
+                dst,
+                body,
+                server_name,
+                server_version,
+                ..
+            } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_mcp_dispatch_jsonrpc(&g_mora_sys_arena, pool, r{}, r{}, r{});",
+                    dst.0, body.0, server_name.0, server_version.0
+                );
+            }
+            IrInstr::McpServeStdio {
+                server_name,
+                server_version,
+            } => {
+                let _ = writeln!(
+                    out,
+                    "    mora_mcp_serve_stdio(pool, r{}, r{});",
+                    server_name.0, server_version.0
+                );
+            }
+            IrInstr::McpServeHttp {
+                addr,
+                server_name,
+                server_version,
+                workers,
+            } => {
+                let w = workers
+                    .map(|r| format!("r{}", r.0))
+                    .unwrap_or_else(|| "0LL".to_string());
+                let _ = writeln!(
+                    out,
+                    "    mora_mcp_serve_http(pool, r{}, r{}, r{}, {});",
+                    addr.0, server_name.0, server_version.0, w
                 );
             }
             IrInstr::OptionSome { dst, val, inner_ty } => {
@@ -1764,6 +2220,8 @@ pub(super) fn emit_fn(
                 | IrType::Map(_, _)
                 | IrType::Schema(_)
                 | IrType::ProcResult
+                | IrType::Request
+                | IrType::Response
                 | IrType::Option(_)
                 | IrType::Result(_, _)
                 | IrType::Enum(_) => {
@@ -1953,6 +2411,8 @@ pub(super) fn emit_binary_c(
         | (BinaryOp::Eq, IrType::Map(_, _), IrType::Map(_, _), _)
         | (BinaryOp::Eq, IrType::Schema(_), IrType::Schema(_), _)
         | (BinaryOp::Eq, IrType::ProcResult, IrType::ProcResult, _)
+        | (BinaryOp::Eq, IrType::Request, IrType::Request, _)
+        | (BinaryOp::Eq, IrType::Response, IrType::Response, _)
         | (BinaryOp::Eq, IrType::Option(_), IrType::Option(_), _)
         | (BinaryOp::Eq, IrType::Result(_, _), IrType::Result(_, _), _)
         | (BinaryOp::Eq, IrType::Enum(_), IrType::Enum(_), _)
@@ -1965,6 +2425,8 @@ pub(super) fn emit_binary_c(
         | (BinaryOp::NotEq, IrType::Map(_, _), IrType::Map(_, _), _)
         | (BinaryOp::NotEq, IrType::Schema(_), IrType::Schema(_), _)
         | (BinaryOp::NotEq, IrType::ProcResult, IrType::ProcResult, _)
+        | (BinaryOp::NotEq, IrType::Request, IrType::Request, _)
+        | (BinaryOp::NotEq, IrType::Response, IrType::Response, _)
         | (BinaryOp::NotEq, IrType::Option(_), IrType::Option(_), _)
         | (BinaryOp::NotEq, IrType::Result(_, _), IrType::Result(_, _), _)
         | (BinaryOp::NotEq, IrType::Enum(_), IrType::Enum(_), _)

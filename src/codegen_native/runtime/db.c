@@ -1,0 +1,553 @@
+
+#include <sqlite3.h>
+#include <sys/stat.h>
+#if defined(_WIN32)
+#include <direct.h>
+#endif
+
+#define MORA_DB_MAX_CONNS 32
+#define MORA_DB_MAX_TABLES 64
+
+typedef struct {
+    char *path;
+    sqlite3 *db;
+} MoraDbConnEntry;
+
+typedef struct {
+    char *path;
+    char *table;
+} MoraDbVecTableEntry;
+
+static MoraDbConnEntry g_mora_db_conns[MORA_DB_MAX_CONNS];
+static size_t g_mora_db_conn_count = 0;
+static MoraDbVecTableEntry g_mora_db_vec_tables[MORA_DB_MAX_TABLES];
+static size_t g_mora_db_vec_table_count = 0;
+
+static void mora_db_free(void) {
+    for (size_t i = 0; i < g_mora_db_conn_count; i++) {
+        if (g_mora_db_conns[i].db) sqlite3_close(g_mora_db_conns[i].db);
+        free(g_mora_db_conns[i].path);
+        g_mora_db_conns[i].db = NULL;
+        g_mora_db_conns[i].path = NULL;
+    }
+    g_mora_db_conn_count = 0;
+    for (size_t i = 0; i < g_mora_db_vec_table_count; i++) {
+        free(g_mora_db_vec_tables[i].path);
+        free(g_mora_db_vec_tables[i].table);
+        g_mora_db_vec_tables[i].path = NULL;
+        g_mora_db_vec_tables[i].table = NULL;
+    }
+    g_mora_db_vec_table_count = 0;
+}
+
+static char *mora_db_strdup(const char *s) {
+    size_t n = s ? strlen(s) : 0;
+    char *out = (char *)malloc(n + 1u);
+    if (!out) { fprintf(stderr, "mora native OOM (db strdup)\n"); exit(1); }
+    if (n > 0) memcpy(out, s, n);
+    out[n] = '\0';
+    return out;
+}
+
+static void mora_db_ensure_parent_dir(const char *path) {
+    if (!path || strcmp(path, ":memory:") == 0) return;
+    const char *slash = strrchr(path, '/');
+    if (!slash || slash == path) return;
+    size_t dir_len = (size_t)(slash - path);
+    char *dir = (char *)malloc(dir_len + 1u);
+    if (!dir) { fprintf(stderr, "mora native OOM (db dir)\n"); exit(1); }
+    memcpy(dir, path, dir_len);
+    dir[dir_len] = '\0';
+    for (char *p = dir + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+#if defined(_WIN32)
+            _mkdir(dir);
+#else
+            mkdir(dir, 0755);
+#endif
+            *p = '/';
+        }
+    }
+#if defined(_WIN32)
+    _mkdir(dir);
+#else
+    mkdir(dir, 0755);
+#endif
+    free(dir);
+}
+
+static sqlite3 *mora_db_connection(const char *path) {
+    const char *p = path ? path : ":memory:";
+    for (size_t i = 0; i < g_mora_db_conn_count; i++) {
+        if (strcmp(g_mora_db_conns[i].path, p) == 0) {
+            return g_mora_db_conns[i].db;
+        }
+    }
+    mora_db_ensure_parent_dir(p);
+    sqlite3 *db = NULL;
+    if (sqlite3_open(p, &db) != SQLITE_OK) {
+        fprintf(stderr, "error[E0401]: gagal membuka SQLite '%s': %s\n",
+                p, db ? sqlite3_errmsg(db) : "OOM");
+        if (db) sqlite3_close(db);
+        exit(1);
+    }
+    char *errmsg = NULL;
+    if (sqlite3_exec(
+            db,
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
+            NULL,
+            NULL,
+            &errmsg
+        ) != SQLITE_OK) {
+        fprintf(stderr, "error[E0401]: gagal inisialisasi PRAGMA SQLite: %s\n", errmsg ? errmsg : "");
+        if (errmsg) sqlite3_free(errmsg);
+        sqlite3_close(db);
+        exit(1);
+    }
+    if (g_mora_db_conn_count < MORA_DB_MAX_CONNS) {
+        g_mora_db_conns[g_mora_db_conn_count].path = mora_db_strdup(p);
+        g_mora_db_conns[g_mora_db_conn_count].db = db;
+        g_mora_db_conn_count++;
+    }
+    return db;
+}
+
+static void mora_db_validate_table(const char *table) {
+    if (!table || !((table[0] >= 'a' && table[0] <= 'z') || (table[0] >= 'A' && table[0] <= 'Z') || table[0] == '_')) {
+        fprintf(stderr, "error[E0401]: nama tabel '%s' tidak valid\n", table ? table : "");
+        exit(1);
+    }
+    for (const char *p = table + 1; *p; p++) {
+        char c = *p;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
+            fprintf(stderr, "error[E0401]: nama tabel '%s' tidak valid\n", table);
+            exit(1);
+        }
+    }
+}
+
+static void mora_db_invalidate_vec_cache(const char *path) {
+    const char *p = path ? path : ":memory:";
+    size_t w = 0;
+    for (size_t i = 0; i < g_mora_db_vec_table_count; i++) {
+        if (strcmp(g_mora_db_vec_tables[i].path, p) == 0) {
+            free(g_mora_db_vec_tables[i].path);
+            free(g_mora_db_vec_tables[i].table);
+        } else {
+            g_mora_db_vec_tables[w++] = g_mora_db_vec_tables[i];
+        }
+    }
+    g_mora_db_vec_table_count = w;
+}
+
+static bool mora_db_vec_cache_has(const char *path, const char *table) {
+    const char *p = path ? path : ":memory:";
+    for (size_t i = 0; i < g_mora_db_vec_table_count; i++) {
+        if (strcmp(g_mora_db_vec_tables[i].path, p) == 0 &&
+            strcmp(g_mora_db_vec_tables[i].table, table) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void mora_db_vec_cache_add(const char *path, const char *table) {
+    const char *p = path ? path : ":memory:";
+    if (mora_db_vec_cache_has(p, table)) return;
+    if (g_mora_db_vec_table_count < MORA_DB_MAX_TABLES) {
+        g_mora_db_vec_tables[g_mora_db_vec_table_count].path = mora_db_strdup(p);
+        g_mora_db_vec_tables[g_mora_db_vec_table_count].table = mora_db_strdup(table);
+        g_mora_db_vec_table_count++;
+    }
+}
+
+static bool mora_db_vec_table_exists(sqlite3 *db, const char *path, const char *table) {
+    if (mora_db_vec_cache_has(path, table)) return true;
+    sqlite3_stmt *stmt = NULL;
+    const char *sql = "SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = ?1";
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        fprintf(stderr, "error[E0401]: gagal memeriksa tabel '%s': %s\n", table, sqlite3_errmsg(db));
+        exit(1);
+    }
+    sqlite3_bind_text(stmt, 1, table, -1, SQLITE_TRANSIENT);
+    int rc = sqlite3_step(stmt);
+    int64_t cnt = (rc == SQLITE_ROW) ? (int64_t)sqlite3_column_int64(stmt, 0) : 0;
+    sqlite3_finalize(stmt);
+    if (cnt > 0) {
+        mora_db_vec_cache_add(path, table);
+        return true;
+    }
+    return false;
+}
+
+static void mora_db_ensure_vec_table(sqlite3 *db, const char *path, const char *table) {
+    if (mora_db_vec_cache_has(path, table)) return;
+    char ddl[512];
+    snprintf(
+        ddl,
+        sizeof(ddl),
+        "CREATE TABLE IF NOT EXISTS \"%s\" (key TEXT PRIMARY KEY, dim INTEGER NOT NULL, vec BLOB NOT NULL, updated_at INTEGER NOT NULL)",
+        table
+    );
+    char *errmsg = NULL;
+    if (sqlite3_exec(db, ddl, NULL, NULL, &errmsg) != SQLITE_OK) {
+        fprintf(stderr, "error[E0401]: gagal membuat tabel vektor '%s': %s\n", table, errmsg ? errmsg : "");
+        if (errmsg) sqlite3_free(errmsg);
+        exit(1);
+    }
+    mora_db_vec_cache_add(path, table);
+}
+
+static bool mora_db_sql_has_drop(const char *sql) {
+    if (!sql) return false;
+    for (const char *p = sql; p[0] && p[1] && p[2] && p[3]; p++) {
+        if ((p[0] == 'd' || p[0] == 'D') &&
+            (p[1] == 'r' || p[1] == 'R') &&
+            (p[2] == 'o' || p[2] == 'O') &&
+            (p[3] == 'p' || p[3] == 'P')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int64_t mora_db_exec(const char *path, const char *sql) {
+    if (mora_db_sql_has_drop(sql)) mora_db_invalidate_vec_cache(path);
+    sqlite3 *db = mora_db_connection(path);
+    char *errmsg = NULL;
+    if (sqlite3_exec(db, sql ? sql : "", NULL, NULL, &errmsg) != SQLITE_OK) {
+        fprintf(stderr, "error[E0401]: gagal mengeksekusi SQL: %s\n", errmsg ? errmsg : "");
+        if (errmsg) sqlite3_free(errmsg);
+        exit(1);
+    }
+    return (int64_t)sqlite3_changes(db);
+}
+
+static void mora_db_bind_str_list(sqlite3_stmt *stmt, MoraList params) {
+    size_t n = params.buf ? params.buf->len : 0u;
+    const char **arr = params.buf ? (const char **)params.buf->data : NULL;
+    for (size_t i = 0; i < n; i++) {
+        const char *val = arr[i] ? arr[i] : "";
+        sqlite3_bind_text(stmt, (int)(i + 1u), val, -1, SQLITE_TRANSIENT);
+    }
+}
+
+static int64_t mora_db_exec_params(const char *path, const char *sql, MoraList params) {
+    if (mora_db_sql_has_drop(sql)) mora_db_invalidate_vec_cache(path);
+    sqlite3 *db = mora_db_connection(path);
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql ? sql : "", -1, &stmt, NULL) != SQLITE_OK) {
+        fprintf(stderr, "error[E0401]: gagal menyiapkan SQL berparameter: %s\n", sqlite3_errmsg(db));
+        exit(1);
+    }
+    mora_db_bind_str_list(stmt, params);
+    int rc = sqlite3_step(stmt);
+    if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
+        fprintf(stderr, "error[E0401]: gagal mengeksekusi SQL berparameter: %s\n", sqlite3_errmsg(db));
+        sqlite3_finalize(stmt);
+        exit(1);
+    }
+    sqlite3_finalize(stmt);
+    return (int64_t)sqlite3_changes(db);
+}
+
+static void mora_db_put_vec(const char *path, const char *table, const char *key, MoraTensor vec) {
+    mora_db_validate_table(table);
+    if (vec.rank != 1 || vec.len == 0) {
+        fprintf(stderr, "error[E0401]: db.put_vec mengharapkan vektor 1D non-kosong\n");
+        exit(1);
+    }
+    sqlite3 *db = mora_db_connection(path);
+    mora_db_ensure_vec_table(db, path, table);
+    char sql[256];
+    snprintf(sql, sizeof(sql), "INSERT OR REPLACE INTO \"%s\" (key, dim, vec, updated_at) VALUES (?1, ?2, ?3, ?4)", table);
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        fprintf(stderr, "error[E0401]: gagal menyiapkan put_vec: %s\n", sqlite3_errmsg(db));
+        exit(1);
+    }
+    sqlite3_bind_text(stmt, 1, key ? key : "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 2, vec.dims[0]);
+    sqlite3_bind_blob(stmt, 3, vec.data, (int)(vec.len * sizeof(float)), SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 4, (int64_t)time(NULL));
+    int rc = sqlite3_step(stmt);
+    if (rc != SQLITE_DONE) {
+        fprintf(stderr, "error[E0401]: gagal menyimpan vektor '%s': %s\n", key ? key : "", sqlite3_errmsg(db));
+        sqlite3_finalize(stmt);
+        exit(1);
+    }
+    sqlite3_finalize(stmt);
+}
+
+static MoraTensor mora_db_get_vec(MoraArena *a, const char *path, const char *table, const char *key) {
+    mora_db_validate_table(table);
+    sqlite3 *db = mora_db_connection(path);
+    if (!mora_db_vec_table_exists(db, path, table)) {
+        fprintf(stderr, "error[E0401]: tabel vektor '%s' tidak ditemukan\n", table);
+        exit(1);
+    }
+    char sql[256];
+    snprintf(sql, sizeof(sql), "SELECT dim, vec FROM \"%s\" WHERE key = ?1", table);
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        fprintf(stderr, "error[E0401]: gagal menyiapkan get_vec: %s\n", sqlite3_errmsg(db));
+        exit(1);
+    }
+    sqlite3_bind_text(stmt, 1, key ? key : "", -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(stmt) != SQLITE_ROW) {
+        sqlite3_finalize(stmt);
+        fprintf(stderr, "error[E0401]: key vektor '%s' tidak ditemukan\n", key ? key : "");
+        exit(1);
+    }
+    int64_t dim_i64 = (int64_t)sqlite3_column_int64(stmt, 0);
+    int nbytes = sqlite3_column_bytes(stmt, 1);
+    const void *blob = sqlite3_column_blob(stmt, 1);
+    if (dim_i64 <= 0 || nbytes != (int)(dim_i64 * 4)) {
+        sqlite3_finalize(stmt);
+        fprintf(stderr, "error[E0401]: BLOB vektor rusak pada '%s.%s'\n", table, key ? key : "");
+        exit(1);
+    }
+    int64_t dims[1] = { dim_i64 };
+    MoraTensor out = mora_tensor_alloc(a, 1u, dims);
+    if (nbytes > 0 && blob) memcpy(out.data, blob, (size_t)nbytes);
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+static MoraList mora_db_vec_keys(MoraArena *a, const char *path, const char *table) {
+    mora_db_validate_table(table);
+    sqlite3 *db = mora_db_connection(path);
+    if (!mora_db_vec_table_exists(db, path, table)) {
+        return mora_list_new(sizeof(const char *), 0u);
+    }
+    char sql[256];
+    snprintf(sql, sizeof(sql), "SELECT key FROM \"%s\" ORDER BY key ASC", table);
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        fprintf(stderr, "error[E0401]: gagal menyiapkan vec_keys: %s\n", sqlite3_errmsg(db));
+        exit(1);
+    }
+    MoraList out = mora_list_new(sizeof(const char *), 0u);
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const unsigned char *txt = sqlite3_column_text(stmt, 0);
+        int len = sqlite3_column_bytes(stmt, 0);
+        char *copy = (char *)mora_arena_alloc(a, (size_t)len + 1u);
+        if (len > 0 && txt) memcpy(copy, txt, (size_t)len);
+        copy[len] = '\0';
+        const char *cptr = copy;
+        mora_list_push_raw(&out, &cptr, sizeof(const char *), NULL);
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+static MoraTensor mora_db_load_vecs(MoraArena *a, const char *path, const char *table) {
+    mora_db_validate_table(table);
+    sqlite3 *db = mora_db_connection(path);
+    if (!mora_db_vec_table_exists(db, path, table)) {
+        fprintf(stderr, "error[E0401]: tabel vektor '%s' tidak ditemukan\n", table);
+        exit(1);
+    }
+    char sql[256];
+    snprintf(sql, sizeof(sql), "SELECT dim, vec FROM \"%s\" ORDER BY key ASC", table);
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        fprintf(stderr, "error[E0401]: gagal menyiapkan load_vecs: %s\n", sqlite3_errmsg(db));
+        exit(1);
+    }
+    int64_t expected_dim = -1;
+    size_t row_count = 0;
+    size_t float_cap = 0;
+    size_t float_len = 0;
+    float *flat = NULL;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        int64_t dim_i64 = (int64_t)sqlite3_column_int64(stmt, 0);
+        int nbytes = sqlite3_column_bytes(stmt, 1);
+        const void *blob = sqlite3_column_blob(stmt, 1);
+        if (dim_i64 <= 0 || nbytes != (int)(dim_i64 * 4)) {
+            free(flat);
+            sqlite3_finalize(stmt);
+            fprintf(stderr, "error[E0401]: BLOB vektor rusak di tabel '%s'\n", table);
+            exit(1);
+        }
+        if (expected_dim < 0) expected_dim = dim_i64;
+        else if (expected_dim != dim_i64) {
+            free(flat);
+            sqlite3_finalize(stmt);
+            fprintf(stderr, "error[E0401]: dimensi vektor tidak seragam di tabel '%s'\n", table);
+            exit(1);
+        }
+        size_t dim = (size_t)dim_i64;
+        if (float_len + dim > float_cap) {
+            size_t nc = float_cap == 0 ? (dim * 16u) : (float_cap * 2u);
+            while (nc < float_len + dim) nc *= 2u;
+            float *nf = (float *)realloc(flat, nc * sizeof(float));
+            if (!nf) { free(flat); sqlite3_finalize(stmt); fprintf(stderr, "mora native OOM (load_vecs)\n"); exit(1); }
+            flat = nf;
+            float_cap = nc;
+        }
+        if (nbytes > 0 && blob) memcpy(flat + float_len, blob, (size_t)nbytes);
+        float_len += dim;
+        row_count++;
+    }
+    sqlite3_finalize(stmt);
+    if (expected_dim < 0) {
+        free(flat);
+        fprintf(stderr, "error[E0401]: tabel vektor '%s' kosong\n", table);
+        exit(1);
+    }
+    int64_t dims[2] = { (int64_t)row_count, expected_dim };
+    MoraTensor out = mora_tensor_alloc(a, 2u, dims);
+    if (float_len > 0) memcpy(out.data, flat, float_len * sizeof(float));
+    free(flat);
+    return out;
+}
+
+static MoraTensor mora_db_load_vecs_by_keys(MoraArena *a, const char *path, const char *table, MoraList keys) {
+    mora_db_validate_table(table);
+    size_t n = keys.buf ? keys.buf->len : 0u;
+    if (n == 0) {
+        fprintf(stderr, "error[E0401]: argumen keys 'db.load_vecs_by_keys' tidak boleh kosong\n");
+        exit(1);
+    }
+    sqlite3 *db = mora_db_connection(path);
+    if (!mora_db_vec_table_exists(db, path, table)) {
+        fprintf(stderr, "error[E0401]: tabel vektor '%s' tidak ditemukan\n", table);
+        exit(1);
+    }
+    const char **karr = (const char **)keys.buf->data;
+    char sql[256];
+    snprintf(sql, sizeof(sql), "SELECT dim, vec FROM \"%s\" WHERE key = ?1", table);
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        fprintf(stderr, "error[E0401]: gagal menyiapkan load_vecs_by_keys: %s\n", sqlite3_errmsg(db));
+        exit(1);
+    }
+    int64_t expected_dim = -1;
+    float *flat = NULL;
+    for (size_t i = 0; i < n; i++) {
+        const char *k = karr[i] ? karr[i] : "";
+        sqlite3_reset(stmt);
+        sqlite3_clear_bindings(stmt);
+        sqlite3_bind_text(stmt, 1, k, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) != SQLITE_ROW) {
+            free(flat);
+            sqlite3_finalize(stmt);
+            fprintf(stderr, "error[E0401]: vektor key '%s' tidak ditemukan di tabel '%s'\n", k, table);
+            exit(1);
+        }
+        int64_t dim_i64 = (int64_t)sqlite3_column_int64(stmt, 0);
+        int nbytes = sqlite3_column_bytes(stmt, 1);
+        const void *blob = sqlite3_column_blob(stmt, 1);
+        if (dim_i64 <= 0 || nbytes != (int)(dim_i64 * 4)) {
+            free(flat);
+            sqlite3_finalize(stmt);
+            fprintf(stderr, "error[E0401]: BLOB vektor rusak untuk '%s.%s'\n", table, k);
+            exit(1);
+        }
+        if (expected_dim < 0) {
+            expected_dim = dim_i64;
+            flat = (float *)malloc(n * (size_t)expected_dim * sizeof(float));
+            if (!flat) { sqlite3_finalize(stmt); fprintf(stderr, "mora native OOM (load_vecs_by_keys)\n"); exit(1); }
+        } else if (expected_dim != dim_i64) {
+            free(flat);
+            sqlite3_finalize(stmt);
+            fprintf(stderr, "error[E0401]: dimensi vektor tidak seragam di tabel '%s'\n", table);
+            exit(1);
+        }
+        if (nbytes > 0 && blob) {
+            memcpy(flat + i * (size_t)expected_dim, blob, (size_t)nbytes);
+        }
+    }
+    sqlite3_finalize(stmt);
+    int64_t dims[2] = { (int64_t)n, expected_dim };
+    MoraTensor out = mora_tensor_alloc(a, 2u, dims);
+    if (flat) {
+        memcpy(out.data, flat, n * (size_t)expected_dim * sizeof(float));
+        free(flat);
+    }
+    return out;
+}
+
+static bool mora_db_delete_vec(const char *path, const char *table, const char *key) {
+    mora_db_validate_table(table);
+    sqlite3 *db = mora_db_connection(path);
+    if (!mora_db_vec_table_exists(db, path, table)) {
+        return false;
+    }
+    char sql[256];
+    snprintf(sql, sizeof(sql), "DELETE FROM \"%s\" WHERE key = ?1", table);
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        fprintf(stderr, "error[E0401]: gagal menyiapkan delete_vec: %s\n", sqlite3_errmsg(db));
+        exit(1);
+    }
+    sqlite3_bind_text(stmt, 1, key ? key : "", -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(stmt) != SQLITE_DONE) {
+        sqlite3_finalize(stmt);
+        fprintf(stderr, "error[E0401]: gagal menghapus vektor '%s': %s\n", key ? key : "", sqlite3_errmsg(db));
+        exit(1);
+    }
+    sqlite3_finalize(stmt);
+    return sqlite3_changes(db) > 0;
+}
+
+static const char *mora_db_col_str(MoraArena *a, sqlite3_stmt *stmt, int col) {
+    int ctype = sqlite3_column_type(stmt, col);
+    if (ctype == SQLITE_NULL) return "";
+    if (ctype == SQLITE_BLOB) {
+        fprintf(stderr, "error[E0401]: kolom bertipe BLOB tidak dapat dibaca sebagai str\n");
+        exit(1);
+    }
+    const unsigned char *txt = sqlite3_column_text(stmt, col);
+    int len = sqlite3_column_bytes(stmt, col);
+    char *copy = (char *)mora_arena_alloc(a, (size_t)len + 1u);
+    if (len > 0 && txt) memcpy(copy, txt, (size_t)len);
+    copy[len] = '\0';
+    return copy;
+}
+
+static int64_t mora_db_col_i64(sqlite3_stmt *stmt, int col) {
+    int ctype = sqlite3_column_type(stmt, col);
+    if (ctype == SQLITE_INTEGER || ctype == SQLITE_FLOAT) {
+        return (int64_t)sqlite3_column_int64(stmt, col);
+    }
+    if (ctype == SQLITE_TEXT) {
+        const char *s = (const char *)sqlite3_column_text(stmt, col);
+        char *end = NULL;
+        long long v = strtoll(s ? s : "", &end, 10);
+        if (end != s) return (int64_t)v;
+    }
+    fprintf(stderr, "error[E0401]: kolom bukan i64 valid\n");
+    exit(1);
+}
+
+static float mora_db_col_f32(sqlite3_stmt *stmt, int col) {
+    int ctype = sqlite3_column_type(stmt, col);
+    if (ctype == SQLITE_FLOAT || ctype == SQLITE_INTEGER) {
+        return (float)sqlite3_column_double(stmt, col);
+    }
+    if (ctype == SQLITE_TEXT) {
+        const char *s = (const char *)sqlite3_column_text(stmt, col);
+        char *end = NULL;
+        double v = strtod(s ? s : "", &end);
+        if (end != s) return (float)v;
+    }
+    fprintf(stderr, "error[E0401]: kolom bukan f32 valid\n");
+    exit(1);
+}
+
+static bool mora_db_col_bool(sqlite3_stmt *stmt, int col) {
+    int ctype = sqlite3_column_type(stmt, col);
+    if (ctype == SQLITE_INTEGER) {
+        return sqlite3_column_int64(stmt, col) != 0;
+    }
+    if (ctype == SQLITE_TEXT) {
+        const char *s = (const char *)sqlite3_column_text(stmt, col);
+        if (s && (strcmp(s, "true") == 0 || strcmp(s, "1") == 0)) return true;
+        if (s && (strcmp(s, "false") == 0 || strcmp(s, "0") == 0)) return false;
+    }
+    fprintf(stderr, "error[E0401]: kolom bukan bool valid\n");
+    exit(1);
+}

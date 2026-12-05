@@ -2413,7 +2413,7 @@ fn p6_phase1_interpreter_only_rejected_with_e0501() {
         &prog,
         r#"
 fn main() {
-    let _n = db.exec(":memory:", "SELECT 1;")
+    let _n = llm.ask("ping")
 }
 "#,
     )
@@ -4001,14 +4001,14 @@ fn assert_eq_check(a: list[str], b: list[str]) {
     assert!(out_txt.contains("SHAPE=5 LIST=[2, 3] EQ=true"));
     assert!(out_txt.contains("Program { meta: Meta { count: 6, name: \"demo\" }, tokens: [Token { kind: \"KW\", lexeme: \"FN\", line: 1 }"));
 
-    // Verify time.* still emits E0501 under --native
-    let e0501_time = dir.file("e0501_time.mr");
-    fs::write(&e0501_time, "fn main() {\n    print(time.now_ms())\n}\n").unwrap();
+    // Verify interpreter-only llm.* still emits E0501 under --native
+    let e0501_llm = dir.file("e0501_llm.mr");
+    fs::write(&e0501_llm, "fn main() {\n    print(llm.ask(\"ping\"))\n}\n").unwrap();
     let e0501_out = Command::new(mora_bin())
         .arg("build")
-        .arg(&e0501_time)
+        .arg(&e0501_llm)
         .arg("-o")
-        .arg(dir.file("e0501_time_bin"))
+        .arg(dir.file("e0501_llm_bin"))
         .arg("--native")
         .output()
         .unwrap();
@@ -9365,11 +9365,11 @@ fn main() {{
         unannot_out
     );
 
-    // 3. E0501 gate on --vm and --native for crypto.sha256
-    let vm_mr = dir.file("crypto_vm_gate.mr");
+    // 3. E0501 gate on --vm and --native for interpreter-only llm.ask
+    let vm_mr = dir.file("llm_vm_gate.mr");
     fs::write(
         &vm_mr,
-        "fn main() {\n    print(crypto.sha256(\"abc\"))\n}\n",
+        "fn main() {\n    print(llm.ask(\"abc\"))\n}\n",
     )
     .unwrap();
     let out_vm = Command::new(mora_bin())
@@ -9385,7 +9385,7 @@ fn main() {{
     );
     assert!(
         msg_vm.contains("E0501"),
-        "expected E0501 under run --vm for crypto.sha256, got: {}",
+        "expected E0501 under run --vm for llm.ask, got: {}",
         msg_vm
     );
 
@@ -9393,7 +9393,7 @@ fn main() {{
         .args(["build", "--native"])
         .arg(&vm_mr)
         .arg("-o")
-        .arg(dir.file("crypto_nat_bin"))
+        .arg(dir.file("llm_nat_bin"))
         .output()
         .unwrap();
     assert!(!out_nat.status.success(), "expected failure for build --native");
@@ -9404,7 +9404,7 @@ fn main() {{
     );
     assert!(
         msg_nat.contains("E0501"),
-        "expected E0501 under build --native for crypto.sha256, got: {}",
+        "expected E0501 under build --native for llm.ask, got: {}",
         msg_nat
     );
 
@@ -9540,4 +9540,416 @@ fn main() {{
     let mcp_json: Value = serde_json::from_str(&body_mcp).unwrap();
     assert_eq!(mcp_json["id"], json!(7));
     assert_eq!(mcp_json["result"]["content"][0]["text"], json!("pong:v5"));
+}
+
+#[test]
+fn p34_native_cached_runtime_and_fast_flag() {
+    let dir = TempDirGuard::new("p34_native_cache");
+    let mr = dir.file("app.mr");
+    let bin1 = dir.file("app1");
+    let bin2 = dir.file("app2");
+    let bin_fast = dir.file("app_fast");
+
+    fs::write(
+        &mr,
+        r#"
+fn main() {
+    let a = ones(2, 4)
+    let b = ones(4, 3) * 2.0
+    let c = relu(a @ b)
+    var xs: list[str] = ["alpha", "beta"]
+    xs.push(str(sum(c)))
+    print(str.join(xs, ":"))
+}
+"#,
+    )
+    .unwrap();
+
+    for (args, out_bin) in [
+        (vec!["build", "--native"], &bin1),
+        (vec!["build", "--native"], &bin2),
+        (vec!["build", "--native", "--fast"], &bin_fast),
+    ] {
+        let mut cmd = Command::new(mora_bin());
+        for a in args {
+            cmd.arg(a);
+        }
+        let bld = cmd.arg(&mr).arg("-o").arg(out_bin).output().unwrap();
+        assert!(
+            bld.status.success(),
+            "native build failed: {}",
+            String::from_utf8_lossy(&bld.stderr)
+        );
+        let run_out = Command::new(out_bin).output().unwrap();
+        assert!(run_out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&run_out.stdout).trim(),
+            "alpha:beta:48"
+        );
+    }
+}
+
+#[test]
+fn p35_native_aot_time_crypto_json_db_vec() {
+    let dir = TempDirGuard::new("p35_native_prod");
+    let mr = dir.file("prod_test.mr");
+    let bin = dir.file("prod_test_bin");
+    let db_path = dir.file("test.sqlite");
+    let db_path_str = db_path.to_string_lossy().replace('\\', "/");
+
+    let src = format!(
+        r#"
+schema NoteRow {{
+    id: i64,
+    key: str,
+    score: f32,
+    active: bool,
+}}
+
+schema Payload {{
+    title: str,
+    tags: list[str],
+    note: Option[str],
+    vec: f32[3],
+}}
+
+fn main() {{
+    let t0 = time.now_ms()
+    time.sleep_ms(2)
+    let t1 = time.now_ms()
+    let iso = time.now_iso()
+    let time_ok = t1 >= t0 && len(iso) >= 20
+
+    let h = crypto.sha256("abc")
+    let eq1 = crypto.ct_eq(h, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    let eq2 = crypto.ct_eq("a", "b")
+    let rh = crypto.random_hex(8)
+    let uid = crypto.uuid4()
+    let crypto_ok = eq1 && !eq2 && len(rh) == 16 && len(uid) == 36
+
+    let qp = match http.query_param("q=hello%20mora&limit=5", "q") {{
+        Some(v) => v,
+        None => "none",
+    }}
+    let qp_miss = match http.query_param("q=hello%20mora", "absent") {{
+        Some(v) => v,
+        None => "missing",
+    }}
+
+    let p = Payload {{
+        title: "hello \"mora\"",
+        tags: ["ai", "native"],
+        note: None,
+        vec: json.parse("[1.0, 0.0, 0.0]", f32[3]),
+    }}
+    let pj = json.stringify(p)
+    let p2 = json.parse(pj, Payload)
+    let dyn_vec_raw = "[3.0, " + "4.0, 0.0]"
+    let dv: f32[3] = json.parse(dyn_vec_raw, f32[3])
+    let n1 = l2_norm(dv)
+    let json_ok = p2.title == "hello \"mora\"" && len(p2.tags) == 2 && n1 > 4.99 && n1 < 5.01
+
+    let dbp = "{db_path}"
+    let _c = db.exec(dbp, "CREATE TABLE notes (id INTEGER PRIMARY KEY, key TEXT, score REAL, active INTEGER);")
+    let _i1 = db.exec_params(dbp, "INSERT INTO notes (id, key, score, active) VALUES (?1, ?2, ?3, ?4);", ["1", "k1", "1.5", "1"])
+    let _i2 = db.exec_params(dbp, "INSERT INTO notes (id, key, score, active) VALUES (?1, ?2, ?3, ?4);", ["2", "k2", "2.5", "0"])
+
+    let all_rows = db.query(dbp, "SELECT key, id, active, score FROM notes ORDER BY id ASC;", NoteRow)
+    let filt_rows = db.query_params(dbp, "SELECT id, key, score, active FROM notes WHERE key = ?1;", ["k2"], NoteRow)
+
+    let v1: f32[3] = json.parse("[1.0, 0.0, 0.0]", f32[3])
+    let v2: f32[3] = json.parse("[0.0, 1.0, 0.0]", f32[3])
+    let v3: f32[3] = json.parse("[0.8, 0.6, 0.0]", f32[3])
+    db.put_vec(dbp, "vecs", "k1", v1)
+    db.put_vec(dbp, "vecs", "k2", v2)
+    db.put_vec(dbp, "vecs", "k3", v3)
+
+    let got_k1: f32[3] = db.get_vec(dbp, "vecs", "k1")
+    let keys = db.vec_keys(dbp, "vecs")
+    let mat: f32[3, 3] = db.load_vecs(dbp, "vecs")
+    let sub: f32[2, 3] = db.load_vecs_by_keys(dbp, "vecs", ["k3", "k1"])
+    let norms2d = l2_norm(mat)
+    let sims2d1d = cosine_sim(mat, v1)
+    let sim1d = cosine_sim(got_k1, v3)
+    let sim2d2d = cosine_sim(mat, sub)
+    let top = topk(sims2d1d, 2)
+    let del_ok = db.delete_vec(dbp, "vecs", "k2")
+    let keys_after = db.vec_keys(dbp, "vecs")
+
+    print(time_ok)
+    print(crypto_ok)
+    print(qp)
+    print(qp_miss)
+    print(json_ok)
+    print(len(all_rows))
+    print(filt_rows[0].key)
+    print(filt_rows[0].active)
+    print(str.join(keys, ","))
+    print(top[0])
+    print(top[1])
+    print(sim1d > 0.79 && sim1d < 0.81)
+    print(sum(norms2d) > 2.99 && sum(norms2d) < 3.01)
+    print(sum(sim2d2d) > 4.19 && sum(sim2d2d) < 4.21)
+    print(del_ok)
+    print(len(keys_after))
+}}
+"#,
+        db_path = db_path_str
+    );
+
+    fs::write(&mr, src).unwrap();
+    let bld = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&bld.stdout),
+        String::from_utf8_lossy(&bld.stderr)
+    );
+
+    let run_out = Command::new(&bin).output().unwrap();
+    assert!(
+        run_out.status.success(),
+        "native binary failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let lines: Vec<&str> = std::str::from_utf8(&run_out.stdout)
+        .unwrap()
+        .lines()
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            "true",
+            "true",
+            "hello mora",
+            "missing",
+            "true",
+            "2",
+            "k2",
+            "false",
+            "k1,k2,k3",
+            "0",
+            "2",
+            "true",
+            "true",
+            "true",
+            "true",
+            "2",
+        ]
+    );
+}
+
+#[test]
+fn p36_native_aot_mcp_and_http_serve() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+
+    let dir = TempDirGuard::new("p36_native_mcp_http");
+
+    // --- Subtest A: Native AOT compile + stdio execution of examples/compare/mcp/mora/second_brain.mr ---
+    let brain_mr = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("compare")
+        .join("mcp")
+        .join("mora")
+        .join("second_brain.mr");
+    let brain_bin = dir.file("second_brain_native");
+    let brain_db = dir.file("second_brain.db");
+
+    let bld_brain = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&brain_mr)
+        .arg("-o")
+        .arg(&brain_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld_brain.status.success(),
+        "second_brain native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&bld_brain.stdout),
+        String::from_utf8_lossy(&bld_brain.stderr)
+    );
+
+    let mut child = Command::new(&brain_bin)
+        .env("MORA_BRAIN_DB", &brain_db)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        let messages = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"save_note","arguments":{"id":"n1","title":"SQLite Vector Store","body":"Store f32 blobs in SQLite database with vector search","tags":"sqlite,database,vector"}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"save_note","arguments":{"id":"n2","title":"Mora Native Compiler","body":"Compile Mora to fast C99 native binary","tags":"mora,compiler,binary"}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"search_notes","arguments":{"query":"sqlite database vector","k":1}}}"#,
+        ];
+        for m in messages {
+            writeln!(stdin, "{}", m).unwrap();
+        }
+        stdin.flush().unwrap();
+    }
+
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "second_brain native exited {:?}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout_str = String::from_utf8(out.stdout).unwrap();
+    let resp_lines: Vec<serde_json::Value> = stdout_str
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("bad JSON '{}': {}", l, e)))
+        .collect();
+    assert_eq!(resp_lines.len(), 5, "expected 5 JSON-RPC responses, got: {}", stdout_str);
+    assert_eq!(resp_lines[0]["id"], 1);
+    assert_eq!(resp_lines[0]["result"]["serverInfo"]["name"], "mora-second-brain");
+    assert_eq!(resp_lines[1]["id"], 2);
+    assert_eq!(resp_lines[1]["result"]["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(resp_lines[2]["id"], 3);
+    assert_eq!(resp_lines[2]["result"]["structuredContent"]["saved_id"], "n1");
+    assert_eq!(resp_lines[2]["result"]["structuredContent"]["total_notes"], 1);
+    assert_eq!(resp_lines[3]["id"], 4);
+    assert_eq!(resp_lines[3]["result"]["structuredContent"]["total_notes"], 2);
+    assert_eq!(resp_lines[4]["id"], 5);
+    assert_eq!(resp_lines[4]["result"]["structuredContent"]["top_title"], "SQLite Vector Store");
+
+    // --- Subtest B: Native AOT http.serve with http.text, http.json, http.response, req.header, keep-alive ---
+    let http_mr = dir.file("http_srv.mr");
+    let http_bin = dir.file("http_srv_bin");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+
+    let http_src = format!(
+        r#"
+schema Health {{
+    ok: bool,
+    path: str,
+}}
+
+fn handle(req: Request) -> Response {{
+    if req.path == "/health" {{
+        return http.json(200, Health {{ ok: true, path: req.path }})
+    }}
+    if req.path == "/echo" {{
+        let tok = req.header("x-token")
+        let msg = match http.query_param(req.query, "msg") {{
+            Some(v) => v,
+            None => "none",
+        }}
+        var hdrs: map[str, str] = {{ "X-Custom": "mora-native" }}
+        return http.response(200, "text/plain; charset=utf-8", tok + ":" + msg, hdrs)
+    }}
+    return http.text(404, "not found")
+}}
+
+fn main() {{
+    http.serve("{addr}", handle, 1)
+}}
+"#,
+        addr = addr
+    );
+    fs::write(&http_mr, http_src).unwrap();
+
+    let bld_http = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&http_mr)
+        .arg("-o")
+        .arg(&http_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld_http.status.success(),
+        "http.serve native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&bld_http.stdout),
+        String::from_utf8_lossy(&bld_http.stderr)
+    );
+
+    struct KillChild(std::process::Child);
+    impl Drop for KillChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let srv = KillChild(
+        Command::new(&http_bin)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    wait_for_port(port);
+
+    let read_http_resp = |reader: &mut BufReader<std::net::TcpStream>| -> (String, std::collections::HashMap<String, String>, String) {
+        let mut status_line = String::new();
+        reader.read_line(&mut status_line).unwrap();
+        let mut headers = std::collections::HashMap::new();
+        let mut content_len = 0usize;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let t = line.trim();
+            if t.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = t.split_once(':') {
+                let kl = k.trim().to_ascii_lowercase();
+                let vl = v.trim().to_string();
+                if kl == "content-length" {
+                    content_len = vl.parse::<usize>().unwrap();
+                }
+                headers.insert(kl, vl);
+            }
+        }
+        let mut body_buf = vec![0u8; content_len];
+        reader.read_exact(&mut body_buf).unwrap();
+        (status_line, headers, String::from_utf8(body_buf).unwrap())
+    };
+
+    // Reuse a single TCP keep-alive socket across two requests!
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let req1 = format!(
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: keep-alive\r\n\r\n",
+        port
+    );
+    stream.write_all(req1.as_bytes()).unwrap();
+    stream.flush().unwrap();
+
+    let mut reader = BufReader::new(stream);
+    let (st1, h1, b1) = read_http_resp(&mut reader);
+    assert!(st1.starts_with("HTTP/1.1 200"), "unexpected status 1: {}", st1);
+    assert_eq!(h1.get("content-type").map(String::as_str), Some("application/json"));
+    let j1: serde_json::Value = serde_json::from_str(&b1).unwrap();
+    assert_eq!(j1["ok"], true);
+    assert_eq!(j1["path"], "/health");
+
+    let req2 = format!(
+        "GET /echo?msg=halo%20mora HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Token: secret\r\nConnection: close\r\n\r\n",
+        port
+    );
+    reader.get_mut().write_all(req2.as_bytes()).unwrap();
+    reader.get_mut().flush().unwrap();
+
+    let (st2, h2, b2) = read_http_resp(&mut reader);
+    assert!(st2.starts_with("HTTP/1.1 200"), "unexpected status 2: {}", st2);
+    assert_eq!(h2.get("x-custom").map(String::as_str), Some("mora-native"));
+    assert_eq!(b2, "secret:halo mora");
+    drop(srv);
 }

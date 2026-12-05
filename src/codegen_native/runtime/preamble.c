@@ -1,72 +1,3 @@
-#if !defined(_POSIX_C_SOURCE)
-#define _POSIX_C_SOURCE 200809L
-#endif
-#if !defined(_DEFAULT_SOURCE)
-#define _DEFAULT_SOURCE
-#endif
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <string.h>
-#include <math.h>
-#include <time.h>
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <process.h>
-#else
-#include <pthread.h>
-#include <unistd.h>
-#endif
-
-#if defined(__AVX2__)
-#include <immintrin.h>
-#elif defined(__ARM_NEON)
-#include <arm_neon.h>
-#endif
-
-#if defined(_MSC_VER)
-#define MORA_RESTRICT __restrict
-#elif defined(__GNUC__) || defined(__clang__)
-#define MORA_RESTRICT __restrict__
-#else
-#define MORA_RESTRICT
-#endif
-
-#if defined(_WIN32)
-#define MORA_EXPORT __declspec(dllexport)
-#elif defined(__GNUC__) || defined(__clang__)
-#define MORA_EXPORT __attribute__((visibility("default")))
-#else
-#define MORA_EXPORT
-#endif
-
-typedef struct {
-    uint8_t *buf;
-    size_t cap;
-    size_t used;
-} MoraSlab;
-
-typedef struct {
-    MoraSlab *slabs;
-    size_t num_slabs;
-    size_t cap_slabs;
-    size_t cur_slab;
-} MoraArena;
-
-typedef struct {
-    size_t slab_idx;
-    size_t used;
-} MoraMark;
-
-typedef struct {
-    MoraArena *arenas;
-    size_t cap;
-} MoraArenaPool;
-
 static uint64_t g_mora_rng_seq = 1;
 
 static size_t mora_align32(size_t n) {
@@ -91,7 +22,7 @@ static void mora_arena_add_slab(MoraArena *a, size_t min_cap) {
     a->num_slabs++;
 }
 
-static void *mora_arena_alloc(MoraArena *a, size_t bytes) {
+MORA_RT_API void *mora_arena_alloc(MoraArena *a, size_t bytes) {
     size_t size = bytes == 0 ? 32 : mora_align32(bytes);
     if (a->num_slabs == 0) {
         mora_arena_add_slab(a, size);
@@ -116,7 +47,7 @@ static void *mora_arena_alloc(MoraArena *a, size_t bytes) {
     }
 }
 
-static MoraMark mora_arena_mark(MoraArena *a) {
+MORA_RT_API MoraMark mora_arena_mark(MoraArena *a) {
     MoraMark m;
     if (a->num_slabs == 0) {
         m.slab_idx = 0;
@@ -128,7 +59,7 @@ static MoraMark mora_arena_mark(MoraArena *a) {
     return m;
 }
 
-static void mora_arena_reset(MoraArena *a, MoraMark m) {
+MORA_RT_API void mora_arena_reset(MoraArena *a, MoraMark m) {
     if (a->num_slabs == 0) return;
     if (m.slab_idx >= a->num_slabs) return;
     for (size_t i = m.slab_idx + 1; i < a->num_slabs; i++) {
@@ -138,7 +69,7 @@ static void mora_arena_reset(MoraArena *a, MoraMark m) {
     a->slabs[m.slab_idx].used = m.used;
 }
 
-static MoraArena *mora_pool_get(MoraArenaPool *p, size_t depth) {
+MORA_RT_API MoraArena *mora_pool_get(MoraArenaPool *p, size_t depth) {
     if (depth >= p->cap) {
         size_t new_cap = p->cap == 0 ? 16 : p->cap * 2;
         while (new_cap <= depth) new_cap *= 2;
@@ -156,7 +87,7 @@ static MoraArena *mora_pool_get(MoraArenaPool *p, size_t depth) {
     return &p->arenas[depth];
 }
 
-static void mora_pool_free(MoraArenaPool *p) {
+MORA_RT_API void mora_pool_free(MoraArenaPool *p) {
     for (size_t i = 0; i < p->cap; i++) {
         for (size_t j = 0; j < p->arenas[i].num_slabs; j++) {
             free(p->arenas[i].slabs[j].buf);
@@ -168,21 +99,6 @@ static void mora_pool_free(MoraArenaPool *p) {
     p->cap = 0;
 }
 
-#ifndef MORA_TENSOR_DEFINED
-#define MORA_TENSOR_DEFINED
-typedef struct {
-    int64_t dims[8];
-    size_t rank;
-    size_t len;
-    float *data;
-} MoraTensor;
-#endif
-
-typedef struct {
-    int64_t dims[8];
-    size_t len;
-} MoraShape;
-
 static uint64_t mora_splitmix64(uint64_t *state) {
     *state += 0x9E3779B97F4A7C15ULL;
     uint64_t z = *state;
@@ -191,7 +107,7 @@ static uint64_t mora_splitmix64(uint64_t *state) {
     return z ^ (z >> 31);
 }
 
-static MoraTensor mora_tensor_alloc(MoraArena *a, size_t rank, const int64_t *dims) {
+MORA_RT_API MoraTensor mora_tensor_alloc(MoraArena *a, size_t rank, const int64_t *dims) {
     MoraTensor t;
     t.rank = rank;
     size_t total = 1;
@@ -209,20 +125,20 @@ static MoraTensor mora_tensor_alloc(MoraArena *a, size_t rank, const int64_t *di
     return t;
 }
 
-static MoraTensor mora_zeros(MoraArena *a, size_t rank, const int64_t *dims) {
+MORA_RT_API MoraTensor mora_zeros(MoraArena *a, size_t rank, const int64_t *dims) {
     MoraTensor t = mora_tensor_alloc(a, rank, dims);
     if (t.len > 0) memset(t.data, 0, t.len * sizeof(float));
     return t;
 }
 
-static MoraTensor mora_ones(MoraArena *a, size_t rank, const int64_t *dims) {
+MORA_RT_API MoraTensor mora_ones(MoraArena *a, size_t rank, const int64_t *dims) {
     MoraTensor t = mora_tensor_alloc(a, rank, dims);
     float * MORA_RESTRICT po = t.data;
     for (size_t i = 0; i < t.len; i++) po[i] = 1.0f;
     return t;
 }
 
-static MoraTensor mora_rand(MoraArena *a, size_t rank, const int64_t *dims) {
+MORA_RT_API MoraTensor mora_rand(MoraArena *a, size_t rank, const int64_t *dims) {
     MoraTensor t = mora_tensor_alloc(a, rank, dims);
     uint64_t seed = ((uint64_t)time(NULL)) ^ (g_mora_rng_seq++ * 0x9E3779B97F4A7C15ULL);
     for (size_t i = 0; i < t.len; i++) {
@@ -232,19 +148,19 @@ static MoraTensor mora_rand(MoraArena *a, size_t rank, const int64_t *dims) {
     return t;
 }
 
-static MoraTensor mora_tensor_from_const(MoraArena *a, size_t rank, const int64_t *dims, size_t len, const float *src_data) {
+MORA_RT_API MoraTensor mora_tensor_from_const(MoraArena *a, size_t rank, const int64_t *dims, size_t len, const float *src_data) {
     MoraTensor t = mora_tensor_alloc(a, rank, dims);
     if (len > 0 && src_data) memcpy(t.data, src_data, len * sizeof(float));
     return t;
 }
 
-static MoraTensor mora_tensor_promote(MoraArena *caller, MoraTensor src) {
+MORA_RT_API MoraTensor mora_tensor_promote(MoraArena *caller, MoraTensor src) {
     MoraTensor out = mora_tensor_alloc(caller, src.rank, src.dims);
     if (src.len > 0) memcpy(out.data, src.data, src.len * sizeof(float));
     return out;
 }
 
-static const char *mora_str_promote(MoraArena *caller, const char *src) {
+MORA_RT_API const char *mora_str_promote(MoraArena *caller, const char *src) {
     if (!src) return "";
     size_t n = strlen(src) + 1;
     char *dst = (char *)mora_arena_alloc(caller, n);
@@ -314,7 +230,7 @@ static float mora_vec_dot(const float * MORA_RESTRICT a, const float * MORA_REST
     return acc;
 }
 
-static MoraTensor mora_tensor_neg(MoraArena *a, MoraTensor src) {
+MORA_RT_API MoraTensor mora_tensor_neg(MoraArena *a, MoraTensor src) {
     MoraTensor out = mora_tensor_alloc(a, src.rank, src.dims);
     const float * MORA_RESTRICT ps = src.data;
     float * MORA_RESTRICT po = out.data;
@@ -329,7 +245,7 @@ static MoraTensor mora_tensor_neg(MoraArena *a, MoraTensor src) {
     return out;
 }
 
-static MoraTensor mora_tensor_relu(MoraArena *a, MoraTensor src) {
+MORA_RT_API MoraTensor mora_tensor_relu(MoraArena *a, MoraTensor src) {
     MoraTensor out = mora_tensor_alloc(a, src.rank, src.dims);
     const float * MORA_RESTRICT ps = src.data;
     float * MORA_RESTRICT po = out.data;
@@ -352,7 +268,7 @@ static MoraTensor mora_tensor_relu(MoraArena *a, MoraTensor src) {
     return out;
 }
 
-static MoraTensor mora_tensor_transpose(MoraArena *a, MoraTensor src) {
+MORA_RT_API MoraTensor mora_tensor_transpose(MoraArena *a, MoraTensor src) {
     if (src.rank != 2) {
         fprintf(stderr, "error[E0402]: transpose hanya mendukung tensor 2D (rank %zu)\n", src.rank);
         exit(1);
@@ -371,7 +287,7 @@ static MoraTensor mora_tensor_transpose(MoraArena *a, MoraTensor src) {
     return out;
 }
 
-static MoraTensor mora_tensor_exp(MoraArena *a, MoraTensor src) {
+MORA_RT_API MoraTensor mora_tensor_exp(MoraArena *a, MoraTensor src) {
     MoraTensor out = mora_tensor_alloc(a, src.rank, src.dims);
     const float * MORA_RESTRICT ps = src.data;
     float * MORA_RESTRICT po = out.data;
@@ -379,7 +295,7 @@ static MoraTensor mora_tensor_exp(MoraArena *a, MoraTensor src) {
     return out;
 }
 
-static MoraTensor mora_tensor_log(MoraArena *a, MoraTensor src) {
+MORA_RT_API MoraTensor mora_tensor_log(MoraArena *a, MoraTensor src) {
     MoraTensor out = mora_tensor_alloc(a, src.rank, src.dims);
     const float * MORA_RESTRICT ps = src.data;
     float * MORA_RESTRICT po = out.data;
@@ -387,7 +303,7 @@ static MoraTensor mora_tensor_log(MoraArena *a, MoraTensor src) {
     return out;
 }
 
-static MoraTensor mora_tensor_sigmoid(MoraArena *a, MoraTensor src) {
+MORA_RT_API MoraTensor mora_tensor_sigmoid(MoraArena *a, MoraTensor src) {
     MoraTensor out = mora_tensor_alloc(a, src.rank, src.dims);
     const float * MORA_RESTRICT ps = src.data;
     float * MORA_RESTRICT po = out.data;
@@ -403,7 +319,7 @@ static MoraTensor mora_tensor_sigmoid(MoraArena *a, MoraTensor src) {
     return out;
 }
 
-static MoraTensor mora_tensor_tanh(MoraArena *a, MoraTensor src) {
+MORA_RT_API MoraTensor mora_tensor_tanh(MoraArena *a, MoraTensor src) {
     MoraTensor out = mora_tensor_alloc(a, src.rank, src.dims);
     const float * MORA_RESTRICT ps = src.data;
     float * MORA_RESTRICT po = out.data;
@@ -411,7 +327,7 @@ static MoraTensor mora_tensor_tanh(MoraArena *a, MoraTensor src) {
     return out;
 }
 
-static MoraTensor mora_tensor_softmax(MoraArena *a, MoraTensor src) {
+MORA_RT_API MoraTensor mora_tensor_softmax(MoraArena *a, MoraTensor src) {
     if (src.rank != 1 && src.rank != 2) {
         fprintf(stderr, "error[E0402]: softmax hanya mendukung tensor 1D atau 2D\n");
         exit(1);
@@ -443,7 +359,7 @@ static MoraTensor mora_tensor_softmax(MoraArena *a, MoraTensor src) {
     return out;
 }
 
-static MoraTensor mora_tensor_silu(MoraArena *a, MoraTensor src) {
+MORA_RT_API MoraTensor mora_tensor_silu(MoraArena *a, MoraTensor src) {
     MoraTensor out = mora_tensor_alloc(a, src.rank, src.dims);
     const float * MORA_RESTRICT ps = src.data;
     float * MORA_RESTRICT po = out.data;
@@ -455,7 +371,7 @@ static MoraTensor mora_tensor_silu(MoraArena *a, MoraTensor src) {
     return out;
 }
 
-static MoraTensor mora_tensor_rmsnorm(MoraArena *a, MoraTensor x, MoraTensor weight, float eps) {
+MORA_RT_API MoraTensor mora_tensor_rmsnorm(MoraArena *a, MoraTensor x, MoraTensor weight, float eps) {
     if (x.rank != 1 && x.rank != 2) {
         fprintf(stderr, "error[E0402]: rmsnorm hanya mendukung tensor 1D atau 2D\n");
         exit(1);
@@ -487,7 +403,7 @@ static MoraTensor mora_tensor_rmsnorm(MoraArena *a, MoraTensor x, MoraTensor wei
     return out;
 }
 
-static MoraTensor mora_tensor_embed(MoraArena *a, MoraTensor table, int64_t id) {
+MORA_RT_API MoraTensor mora_tensor_embed(MoraArena *a, MoraTensor table, int64_t id) {
     if (table.rank != 2) {
         fprintf(stderr, "error[E0402]: embed mengharapkan tabel 2D\n");
         exit(1);
@@ -503,7 +419,7 @@ static MoraTensor mora_tensor_embed(MoraArena *a, MoraTensor table, int64_t id) 
     return out;
 }
 
-static MoraTensor mora_tensor_rope(MoraArena *a, MoraTensor x, int64_t pos, float theta_base) {
+MORA_RT_API MoraTensor mora_tensor_rope(MoraArena *a, MoraTensor x, int64_t pos, float theta_base) {
     if (x.rank != 1 && x.rank != 2) {
         fprintf(stderr, "error[E0402]: rope hanya mendukung tensor 1D atau 2D\n");
         exit(1);
@@ -543,7 +459,7 @@ static MoraTensor mora_tensor_rope(MoraArena *a, MoraTensor x, int64_t pos, floa
     return out;
 }
 
-static MoraTensor mora_tensor_cache_write(MoraArena *a, MoraTensor cache, int64_t pos, MoraTensor row) {
+MORA_RT_API MoraTensor mora_tensor_cache_write(MoraArena *a, MoraTensor cache, int64_t pos, MoraTensor row) {
     if (cache.rank != 2 || row.rank != 1 || cache.dims[1] != row.dims[0]) {
         fprintf(stderr, "error[E0402]: shape cache_write tidak cocok\n");
         exit(1);
@@ -559,7 +475,7 @@ static MoraTensor mora_tensor_cache_write(MoraArena *a, MoraTensor cache, int64_
     return out;
 }
 
-static MoraTensor mora_tensor_kv_attention(MoraArena *a, MoraTensor q, MoraTensor k_cache, MoraTensor v_cache, int64_t kv_len) {
+MORA_RT_API MoraTensor mora_tensor_kv_attention(MoraArena *a, MoraTensor q, MoraTensor k_cache, MoraTensor v_cache, int64_t kv_len) {
     if ((q.rank != 1 && q.rank != 2) || k_cache.rank != 2 || v_cache.rank != 2) {
         fprintf(stderr, "error[E0402]: rank argumen kv_attention tidak valid\n");
         exit(1);
@@ -606,7 +522,7 @@ static MoraTensor mora_tensor_kv_attention(MoraArena *a, MoraTensor q, MoraTenso
     return out;
 }
 
-static MoraTensor mora_tensor_causal_attention(MoraArena *a, MoraTensor q, MoraTensor k, MoraTensor v) {
+MORA_RT_API MoraTensor mora_tensor_causal_attention(MoraArena *a, MoraTensor q, MoraTensor k, MoraTensor v) {
     if (q.rank != 2 || k.rank != 2 || v.rank != 2 ||
         q.dims[0] != k.dims[0] || q.dims[1] != k.dims[1] ||
         q.dims[0] != v.dims[0] || q.dims[1] != v.dims[1]) {
@@ -648,7 +564,7 @@ static MoraTensor mora_tensor_causal_attention(MoraArena *a, MoraTensor q, MoraT
     return out;
 }
 
-static float mora_tensor_sum(MoraTensor src) {
+MORA_RT_API float mora_tensor_sum(MoraTensor src) {
     float acc = 0.0f;
     const float * MORA_RESTRICT ps = src.data;
     size_t i = 0;
@@ -670,7 +586,7 @@ static float mora_tensor_sum(MoraTensor src) {
     return acc;
 }
 
-static float mora_tensor_mean(MoraTensor src) {
+MORA_RT_API float mora_tensor_mean(MoraTensor src) {
     if (src.len == 0) {
         fprintf(stderr, "error[E0401]: mean dipanggil pada tensor kosong (panjang 0)\n");
         exit(1);
@@ -678,7 +594,7 @@ static float mora_tensor_mean(MoraTensor src) {
     return mora_tensor_sum(src) / (float)src.len;
 }
 
-static float mora_tensor_mse_loss(MoraTensor pred, MoraTensor target) {
+MORA_RT_API float mora_tensor_mse_loss(MoraTensor pred, MoraTensor target) {
     if (pred.rank != target.rank || pred.len != target.len) {
         fprintf(stderr, "error[E0402]: mse_loss mengharapkan shape yang persis sama\n");
         exit(1);
@@ -703,7 +619,7 @@ static float mora_tensor_mse_loss(MoraTensor pred, MoraTensor target) {
     return (float)(sq_sum / (double)pred.len);
 }
 
-static float mora_tensor_cross_entropy(MoraTensor logits, MoraTensor targets) {
+MORA_RT_API float mora_tensor_cross_entropy(MoraTensor logits, MoraTensor targets) {
     if (logits.rank != 2 || targets.rank != 2 || logits.dims[0] != targets.dims[0] || logits.dims[1] != targets.dims[1]) {
         fprintf(stderr, "error[E0402]: cross_entropy mengharapkan shape logits dan targets 2D yang sama\n");
         exit(1);
@@ -732,7 +648,7 @@ static float mora_tensor_cross_entropy(MoraTensor logits, MoraTensor targets) {
     return total_loss / (float)rows;
 }
 
-static int64_t mora_tensor_argmax(MoraTensor src) {
+MORA_RT_API int64_t mora_tensor_argmax(MoraTensor src) {
     if (src.len == 0) {
         fprintf(stderr, "error[E0401]: argmax dipanggil pada tensor kosong (panjang 0)\n");
         exit(1);
@@ -749,7 +665,7 @@ static int64_t mora_tensor_argmax(MoraTensor src) {
     return (int64_t)best_idx;
 }
 
-static MoraShape mora_tensor_shape(MoraTensor src) {
+MORA_RT_API MoraShape mora_tensor_shape(MoraTensor src) {
     MoraShape s;
     s.len = src.rank;
     for (size_t i = 0; i < src.rank; i++) s.dims[i] = src.dims[i];
@@ -757,7 +673,7 @@ static MoraShape mora_tensor_shape(MoraTensor src) {
     return s;
 }
 
-static int64_t mora_shape_index(MoraShape s, int64_t idx) {
+MORA_RT_API int64_t mora_shape_index(MoraShape s, int64_t idx) {
     if (idx < 0 || (size_t)idx >= s.len) {
         fprintf(stderr, "error[E0401]: indeks list %lld di luar batas untuk panjang %zu\n",
                 (long long)idx, s.len);
@@ -796,7 +712,7 @@ static void mora_elem_flat(float * MORA_RESTRICT po, const float * MORA_RESTRICT
     }
 }
 
-static MoraTensor mora_scalar_op(MoraArena *a, MoraTensor t, float s, bool scalar_left, int op) {
+MORA_RT_API MoraTensor mora_scalar_op(MoraArena *a, MoraTensor t, float s, bool scalar_left, int op) {
     MoraTensor out = mora_tensor_alloc(a, t.rank, t.dims);
     const float * MORA_RESTRICT pt = t.data;
     float * MORA_RESTRICT po = out.data;
@@ -836,7 +752,7 @@ static MoraTensor mora_scalar_op(MoraArena *a, MoraTensor t, float s, bool scala
     return out;
 }
 
-static void mora_compute_bcast_strides(const int64_t *dims, size_t rank, size_t max_rank, size_t *out_strides) {
+MORA_RT_API void mora_compute_bcast_strides(const int64_t *dims, size_t rank, size_t max_rank, size_t *out_strides) {
     size_t raw[8];
     size_t stride = 1;
     for (size_t k = rank; k > 0; k--) {
@@ -850,7 +766,7 @@ static void mora_compute_bcast_strides(const int64_t *dims, size_t rank, size_t 
     }
 }
 
-static MoraTensor mora_broadcast_op(MoraArena *a, MoraTensor lhs, MoraTensor rhs, int op) {
+MORA_RT_API MoraTensor mora_broadcast_op(MoraArena *a, MoraTensor lhs, MoraTensor rhs, int op) {
     if (lhs.rank == rhs.rank) {
         bool exact = true;
         for (size_t i = 0; i < lhs.rank; i++) {
@@ -1004,7 +920,7 @@ static void *mora_matmul_worker(void *arg) {
 }
 #endif
 
-static MoraTensor mora_matmul_tensor(MoraArena *a, MoraTensor lhs, MoraTensor rhs) {
+MORA_RT_API MoraTensor mora_matmul_tensor(MoraArena *a, MoraTensor lhs, MoraTensor rhs) {
     if (lhs.rank == 2 && rhs.rank == 2) {
         if (lhs.dims[1] != rhs.dims[0]) {
             fprintf(stderr, "error[E0402]: matmul mismatch\n"); exit(1);
@@ -1116,14 +1032,14 @@ static MoraTensor mora_matmul_tensor(MoraArena *a, MoraTensor lhs, MoraTensor rh
     exit(1);
 }
 
-static float mora_matmul_scalar(MoraTensor lhs, MoraTensor rhs) {
+MORA_RT_API float mora_matmul_scalar(MoraTensor lhs, MoraTensor rhs) {
     if (lhs.rank != 1 || rhs.rank != 1 || lhs.dims[0] != rhs.dims[0]) {
         fprintf(stderr, "error[E0402]: dot product mismatch\n"); exit(1);
     }
     return mora_vec_dot(lhs.data, rhs.data, lhs.len);
 }
 
-static const char *mora_str_concat(MoraArena *a, const char *x, const char *y) {
+MORA_RT_API const char *mora_str_concat(MoraArena *a, const char *x, const char *y) {
     size_t lx = strlen(x), ly = strlen(y);
     char *buf = (char *)mora_arena_alloc(a, lx + ly + 1);
     memcpy(buf, x, lx);
@@ -1132,19 +1048,19 @@ static const char *mora_str_concat(MoraArena *a, const char *x, const char *y) {
     return buf;
 }
 
-static const char *mora_i64_to_str(MoraArena *a, int64_t v) {
+MORA_RT_API const char *mora_i64_to_str(MoraArena *a, int64_t v) {
     char *buf = (char *)mora_arena_alloc(a, 32);
     snprintf(buf, 32, "%lld", (long long)v);
     return buf;
 }
 
-static const char *mora_f32_to_str(MoraArena *a, float v) {
+MORA_RT_API const char *mora_f32_to_str(MoraArena *a, float v) {
     char *buf = (char *)mora_arena_alloc(a, 32);
     snprintf(buf, 32, "%.7g", (double)v);
     return buf;
 }
 
-static const char *mora_shape_to_str(MoraArena *a, MoraShape s) {
+MORA_RT_API const char *mora_shape_to_str(MoraArena *a, MoraShape s) {
     size_t cap = 64 + s.len * 24;
     char *buf = (char *)mora_arena_alloc(a, cap);
     size_t pos = 0;
@@ -1158,7 +1074,7 @@ static const char *mora_shape_to_str(MoraArena *a, MoraShape s) {
     return buf;
 }
 
-static void mora_print_shape(MoraShape s) {
+MORA_RT_API void mora_print_shape(MoraShape s) {
     putchar('[');
     for (size_t i = 0; i < s.len; i++) {
         if (i > 0) printf(", ");
@@ -1167,7 +1083,7 @@ static void mora_print_shape(MoraShape s) {
     puts("]");
 }
 
-static void mora_print_tensor(MoraTensor t) {
+MORA_RT_API void mora_print_tensor(MoraTensor t) {
     printf("f32[");
     for (size_t i = 0; i < t.rank; i++) {
         if (i > 0) printf(", ");
@@ -1183,7 +1099,7 @@ static void mora_print_tensor(MoraTensor t) {
     puts("])");
 }
 
-static const char *mora_env_get(MoraArena *a, const char *key) {
+MORA_RT_API const char *mora_env_get(MoraArena *a, const char *key) {
     const char *val = getenv(key);
     if (!val) {
         fprintf(stderr, "error[E0401]: environment variable '%s' tidak ditemukan\n", key);
@@ -1195,7 +1111,7 @@ static const char *mora_env_get(MoraArena *a, const char *key) {
     return buf;
 }
 
-static const char *mora_env_get_or(MoraArena *a, const char *key, const char *def) {
+MORA_RT_API const char *mora_env_get_or(MoraArena *a, const char *key, const char *def) {
     const char *val = getenv(key);
     const char *src = val ? val : def;
     size_t n = strlen(src);
@@ -1204,7 +1120,7 @@ static const char *mora_env_get_or(MoraArena *a, const char *key, const char *de
     return buf;
 }
 
-static void mora_assert_tensor_shape(MoraTensor t, size_t expected_rank, const int64_t *expected_dims) {
+MORA_RT_API void mora_assert_tensor_shape(MoraTensor t, size_t expected_rank, const int64_t *expected_dims) {
     if (t.rank != expected_rank) {
         fprintf(stderr, "error[E0402]: rank tensor GGUF/runtime tidak cocok dengan anotasi (diharapkan %zu, ditemukan %zu)\n",
                 expected_rank, t.rank);

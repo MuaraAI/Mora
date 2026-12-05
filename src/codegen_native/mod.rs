@@ -23,23 +23,30 @@ pub use hybrid::{compile_hybrid_worker, emit_c99_hybrid_worker};
 
 use emit_fn::emit_fn;
 use sys_types::{
-    c_type, c_type_mode, emit_composite_typedefs, emit_sys_type_helpers, is_c_abi_type,
-    program_uses_os, program_uses_sys,
+    c_type, c_type_mode, emit_composite_typedefs, emit_server_adapters, emit_sys_type_helpers,
+    is_c_abi_type, program_uses_db, program_uses_http, program_uses_mcp, program_uses_os,
+    program_uses_prod, program_uses_sys,
 };
 
 pub(super) static TMP_C_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+const C99_RUNTIME_PREAMBLE_DECL: &str = include_str!("runtime/preamble_decl.h");
 const C99_RUNTIME_PREAMBLE: &str = include_str!("runtime/preamble.c");
 const C99_GGUF_RUNTIME: &str = include_str!("runtime/gguf.c");
 const C99_AUTOGRAD_RUNTIME: &str = include_str!("runtime/autograd.c");
 const C99_SYS_RUNTIME: &str = include_str!("runtime/sys.c");
 const C99_OS_RUNTIME: &str = include_str!("runtime/os.c");
+const C99_PROD_RUNTIME: &str = include_str!("runtime/prod.c");
+const C99_DB_RUNTIME: &str = include_str!("runtime/db.c");
+const C99_HTTP_RUNTIME: &str = include_str!("runtime/http.c");
+const C99_MCP_RUNTIME: &str = include_str!("runtime/mcp.c");
 
 #[derive(Debug, Clone, Default)]
 pub struct NativeBuildOptions {
     pub emit_c_only: bool,
     pub shared: bool,
     pub portable: bool,
+    pub fast: bool,
     pub emit_header: Option<PathBuf>,
     pub links: Vec<String>,
     pub gpu: GpuTarget,
@@ -62,13 +69,43 @@ pub fn emit_c99_with_mode(program: &IrProgram, shared: bool) -> String {
     emit_c99_with_options(program, shared, GpuTarget::None)
 }
 
+pub(super) fn emit_c99_runtime_unit() -> String {
+    let mut out = String::with_capacity(
+        32 + C99_RUNTIME_PREAMBLE_DECL.len() + C99_RUNTIME_PREAMBLE.len(),
+    );
+    out.push_str("#define MORA_RT_IMPL\n");
+    out.push_str(C99_RUNTIME_PREAMBLE_DECL);
+    out.push('\n');
+    out.push_str(C99_RUNTIME_PREAMBLE);
+    out.push('\n');
+    out
+}
+
 pub(super) fn emit_c99_definitions(
     out: &mut String,
     program: &IrProgram,
     gpu: GpuTarget,
 ) -> (bool, bool, bool) {
-    out.push_str(C99_RUNTIME_PREAMBLE);
-    out.push('\n');
+    let (uses_ag, uses_sys, uses_os, _) = emit_c99_definitions_mode(out, program, gpu, false);
+    (uses_ag, uses_sys, uses_os)
+}
+
+pub(super) fn emit_c99_definitions_mode(
+    out: &mut String,
+    program: &IrProgram,
+    gpu: GpuTarget,
+    split_runtime: bool,
+) -> (bool, bool, bool, bool) {
+    if split_runtime {
+        out.push_str("#define MORA_RT_DECL_ONLY\n");
+        out.push_str(C99_RUNTIME_PREAMBLE_DECL);
+        out.push('\n');
+    } else {
+        out.push_str(C99_RUNTIME_PREAMBLE_DECL);
+        out.push('\n');
+        out.push_str(C99_RUNTIME_PREAMBLE);
+        out.push('\n');
+    }
     let uses_gguf = program.functions.iter().any(|f| {
         f.instrs
             .iter()
@@ -112,6 +149,10 @@ pub(super) fn emit_c99_definitions(
     }
 
     let uses_os = program_uses_os(program);
+    let uses_prod = program_uses_prod(program);
+    let uses_db = program_uses_db(program);
+    let uses_http = program_uses_http(program);
+    let uses_mcp = program_uses_mcp(program);
     let uses_sys = program_uses_sys(program);
     if uses_sys {
         out.push_str(C99_SYS_RUNTIME);
@@ -119,6 +160,25 @@ pub(super) fn emit_c99_definitions(
     }
     if uses_os {
         out.push_str(C99_OS_RUNTIME);
+        out.push('\n');
+    }
+    if uses_prod {
+        out.push_str(C99_PROD_RUNTIME);
+        out.push('\n');
+    }
+    if uses_db {
+        out.push_str(C99_DB_RUNTIME);
+        out.push('\n');
+    }
+    if uses_http {
+        out.push_str(C99_HTTP_RUNTIME);
+        out.push('\n');
+    }
+    if uses_mcp {
+        if uses_http {
+            out.push_str("#define MORA_HAS_HTTP\n");
+        }
+        out.push_str(C99_MCP_RUNTIME);
         out.push('\n');
     }
 
@@ -175,17 +235,35 @@ pub(super) fn emit_c99_definitions(
     }
     out.push('\n');
 
+    emit_server_adapters(out, program, uses_autograd, true);
+
     // Function definitions
     for func in &program.functions {
         emit_fn(out, func, uses_autograd, uses_sys, &schema_map, &enum_map, gpu);
     }
 
-    (uses_autograd, uses_sys, uses_os)
+    emit_server_adapters(out, program, uses_autograd, false);
+
+    (uses_autograd, uses_sys, uses_os, uses_db)
 }
 
 pub fn emit_c99_with_options(program: &IrProgram, shared: bool, gpu: GpuTarget) -> String {
+    emit_c99_program_with_mode(program, shared, gpu, false)
+}
+
+pub(super) fn emit_c99_split_user(program: &IrProgram, shared: bool, gpu: GpuTarget) -> String {
+    emit_c99_program_with_mode(program, shared, gpu, true)
+}
+
+fn emit_c99_program_with_mode(
+    program: &IrProgram,
+    shared: bool,
+    gpu: GpuTarget,
+    split_runtime: bool,
+) -> String {
     let mut out = String::with_capacity(8192);
-    let (uses_autograd, uses_sys, uses_os) = emit_c99_definitions(&mut out, program, gpu);
+    let (uses_autograd, uses_sys, uses_os, uses_db) =
+        emit_c99_definitions_mode(&mut out, program, gpu, split_runtime);
 
     if shared {
         out.push_str(
@@ -353,21 +431,24 @@ MORA_EXPORT void mora_free_str(char *s) {
             ""
         };
         let ag_cleanup = if uses_autograd { "\n    mora_ag_free();" } else { "" };
+        let db_cleanup = if uses_db { "\n    mora_db_free();" } else { "" };
         let sys_cleanup = if uses_sys { "\n    mora_sys_free();" } else { "" };
         if uses_os {
             let _ = writeln!(
                 out,
-                "int main(int argc, char **argv) {{\n    g_mora_argc = argc;\n    g_mora_argv = argv;\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
+                "int main(int argc, char **argv) {{\n    g_mora_argc = argc;\n    g_mora_argv = argv;\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
                 ag_cleanup,
                 gpu_cleanup,
+                db_cleanup,
                 sys_cleanup
             );
         } else {
             let _ = writeln!(
                 out,
-                "int main(void) {{\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
+                "int main(void) {{\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
                 ag_cleanup,
                 gpu_cleanup,
+                db_cleanup,
                 sys_cleanup
             );
         }

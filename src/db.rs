@@ -3,7 +3,7 @@
 
 #[cfg(feature = "sqlite")]
 mod sqlite_impl {
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,6 +18,7 @@ use crate::value::Value;
 
 pub struct DbPool {
     conns: HashMap<String, Connection>,
+    known_vec_tables: HashSet<(String, String)>,
 }
 
 impl Default for DbPool {
@@ -30,7 +31,32 @@ impl DbPool {
     pub fn new() -> Self {
         Self {
             conns: HashMap::new(),
+            known_vec_tables: HashSet::new(),
         }
+    }
+
+    fn ensure_vec_table_cached(&mut self, path: &str, table: &str) -> Result<(), RuntimeError> {
+        let key = (path.to_string(), table.to_string());
+        if self.known_vec_tables.contains(&key) {
+            return Ok(());
+        }
+        let conn = self.connection(path)?;
+        ensure_vec_table(conn, table)?;
+        self.known_vec_tables.insert(key);
+        Ok(())
+    }
+
+    fn has_vec_table_cached(&mut self, path: &str, table: &str) -> Result<bool, RuntimeError> {
+        let key = (path.to_string(), table.to_string());
+        if self.known_vec_tables.contains(&key) {
+            return Ok(true);
+        }
+        let conn = self.connection(path)?;
+        if vec_table_exists(conn, table)? {
+            self.known_vec_tables.insert(key);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     fn connection(&mut self, path: &str) -> Result<&mut Connection, RuntimeError> {
@@ -65,6 +91,9 @@ impl DbPool {
     }
 
     pub fn exec(&mut self, path: &str, sql: &str) -> Result<i64, RuntimeError> {
+        if sql.to_ascii_lowercase().contains("drop") {
+            self.known_vec_tables.retain(|(p, _)| p != path);
+        }
         let conn = self.connection(path)?;
         let stmts = split_sql_statements(sql);
         if stmts.is_empty() {
@@ -88,8 +117,11 @@ impl DbPool {
         params: &[String],
     ) -> Result<i64, RuntimeError> {
         let conn = self.connection(path)?;
-        let affected = conn
-            .execute(sql, params_from_iter(params.iter()))
+        let mut stmt = conn.prepare_cached(sql).map_err(|e| {
+            RuntimeError::new("db", format!("gagal mengeksekusi SQL berparameter: {}", e))
+        })?;
+        let affected = stmt
+            .execute(params_from_iter(params.iter()))
             .map_err(|e| {
                 RuntimeError::new("db", format!("gagal mengeksekusi SQL berparameter: {}", e))
             })?;
@@ -123,7 +155,7 @@ impl DbPool {
 
         let conn = self.connection(path)?;
         let mut stmt = conn
-            .prepare(sql)
+            .prepare_cached(sql)
             .map_err(|e| RuntimeError::new("db", format!("gagal menyiapkan query SQLite: {}", e)))?;
 
         let col_names: Vec<String> = stmt
@@ -203,13 +235,16 @@ impl DbPool {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
 
+        self.ensure_vec_table_cached(path, table)?;
         let conn = self.connection(path)?;
-        ensure_vec_table(conn, table)?;
         let insert_sql = format!(
             "INSERT OR REPLACE INTO \"{}\" (key, dim, vec, updated_at) VALUES (?1, ?2, ?3, ?4)",
             table
         );
-        conn.execute(&insert_sql, rusqlite::params![key, dim, blob, updated_at])
+        let mut stmt = conn
+            .prepare_cached(&insert_sql)
+            .map_err(|e| RuntimeError::new("db", format!("gagal menyiapkan simpan vektor '{}': {}", key, e)))?;
+        stmt.execute(rusqlite::params![key, dim, blob, updated_at])
             .map_err(|e| RuntimeError::new("db", format!("gagal menyimpan vektor '{}': {}", key, e)))?;
         Ok(())
     }
@@ -221,35 +256,58 @@ impl DbPool {
         key: &str,
     ) -> Result<Tensor, RuntimeError> {
         validate_table_ident(table)?;
-        let conn = self.connection(path)?;
-        if !vec_table_exists(conn, table)? {
+        if !self.has_vec_table_cached(path, table)? {
             return Err(RuntimeError::new(
                 "db",
                 format!("tabel vektor '{}' tidak ditemukan di '{}'", table, path),
             ));
         }
+        let conn = self.connection(path)?;
         let sql = format!("SELECT dim, vec FROM \"{}\" WHERE key = ?1", table);
-        let row: Option<(i64, Vec<u8>)> = conn
-            .query_row(&sql, rusqlite::params![key], |r| Ok((r.get(0)?, r.get(1)?)))
-            .ok();
-        let Some((dim_i64, blob)) = row else {
+        let mut stmt = conn
+            .prepare_cached(&sql)
+            .map_err(|e| RuntimeError::new("db", format!("gagal menyiapkan get_vec: {}", e)))?;
+        let mut rows = stmt
+            .query(rusqlite::params![key])
+            .map_err(|e| RuntimeError::new("db", format!("gagal menjalankan get_vec: {}", e)))?;
+        let Some(r) = rows
+            .next()
+            .map_err(|e| RuntimeError::new("db", format!("gagal membaca get_vec: {}", e)))?
+        else {
             return Err(RuntimeError::new(
                 "db",
                 format!("key vektor '{}' tidak ditemukan di tabel '{}'", key, table),
             ));
         };
-        decode_vec_blob(table, key, dim_i64, &blob)
+        let dim_i64: i64 = r
+            .get(0)
+            .map_err(|e| RuntimeError::new("db", format!("gagal membaca dim vektor: {}", e)))?;
+        let blob_ref = r
+            .get_ref(1)
+            .map_err(|e| RuntimeError::new("db", format!("gagal membaca BLOB vektor: {}", e)))?;
+        let blob = match blob_ref {
+            ValueRef::Blob(b) => b,
+            _ => {
+                return Err(RuntimeError::new(
+                    "db",
+                    format!("kolom vec untuk '{}.{}' bukan BLOB", table, key),
+                ));
+            }
+        };
+        let mut data = Vec::new();
+        let dim = decode_vec_blob_into(table, key, dim_i64, blob, &mut data)?;
+        Tensor::from_vec(vec![dim], data)
     }
 
     pub fn vec_keys(&mut self, path: &str, table: &str) -> Result<Vec<String>, RuntimeError> {
         validate_table_ident(table)?;
-        let conn = self.connection(path)?;
-        if !vec_table_exists(conn, table)? {
+        if !self.has_vec_table_cached(path, table)? {
             return Ok(Vec::new());
         }
+        let conn = self.connection(path)?;
         let sql = format!("SELECT key FROM \"{}\" ORDER BY key ASC", table);
         let mut stmt = conn
-            .prepare(&sql)
+            .prepare_cached(&sql)
             .map_err(|e| RuntimeError::new("db", format!("gagal menyiapkan vec_keys: {}", e)))?;
         let mut rows = stmt
             .query([])
@@ -269,16 +327,16 @@ impl DbPool {
 
     pub fn load_vecs(&mut self, path: &str, table: &str) -> Result<Tensor, RuntimeError> {
         validate_table_ident(table)?;
-        let conn = self.connection(path)?;
-        if !vec_table_exists(conn, table)? {
+        if !self.has_vec_table_cached(path, table)? {
             return Err(RuntimeError::new(
                 "db",
                 format!("tabel vektor '{}' tidak ditemukan di '{}'", table, path),
             ));
         }
+        let conn = self.connection(path)?;
         let sql = format!("SELECT key, dim, vec FROM \"{}\" ORDER BY key ASC", table);
         let mut stmt = conn
-            .prepare(&sql)
+            .prepare_cached(&sql)
             .map_err(|e| RuntimeError::new("db", format!("gagal menyiapkan load_vecs: {}", e)))?;
         let mut rows = stmt
             .query([])
@@ -291,19 +349,31 @@ impl DbPool {
             .next()
             .map_err(|e| RuntimeError::new("db", format!("gagal iterasi load_vecs: {}", e)))?
         {
-            let key: String = r
-                .get(0)
-                .map_err(|e| RuntimeError::new("db", format!("gagal membaca key vektor: {}", e)))?;
+            let key = match r.get_ref(0).map_err(|e| {
+                RuntimeError::new("db", format!("gagal membaca key vektor: {}", e))
+            })? {
+                ValueRef::Text(b) => std::str::from_utf8(b).unwrap_or(""),
+                _ => "",
+            };
             let dim_i64: i64 = r
                 .get(1)
                 .map_err(|e| RuntimeError::new("db", format!("gagal membaca dim vektor: {}", e)))?;
-            let blob: Vec<u8> = r
-                .get(2)
-                .map_err(|e| RuntimeError::new("db", format!("gagal membaca BLOB vektor: {}", e)))?;
-            let vec = decode_vec_blob(table, &key, dim_i64, &blob)?;
-            let dim = vec.shape[0];
+            let blob = match r.get_ref(2).map_err(|e| {
+                RuntimeError::new("db", format!("gagal membaca BLOB vektor: {}", e))
+            })? {
+                ValueRef::Blob(b) => b,
+                _ => {
+                    return Err(RuntimeError::new(
+                        "db",
+                        format!("kolom vec untuk '{}.{}' bukan BLOB", table, key),
+                    ));
+                }
+            };
+            let prev_len = flat.len();
+            let dim = decode_vec_blob_into(table, key, dim_i64, blob, &mut flat)?;
             match expected_dim {
                 Some(d) if d != dim => {
+                    flat.truncate(prev_len);
                     return Err(RuntimeError::new(
                         "db",
                         format!(
@@ -315,7 +385,6 @@ impl DbPool {
                 None => expected_dim = Some(dim),
                 _ => {}
             }
-            flat.extend_from_slice(&vec.data);
             row_count += 1;
         }
 
@@ -341,15 +410,16 @@ impl DbPool {
                 "argumen keys 'db.load_vecs_by_keys' tidak boleh kosong",
             ));
         }
-        let conn = self.connection(path)?;
-        if !vec_table_exists(conn, table)? {
+        if !self.has_vec_table_cached(path, table)? {
             return Err(RuntimeError::new(
                 "db",
                 format!("tabel vektor '{}' tidak ditemukan di '{}'", table, path),
             ));
         }
+        let conn = self.connection(path)?;
 
-        let mut by_key: HashMap<String, Vec<f32>> = HashMap::with_capacity(keys.len());
+        let mut by_key: HashMap<String, usize> = HashMap::with_capacity(keys.len());
+        let mut scratch = Vec::new();
         let mut expected_dim: Option<usize> = None;
 
         for chunk in keys.chunks(900) {
@@ -360,7 +430,7 @@ impl DbPool {
                 table,
                 placeholders.join(", ")
             );
-            let mut stmt = conn.prepare(&sql).map_err(|e| {
+            let mut stmt = conn.prepare_cached(&sql).map_err(|e| {
                 RuntimeError::new("db", format!("gagal menyiapkan load_vecs_by_keys: {}", e))
             })?;
             let mut rows = stmt
@@ -377,11 +447,19 @@ impl DbPool {
                 let dim_i64: i64 = r.get(1).map_err(|e| {
                     RuntimeError::new("db", format!("gagal membaca dim vektor: {}", e))
                 })?;
-                let blob: Vec<u8> = r.get(2).map_err(|e| {
+                let blob = match r.get_ref(2).map_err(|e| {
                     RuntimeError::new("db", format!("gagal membaca BLOB vektor: {}", e))
-                })?;
-                let vec = decode_vec_blob(table, &key, dim_i64, &blob)?;
-                let dim = vec.shape[0];
+                })? {
+                    ValueRef::Blob(b) => b,
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "db",
+                            format!("kolom vec untuk '{}.{}' bukan BLOB", table, key),
+                        ));
+                    }
+                };
+                let offset = scratch.len();
+                let dim = decode_vec_blob_into(table, &key, dim_i64, blob, &mut scratch)?;
                 match expected_dim {
                     Some(d) if d != dim => {
                         return Err(RuntimeError::new(
@@ -395,7 +473,7 @@ impl DbPool {
                     None => expected_dim = Some(dim),
                     _ => {}
                 }
-                by_key.insert(key, vec.data);
+                by_key.insert(key, offset);
             }
         }
 
@@ -411,13 +489,13 @@ impl DbPool {
 
         let mut flat = Vec::with_capacity(keys.len() * dim);
         for key in keys {
-            let Some(vec_data) = by_key.get(key) else {
+            let Some(&offset) = by_key.get(key) else {
                 return Err(RuntimeError::new(
                     "db",
                     format!("vektor key '{}' tidak ditemukan di tabel '{}'", key, table),
                 ));
             };
-            flat.extend_from_slice(vec_data);
+            flat.extend_from_slice(&scratch[offset..offset + dim]);
         }
         Tensor::from_vec(vec![keys.len(), dim], flat)
     }
@@ -429,13 +507,16 @@ impl DbPool {
         key: &str,
     ) -> Result<bool, RuntimeError> {
         validate_table_ident(table)?;
-        let conn = self.connection(path)?;
-        if !vec_table_exists(conn, table)? {
+        if !self.has_vec_table_cached(path, table)? {
             return Ok(false);
         }
+        let conn = self.connection(path)?;
         let sql = format!("DELETE FROM \"{}\" WHERE key = ?1", table);
-        let affected = conn
-            .execute(&sql, rusqlite::params![key])
+        let mut stmt = conn
+            .prepare_cached(&sql)
+            .map_err(|e| RuntimeError::new("db", format!("gagal menghapus vektor '{}': {}", key, e)))?;
+        let affected = stmt
+            .execute(rusqlite::params![key])
             .map_err(|e| RuntimeError::new("db", format!("gagal menghapus vektor '{}': {}", key, e)))?;
         Ok(affected > 0)
     }
@@ -480,12 +561,13 @@ fn ensure_vec_table(conn: &Connection, table: &str) -> Result<(), RuntimeError> 
     Ok(())
 }
 
-fn decode_vec_blob(
+fn decode_vec_blob_into(
     table: &str,
     key: &str,
     dim_i64: i64,
     blob: &[u8],
-) -> Result<Tensor, RuntimeError> {
+    out: &mut Vec<f32>,
+) -> Result<usize, RuntimeError> {
     if dim_i64 <= 0 {
         return Err(RuntimeError::new(
             "db",
@@ -506,11 +588,11 @@ fn decode_vec_blob(
             ),
         ));
     }
-    let mut data = Vec::with_capacity(dim);
+    out.reserve(dim);
     for &b in blob.as_chunks::<4>().0 {
-        data.push(f32::from_le_bytes(b));
+        out.push(f32::from_le_bytes(b));
     }
-    Tensor::from_vec(vec![dim], data)
+    Ok(dim)
 }
 
 fn sqlite_ref_to_mora(
@@ -910,5 +992,57 @@ mod tests {
         );
         assert!(pool.get_vec(":memory:", "note_vecs", "note_a").is_err());
         assert!(pool.put_vec(":memory:", "bad;name", "k", &v1).is_err());
+    }
+
+    #[test]
+    fn db_vec_table_cache_invalidation_on_drop() {
+        let mut pool = DbPool::new();
+        let v1 = Tensor::from_vec(vec![3], vec![1.0, 2.0, 3.0]).unwrap();
+        pool.put_vec(":memory:", "note_vecs", "k1", &v1).unwrap();
+        assert_eq!(
+            pool.vec_keys(":memory:", "note_vecs").unwrap(),
+            vec!["k1".to_string()]
+        );
+        let m1 = pool.load_vecs(":memory:", "note_vecs").unwrap();
+        assert_eq!(m1.data, vec![1.0, 2.0, 3.0]);
+
+        pool.exec(":memory:", "DROP TABLE note_vecs").unwrap();
+        assert_eq!(pool.vec_keys(":memory:", "note_vecs").unwrap(), Vec::<String>::new());
+
+        let v2 = Tensor::from_vec(vec![3], vec![4.0, 5.0, 6.0]).unwrap();
+        pool.put_vec(":memory:", "note_vecs", "k2", &v2).unwrap();
+        assert_eq!(
+            pool.vec_keys(":memory:", "note_vecs").unwrap(),
+            vec!["k2".to_string()]
+        );
+        let m2 = pool.load_vecs(":memory:", "note_vecs").unwrap();
+        assert_eq!(m2.shape, vec![1, 3]);
+        assert_eq!(m2.data, vec![4.0, 5.0, 6.0]);
+    }
+
+    #[test]
+    fn db_load_vecs_zero_copy_parity() {
+        let mut pool = DbPool::new();
+        let v1 = Tensor::from_vec(vec![4], vec![0.5, -1.25, 2.5, 4.0]).unwrap();
+        let v2 = Tensor::from_vec(vec![4], vec![1.5, 0.25, -0.5, 8.0]).unwrap();
+        pool.put_vec(":memory:", "vecs", "a", &v1).unwrap();
+        pool.put_vec(":memory:", "vecs", "b", &v2).unwrap();
+
+        let all = pool.load_vecs(":memory:", "vecs").unwrap();
+        assert_eq!(all.shape, vec![2, 4]);
+        assert_eq!(all.data, vec![0.5, -1.25, 2.5, 4.0, 1.5, 0.25, -0.5, 8.0]);
+
+        let sub = pool
+            .load_vecs_by_keys(":memory:", "vecs", &["b".to_string(), "a".to_string()])
+            .unwrap();
+        assert_eq!(sub.shape, vec![2, 4]);
+        assert_eq!(sub.data, vec![1.5, 0.25, -0.5, 8.0, 0.5, -1.25, 2.5, 4.0]);
+
+        let v_bad = Tensor::from_vec(vec![3], vec![1.0, 2.0, 3.0]).unwrap();
+        pool.put_vec(":memory:", "vecs", "c", &v_bad).unwrap();
+        assert!(pool.load_vecs(":memory:", "vecs").is_err());
+        assert!(pool
+            .load_vecs_by_keys(":memory:", "vecs", &["a".to_string(), "c".to_string()])
+            .is_err());
     }
 }

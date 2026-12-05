@@ -5,6 +5,7 @@ mod calls;
 mod eval;
 mod namespaces;
 mod server;
+mod sync_eval;
 #[cfg(test)]
 mod tests;
 
@@ -14,6 +15,7 @@ use std::future::Future;
 use std::io::Write;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use tokio::task::LocalSet;
 
@@ -76,11 +78,13 @@ impl OutputSink for VecSink {
 
 #[derive(Clone)]
 pub(crate) struct WorkerTemplate {
-    pub(crate) fn_decls: HashMap<String, FnDecl>,
+    pub(crate) fn_decls: HashMap<String, Arc<FnDecl>>,
     pub(crate) fn_impl_targets: HashMap<String, String>,
     pub(crate) method_receivers: HashMap<String, SelfKind>,
     pub(crate) extern_fns: HashSet<String>,
-    pub(crate) fn_sigs: HashMap<String, FnSig>,
+    pub(crate) fn_sigs: HashMap<String, Arc<FnSig>>,
+    pub(crate) fn_has_sym_dims: HashMap<String, bool>,
+    pub(crate) fn_is_sync: HashMap<String, bool>,
     pub(crate) schemas: HashMap<String, SchemaDef>,
     pub(crate) resolved_type_args: HashMap<(usize, usize), Type>,
     pub(crate) mcp_tools: Vec<crate::mcp::McpToolDef>,
@@ -97,6 +101,8 @@ impl SharedState {
             method_receivers: self.method_receivers.clone(),
             extern_fns: self.extern_fns.clone(),
             fn_sigs: self.fn_sigs.clone(),
+            fn_has_sym_dims: self.fn_has_sym_dims.clone(),
+            fn_is_sync: self.fn_is_sync.clone(),
             schemas: self.schemas.clone(),
             resolved_type_args: self.resolved_type_args.clone(),
             mcp_tools: self.mcp_tools.borrow().clone(),
@@ -119,6 +125,8 @@ impl SharedState {
             method_receivers: tpl.method_receivers.clone(),
             extern_fns: tpl.extern_fns.clone(),
             fn_sigs: tpl.fn_sigs.clone(),
+            fn_has_sym_dims: tpl.fn_has_sym_dims.clone(),
+            fn_is_sync: tpl.fn_is_sync.clone(),
             schemas: tpl.schemas.clone(),
             resolved_type_args: tpl.resolved_type_args.clone(),
             client,
@@ -135,11 +143,13 @@ impl SharedState {
 }
 
 pub(crate) struct SharedState {
-    pub(crate) fn_decls: HashMap<String, FnDecl>,
+    pub(crate) fn_decls: HashMap<String, Arc<FnDecl>>,
     pub(crate) fn_impl_targets: HashMap<String, String>,
     pub(crate) method_receivers: HashMap<String, SelfKind>,
     pub(crate) extern_fns: HashSet<String>,
-    pub(crate) fn_sigs: HashMap<String, FnSig>,
+    pub(crate) fn_sigs: HashMap<String, Arc<FnSig>>,
+    pub(crate) fn_has_sym_dims: HashMap<String, bool>,
+    pub(crate) fn_is_sync: HashMap<String, bool>,
     pub(crate) schemas: HashMap<String, SchemaDef>,
     pub(crate) resolved_type_args: HashMap<(usize, usize), Type>,
     pub(crate) client: RuntimeClient,
@@ -153,18 +163,20 @@ pub(crate) struct SharedState {
     pub(crate) hybrid_worker: RefCell<Option<HybridWorkerClient>>,
 }
 
-struct Env {
-    scopes: Vec<HashMap<String, Value>>,
-    runtime_dims: HashMap<String, usize>,
-    sig_dims: HashMap<String, usize>,
-    impl_target: Option<String>,
-    early_return: Option<Value>,
+pub(super) struct Env {
+    pub(super) vars: Vec<(String, Value)>,
+    pub(super) scope_marks: Vec<usize>,
+    pub(super) runtime_dims: HashMap<String, usize>,
+    pub(super) sig_dims: HashMap<String, usize>,
+    pub(super) impl_target: Option<String>,
+    pub(super) early_return: Option<Value>,
 }
 
 impl Env {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            scopes: vec![HashMap::new()],
+            vars: Vec::with_capacity(8),
+            scope_marks: vec![0],
             runtime_dims: HashMap::new(),
             sig_dims: HashMap::new(),
             impl_target: None,
@@ -172,36 +184,41 @@ impl Env {
         }
     }
 
-    fn push_scope(&mut self) {
-        self.scopes.push(HashMap::new());
+    pub(super) fn push_scope(&mut self) {
+        self.scope_marks.push(self.vars.len());
     }
 
-    fn pop_scope(&mut self) {
-        self.scopes.pop();
-    }
-
-    fn define(&mut self, name: &str, val: Value) {
-        if let Some(top) = self.scopes.last_mut() {
-            top.insert(name.to_string(), val);
+    pub(super) fn pop_scope(&mut self) {
+        if let Some(mark) = self.scope_marks.pop() {
+            self.vars.truncate(mark);
         }
     }
 
-    fn get(&self, name: &str) -> Option<&Value> {
-        for scope in self.scopes.iter().rev() {
-            if let Some(v) = scope.get(name) {
-                return Some(v);
+    pub(super) fn define(&mut self, name: &str, val: Value) {
+        let base = self.scope_marks.last().copied().unwrap_or(0);
+        for (k, v) in self.vars[base..].iter_mut().rev() {
+            if k == name {
+                *v = val;
+                return;
             }
         }
-        None
+        self.vars.push((name.to_string(), val));
     }
 
-    fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
-        for scope in self.scopes.iter_mut().rev() {
-            if let Some(v) = scope.get_mut(name) {
-                return Some(v);
-            }
-        }
-        None
+    pub(super) fn get(&self, name: &str) -> Option<&Value> {
+        self.vars
+            .iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v)
+    }
+
+    pub(super) fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
+        self.vars
+            .iter_mut()
+            .rev()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v)
     }
 }
 
@@ -234,12 +251,27 @@ pub fn run_program_with_sink(
     config: RuntimeConfig,
     sink: Box<dyn OutputSink>,
 ) -> Result<(), RuntimeError> {
+    let shared = build_shared_state(checked, &config, sink)?;
+    if !shared.fn_decls.contains_key("main") {
+        return Err(RuntimeError::new(
+            "runtime",
+            "fungsi 'main()' tidak ditemukan di program",
+        )
+        .with_help("tambahkan `fn main() { ... }` sebagai titik masuk program"));
+    }
+    if shared.fn_is_sync.get("main").copied().unwrap_or(false) {
+        sync_eval::call_user_fn_sync(&shared, "main", Vec::new(), Span::dummy())?;
+        return Ok(());
+    }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| RuntimeError::new("runtime", format!("gagal membuat Tokio runtime: {}", e)))?;
     let local = LocalSet::new();
-    local.block_on(&rt, run_program_async(checked, config, sink))
+    local.block_on(&rt, async move {
+        call_user_fn(shared, "main", Vec::new(), Span::dummy()).await?;
+        Ok(())
+    })
 }
 
 pub async fn run_program_async(
@@ -260,6 +292,18 @@ pub async fn run_program_async(
     Ok(())
 }
 
+fn type_has_sym_dims(ty: &Type) -> bool {
+    match ty {
+        Type::Tensor(dims) => dims
+            .iter()
+            .any(|d| matches!(d, Dim::Sym(_) | Dim::BinOp { .. })),
+        Type::List(inner) | Type::Option(inner) => type_has_sym_dims(inner),
+        Type::Map(k, v) => type_has_sym_dims(k) || type_has_sym_dims(v),
+        Type::Result(ok, err) => type_has_sym_dims(ok) || type_has_sym_dims(err),
+        _ => false,
+    }
+}
+
 pub(crate) fn build_shared_state(
     checked: &CheckedProgram,
     config: &RuntimeConfig,
@@ -271,12 +315,12 @@ pub(crate) fn build_shared_state(
     for item in &checked.program.items {
         match item {
             Item::Fn(f) => {
-                fn_decls.insert(f.name.clone(), f.clone());
+                fn_decls.insert(f.name.clone(), Arc::new(f.clone()));
             }
             Item::Impl(imp) => {
                 for m in &imp.methods {
                     let key = impl_method_key(&imp.target, &m.func.name);
-                    fn_decls.insert(key.clone(), m.func.clone());
+                    fn_decls.insert(key.clone(), Arc::new(m.func.clone()));
                     fn_impl_targets.insert(key, imp.target.clone());
                 }
             }
@@ -287,6 +331,15 @@ pub(crate) fn build_shared_state(
         }
     }
 
+    let mut fn_sigs = HashMap::with_capacity(checked.functions.len());
+    let mut fn_has_sym_dims = HashMap::with_capacity(checked.functions.len());
+    for (k, sig) in &checked.functions {
+        let has_sym = sig.params.iter().any(|(_, pty)| type_has_sym_dims(pty));
+        fn_has_sym_dims.insert(k.clone(), has_sym);
+        fn_sigs.insert(k.clone(), Arc::new(sig.clone()));
+    }
+    let fn_is_sync = sync_eval::analyze_sync_fns(&fn_decls);
+
     let client = RuntimeClient::new(config)?;
     let hybrid_artifact = config.hybrid.clone();
     let hybrid_worker = hybrid_artifact.clone().map(HybridWorkerClient::new);
@@ -295,7 +348,9 @@ pub(crate) fn build_shared_state(
         fn_impl_targets,
         method_receivers: checked.method_receivers.clone(),
         extern_fns,
-        fn_sigs: checked.functions.clone(),
+        fn_sigs,
+        fn_has_sym_dims,
+        fn_is_sync,
         schemas: checked.schemas.clone(),
         resolved_type_args: checked.resolved_type_args.clone(),
         client,
@@ -329,6 +384,10 @@ pub(crate) fn call_user_fn_inner(
     args: Vec<Value>,
     call_span: Span,
 ) -> BoxFut<'static, Result<(Value, Option<Value>), RuntimeError>> {
+    if shared.fn_is_sync.get(name).copied().unwrap_or(false) {
+        let res = sync_eval::call_user_fn_inner_sync(&shared, name, args, call_span);
+        return Box::pin(std::future::ready(res));
+    }
     let fn_name = name.to_string();
     Box::pin(async move {
         if shared.extern_fns.contains(&fn_name) {
@@ -345,16 +404,17 @@ pub(crate) fn call_user_fn_inner(
             RuntimeError::new("runtime", format!("fungsi '{}' tidak ditemukan", fn_name))
                 .with_span(call_span)
         })?;
-        let sig = shared.fn_sigs.get(&fn_name).cloned();
 
         let mut env = Env::new();
         env.impl_target = shared.fn_impl_targets.get(&fn_name).cloned();
-        if let Some(s) = &sig {
-            for ((_, pty), arg_val) in s.params.iter().zip(args.iter()) {
-                bind_sig_syms_only(pty, arg_val, &mut env.sig_dims)?;
-            }
-            for ((_, pty), arg_val) in s.params.iter().zip(args.iter()) {
-                bind_sig_binop_dims(pty, arg_val, &mut env.sig_dims)?;
+        if shared.fn_has_sym_dims.get(&fn_name).copied().unwrap_or(false) {
+            if let Some(s) = shared.fn_sigs.get(&fn_name) {
+                for ((_, pty), arg_val) in s.params.iter().zip(args.iter()) {
+                    bind_sig_syms_only(pty, arg_val, &mut env.sig_dims)?;
+                }
+                for ((_, pty), arg_val) in s.params.iter().zip(args.iter()) {
+                    bind_sig_binop_dims(pty, arg_val, &mut env.sig_dims)?;
+                }
             }
         }
         let can_offload = shared

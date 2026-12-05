@@ -25,7 +25,12 @@ pub(super) fn eval_block<'a>(
 ) -> BoxFut<'a, Result<Flow, RuntimeError>> {
     Box::pin(async move {
         for stmt in &block.stmts {
-            match eval_stmt(shared.clone(), stmt, env).await? {
+            let flow = if super::sync_eval::stmt_is_sync(stmt, &shared) {
+                super::sync_eval::eval_stmt_sync(&shared, stmt, env)?
+            } else {
+                eval_stmt(shared.clone(), stmt, env).await?
+            };
+            match flow {
                 Flow::Normal => {}
                 signal => return Ok(signal),
             }
@@ -59,7 +64,13 @@ fn eval_stmt<'a>(
                             MatchOutcome::Flow(sig) => return Ok(sig),
                         }
                     }
-                    _ => eval_expr(shared.clone(), value, env).await?,
+                    _ => {
+                        if super::sync_eval::expr_is_sync(value, &shared) {
+                            super::sync_eval::eval_expr_sync(&shared, value, env)?
+                        } else {
+                            eval_expr(shared.clone(), value, env).await?
+                        }
+                    }
                 };
                 if let (Some(ann), Value::Tensor(t)) = (ty, &val) {
                     let expected_dims = resolve_ann_dims(ann, env);
@@ -85,7 +96,13 @@ fn eval_stmt<'a>(
                             MatchOutcome::Flow(sig) => return Ok(sig),
                         }
                     }
-                    _ => eval_expr(shared.clone(), value, env).await?,
+                    _ => {
+                        if super::sync_eval::expr_is_sync(value, &shared) {
+                            super::sync_eval::eval_expr_sync(&shared, value, env)?
+                        } else {
+                            eval_expr(shared.clone(), value, env).await?
+                        }
+                    }
                 };
                 assign_to_target(shared, target, new_val, env, *span).await?;
                 Ok(Flow::Normal)
@@ -96,7 +113,11 @@ fn eval_stmt<'a>(
                 else_branch,
                 span,
             } => {
-                let cond_val = eval_expr(shared.clone(), cond, env).await?;
+                let cond_val = if super::sync_eval::expr_is_sync(cond, &shared) {
+                    super::sync_eval::eval_expr_sync(&shared, cond, env)?
+                } else {
+                    eval_expr(shared.clone(), cond, env).await?
+                };
                 let Value::Bool(b) = cond_val else {
                     return Err(RuntimeError::new(
                         "runtime",
@@ -176,7 +197,12 @@ fn eval_stmt<'a>(
             }
             Stmt::While { cond, body, span } => {
                 loop {
-                    let Value::Bool(keep_going) = eval_expr(shared.clone(), cond, env).await?
+                    let cond_raw = if super::sync_eval::expr_is_sync(cond, &shared) {
+                        super::sync_eval::eval_expr_sync(&shared, cond, env)?
+                    } else {
+                        eval_expr(shared.clone(), cond, env).await?
+                    };
+                    let Value::Bool(keep_going) = cond_raw
                     else {
                         return Err(
                             RuntimeError::new("runtime", "kondisi 'while' bukan boolean")
@@ -212,7 +238,13 @@ fn eval_stmt<'a>(
                                 MatchOutcome::Flow(sig) => return Ok(sig),
                             }
                         }
-                        _ => eval_expr(shared, e, env).await?,
+                        _ => {
+                            if super::sync_eval::expr_is_sync(e, &shared) {
+                                super::sync_eval::eval_expr_sync(&shared, e, env)?
+                            } else {
+                                eval_expr(shared, e, env).await?
+                            }
+                        }
                     },
                     None => Value::Void,
                 };
@@ -263,7 +295,11 @@ fn eval_stmt<'a>(
                     }
                 }
                 _ => {
-                    eval_expr(shared, expr, env).await?;
+                    if super::sync_eval::expr_is_sync(expr, &shared) {
+                        super::sync_eval::eval_expr_sync(&shared, expr, env)?;
+                    } else {
+                        eval_expr(shared, expr, env).await?;
+                    }
                     Ok(Flow::Normal)
                 }
             },
@@ -282,7 +318,7 @@ fn dim_ann_to_dim(ann: &DimAnn) -> Dim {
     }
 }
 
-fn resolve_ann_dims(ann: &TypeAnn, _env: &Env) -> Vec<Dim> {
+pub(super) fn resolve_ann_dims(ann: &TypeAnn, _env: &Env) -> Vec<Dim> {
     match ann {
         TypeAnn::Tensor(dims, _) => dims.iter().map(dim_ann_to_dim).collect(),
         _ => Vec::new(),
@@ -307,6 +343,68 @@ pub(super) fn map_key_to_value(key: &MapKey) -> Value {
         MapKey::Int(n) => Value::Int(*n),
         MapKey::Bool(b) => Value::Bool(*b),
     }
+}
+
+pub(super) fn assign_index_value(
+    container: &mut Value,
+    idx_val: Value,
+    new_val: Value,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    match container {
+        Value::List(list_rc) => {
+            let Value::Int(idx) = idx_val else {
+                return Err(
+                    RuntimeError::new("runtime", "indeks list bukan integer").with_span(span),
+                );
+            };
+            let list = Rc::make_mut(list_rc);
+            if idx < 0 || (idx as usize) >= list.len() {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!(
+                        "indeks list {} di luar batas untuk panjang {}",
+                        idx,
+                        list.len()
+                    ),
+                )
+                .with_span(span));
+            }
+            list[idx as usize] = new_val;
+            Ok(())
+        }
+        Value::Map(map_rc) => {
+            let key = value_to_map_key(idx_val, span)?;
+            Rc::make_mut(map_rc).insert(key, new_val);
+            Ok(())
+        }
+        _ => Err(
+            RuntimeError::new("runtime", "target assignment bukan list atau map").with_span(span),
+        ),
+    }
+}
+
+pub(super) fn assign_field_value(
+    container: &mut Value,
+    field: &str,
+    new_val: Value,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let Value::Schema { name, fields } = container else {
+        return Err(
+            RuntimeError::new("runtime", "target assignment bukan schema").with_span(span),
+        );
+    };
+    let map = Rc::make_mut(fields);
+    if !map.contains_key(field) {
+        return Err(RuntimeError::new(
+            "runtime",
+            format!("schema '{}' tidak memiliki field '{}'", name, field),
+        )
+        .with_span(span));
+    }
+    map.insert(field.to_string(), new_val);
+    Ok(())
 }
 
 async fn assign_to_target(
@@ -334,38 +432,7 @@ async fn assign_to_target(
                     .with_span(span)
             })?;
             let container = navigate_mut(root_slot, &steps, span)?;
-            match container {
-                Value::List(list_rc) => {
-                    let Value::Int(idx) = idx_val else {
-                        return Err(
-                            RuntimeError::new("runtime", "indeks list bukan integer").with_span(span),
-                        );
-                    };
-                    let list = Rc::make_mut(list_rc);
-                    if idx < 0 || (idx as usize) >= list.len() {
-                        return Err(RuntimeError::new(
-                            "runtime",
-                            format!(
-                                "indeks list {} di luar batas untuk panjang {}",
-                                idx,
-                                list.len()
-                            ),
-                        )
-                        .with_span(span));
-                    }
-                    list[idx as usize] = new_val;
-                    Ok(())
-                }
-                Value::Map(map_rc) => {
-                    let key = value_to_map_key(idx_val, span)?;
-                    Rc::make_mut(map_rc).insert(key, new_val);
-                    Ok(())
-                }
-                _ => Err(
-                    RuntimeError::new("runtime", "target assignment bukan list atau map")
-                        .with_span(span),
-                ),
-            }
+            assign_index_value(container, idx_val, new_val, span)
         }
         AssignTarget::Field {
             object,
@@ -379,19 +446,7 @@ async fn assign_to_target(
                     .with_span(span)
             })?;
             let container = navigate_mut(root_slot, &steps, span)?;
-            let Value::Schema { name, fields } = container else {
-                return Err(RuntimeError::new("runtime", "target assignment bukan schema").with_span(span));
-            };
-            let map = Rc::make_mut(fields);
-            if !map.contains_key(field) {
-                return Err(RuntimeError::new(
-                    "runtime",
-                    format!("schema '{}' tidak memiliki field '{}'", name, field),
-                )
-                .with_span(span));
-            }
-            map.insert(field.clone(), new_val);
-            Ok(())
+            assign_field_value(container, field, new_val, span)
         }
     }
 }
@@ -564,29 +619,7 @@ pub(super) fn eval_expr<'a>(
             .with_span(expr.span)),
             ExprKind::Unary { op, expr: inner } => {
                 let val = eval_expr(shared.clone(), inner, env).await?;
-                match (op, val) {
-                    (UnaryOp::Neg, Value::Int(n)) => Ok(Value::Int(-n)),
-                    (UnaryOp::Neg, Value::Float(f, gf)) => {
-                        let mut tape = shared.tape.borrow_mut();
-                        let out_g = tape.active_node(gf).map(|na| {
-                            tape.record_scalar(TapeOp::ScalarNeg { a: Some(na) })
-                        });
-                        Ok(Value::Float(-f, out_g))
-                    }
-                    (UnaryOp::Neg, Value::Tensor(t)) => {
-                        let mut out = t.neg();
-                        let mut tape = shared.tape.borrow_mut();
-                        if let Some(na) = tape.active_node(t.grad) {
-                            let gref =
-                                tape.record_tensor(out.shape.clone(), TapeOp::Neg { a: Some(na) });
-                            out.grad = Some(gref);
-                        }
-                        Ok(Value::Tensor(Rc::new(out)))
-                    }
-                    (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
-                    _ => Err(RuntimeError::new("runtime", "operasi unary tidak valid")
-                        .with_span(expr.span)),
-                }
+                eval_unary(&shared, *op, val, expr.span)
             }
             ExprKind::Binary { op, left, right } => {
                 if *op == BinaryOp::And {
@@ -616,146 +649,12 @@ pub(super) fn eval_expr<'a>(
             }
             ExprKind::Field { object, field, .. } => {
                 let obj = eval_expr(shared, object, env).await?;
-                match obj {
-                    Value::Schema { name, fields } => fields.get(field).cloned().ok_or_else(|| {
-                        RuntimeError::new(
-                            "runtime",
-                            format!("schema '{}' tidak memiliki field '{}'", name, field),
-                        )
-                        .with_span(expr.span)
-                    }),
-                    Value::Error { kind, message } => match field.as_str() {
-                        "kind" => Ok(Value::Str(Rc::new(kind))),
-                        "message" => Ok(Value::Str(Rc::new(message))),
-                        _ => Err(RuntimeError::new(
-                            "runtime",
-                            format!("field error '{}' tidak dikenal", field),
-                        )
-                        .with_span(expr.span)),
-                    },
-                    Value::Request(req) => match field.as_str() {
-                        "method" => Ok(Value::Str(Rc::new(req.method.clone()))),
-                        "path" => Ok(Value::Str(Rc::new(req.path.clone()))),
-                        "query" => Ok(Value::Str(Rc::new(req.query.clone()))),
-                        "body" => Ok(Value::Str(Rc::new(req.body.clone()))),
-                        "headers" => {
-                            let map = req
-                                .headers
-                                .iter()
-                                .map(|(k, v)| {
-                                    (crate::value::MapKey::Str(k.clone()), Value::Str(Rc::new(v.clone())))
-                                })
-                                .collect();
-                            Ok(Value::Map(Rc::new(map)))
-                        }
-                        _ => Err(RuntimeError::new(
-                            "runtime",
-                            format!("field Request '{}' tidak dikenal", field),
-                        )
-                        .with_span(expr.span)),
-                    },
-                    Value::Response(resp) => match field.as_str() {
-                        "status" => Ok(Value::Int(resp.status)),
-                        "body" => Ok(Value::Str(Rc::new(resp.body.clone()))),
-                        "content_type" => Ok(Value::Str(Rc::new(resp.content_type.clone()))),
-                        "headers" => {
-                            let map = resp
-                                .headers
-                                .iter()
-                                .map(|(k, v)| {
-                                    (crate::value::MapKey::Str(k.clone()), Value::Str(Rc::new(v.clone())))
-                                })
-                                .collect();
-                            Ok(Value::Map(Rc::new(map)))
-                        }
-                        _ => Err(RuntimeError::new(
-                            "runtime",
-                            format!("field Response '{}' tidak dikenal", field),
-                        )
-                        .with_span(expr.span)),
-                    },
-                    Value::ProcResult(res) => match field.as_str() {
-                        "status" => Ok(Value::Int(res.status)),
-                        "stdout" => Ok(Value::Str(Rc::new(res.stdout.clone()))),
-                        "stderr" => Ok(Value::Str(Rc::new(res.stderr.clone()))),
-                        _ => Err(RuntimeError::new(
-                            "runtime",
-                            format!("field ProcResult '{}' tidak dikenal", field),
-                        )
-                        .with_span(expr.span)),
-                    },
-                    Value::Tensor(t) => {
-                        if field == "shape" {
-                            let dims = t.shape.iter().map(|&d| Value::Int(d as i64)).collect();
-                            Ok(Value::List(Rc::new(dims)))
-                        } else {
-                            Err(RuntimeError::new(
-                                "runtime",
-                                format!("field tensor '{}' tidak dikenal", field),
-                            )
-                            .with_span(expr.span))
-                        }
-                    }
-                    _ => Err(
-                        RuntimeError::new("runtime", "akses field pada nilai tidak valid")
-                            .with_span(expr.span),
-                    ),
-                }
+                eval_field_access(obj, field, expr.span)
             }
             ExprKind::Index { object, index } => {
                 let obj = eval_expr(shared.clone(), object, env).await?;
                 let idx_val = eval_expr(shared, index, env).await?;
-                match (obj, idx_val) {
-                    (Value::List(items), Value::Int(idx)) => {
-                        if idx < 0 || (idx as usize) >= items.len() {
-                            return Err(RuntimeError::new(
-                                "runtime",
-                                format!(
-                                    "indeks list {} di luar batas untuk panjang {}",
-                                    idx,
-                                    items.len()
-                                ),
-                            )
-                            .with_span(expr.span));
-                        }
-                        Ok(items[idx as usize].clone())
-                    }
-                    (Value::Tensor(t), Value::Int(idx)) => {
-                        if t.shape.len() != 1 {
-                            return Err(RuntimeError::new(
-                                "shape",
-                                format!(
-                                    "indexing tensor '[]' hanya mendukung tensor 1D, ditemukan shape {:?}",
-                                    t.shape
-                                ),
-                            )
-                            .with_span(expr.span));
-                        }
-                        if idx < 0 || (idx as usize) >= t.data.len() {
-                            return Err(RuntimeError::new(
-                                "shape",
-                                format!(
-                                    "indeks tensor {} di luar batas untuk panjang {}",
-                                    idx,
-                                    t.data.len()
-                                ),
-                            )
-                            .with_span(expr.span));
-                        }
-                        Ok(Value::float(t.data[idx as usize]))
-                    }
-                    (Value::Map(map), key_val) => {
-                        let key = value_to_map_key(key_val, expr.span)?;
-                        map.get(&key).cloned().ok_or_else(|| {
-                            RuntimeError::new(
-                                "runtime",
-                                format!("kunci '{}' tidak ditemukan dalam map", key),
-                            )
-                            .with_span(expr.span)
-                        })
-                    }
-                    _ => Err(RuntimeError::new("runtime", "indexing tidak valid").with_span(expr.span)),
-                }
+                eval_index_access(obj, idx_val, expr.span)
             }
             ExprKind::Spawn(inner) => match &inner.kind {
                 ExprKind::Call { callee, args } => {
@@ -788,51 +687,7 @@ pub(super) fn eval_expr<'a>(
                 if shared.fn_decls.contains_key(&method_key) {
                     return call_user_fn(shared, &method_key, vals, expr.span).await;
                 }
-                if target_name == "Option" {
-                    match variant.as_str() {
-                        "Some" => {
-                            let val = vals.into_iter().next().ok_or_else(|| {
-                                RuntimeError::new("runtime", "Option::Some membutuhkan 1 argumen")
-                                    .with_span(expr.span)
-                            })?;
-                            Ok(Value::Option(Some(Box::new(val))))
-                        }
-                        "None" => Ok(Value::Option(None)),
-                        _ => Err(RuntimeError::new(
-                            "runtime",
-                            format!("Option tidak memiliki varian '{}'", variant),
-                        )
-                        .with_span(expr.span)),
-                    }
-                } else if target_name == "Result" {
-                    match variant.as_str() {
-                        "Ok" => {
-                            let val = vals.into_iter().next().ok_or_else(|| {
-                                RuntimeError::new("runtime", "Result::Ok membutuhkan 1 argumen")
-                                    .with_span(expr.span)
-                            })?;
-                            Ok(Value::Result(Ok(Box::new(val))))
-                        }
-                        "Err" => {
-                            let val = vals.into_iter().next().ok_or_else(|| {
-                                RuntimeError::new("runtime", "Result::Err membutuhkan 1 argumen")
-                                    .with_span(expr.span)
-                            })?;
-                            Ok(Value::Result(Err(Box::new(val))))
-                        }
-                        _ => Err(RuntimeError::new(
-                            "runtime",
-                            format!("Result tidak memiliki varian '{}'", variant),
-                        )
-                        .with_span(expr.span)),
-                    }
-                } else {
-                    Ok(Value::Enum {
-                        enum_name: target_name,
-                        variant: variant.clone(),
-                        fields: Rc::new(vals),
-                    })
-                }
+                finish_enum_ctor(target_name, variant, vals, expr.span)
             }
             ExprKind::Match { scrutinee, arms } => {
                 match eval_match_outcome(shared, scrutinee, arms, env, expr.span).await? {
@@ -856,29 +711,253 @@ pub(super) fn eval_expr<'a>(
             }
             ExprKind::TryOp(inner) => {
                 let val = eval_expr(shared, inner, env).await?;
-                match val {
-                    Value::Option(Some(v)) => Ok(*v),
-                    Value::Option(None) => {
-                        env.early_return = Some(Value::Option(None));
-                        Err(RuntimeError::new("__early_return", ""))
-                    }
-                    Value::Result(Ok(v)) => Ok(*v),
-                    Value::Result(Err(e)) => {
-                        env.early_return = Some(Value::Result(Err(e)));
-                        Err(RuntimeError::new("__early_return", ""))
-                    }
-                    _ => Err(RuntimeError::new(
-                        "runtime",
-                        "operator '?' membutuhkan nilai Option atau Result",
-                    )
-                    .with_span(expr.span)),
-                }
+                apply_try_op(val, env, expr.span)
             }
             ExprKind::Call { callee, args } => {
                 eval_call(shared, callee, args, env, expr.span).await
             }
         }
     })
+}
+
+pub(super) fn eval_unary(
+    shared: &SharedState,
+    op: UnaryOp,
+    val: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    match (op, val) {
+        (UnaryOp::Neg, Value::Int(n)) => Ok(Value::Int(-n)),
+        (UnaryOp::Neg, Value::Float(f, gf)) => {
+            let mut tape = shared.tape.borrow_mut();
+            let out_g = tape.active_node(gf).map(|na| {
+                tape.record_scalar(TapeOp::ScalarNeg { a: Some(na) })
+            });
+            Ok(Value::Float(-f, out_g))
+        }
+        (UnaryOp::Neg, Value::Tensor(t)) => {
+            let mut out = t.neg();
+            let mut tape = shared.tape.borrow_mut();
+            if let Some(na) = tape.active_node(t.grad) {
+                let gref = tape.record_tensor(out.shape.clone(), TapeOp::Neg { a: Some(na) });
+                out.grad = Some(gref);
+            }
+            Ok(Value::Tensor(Rc::new(out)))
+        }
+        (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
+        _ => Err(RuntimeError::new("runtime", "operasi unary tidak valid").with_span(span)),
+    }
+}
+
+pub(super) fn eval_field_access(
+    obj: Value,
+    field: &str,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    match obj {
+        Value::Schema { name, fields } => fields.get(field).cloned().ok_or_else(|| {
+            RuntimeError::new(
+                "runtime",
+                format!("schema '{}' tidak memiliki field '{}'", name, field),
+            )
+            .with_span(span)
+        }),
+        Value::Error { kind, message } => match field {
+            "kind" => Ok(Value::Str(Rc::new(kind))),
+            "message" => Ok(Value::Str(Rc::new(message))),
+            _ => Err(
+                RuntimeError::new("runtime", format!("field error '{}' tidak dikenal", field))
+                    .with_span(span),
+            ),
+        },
+        Value::Request(req) => match field {
+            "method" => Ok(Value::Str(Rc::new(req.method.clone()))),
+            "path" => Ok(Value::Str(Rc::new(req.path.clone()))),
+            "query" => Ok(Value::Str(Rc::new(req.query.clone()))),
+            "body" => Ok(Value::Str(Rc::new(req.body.clone()))),
+            "headers" => {
+                let map = req
+                    .headers
+                    .iter()
+                    .map(|(k, v)| (crate::value::MapKey::Str(k.clone()), Value::Str(Rc::new(v.clone()))))
+                    .collect();
+                Ok(Value::Map(Rc::new(map)))
+            }
+            _ => Err(
+                RuntimeError::new("runtime", format!("field Request '{}' tidak dikenal", field))
+                    .with_span(span),
+            ),
+        },
+        Value::Response(resp) => match field {
+            "status" => Ok(Value::Int(resp.status)),
+            "body" => Ok(Value::Str(Rc::new(resp.body.clone()))),
+            "content_type" => Ok(Value::Str(Rc::new(resp.content_type.clone()))),
+            "headers" => {
+                let map = resp
+                    .headers
+                    .iter()
+                    .map(|(k, v)| (crate::value::MapKey::Str(k.clone()), Value::Str(Rc::new(v.clone()))))
+                    .collect();
+                Ok(Value::Map(Rc::new(map)))
+            }
+            _ => Err(
+                RuntimeError::new("runtime", format!("field Response '{}' tidak dikenal", field))
+                    .with_span(span),
+            ),
+        },
+        Value::ProcResult(res) => match field {
+            "status" => Ok(Value::Int(res.status)),
+            "stdout" => Ok(Value::Str(Rc::new(res.stdout.clone()))),
+            "stderr" => Ok(Value::Str(Rc::new(res.stderr.clone()))),
+            _ => Err(RuntimeError::new(
+                "runtime",
+                format!("field ProcResult '{}' tidak dikenal", field),
+            )
+            .with_span(span)),
+        },
+        Value::Tensor(t) => {
+            if field == "shape" {
+                let dims = t.shape.iter().map(|&d| Value::Int(d as i64)).collect();
+                Ok(Value::List(Rc::new(dims)))
+            } else {
+                Err(
+                    RuntimeError::new("runtime", format!("field tensor '{}' tidak dikenal", field))
+                        .with_span(span),
+                )
+            }
+        }
+        _ => Err(
+            RuntimeError::new("runtime", "akses field pada nilai tidak valid").with_span(span),
+        ),
+    }
+}
+
+pub(super) fn eval_index_access(
+    obj: Value,
+    idx_val: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    match (obj, idx_val) {
+        (Value::List(items), Value::Int(idx)) => {
+            if idx < 0 || (idx as usize) >= items.len() {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!(
+                        "indeks list {} di luar batas untuk panjang {}",
+                        idx,
+                        items.len()
+                    ),
+                )
+                .with_span(span));
+            }
+            Ok(items[idx as usize].clone())
+        }
+        (Value::Tensor(t), Value::Int(idx)) => {
+            if t.shape.len() != 1 {
+                return Err(RuntimeError::new(
+                    "shape",
+                    format!(
+                        "indexing tensor '[]' hanya mendukung tensor 1D, ditemukan shape {:?}",
+                        t.shape
+                    ),
+                )
+                .with_span(span));
+            }
+            if idx < 0 || (idx as usize) >= t.data.len() {
+                return Err(RuntimeError::new(
+                    "shape",
+                    format!(
+                        "indeks tensor {} di luar batas untuk panjang {}",
+                        idx,
+                        t.data.len()
+                    ),
+                )
+                .with_span(span));
+            }
+            Ok(Value::float(t.data[idx as usize]))
+        }
+        (Value::Map(map), key_val) => {
+            let key = value_to_map_key(key_val, span)?;
+            map.get(&key).cloned().ok_or_else(|| {
+                RuntimeError::new(
+                    "runtime",
+                    format!("kunci '{}' tidak ditemukan dalam map", key),
+                )
+                .with_span(span)
+            })
+        }
+        _ => Err(RuntimeError::new("runtime", "indexing tidak valid").with_span(span)),
+    }
+}
+
+pub(super) fn apply_try_op(val: Value, env: &mut Env, span: Span) -> Result<Value, RuntimeError> {
+    match val {
+        Value::Option(Some(v)) => Ok(*v),
+        Value::Option(None) => {
+            env.early_return = Some(Value::Option(None));
+            Err(RuntimeError::new("__early_return", ""))
+        }
+        Value::Result(Ok(v)) => Ok(*v),
+        Value::Result(Err(e)) => {
+            env.early_return = Some(Value::Result(Err(e)));
+            Err(RuntimeError::new("__early_return", ""))
+        }
+        _ => Err(RuntimeError::new(
+            "runtime",
+            "operator '?' membutuhkan nilai Option atau Result",
+        )
+        .with_span(span)),
+    }
+}
+
+pub(super) fn finish_enum_ctor(
+    target_name: String,
+    variant: &str,
+    vals: Vec<Value>,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    if target_name == "Option" {
+        match variant {
+            "Some" => {
+                let val = vals.into_iter().next().ok_or_else(|| {
+                    RuntimeError::new("runtime", "Option::Some membutuhkan 1 argumen")
+                        .with_span(span)
+                })?;
+                Ok(Value::Option(Some(Box::new(val))))
+            }
+            "None" => Ok(Value::Option(None)),
+            _ => Err(
+                RuntimeError::new("runtime", format!("Option tidak memiliki varian '{}'", variant))
+                    .with_span(span),
+            ),
+        }
+    } else if target_name == "Result" {
+        match variant {
+            "Ok" => {
+                let val = vals.into_iter().next().ok_or_else(|| {
+                    RuntimeError::new("runtime", "Result::Ok membutuhkan 1 argumen").with_span(span)
+                })?;
+                Ok(Value::Result(Ok(Box::new(val))))
+            }
+            "Err" => {
+                let val = vals.into_iter().next().ok_or_else(|| {
+                    RuntimeError::new("runtime", "Result::Err membutuhkan 1 argumen")
+                        .with_span(span)
+                })?;
+                Ok(Value::Result(Err(Box::new(val))))
+            }
+            _ => Err(
+                RuntimeError::new("runtime", format!("Result tidak memiliki varian '{}'", variant))
+                    .with_span(span),
+            ),
+        }
+    } else {
+        Ok(Value::Enum {
+            enum_name: target_name,
+            variant: variant.to_string(),
+            fields: Rc::new(vals),
+        })
+    }
 }
 
 fn to_ew_op(op: BinaryOp) -> Option<ElementwiseOp> {
@@ -891,7 +970,7 @@ fn to_ew_op(op: BinaryOp) -> Option<ElementwiseOp> {
     }
 }
 
-fn eval_binary(
+pub(super) fn eval_binary(
     shared: &SharedState,
     op: BinaryOp,
     lv: Value,
@@ -1094,12 +1173,12 @@ fn eval_binary(
     }
 }
 
-enum MatchOutcome {
+pub(super) enum MatchOutcome {
     Value(Value),
     Flow(Flow),
 }
 
-fn match_pattern(
+pub(super) fn match_pattern(
     pattern: &MatchPattern,
     val: &Value,
     impl_target: Option<&str>,

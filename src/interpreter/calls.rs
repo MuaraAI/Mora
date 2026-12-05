@@ -57,7 +57,7 @@ pub(super) async fn eval_spawn_expr(
     .with_span(span))
 }
 
-fn expr_is_lvalue(expr: &Expr) -> bool {
+pub(super) fn expr_is_lvalue(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Ident(_) => true,
         ExprKind::Index { object, .. } | ExprKind::Field { object, .. } => expr_is_lvalue(object),
@@ -493,6 +493,14 @@ pub(super) async fn eval_call(
 
         // Method call on a value
         match field.as_str() {
+            "len" | "keys" | "values" | "is_some" | "is_none" | "is_ok" | "is_err" | "ok"
+            | "err" | "pid" | "is_alive" | "close_stdin" | "path" | "try_read_line" | "kill"
+            | "try_recv" | "is_closed" => {
+                if let Some(res) = eval_zero_arg_value_method(obj_val, field, span) {
+                    return res;
+                }
+                unreachable!()
+            }
             "push" => {
                 let item_val = eval_expr(shared.clone(), &args[0], env).await?;
                 let (root_name, steps) = if let Some(cached) = lvalue_cached.take() {
@@ -502,50 +510,19 @@ pub(super) async fn eval_call(
                     let root_name = collect_lvalue_path(shared, object, env, &mut steps).await?;
                     (root_name, steps)
                 };
-                let root_slot = env.get_mut(&root_name).ok_or_else(|| {
-                    RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", root_name))
-                        .with_span(span)
-                })?;
-                let container = navigate_mut(root_slot, &steps, span)?;
-                let Value::List(list_rc) = container else {
-                    return Err(RuntimeError::new("runtime", "target '.push' bukan list")
-                        .with_span(span));
-                };
-                Rc::make_mut(list_rc).push(item_val);
-                return Ok(Value::Void);
-            }
-            "len" => {
-                return match obj_val {
-                    Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
-                    Value::Map(m) => Ok(Value::Int(m.len() as i64)),
-                    Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
-                    Value::Chan(ch) => Ok(Value::Int(ch.state.borrow().buf.len() as i64)),
-                    _ => Err(RuntimeError::new("runtime", "method '.len()' tidak valid")
-                        .with_span(span)),
-                };
+                return apply_push_method(env, &root_name, &steps, item_val, span);
             }
             "get" => {
                 let key_val = eval_expr(shared.clone(), &args[0], env).await?;
                 let default_val = eval_expr(shared, &args[1], env).await?;
-                let Value::Map(m) = obj_val else {
-                    return Err(RuntimeError::new("runtime", "method '.get()' hanya untuk map")
-                        .with_span(span));
-                };
-                let key = value_to_map_key(key_val, span)?;
-                return Ok(m.get(&key).cloned().unwrap_or(default_val));
+                return eval_get_method(obj_val, key_val, default_val, span);
             }
             "has" => {
                 let key_val = eval_expr(shared, &args[0], env).await?;
-                let Value::Map(m) = obj_val else {
-                    return Err(RuntimeError::new("runtime", "method '.has()' hanya untuk map")
-                        .with_span(span));
-                };
-                let key = value_to_map_key(key_val, span)?;
-                return Ok(Value::Bool(m.contains_key(&key)));
+                return eval_has_method(obj_val, key_val, span);
             }
             "remove" => {
                 let key_val = eval_expr(shared.clone(), &args[0], env).await?;
-                let key = value_to_map_key(key_val, span)?;
                 let (root_name, steps) = if let Some(cached) = lvalue_cached.take() {
                     cached
                 } else {
@@ -553,139 +530,15 @@ pub(super) async fn eval_call(
                     let root_name = collect_lvalue_path(shared, object, env, &mut steps).await?;
                     (root_name, steps)
                 };
-                let root_slot = env.get_mut(&root_name).ok_or_else(|| {
-                    RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", root_name))
-                        .with_span(span)
-                })?;
-                let container = navigate_mut(root_slot, &steps, span)?;
-                let Value::Map(map_rc) = container else {
-                    return Err(
-                        RuntimeError::new("runtime", "target '.remove()' bukan map")
-                            .with_span(span),
-                    );
-                };
-                let removed = Rc::make_mut(map_rc).remove(&key).is_some();
-                return Ok(Value::Bool(removed));
-            }
-            "keys" => {
-                let Value::Map(m) = obj_val else {
-                    return Err(RuntimeError::new("runtime", "method '.keys()' hanya untuk map")
-                        .with_span(span));
-                };
-                return Ok(Value::List(Rc::new(
-                    m.keys().map(map_key_to_value).collect(),
-                )));
-            }
-            "values" => {
-                let Value::Map(m) = obj_val else {
-                    return Err(RuntimeError::new("runtime", "method '.values()' hanya untuk map")
-                        .with_span(span));
-                };
-                return Ok(Value::List(Rc::new(m.values().cloned().collect())));
+                return apply_remove_method(env, &root_name, &steps, key_val, span);
             }
             "header" => {
                 let hname = eval_expr(shared, &args[0], env).await?;
-                return match (obj_val, hname) {
-                    (Value::Request(req), Value::Str(name)) => {
-                        let key = name.to_ascii_lowercase();
-                        let val = req.headers.get(&key).cloned().unwrap_or_default();
-                        Ok(Value::Str(Rc::new(val)))
-                    }
-                    (Value::Response(resp), Value::Str(name)) => {
-                        let key = name.to_ascii_lowercase();
-                        let val = resp.headers.get(&key).cloned().unwrap_or_default();
-                        Ok(Value::Str(Rc::new(val)))
-                    }
-                    _ => Err(
-                        RuntimeError::new(
-                            "runtime",
-                            "method '.header()' hanya untuk Request atau Response",
-                        )
-                        .with_span(span),
-                    ),
-                };
-            }
-            "is_some" => {
-                return match obj_val {
-                    Value::Option(opt) => Ok(Value::Bool(opt.is_some())),
-                    _ => Err(
-                        RuntimeError::new("runtime", "method '.is_some()' hanya untuk Option")
-                            .with_span(span),
-                    ),
-                };
-            }
-            "is_none" => {
-                return match obj_val {
-                    Value::Option(opt) => Ok(Value::Bool(opt.is_none())),
-                    _ => Err(
-                        RuntimeError::new("runtime", "method '.is_none()' hanya untuk Option")
-                            .with_span(span),
-                    ),
-                };
-            }
-            "is_ok" => {
-                return match obj_val {
-                    Value::Result(res) => Ok(Value::Bool(res.is_ok())),
-                    _ => Err(
-                        RuntimeError::new("runtime", "method '.is_ok()' hanya untuk Result")
-                            .with_span(span),
-                    ),
-                };
-            }
-            "is_err" => {
-                return match obj_val {
-                    Value::Result(res) => Ok(Value::Bool(res.is_err())),
-                    _ => Err(
-                        RuntimeError::new("runtime", "method '.is_err()' hanya untuk Result")
-                            .with_span(span),
-                    ),
-                };
+                return eval_header_method(obj_val, hname, span);
             }
             "unwrap_or" => {
                 let default_val = eval_expr(shared, &args[0], env).await?;
-                return match obj_val {
-                    Value::Option(Some(v)) => Ok(*v),
-                    Value::Option(None) => Ok(default_val),
-                    Value::Result(Ok(v)) => Ok(*v),
-                    Value::Result(Err(_)) => Ok(default_val),
-                    _ => Err(RuntimeError::new(
-                        "runtime",
-                        "method '.unwrap_or()' hanya untuk Option atau Result",
-                    )
-                    .with_span(span)),
-                };
-            }
-            "ok" => {
-                return match obj_val {
-                    Value::Result(Ok(v)) => Ok(Value::Option(Some(v))),
-                    Value::Result(Err(_)) => Ok(Value::Option(None)),
-                    _ => Err(
-                        RuntimeError::new("runtime", "method '.ok()' hanya untuk Result")
-                            .with_span(span),
-                    ),
-                };
-            }
-            "err" => {
-                return match obj_val {
-                    Value::Result(Ok(_)) => Ok(Value::Option(None)),
-                    Value::Result(Err(e)) => Ok(Value::Option(Some(e))),
-                    _ => Err(
-                        RuntimeError::new("runtime", "method '.err()' hanya untuk Result")
-                            .with_span(span),
-                    ),
-                };
-            }
-            "pid" => {
-                let Value::ChildProc(cp) = obj_val else {
-                    return Err(RuntimeError::new("proc", "method '.pid()' hanya untuk ChildProc").with_span(span));
-                };
-                return Ok(Value::Int(cp.pid));
-            }
-            "is_alive" => {
-                let Value::ChildProc(cp) = obj_val else {
-                    return Err(RuntimeError::new("proc", "method '.is_alive()' hanya untuk ChildProc").with_span(span));
-                };
-                return Ok(Value::Bool(check_child_alive(&cp, span)?));
+                return eval_unwrap_or_method(obj_val, default_val, span);
             }
             "write" | "write_line" => {
                 let val = eval_expr(shared, &args[0], env).await?;
@@ -713,13 +566,6 @@ pub(super) async fn eval_call(
                         .with_span(span));
                     }
                 }
-            }
-            "close_stdin" => {
-                let Value::ChildProc(cp) = obj_val else {
-                    return Err(RuntimeError::new("proc", "method '.close_stdin()' hanya untuk ChildProc").with_span(span));
-                };
-                let _ = cp.stdin.borrow_mut().take();
-                return Ok(Value::Void);
             }
             "read_line" => {
                 match obj_val {
@@ -797,28 +643,9 @@ pub(super) async fn eval_call(
                 };
                 return Ok(Value::Option(acc_opt.map(Box::new)));
             }
-            "path" => {
-                return match obj_val {
-                    Value::UnixListener(ul) => Ok(Value::Str(Rc::new(ul.path.clone()))),
-                    Value::UnixStream(us) => Ok(Value::Str(Rc::new(us.path.clone()))),
-                    _ => Err(RuntimeError::new(
-                        "unix",
-                        "method '.path()' hanya untuk UnixListener atau UnixStream",
-                    )
-                    .with_span(span)),
-                };
-            }
-            "try_read_line" => {
-                let Value::ChildProc(cp) = obj_val else {
-                    return Err(RuntimeError::new("proc", "method '.try_read_line()' hanya untuk ChildProc").with_span(span));
-                };
-                let Ok(mut rx) = cp.stdout_rx.try_lock() else {
-                    return Ok(Value::Option(None));
-                };
-                return match rx.try_recv() {
-                    Ok(line) => Ok(Value::Option(Some(Box::new(Value::Str(Rc::new(line)))))),
-                    Err(_) => Ok(Value::Option(None)),
-                };
+            "try_send" => {
+                let val = eval_expr(shared, &args[0], env).await?;
+                return eval_try_send_method(obj_val, val, span);
             }
             "wait" => {
                 let timeout_ms =
@@ -828,43 +655,12 @@ pub(super) async fn eval_call(
                 };
                 return Ok(Value::Int(wait_child_proc(&cp, timeout_ms, span).await?));
             }
-            "kill" => {
-                let Value::ChildProc(cp) = obj_val else {
-                    return Err(RuntimeError::new("proc", "method '.kill()' hanya untuk ChildProc").with_span(span));
-                };
-                kill_child_proc(&cp, span)?;
-                return Ok(Value::Void);
-            }
             "send" => {
                 let val = eval_expr(shared, &args[0], env).await?;
                 let Value::Chan(ch) = obj_val else {
                     return Err(RuntimeError::new("chan", "method '.send()' hanya untuk chan[T]").with_span(span));
                 };
                 return Ok(Value::Bool(chan_send_wait(&ch, val).await));
-            }
-            "try_send" => {
-                let val = eval_expr(shared, &args[0], env).await?;
-                let Value::Chan(ch) = obj_val else {
-                    return Err(RuntimeError::new("chan", "method '.try_send()' hanya untuk chan[T]").with_span(span));
-                };
-                let sent = {
-                    let mut st = ch.state.borrow_mut();
-                    let has_room = !st.closed
-                        && match st.capacity {
-                            None => true,
-                            Some(cap) => st.buf.len() < cap,
-                        };
-                    if has_room {
-                        st.buf.push_back(val);
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if sent {
-                    ch.recv_notify.notify_one();
-                }
-                return Ok(Value::Bool(sent));
             }
             "recv" => {
                 let timeout_ms =
@@ -891,19 +687,6 @@ pub(super) async fn eval_call(
                     None => chan_recv_wait(&ch).await,
                 };
                 return Ok(Value::Option(recv_opt.map(Box::new)));
-            }
-            "try_recv" => {
-                let Value::Chan(ch) = obj_val else {
-                    return Err(RuntimeError::new("chan", "method '.try_recv()' hanya untuk chan[T]").with_span(span));
-                };
-                let popped = {
-                    let mut st = ch.state.borrow_mut();
-                    st.buf.pop_front()
-                };
-                if popped.is_some() {
-                    ch.send_notify.notify_one();
-                }
-                return Ok(Value::Option(popped.map(Box::new)));
             }
             "close" => {
                 match obj_val {
@@ -936,13 +719,6 @@ pub(super) async fn eval_call(
                     }
                 }
             }
-            "is_closed" => {
-                let Value::Chan(ch) = obj_val else {
-                    return Err(RuntimeError::new("chan", "method '.is_closed()' hanya untuk chan[T]").with_span(span));
-                };
-                let closed = ch.state.borrow().closed;
-                return Ok(Value::Bool(closed));
-            }
             _ => {
                 return Err(RuntimeError::new(
                     "runtime",
@@ -962,7 +738,389 @@ pub(super) async fn eval_call(
         arg_vals.push(eval_expr(shared.clone(), arg, env).await?);
     }
 
+    if is_sync_builtin(fn_name) {
+        return eval_builtin_sync(&shared, fn_name, arg_vals, span);
+    }
+
     match fn_name.as_str() {
+        "join" => {
+            let Value::Task(handle_rc) = &arg_vals[0] else {
+                return Err(RuntimeError::new("runtime", "join mengharapkan Task").with_span(span));
+            };
+            let handle = handle_rc.borrow_mut().take().ok_or_else(|| {
+                RuntimeError::new("runtime", "task sudah pernah di-join sebelumnya")
+                    .with_span(span)
+            })?;
+            let joined = handle.await.map_err(|e| {
+                RuntimeError::new("runtime", format!("task gagal diselesaikan: {}", e))
+                    .with_span(span)
+            })?;
+            joined.map_err(|e| e.with_span(span))
+        }
+        _ => call_user_fn(shared, fn_name, arg_vals, span).await,
+    }
+}
+
+pub(super) fn eval_zero_arg_value_method(
+    obj_val: Value,
+    field: &str,
+    span: Span,
+) -> Option<Result<Value, RuntimeError>> {
+    Some(match field {
+        "len" => match obj_val {
+            Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
+            Value::Map(m) => Ok(Value::Int(m.len() as i64)),
+            Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
+            Value::Chan(ch) => Ok(Value::Int(ch.state.borrow().buf.len() as i64)),
+            _ => Err(RuntimeError::new("runtime", "method '.len()' tidak valid").with_span(span)),
+        },
+        "keys" => {
+            let Value::Map(m) = obj_val else {
+                return Some(Err(RuntimeError::new(
+                    "runtime",
+                    "method '.keys()' hanya untuk map",
+                )
+                .with_span(span)));
+            };
+            Ok(Value::List(Rc::new(m.keys().map(map_key_to_value).collect())))
+        }
+        "values" => {
+            let Value::Map(m) = obj_val else {
+                return Some(Err(RuntimeError::new(
+                    "runtime",
+                    "method '.values()' hanya untuk map",
+                )
+                .with_span(span)));
+            };
+            Ok(Value::List(Rc::new(m.values().cloned().collect())))
+        }
+        "is_some" => match obj_val {
+            Value::Option(opt) => Ok(Value::Bool(opt.is_some())),
+            _ => Err(
+                RuntimeError::new("runtime", "method '.is_some()' hanya untuk Option")
+                    .with_span(span),
+            ),
+        },
+        "is_none" => match obj_val {
+            Value::Option(opt) => Ok(Value::Bool(opt.is_none())),
+            _ => Err(
+                RuntimeError::new("runtime", "method '.is_none()' hanya untuk Option")
+                    .with_span(span),
+            ),
+        },
+        "is_ok" => match obj_val {
+            Value::Result(res) => Ok(Value::Bool(res.is_ok())),
+            _ => Err(
+                RuntimeError::new("runtime", "method '.is_ok()' hanya untuk Result")
+                    .with_span(span),
+            ),
+        },
+        "is_err" => match obj_val {
+            Value::Result(res) => Ok(Value::Bool(res.is_err())),
+            _ => Err(
+                RuntimeError::new("runtime", "method '.is_err()' hanya untuk Result")
+                    .with_span(span),
+            ),
+        },
+        "ok" => match obj_val {
+            Value::Result(Ok(v)) => Ok(Value::Option(Some(v))),
+            Value::Result(Err(_)) => Ok(Value::Option(None)),
+            _ => Err(
+                RuntimeError::new("runtime", "method '.ok()' hanya untuk Result").with_span(span),
+            ),
+        },
+        "err" => match obj_val {
+            Value::Result(Ok(_)) => Ok(Value::Option(None)),
+            Value::Result(Err(e)) => Ok(Value::Option(Some(e))),
+            _ => Err(
+                RuntimeError::new("runtime", "method '.err()' hanya untuk Result").with_span(span),
+            ),
+        },
+        "pid" => {
+            let Value::ChildProc(cp) = obj_val else {
+                return Some(Err(RuntimeError::new(
+                    "proc",
+                    "method '.pid()' hanya untuk ChildProc",
+                )
+                .with_span(span)));
+            };
+            Ok(Value::Int(cp.pid))
+        }
+        "is_alive" => {
+            let Value::ChildProc(cp) = obj_val else {
+                return Some(Err(RuntimeError::new(
+                    "proc",
+                    "method '.is_alive()' hanya untuk ChildProc",
+                )
+                .with_span(span)));
+            };
+            check_child_alive(&cp, span).map(Value::Bool)
+        }
+        "close_stdin" => {
+            let Value::ChildProc(cp) = obj_val else {
+                return Some(Err(RuntimeError::new(
+                    "proc",
+                    "method '.close_stdin()' hanya untuk ChildProc",
+                )
+                .with_span(span)));
+            };
+            let _ = cp.stdin.borrow_mut().take();
+            Ok(Value::Void)
+        }
+        "path" => match obj_val {
+            Value::UnixListener(ul) => Ok(Value::Str(Rc::new(ul.path.clone()))),
+            Value::UnixStream(us) => Ok(Value::Str(Rc::new(us.path.clone()))),
+            _ => Err(RuntimeError::new(
+                "unix",
+                "method '.path()' hanya untuk UnixListener atau UnixStream",
+            )
+            .with_span(span)),
+        },
+        "try_read_line" => {
+            let Value::ChildProc(cp) = obj_val else {
+                return Some(Err(RuntimeError::new(
+                    "proc",
+                    "method '.try_read_line()' hanya untuk ChildProc",
+                )
+                .with_span(span)));
+            };
+            let Ok(mut rx) = cp.stdout_rx.try_lock() else {
+                return Some(Ok(Value::Option(None)));
+            };
+            match rx.try_recv() {
+                Ok(line) => Ok(Value::Option(Some(Box::new(Value::Str(Rc::new(line)))))),
+                Err(_) => Ok(Value::Option(None)),
+            }
+        }
+        "kill" => {
+            let Value::ChildProc(cp) = obj_val else {
+                return Some(Err(RuntimeError::new(
+                    "proc",
+                    "method '.kill()' hanya untuk ChildProc",
+                )
+                .with_span(span)));
+            };
+            kill_child_proc(&cp, span).map(|()| Value::Void)
+        }
+        "try_recv" => {
+            let Value::Chan(ch) = obj_val else {
+                return Some(Err(RuntimeError::new(
+                    "chan",
+                    "method '.try_recv()' hanya untuk chan[T]",
+                )
+                .with_span(span)));
+            };
+            let popped = {
+                let mut st = ch.state.borrow_mut();
+                st.buf.pop_front()
+            };
+            if popped.is_some() {
+                ch.send_notify.notify_one();
+            }
+            Ok(Value::Option(popped.map(Box::new)))
+        }
+        "is_closed" => {
+            let Value::Chan(ch) = obj_val else {
+                return Some(Err(RuntimeError::new(
+                    "chan",
+                    "method '.is_closed()' hanya untuk chan[T]",
+                )
+                .with_span(span)));
+            };
+            let closed = ch.state.borrow().closed;
+            Ok(Value::Bool(closed))
+        }
+        _ => return None,
+    })
+}
+
+pub(super) fn apply_push_method(
+    env: &mut Env,
+    root_name: &str,
+    steps: &[super::eval::LValueStep],
+    item_val: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let root_slot = env.get_mut(root_name).ok_or_else(|| {
+        RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", root_name))
+            .with_span(span)
+    })?;
+    let container = navigate_mut(root_slot, steps, span)?;
+    let Value::List(list_rc) = container else {
+        return Err(RuntimeError::new("runtime", "target '.push' bukan list").with_span(span));
+    };
+    Rc::make_mut(list_rc).push(item_val);
+    Ok(Value::Void)
+}
+
+pub(super) fn apply_remove_method(
+    env: &mut Env,
+    root_name: &str,
+    steps: &[super::eval::LValueStep],
+    key_val: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let key = value_to_map_key(key_val, span)?;
+    let root_slot = env.get_mut(root_name).ok_or_else(|| {
+        RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", root_name))
+            .with_span(span)
+    })?;
+    let container = navigate_mut(root_slot, steps, span)?;
+    let Value::Map(map_rc) = container else {
+        return Err(RuntimeError::new("runtime", "target '.remove()' bukan map").with_span(span));
+    };
+    Ok(Value::Bool(Rc::make_mut(map_rc).remove(&key).is_some()))
+}
+
+pub(super) fn eval_get_method(
+    obj_val: Value,
+    key_val: Value,
+    default_val: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Map(m) = obj_val else {
+        return Err(RuntimeError::new("runtime", "method '.get()' hanya untuk map").with_span(span));
+    };
+    let key = value_to_map_key(key_val, span)?;
+    Ok(m.get(&key).cloned().unwrap_or(default_val))
+}
+
+pub(super) fn eval_has_method(
+    obj_val: Value,
+    key_val: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Map(m) = obj_val else {
+        return Err(RuntimeError::new("runtime", "method '.has()' hanya untuk map").with_span(span));
+    };
+    let key = value_to_map_key(key_val, span)?;
+    Ok(Value::Bool(m.contains_key(&key)))
+}
+
+pub(super) fn eval_header_method(
+    obj_val: Value,
+    hname: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    match (obj_val, hname) {
+        (Value::Request(req), Value::Str(name)) => {
+            let key = name.to_ascii_lowercase();
+            let val = req.headers.get(&key).cloned().unwrap_or_default();
+            Ok(Value::Str(Rc::new(val)))
+        }
+        (Value::Response(resp), Value::Str(name)) => {
+            let key = name.to_ascii_lowercase();
+            let val = resp.headers.get(&key).cloned().unwrap_or_default();
+            Ok(Value::Str(Rc::new(val)))
+        }
+        _ => Err(RuntimeError::new(
+            "runtime",
+            "method '.header()' hanya untuk Request atau Response",
+        )
+        .with_span(span)),
+    }
+}
+
+pub(super) fn eval_unwrap_or_method(
+    obj_val: Value,
+    default_val: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    match obj_val {
+        Value::Option(Some(v)) => Ok(*v),
+        Value::Option(None) => Ok(default_val),
+        Value::Result(Ok(v)) => Ok(*v),
+        Value::Result(Err(_)) => Ok(default_val),
+        _ => Err(RuntimeError::new(
+            "runtime",
+            "method '.unwrap_or()' hanya untuk Option atau Result",
+        )
+        .with_span(span)),
+    }
+}
+
+pub(super) fn eval_try_send_method(
+    obj_val: Value,
+    val: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Chan(ch) = obj_val else {
+        return Err(
+            RuntimeError::new("chan", "method '.try_send()' hanya untuk chan[T]").with_span(span),
+        );
+    };
+    let sent = {
+        let mut st = ch.state.borrow_mut();
+        let has_room = !st.closed
+            && match st.capacity {
+                None => true,
+                Some(cap) => st.buf.len() < cap,
+            };
+        if has_room {
+            st.buf.push_back(val);
+            true
+        } else {
+            false
+        }
+    };
+    if sent {
+        ch.recv_notify.notify_one();
+    }
+    Ok(Value::Bool(sent))
+}
+
+pub(super) fn is_sync_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "Some"
+            | "Ok"
+            | "Err"
+            | "print"
+            | "len"
+            | "str"
+            | "int"
+            | "float"
+            | "append"
+            | "chan"
+            | "zeros"
+            | "ones"
+            | "rand"
+            | "relu"
+            | "exp"
+            | "log"
+            | "sigmoid"
+            | "silu"
+            | "tanh"
+            | "transpose"
+            | "softmax"
+            | "argmax"
+            | "sum"
+            | "mean"
+            | "mse_loss"
+            | "cross_entropy"
+            | "l2_norm"
+            | "cosine_sim"
+            | "topk"
+            | "rmsnorm"
+            | "embed"
+            | "rope"
+            | "cache_write"
+            | "kv_attention"
+            | "causal_attention"
+            | "env"
+            | "assert"
+            | "assert_eq"
+            | "assert_near"
+    )
+}
+
+pub(super) fn eval_builtin_sync(
+    shared: &Rc<SharedState>,
+    fn_name: &str,
+    arg_vals: Vec<Value>,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    match fn_name {
         "Some" => {
             let v = arg_vals.into_iter().next().ok_or_else(|| {
                 RuntimeError::new("runtime", "'Some' membutuhkan 1 argumen").with_span(span)
@@ -1027,20 +1185,7 @@ pub(super) async fn eval_call(
             Rc::make_mut(&mut list_rc).push(item);
             Ok(Value::List(list_rc))
         }
-        "join" => {
-            let Value::Task(handle_rc) = &arg_vals[0] else {
-                return Err(RuntimeError::new("runtime", "join mengharapkan Task").with_span(span));
-            };
-            let handle = handle_rc.borrow_mut().take().ok_or_else(|| {
-                RuntimeError::new("runtime", "task sudah pernah di-join sebelumnya")
-                    .with_span(span)
-            })?;
-            let joined = handle.await.map_err(|e| {
-                RuntimeError::new("runtime", format!("task gagal diselesaikan: {}", e))
-                    .with_span(span)
-            })?;
-            joined.map_err(|e| e.with_span(span))
-        }
+        "join" => unreachable!("join is handled in async eval_call"),
         "chan" => {
             let cap = if arg_vals.is_empty() {
                 None
@@ -1074,7 +1219,7 @@ pub(super) async fn eval_call(
                 }
                 shape.push(d as usize);
             }
-            let tensor = match fn_name.as_str() {
+            let tensor = match fn_name {
                 "zeros" => Tensor::zeros(shape),
                 "ones" => Tensor::ones(shape),
                 _ => Tensor::rand(shape),
@@ -1087,7 +1232,7 @@ pub(super) async fn eval_call(
                 return Err(RuntimeError::new("runtime", format!("{} mengharapkan tensor", fn_name))
                     .with_span(span));
             };
-            let mut out = match fn_name.as_str() {
+            let mut out = match fn_name {
                 "relu" => t.relu(),
                 "exp" => t.exp(),
                 "log" => t.log().map_err(|e| e.with_span(span))?,
@@ -1100,7 +1245,7 @@ pub(super) async fn eval_call(
             };
             let mut tape = shared.tape.borrow_mut();
             if let Some(na) = tape.active_node(t.grad) {
-                let op = match fn_name.as_str() {
+                let op = match fn_name {
                     "relu" => TapeOp::Relu {
                         a: Some(na),
                         a_val: (**t).clone(),
@@ -1410,7 +1555,7 @@ pub(super) async fn eval_call(
             }
             Ok(Value::Void)
         }
-        _ => call_user_fn(shared, fn_name, arg_vals, span).await,
+        _ => Err(RuntimeError::new("runtime", format!("fungsi '{}' tidak dikenal", fn_name)).with_span(span)),
     }
 }
 
