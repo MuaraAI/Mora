@@ -1599,3 +1599,59 @@ fn main() {
             codes::E0306_TYPE_MISMATCH
         );
     }
+
+    #[test]
+    fn mutex_typechecking_and_errors() {
+        let ok = r#"
+fn worker(m: Mutex[i64]) -> i64 {
+    m.lock()
+    let prev: i64 = m.swap(42)
+    m.set(prev + 1)
+    let cur: i64 = m.get()
+    m.unlock()
+    if m.try_lock() {
+        m.unlock()
+    }
+    return cur
+}
+
+fn main() {
+    let m: Mutex[i64] = sync.mutex(10)
+    let t: Task[i64] = spawn worker(m)
+    print(join(t))
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad_schema = r#"
+schema BadMu {
+    m: Mutex[i64]
+}
+fn main() {}
+"#;
+        assert_eq!(
+            check_code(bad_schema).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let bad_set = r#"
+fn main() {
+    let m = sync.mutex(10)
+    m.set("wrong")
+}
+"#;
+        assert_eq!(
+            check_code(bad_set).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let bad_arity = r#"
+fn main() {
+    let _m = sync.mutex()
+}
+"#;
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+    }

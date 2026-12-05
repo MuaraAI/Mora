@@ -12,7 +12,7 @@ use crate::runtime::{json_value_to_mora_value, mora_value_to_json_value};
 use crate::span::Span;
 use crate::types::Type;
 use crate::value::{
-    ChanInner, ChildProcInner, HttpResponse, MapKey, ProcOutput, UnixListenerInner,
+    ChanInner, ChildProcInner, HttpResponse, MapKey, MutexInner, ProcOutput, UnixListenerInner,
     UnixStreamInner, Value,
 };
 
@@ -48,6 +48,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
             )
             | ("os", "args" | "exit" | "pid" | "chmod")
             | ("chan", "new")
+            | ("sync", "mutex")
             | ("proc", "run")
             | ("time", "now_ms" | "now_iso")
             | ("io", "eprint" | "read_line")
@@ -752,6 +753,16 @@ pub(super) fn call_namespace_sync(
                 Some(c as usize)
             };
             Some(Ok(Value::Chan(crate::value::ChanInner::new(cap))))
+        }
+        ("sync", "mutex") => {
+            let init_val = args.first().ok_or_else(|| {
+                RuntimeError::new("sync", "'sync.mutex' membutuhkan 1 argumen")
+                    .with_span(span)
+            });
+            match init_val {
+                Ok(v) => Some(Ok(Value::Mutex(MutexInner::new(v.clone())))),
+                Err(e) => Some(Err(e)),
+            }
         }
         ("proc", "run") => {
             let mut command = match build_proc_command(args, "proc.run", span) {

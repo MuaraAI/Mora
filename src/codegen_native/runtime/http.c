@@ -1,8 +1,10 @@
 #if defined(_WIN32)
 #define MORA_SOCK_WIN 1
+#include <winhttp.h>
 #else
 #define MORA_SOCK_WIN 0
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -118,16 +120,21 @@ static void mora_sock_set_nonblock(mora_sock_t s) {
     u_long nb = 1u;
     (void)ioctlsocket(s, FIONBIO, &nb);
 }
+static MoraRtMutex g_mora_http_init_lock = MORA_RT_MUTEX_INIT;
+
 static void mora_sock_init_once(void) {
+    mora_rt_mutex_lock(&g_mora_http_init_lock);
     static bool initialized = false;
     if (!initialized) {
         WSADATA wsa;
         if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+            mora_rt_mutex_unlock(&g_mora_http_init_lock);
             fprintf(stderr, "error[E0401]: WSAStartup gagal: %d\n", WSAGetLastError());
             exit(1);
         }
         initialized = true;
     }
+    mora_rt_mutex_unlock(&g_mora_http_init_lock);
 }
 #else
 typedef int mora_sock_t;
@@ -144,8 +151,16 @@ static void mora_sock_set_nonblock(mora_sock_t s) {
     int fl = fcntl(s, F_GETFL, 0);
     if (fl >= 0) (void)fcntl(s, F_SETFL, fl | O_NONBLOCK);
 }
+static MoraRtMutex g_mora_http_init_lock = MORA_RT_MUTEX_INIT;
+
 static void mora_sock_init_once(void) {
-    signal(SIGPIPE, SIG_IGN);
+    mora_rt_mutex_lock(&g_mora_http_init_lock);
+    static bool initialized = false;
+    if (!initialized) {
+        signal(SIGPIPE, SIG_IGN);
+        initialized = true;
+    }
+    mora_rt_mutex_unlock(&g_mora_http_init_lock);
 }
 #endif
 
@@ -379,6 +394,7 @@ static int mora_http_try_dispatch_client(
     if (rem > 0) memmove(c->rbuf, c->rbuf + consumed, rem);
     c->rlen = rem;
 
+    MoraMark req_mark = mora_arena_mark(mora_pool_get(pool, 0));
     MoraHttpResponse resp = handler(pool, req);
 
     const char *resp_body = resp.f_body ? resp.f_body : "";
@@ -431,6 +447,7 @@ static int mora_http_try_dispatch_client(
 
     bool ok = sb.buf ? mora_http_write_all(c->fd, sb.buf, sb.len) : false;
     free(sb.buf);
+    mora_arena_reset(mora_pool_get(pool, 0), req_mark);
     return ok ? 1 : -1;
 }
 
@@ -652,4 +669,1187 @@ static void mora_http_serve_raw(
         mora_http_client_close(&clients[i]);
     }
     mora_sock_close(listen_fd);
+}
+
+/* -------- Native AOT HTTP/HTTPS Client -------- */
+
+#define MORA_HTTP_MAX_CLIENT_BODY_BYTES (64u * 1024u * 1024u)
+
+static bool mora_http_starts_with_ci(const char *s, const char *prefix) {
+    if (!s || !prefix) return false;
+    while (*prefix) {
+        unsigned char cs = (unsigned char)*s++;
+        unsigned char cp = (unsigned char)*prefix++;
+        if (cs >= 'A' && cs <= 'Z') cs += 32u;
+        if (cp >= 'A' && cp <= 'Z') cp += 32u;
+        if (cs != cp) return false;
+    }
+    return true;
+}
+
+static bool mora_http_looks_like_json(const char *body) {
+    if (!body) return false;
+    const char *p = body;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    return *p == '{' || *p == '[';
+}
+
+static void mora_http_validate_method(const char *method) {
+    if (!method || !*method) {
+        fprintf(stderr, "error[E0401]: method HTTP tidak boleh kosong\n");
+        exit(1);
+    }
+    for (const char *p = method; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c <= 32u || c >= 127u) {
+            fprintf(stderr, "error[E0401]: method HTTP tidak valid: '%s'\n", method);
+            exit(1);
+        }
+    }
+}
+
+static void mora_http_validate_headers(MoraMap headers, bool has_headers, bool *out_has_ct) {
+    *out_has_ct = false;
+    if (!has_headers || !headers.buf) return;
+    size_t n = headers.buf->len;
+    const char **keys = (const char **)headers.buf->keys;
+    const char **vals = (const char **)headers.buf->vals;
+    for (size_t i = 0u; i < n; i++) {
+        const char *k = keys[i] ? keys[i] : "";
+        const char *v = vals[i] ? vals[i] : "";
+        if (!*k) {
+            fprintf(stderr, "error[E0401]: nama header HTTP tidak boleh kosong\n");
+            exit(1);
+        }
+        for (const char *p = k; *p; p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c == '\r' || c == '\n' || c == ':' || c <= 32u || c >= 127u) {
+                fprintf(stderr, "error[E0401]: nama header HTTP tidak valid: '%s'\n", k);
+                exit(1);
+            }
+        }
+        for (const char *p = v; *p; p++) {
+            if (*p == '\r' || *p == '\n') {
+                fprintf(stderr, "error[E0401]: nilai header HTTP mengandung newline tidak valid\n");
+                exit(1);
+            }
+        }
+        if (mora_ascii_ieq(k, "content-type")) {
+            *out_has_ct = true;
+        }
+    }
+}
+
+static void mora_http_parse_url(
+    const char *url,
+    bool *out_is_https,
+    char *host_out,
+    size_t host_cap,
+    char *port_out,
+    size_t port_cap,
+    char *host_hdr_out,
+    size_t host_hdr_cap,
+    char *target_out,
+    size_t target_cap
+) {
+    const char *u = url ? url : "";
+    const char *rest = NULL;
+    if (mora_http_starts_with_ci(u, "https://")) {
+        *out_is_https = true;
+        rest = u + 8;
+    } else if (mora_http_starts_with_ci(u, "http://")) {
+        *out_is_https = false;
+        rest = u + 7;
+    } else {
+        fprintf(stderr, "error[E0401]: URL HTTP harus diawali 'http://' atau 'https://': '%s'\n", u);
+        exit(1);
+    }
+
+    const char *slash = strchr(rest, '/');
+    const char *qmark = strchr(rest, '?');
+    const char *auth_end = slash;
+    if (qmark && (!auth_end || qmark < auth_end)) auth_end = qmark;
+    size_t auth_len = auth_end ? (size_t)(auth_end - rest) : strlen(rest);
+    if (auth_len == 0u) {
+        fprintf(stderr, "error[E0401]: host URL HTTP tidak boleh kosong: '%s'\n", u);
+        exit(1);
+    }
+
+    /* Strip optional userinfo@ if present inside authority */
+    const char *at = (const char *)memchr(rest, '@', auth_len);
+    const char *host_part = at ? (at + 1) : rest;
+    size_t host_part_len = at ? (auth_len - (size_t)(at + 1 - rest)) : auth_len;
+
+    const char *default_port = *out_is_https ? "443" : "80";
+    if (host_part_len > 0u && host_part[0] == '[') {
+        const char *rb = (const char *)memchr(host_part, ']', host_part_len);
+        if (!rb) {
+            fprintf(stderr, "error[E0401]: alamat host IPv6 URL HTTP tidak valid: '%s'\n", u);
+            exit(1);
+        }
+        size_t hlen = (size_t)(rb - (host_part + 1));
+        if (hlen == 0u || hlen >= host_cap) {
+            fprintf(stderr, "error[E0401]: host IPv6 URL HTTP tidak valid: '%s'\n", u);
+            exit(1);
+        }
+        memcpy(host_out, host_part + 1, hlen);
+        host_out[hlen] = '\0';
+        size_t rem_len = host_part_len - (size_t)((rb + 1) - host_part);
+        if (rem_len > 0u) {
+            if (rb[1] != ':' || rem_len <= 1u || rem_len >= port_cap) {
+                fprintf(stderr, "error[E0401]: port URL HTTP tidak valid: '%s'\n", u);
+                exit(1);
+            }
+            memcpy(port_out, rb + 2, rem_len - 1u);
+            port_out[rem_len - 1u] = '\0';
+        } else {
+            snprintf(port_out, port_cap, "%s", default_port);
+        }
+    } else {
+        const char *colon = (const char *)memchr(host_part, ':', host_part_len);
+        size_t hlen = colon ? (size_t)(colon - host_part) : host_part_len;
+        if (hlen == 0u || hlen >= host_cap) {
+            fprintf(stderr, "error[E0401]: host URL HTTP tidak valid: '%s'\n", u);
+            exit(1);
+        }
+        memcpy(host_out, host_part, hlen);
+        host_out[hlen] = '\0';
+        if (colon) {
+            size_t plen = host_part_len - hlen - 1u;
+            if (plen == 0u || plen >= port_cap) {
+                fprintf(stderr, "error[E0401]: port URL HTTP tidak valid: '%s'\n", u);
+                exit(1);
+            }
+            memcpy(port_out, colon + 1, plen);
+            port_out[plen] = '\0';
+        } else {
+            snprintf(port_out, port_cap, "%s", default_port);
+        }
+    }
+
+    size_t hdr_copy = host_part_len < host_hdr_cap - 1u ? host_part_len : host_hdr_cap - 1u;
+    memcpy(host_hdr_out, host_part, hdr_copy);
+    host_hdr_out[hdr_copy] = '\0';
+
+    if (!auth_end) {
+        snprintf(target_out, target_cap, "/");
+    } else if (*auth_end == '?') {
+        snprintf(target_out, target_cap, "/%s", auth_end);
+    } else {
+        snprintf(target_out, target_cap, "%s", auth_end);
+    }
+}
+
+static mora_sock_t mora_http_client_connect_tcp(
+    const char *host,
+    const char *port,
+    const char *url,
+    int64_t deadline_ms
+) {
+    mora_sock_init_once();
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *res = NULL;
+    int gai = getaddrinfo(host, port, &hints, &res);
+    if (gai != 0 || !res) {
+#if defined(_WIN32)
+        fprintf(stderr, "error[E0401]: gagal resolve host HTTP '%s': %s\n", url, gai_strerrorA(gai));
+#else
+        fprintf(stderr, "error[E0401]: gagal resolve host HTTP '%s': %s\n", url, gai_strerror(gai));
+#endif
+        exit(1);
+    }
+
+    mora_sock_t sock = MORA_INVALID_SOCK;
+    for (struct addrinfo *rp = res; rp != NULL; rp = rp->ai_next) {
+        mora_sock_t fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+        if (!mora_sock_valid(fd)) continue;
+        mora_sock_set_nonblock(fd);
+#if defined(_WIN32)
+        int alen = (int)rp->ai_addrlen;
+#else
+        socklen_t alen = rp->ai_addrlen;
+#endif
+        int rc = connect(fd, rp->ai_addr, alen);
+        if (rc == 0) {
+            sock = fd;
+            break;
+        }
+        bool in_prog = mora_sock_would_block();
+#if !defined(_WIN32)
+        if (!in_prog && errno == EINPROGRESS) in_prog = true;
+#endif
+        if (in_prog) {
+            int64_t rem = deadline_ms - mora_rt_now_ms();
+            if (rem <= 0) {
+                mora_sock_close(fd);
+                freeaddrinfo(res);
+                fprintf(stderr, "error[E0401]: timeout menghubungkan ke %s\n", url);
+                exit(1);
+            }
+            MoraPollFd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int prc = mora_sock_poll(&pfd, 1, (int)(rem > 60000LL ? 60000 : rem));
+            if (prc > 0 && (pfd.revents & (POLLOUT | POLLERR | POLLHUP))) {
+                int so_err = 0;
+#if defined(_WIN32)
+                int slen = (int)sizeof(so_err);
+                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&so_err, &slen) == 0 && so_err == 0) {
+                    sock = fd;
+                    break;
+                }
+#else
+                socklen_t slen = (socklen_t)sizeof(so_err);
+                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
+                    sock = fd;
+                    break;
+                }
+#endif
+            }
+        }
+        mora_sock_close(fd);
+    }
+    freeaddrinfo(res);
+    if (!mora_sock_valid(sock)) {
+        fprintf(stderr, "error[E0401]: gagal terhubung ke '%s'\n", url);
+        exit(1);
+    }
+    return sock;
+}
+
+typedef struct {
+    mora_sock_t fd;
+    int64_t deadline_ms;
+    const char *url;
+} MoraPlainIoCtx;
+
+static int mora_plain_io_write(void *ctx_p, const char *data, size_t len) {
+    MoraPlainIoCtx *ctx = (MoraPlainIoCtx *)ctx_p;
+    size_t sent = 0u;
+    while (sent < len) {
+        size_t rem_len = len - sent;
+        if (rem_len > 65536u) rem_len = 65536u;
+#if defined(_WIN32)
+        mora_sock_io_t n = send(ctx->fd, data + sent, (int)rem_len, 0);
+#else
+        mora_sock_io_t n = send(ctx->fd, data + sent, rem_len, 0);
+#endif
+        if (n > 0) {
+            sent += (size_t)n;
+            continue;
+        }
+        if (n < 0 && mora_sock_eintr()) continue;
+        if (n < 0 && mora_sock_would_block()) {
+            int64_t rem = ctx->deadline_ms - mora_rt_now_ms();
+            if (rem <= 0) return -2;
+            MoraPollFd pfd;
+            pfd.fd = ctx->fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int prc = mora_sock_poll(&pfd, 1, (int)(rem > 60000LL ? 60000 : rem));
+            if (prc == 0) return -2;
+            if (prc < 0 && !mora_sock_eintr()) return -1;
+            continue;
+        }
+        return -1;
+    }
+    return 0;
+}
+
+static int mora_plain_io_read(void *ctx_p, char *buf, size_t cap) {
+    MoraPlainIoCtx *ctx = (MoraPlainIoCtx *)ctx_p;
+    for (;;) {
+#if defined(_WIN32)
+        mora_sock_io_t n = recv(ctx->fd, buf, (int)cap, 0);
+#else
+        mora_sock_io_t n = recv(ctx->fd, buf, cap, 0);
+#endif
+        if (n > 0) return (int)n;
+        if (n == 0) return 0;
+        if (mora_sock_eintr()) continue;
+        if (mora_sock_would_block()) {
+            int64_t rem = ctx->deadline_ms - mora_rt_now_ms();
+            if (rem <= 0) return -2;
+            MoraPollFd pfd;
+            pfd.fd = ctx->fd;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            int prc = mora_sock_poll(&pfd, 1, (int)(rem > 60000LL ? 60000 : rem));
+            if (prc == 0) return -2;
+            if (prc < 0 && !mora_sock_eintr()) return -1;
+            continue;
+        }
+        return -1;
+    }
+}
+
+static bool mora_http_decode_chunked(
+    const char *src,
+    size_t src_len,
+    char **out_buf,
+    size_t *out_len
+) {
+    MoraStrBuf sb;
+    mora_sb_init(&sb);
+    size_t pos = 0u;
+    for (;;) {
+        const char *crlf = NULL;
+        for (size_t i = pos; i + 1u < src_len; i++) {
+            if (src[i] == '\r' && src[i + 1u] == '\n') {
+                crlf = src + i;
+                break;
+            }
+        }
+        if (!crlf) {
+            free(sb.buf);
+            return false;
+        }
+        size_t line_len = (size_t)(crlf - (src + pos));
+        const char *semi = (const char *)memchr(src + pos, ';', line_len);
+        size_t hex_len = semi ? (size_t)(semi - (src + pos)) : line_len;
+        if (hex_len == 0u || hex_len > 16u) {
+            free(sb.buf);
+            return false;
+        }
+        char hexbuf[24];
+        memcpy(hexbuf, src + pos, hex_len);
+        hexbuf[hex_len] = '\0';
+        char *endptr = NULL;
+        unsigned long long chunk_len = strtoull(hexbuf, &endptr, 16);
+        while (endptr && (*endptr == ' ' || *endptr == '\t')) endptr++;
+        if (!endptr || *endptr != '\0') {
+            free(sb.buf);
+            return false;
+        }
+        pos = (size_t)((crlf + 2) - src);
+        if (chunk_len == 0ULL) {
+            break;
+        }
+        if (pos + (size_t)chunk_len + 2u > src_len) {
+            free(sb.buf);
+            return false;
+        }
+        mora_sb_push_bytes(&sb, src + pos, (size_t)chunk_len);
+        pos += (size_t)chunk_len + 2u;
+    }
+    *out_buf = sb.buf;
+    *out_len = sb.len;
+    return true;
+}
+
+static MoraHttpResponse mora_http_client_exchange_io(
+    MoraArena *a,
+    const char *method,
+    const char *url,
+    const char *host_hdr,
+    const char *target,
+    MoraMap headers,
+    bool has_headers,
+    bool has_ct_header,
+    const char *body,
+    size_t body_len,
+    bool auto_json_ct,
+    void *io_ctx,
+    int (*io_write)(void *, const char *, size_t),
+    int (*io_read)(void *, char *, size_t),
+    const char **out_location
+) {
+    *out_location = NULL;
+    MoraStrBuf req;
+    mora_sb_init(&req);
+    mora_sb_push_str(&req, method);
+    mora_sb_push_str(&req, " ");
+    mora_sb_push_str(&req, target);
+    mora_sb_push_str(&req, " HTTP/1.1\r\nHost: ");
+    mora_sb_push_str(&req, host_hdr);
+    mora_sb_push_str(&req, "\r\nUser-Agent: mora-native/0.4\r\nAccept: */*\r\nConnection: close\r\n");
+
+    if (has_headers && headers.buf) {
+        size_t hn = headers.buf->len;
+        const char **hk = (const char **)headers.buf->keys;
+        const char **hv = (const char **)headers.buf->vals;
+        for (size_t i = 0u; i < hn; i++) {
+            const char *k = hk[i] ? hk[i] : "";
+            const char *v = hv[i] ? hv[i] : "";
+            if (mora_ascii_ieq(k, "host") ||
+                mora_ascii_ieq(k, "content-length") ||
+                mora_ascii_ieq(k, "connection")) {
+                continue;
+            }
+            mora_sb_push_str(&req, k);
+            mora_sb_push_str(&req, ": ");
+            mora_sb_push_str(&req, v);
+            mora_sb_push_str(&req, "\r\n");
+        }
+    }
+
+    if (auto_json_ct && !has_ct_header && mora_http_looks_like_json(body)) {
+        mora_sb_push_str(&req, "Content-Type: application/json\r\n");
+    }
+    if (body_len > 0u ||
+        mora_ascii_ieq(method, "POST") ||
+        mora_ascii_ieq(method, "PUT") ||
+        mora_ascii_ieq(method, "PATCH")) {
+        char cl[48];
+        snprintf(cl, sizeof(cl), "Content-Length: %zu\r\n", body_len);
+        mora_sb_push_str(&req, cl);
+    }
+    mora_sb_push_str(&req, "\r\n");
+    if (body_len > 0u && body) {
+        mora_sb_push_bytes(&req, body, body_len);
+    }
+
+    int wrc = req.buf ? io_write(io_ctx, req.buf, req.len) : -1;
+    free(req.buf);
+    if (wrc == -2) {
+        fprintf(stderr, "error[E0401]: timeout mengirim HTTP request ke %s\n", url);
+        exit(1);
+    }
+    if (wrc != 0) {
+        fprintf(stderr, "error[E0401]: gagal mengirim HTTP request ke %s\n", url);
+        exit(1);
+    }
+
+    MoraStrBuf raw;
+    mora_sb_init(&raw);
+    char tmp[8192];
+    for (;;) {
+        int rrc = io_read(io_ctx, tmp, sizeof(tmp));
+        if (rrc == 0) break;
+        if (rrc == -2) {
+            free(raw.buf);
+            fprintf(stderr, "error[E0401]: timeout membaca HTTP response dari %s\n", url);
+            exit(1);
+        }
+        if (rrc < 0) {
+            free(raw.buf);
+            fprintf(stderr, "error[E0401]: gagal membaca HTTP response dari %s\n", url);
+            exit(1);
+        }
+        if (raw.len + (size_t)rrc > MORA_HTTP_MAX_CLIENT_BODY_BYTES) {
+            free(raw.buf);
+            fprintf(stderr, "error[E0401]: HTTP response melebihi batas ukuran dari %s\n", url);
+            exit(1);
+        }
+        mora_sb_push_bytes(&raw, tmp, (size_t)rrc);
+    }
+
+    if (!raw.buf || raw.len == 0u) {
+        free(raw.buf);
+        fprintf(stderr, "error[E0401]: HTTP response kosong dari %s\n", url);
+        exit(1);
+    }
+
+    size_t hdr_end = 0u;
+    size_t sep_len = 4u;
+    if (!mora_http_find_hdr_end(raw.buf, raw.len, &hdr_end)) {
+        const char *lflf = NULL;
+        for (size_t i = 0u; i + 1u < raw.len; i++) {
+            if (raw.buf[i] == '\n' && raw.buf[i + 1u] == '\n') {
+                lflf = raw.buf + i;
+                break;
+            }
+        }
+        if (!lflf) {
+            free(raw.buf);
+            fprintf(stderr, "error[E0401]: header HTTP response tidak lengkap dari %s\n", url);
+            exit(1);
+        }
+        hdr_end = (size_t)(lflf - raw.buf) + 2u;
+        sep_len = 2u;
+    }
+
+    const char *hdr_block = raw.buf;
+    size_t hdr_limit = hdr_end - sep_len;
+    const char *first_nl = (const char *)memchr(hdr_block, '\n', hdr_limit);
+    size_t status_line_len = first_nl ? (size_t)(first_nl - hdr_block) : hdr_limit;
+    while (status_line_len > 0u && hdr_block[status_line_len - 1u] == '\r') status_line_len--;
+
+    const char *sp = (const char *)memchr(hdr_block, ' ', status_line_len);
+    if (!sp) {
+        free(raw.buf);
+        fprintf(stderr, "error[E0401]: status line HTTP tidak valid dari %s\n", url);
+        exit(1);
+    }
+    while (*sp == ' ' && (size_t)(sp - hdr_block) < status_line_len) sp++;
+    char sbuf[16];
+    size_t si = 0u;
+    while ((size_t)(sp - hdr_block) < status_line_len && *sp >= '0' && *sp <= '9' && si < 15u) {
+        sbuf[si++] = *sp++;
+    }
+    sbuf[si] = '\0';
+    if (si == 0u) {
+        free(raw.buf);
+        fprintf(stderr, "error[E0401]: status code HTTP tidak valid dari %s\n", url);
+        exit(1);
+    }
+    int64_t status = strtoll(sbuf, NULL, 10);
+
+    MoraMap resp_headers = mora_map_new(MORA_KEY_STR, sizeof(const char *), sizeof(const char *));
+    const char *ct_val = "";
+    bool is_chunked = false;
+    bool has_cl = false;
+    size_t cl_val = 0u;
+
+    const char *cur = first_nl ? (first_nl + 1) : (hdr_block + hdr_limit);
+    while (cur < hdr_block + hdr_limit) {
+        size_t rem_h = (size_t)((hdr_block + hdr_limit) - cur);
+        const char *nl = (const char *)memchr(cur, '\n', rem_h);
+        size_t llen = nl ? (size_t)(nl - cur) : rem_h;
+        size_t trim_llen = llen;
+        while (trim_llen > 0u && cur[trim_llen - 1u] == '\r') trim_llen--;
+        if (trim_llen > 0u) {
+            const char *colon = (const char *)memchr(cur, ':', trim_llen);
+            if (colon) {
+                const char *k = mora_http_arena_lower_trim(a, cur, (size_t)(colon - cur));
+                const char *v = mora_http_arena_trim(a, colon + 1, trim_llen - (size_t)(colon + 1 - cur));
+                if (*k) {
+                    mora_map_set_raw(
+                        &resp_headers,
+                        MORA_KEY_STR,
+                        sizeof(const char *),
+                        sizeof(const char *),
+                        &k,
+                        &v,
+                        NULL
+                    );
+                    if (strcmp(k, "content-type") == 0) ct_val = v;
+                    else if (strcmp(k, "location") == 0) *out_location = v;
+                    else if (strcmp(k, "transfer-encoding") == 0 && strstr(v, "chunked") != NULL) {
+                        is_chunked = true;
+                    } else if (strcmp(k, "content-length") == 0) {
+                        has_cl = true;
+                        cl_val = (size_t)strtoull(v, NULL, 10);
+                    }
+                }
+            }
+        }
+        cur = nl ? (nl + 1) : (hdr_block + hdr_limit);
+    }
+
+    const char *raw_body = raw.buf + hdr_end;
+    size_t raw_body_len = raw.len - hdr_end;
+    const char *final_body = "";
+
+    if (mora_ascii_ieq(method, "HEAD") || status == 204 || status == 304) {
+        final_body = "";
+    } else if (is_chunked) {
+        char *decoded = NULL;
+        size_t dec_len = 0u;
+        if (!mora_http_decode_chunked(raw_body, raw_body_len, &decoded, &dec_len)) {
+            free(raw.buf);
+            fprintf(stderr, "error[E0401]: gagal decode chunked HTTP body dari %s\n", url);
+            exit(1);
+        }
+        final_body = decoded ? mora_http_arena_slice(a, decoded, dec_len) : "";
+        free(decoded);
+    } else if (has_cl) {
+        size_t take = raw_body_len < cl_val ? raw_body_len : cl_val;
+        final_body = mora_http_arena_slice(a, raw_body, take);
+    } else {
+        final_body = mora_http_arena_slice(a, raw_body, raw_body_len);
+    }
+
+    free(raw.buf);
+    return mora_http_make_response(status, ct_val, final_body, resp_headers, true);
+}
+
+#if defined(_WIN32)
+static wchar_t *mora_http_to_wide(const char *utf8) {
+    const char *s = utf8 ? utf8 : "";
+    int needed = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+    if (needed <= 0) needed = 1;
+    wchar_t *w = (wchar_t *)calloc((size_t)needed, sizeof(wchar_t));
+    if (!w) { fprintf(stderr, "mora native OOM (wide str)\n"); exit(1); }
+    MultiByteToWideChar(CP_UTF8, 0, s, -1, w, needed);
+    return w;
+}
+
+static MoraHttpResponse mora_http_client_winhttp(
+    MoraArena *a,
+    const char *method,
+    const char *url,
+    bool is_https,
+    const char *host,
+    const char *port_str,
+    const char *target,
+    MoraMap headers,
+    bool has_headers,
+    bool has_ct_header,
+    const char *body,
+    size_t body_len,
+    int64_t timeout_ms,
+    bool auto_json_ct,
+    const char **out_location
+) {
+    *out_location = NULL;
+    HINTERNET hSession = WinHttpOpen(
+        L"mora-native/0.4",
+        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS,
+        0
+    );
+    if (!hSession) {
+        fprintf(stderr, "error[E0401]: WinHttpOpen gagal (%lu) untuk %s\n", (unsigned long)GetLastError(), url);
+        exit(1);
+    }
+    int to = (int)(timeout_ms > 0 ? timeout_ms : 30000);
+    (void)WinHttpSetTimeouts(hSession, to, to, to, to);
+    DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    (void)WinHttpSetOption(hSession, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
+
+    wchar_t *w_host = mora_http_to_wide(host);
+    wchar_t *w_method = mora_http_to_wide(method);
+    wchar_t *w_target = mora_http_to_wide(target);
+    INTERNET_PORT w_port = (INTERNET_PORT)strtoul(port_str, NULL, 10);
+
+    HINTERNET hConnect = WinHttpConnect(hSession, w_host, w_port, 0);
+    free(w_host);
+    if (!hConnect) {
+        free(w_method);
+        free(w_target);
+        WinHttpCloseHandle(hSession);
+        fprintf(stderr, "error[E0401]: WinHttpConnect gagal (%lu) ke %s\n", (unsigned long)GetLastError(), url);
+        exit(1);
+    }
+
+    DWORD flags = is_https ? WINHTTP_FLAG_SECURE : 0u;
+    HINTERNET hReq = WinHttpOpenRequest(
+        hConnect,
+        w_method,
+        w_target,
+        NULL,
+        WINHTTP_NO_REFERER,
+        WINHTTP_DEFAULT_ACCEPT_TYPES,
+        flags
+    );
+    free(w_method);
+    free(w_target);
+    if (!hReq) {
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        fprintf(stderr, "error[E0401]: WinHttpOpenRequest gagal (%lu) untuk %s\n", (unsigned long)GetLastError(), url);
+        exit(1);
+    }
+
+    MoraStrBuf hsb;
+    mora_sb_init(&hsb);
+    if (has_headers && headers.buf) {
+        size_t hn = headers.buf->len;
+        const char **hk = (const char **)headers.buf->keys;
+        const char **hv = (const char **)headers.buf->vals;
+        for (size_t i = 0u; i < hn; i++) {
+            const char *k = hk[i] ? hk[i] : "";
+            const char *v = hv[i] ? hv[i] : "";
+            if (mora_ascii_ieq(k, "host") || mora_ascii_ieq(k, "content-length")) continue;
+            mora_sb_push_str(&hsb, k);
+            mora_sb_push_str(&hsb, ": ");
+            mora_sb_push_str(&hsb, v);
+            mora_sb_push_str(&hsb, "\r\n");
+        }
+    }
+    if (auto_json_ct && !has_ct_header && mora_http_looks_like_json(body)) {
+        mora_sb_push_str(&hsb, "Content-Type: application/json\r\n");
+    }
+    if (hsb.buf && hsb.len > 0u) {
+        wchar_t *w_hdrs = mora_http_to_wide(hsb.buf);
+        (void)WinHttpAddRequestHeaders(hReq, w_hdrs, (DWORD)-1L, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+        free(w_hdrs);
+    }
+    free(hsb.buf);
+
+    BOOL ok = WinHttpSendRequest(
+        hReq,
+        WINHTTP_NO_ADDITIONAL_HEADERS,
+        0,
+        body_len > 0u ? (LPVOID)body : WINHTTP_NO_REQUEST_DATA,
+        (DWORD)body_len,
+        (DWORD)body_len,
+        0
+    );
+    if (!ok || !WinHttpReceiveResponse(hReq, NULL)) {
+        DWORD err = GetLastError();
+        WinHttpCloseHandle(hReq);
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        fprintf(stderr, "error[E0401]: permintaan HTTP(S) ke %s gagal (WinHTTP %lu)\n", url, (unsigned long)err);
+        exit(1);
+    }
+
+    DWORD status_dw = 0;
+    DWORD status_sz = sizeof(status_dw);
+    (void)WinHttpQueryHeaders(
+        hReq,
+        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_HEADER_NAME_BY_INDEX,
+        &status_dw,
+        &status_sz,
+        WINHTTP_NO_HEADER_INDEX
+    );
+
+    MoraMap resp_headers = mora_map_new(MORA_KEY_STR, sizeof(const char *), sizeof(const char *));
+    const char *ct_val = "";
+    DWORD raw_hdr_sz = 0;
+    (void)WinHttpQueryHeaders(
+        hReq,
+        WINHTTP_QUERY_RAW_HEADERS_CRLF,
+        WINHTTP_HEADER_NAME_BY_INDEX,
+        NULL,
+        &raw_hdr_sz,
+        WINHTTP_NO_HEADER_INDEX
+    );
+    if (raw_hdr_sz > 0u) {
+        wchar_t *wh = (wchar_t *)malloc(raw_hdr_sz + sizeof(wchar_t));
+        if (wh && WinHttpQueryHeaders(
+                hReq,
+                WINHTTP_QUERY_RAW_HEADERS_CRLF,
+                WINHTTP_HEADER_NAME_BY_INDEX,
+                wh,
+                &raw_hdr_sz,
+                WINHTTP_NO_HEADER_INDEX)) {
+            int utf8_n = WideCharToMultiByte(CP_UTF8, 0, wh, -1, NULL, 0, NULL, NULL);
+            if (utf8_n > 0) {
+                char *uh = (char *)malloc((size_t)utf8_n + 1u);
+                if (uh) {
+                    WideCharToMultiByte(CP_UTF8, 0, wh, -1, uh, utf8_n, NULL, NULL);
+                    const char *first_nl = strchr(uh, '\n');
+                    const char *cur = first_nl ? (first_nl + 1) : (uh + strlen(uh));
+                    while (*cur) {
+                        const char *nl = strchr(cur, '\n');
+                        size_t llen = nl ? (size_t)(nl - cur) : strlen(cur);
+                        while (llen > 0u && cur[llen - 1u] == '\r') llen--;
+                        if (llen > 0u) {
+                            const char *colon = (const char *)memchr(cur, ':', llen);
+                            if (colon) {
+                                const char *k = mora_http_arena_lower_trim(a, cur, (size_t)(colon - cur));
+                                const char *v = mora_http_arena_trim(a, colon + 1, llen - (size_t)(colon + 1 - cur));
+                                if (*k) {
+                                    mora_map_set_raw(&resp_headers, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &k, &v, NULL);
+                                    if (strcmp(k, "content-type") == 0) ct_val = v;
+                                    else if (strcmp(k, "location") == 0) *out_location = v;
+                                }
+                            }
+                        }
+                        cur = nl ? (nl + 1) : (cur + strlen(cur));
+                    }
+                    free(uh);
+                }
+            }
+        }
+        free(wh);
+    }
+
+    MoraStrBuf body_sb;
+    mora_sb_init(&body_sb);
+    for (;;) {
+        DWORD avail = 0;
+        if (!WinHttpQueryDataAvailable(hReq, &avail) || avail == 0u) break;
+        char *chunk = (char *)malloc(avail);
+        if (!chunk) { free(body_sb.buf); fprintf(stderr, "mora native OOM (winhttp)\n"); exit(1); }
+        DWORD read_n = 0;
+        if (WinHttpReadData(hReq, chunk, avail, &read_n) && read_n > 0u) {
+            if (body_sb.len + read_n > MORA_HTTP_MAX_CLIENT_BODY_BYTES) {
+                free(chunk);
+                free(body_sb.buf);
+                fprintf(stderr, "error[E0401]: HTTP response melebihi batas ukuran dari %s\n", url);
+                exit(1);
+            }
+            mora_sb_push_bytes(&body_sb, chunk, read_n);
+        }
+        free(chunk);
+        if (read_n == 0u) break;
+    }
+
+    const char *final_body = body_sb.buf ? mora_http_arena_slice(a, body_sb.buf, body_sb.len) : "";
+    free(body_sb.buf);
+    WinHttpCloseHandle(hReq);
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+    return mora_http_make_response((int64_t)status_dw, ct_val, final_body, resp_headers, true);
+}
+#else
+typedef struct {
+    bool tried;
+    bool loaded;
+    const void *(*TLS_client_method)(void);
+    void *(*SSL_CTX_new)(const void *);
+    void (*SSL_CTX_free)(void *);
+    int (*SSL_CTX_set_default_verify_paths)(void *);
+    void (*SSL_CTX_set_verify)(void *, int, void *);
+    void *(*SSL_new)(void *);
+    void (*SSL_free)(void *);
+    int (*SSL_set_fd)(void *, int);
+    long (*SSL_ctrl)(void *, int, long, void *);
+    int (*SSL_set1_host)(void *, const char *);
+    int (*SSL_connect)(void *);
+    int (*SSL_write)(void *, const void *, int);
+    int (*SSL_read)(void *, void *, int);
+    int (*SSL_shutdown)(void *);
+    int (*SSL_get_error)(const void *, int);
+} MoraSslApi;
+
+static MoraRtMutex g_mora_ssl_lock = MORA_RT_MUTEX_INIT;
+static MoraSslApi g_mora_ssl = {0};
+
+static bool mora_ssl_ensure_loaded(void) {
+    mora_rt_mutex_lock(&g_mora_ssl_lock);
+    if (!g_mora_ssl.tried) {
+        g_mora_ssl.tried = true;
+        const char *cands[] = {
+            "libssl.so.3",
+            "libssl.so.1.1",
+            "libssl.so",
+            "libssl.dylib",
+            "/opt/homebrew/opt/openssl@3/lib/libssl.dylib",
+            "/usr/local/opt/openssl@3/lib/libssl.dylib",
+            "/opt/homebrew/opt/openssl/lib/libssl.dylib"
+        };
+        void *h = NULL;
+        for (size_t i = 0u; i < sizeof(cands) / sizeof(cands[0]); i++) {
+            h = dlopen(cands[i], RTLD_LAZY | RTLD_LOCAL);
+            if (h) break;
+        }
+        if (h) {
+#define MORA_SSL_SYM(field) do { void *_sym = dlsym(h, #field); memcpy(&g_mora_ssl.field, &_sym, sizeof(_sym)); } while (0)
+            MORA_SSL_SYM(TLS_client_method);
+            MORA_SSL_SYM(SSL_CTX_new);
+            MORA_SSL_SYM(SSL_CTX_free);
+            MORA_SSL_SYM(SSL_CTX_set_default_verify_paths);
+            MORA_SSL_SYM(SSL_CTX_set_verify);
+            MORA_SSL_SYM(SSL_new);
+            MORA_SSL_SYM(SSL_free);
+            MORA_SSL_SYM(SSL_set_fd);
+            MORA_SSL_SYM(SSL_ctrl);
+            MORA_SSL_SYM(SSL_set1_host);
+            MORA_SSL_SYM(SSL_connect);
+            MORA_SSL_SYM(SSL_write);
+            MORA_SSL_SYM(SSL_read);
+            MORA_SSL_SYM(SSL_shutdown);
+            MORA_SSL_SYM(SSL_get_error);
+#undef MORA_SSL_SYM
+            g_mora_ssl.loaded =
+                g_mora_ssl.TLS_client_method &&
+                g_mora_ssl.SSL_CTX_new &&
+                g_mora_ssl.SSL_CTX_free &&
+                g_mora_ssl.SSL_new &&
+                g_mora_ssl.SSL_free &&
+                g_mora_ssl.SSL_set_fd &&
+                g_mora_ssl.SSL_connect &&
+                g_mora_ssl.SSL_write &&
+                g_mora_ssl.SSL_read;
+        }
+    }
+    bool ok = g_mora_ssl.loaded;
+    mora_rt_mutex_unlock(&g_mora_ssl_lock);
+    return ok;
+}
+
+typedef struct {
+    void *ssl;
+    mora_sock_t fd;
+    int64_t deadline_ms;
+} MoraSslIoCtx;
+
+static int mora_ssl_wait_fd(mora_sock_t fd, int want_err, int64_t deadline_ms) {
+    int64_t rem = deadline_ms - mora_rt_now_ms();
+    if (rem <= 0) return -2;
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = (want_err == 3) ? POLLOUT : POLLIN;
+    pfd.revents = 0;
+    int prc = poll(&pfd, 1, (int)(rem > 60000LL ? 60000 : rem));
+    if (prc == 0) return -2;
+    if (prc < 0 && errno != EINTR) return -1;
+    return 0;
+}
+
+static int mora_ssl_io_write(void *ctx_p, const char *data, size_t len) {
+    MoraSslIoCtx *ctx = (MoraSslIoCtx *)ctx_p;
+    size_t sent = 0u;
+    while (sent < len) {
+        size_t chunk = len - sent;
+        if (chunk > 65536u) chunk = 65536u;
+        int rc = g_mora_ssl.SSL_write(ctx->ssl, data + sent, (int)chunk);
+        if (rc > 0) {
+            sent += (size_t)rc;
+            continue;
+        }
+        int err = g_mora_ssl.SSL_get_error ? g_mora_ssl.SSL_get_error(ctx->ssl, rc) : 0;
+        if (err == 2 || err == 3) {
+            int wrc = mora_ssl_wait_fd(ctx->fd, err, ctx->deadline_ms);
+            if (wrc != 0) return wrc;
+            continue;
+        }
+        return -1;
+    }
+    return 0;
+}
+
+static int mora_ssl_io_read(void *ctx_p, char *buf, size_t cap) {
+    MoraSslIoCtx *ctx = (MoraSslIoCtx *)ctx_p;
+    for (;;) {
+        int rc = g_mora_ssl.SSL_read(ctx->ssl, buf, (int)cap);
+        if (rc > 0) return rc;
+        int err = g_mora_ssl.SSL_get_error ? g_mora_ssl.SSL_get_error(ctx->ssl, rc) : 0;
+        if (rc == 0 || err == 6) return 0; /* SSL_ERROR_ZERO_RETURN */
+        if (err == 2 || err == 3) {
+            int wrc = mora_ssl_wait_fd(ctx->fd, err, ctx->deadline_ms);
+            if (wrc != 0) return wrc;
+            continue;
+        }
+        return -1;
+    }
+}
+#endif
+
+static MoraHttpResponse mora_http_client_request(
+    MoraArena *a,
+    const char *method,
+    const char *url,
+    MoraMap headers,
+    bool has_headers,
+    const char *body,
+    bool has_body,
+    bool has_timeout,
+    int64_t timeout_ms,
+    bool auto_json_ct
+) {
+    mora_http_validate_method(method);
+    if (has_timeout && timeout_ms < 0) {
+        fprintf(stderr, "error[E0401]: timeout_ms 'http.request' harus >= 0, ditemukan %lld\n", (long long)timeout_ms);
+        exit(1);
+    }
+    bool has_ct_header = false;
+    mora_http_validate_headers(headers, has_headers, &has_ct_header);
+
+    int64_t eff_timeout = has_timeout ? (timeout_ms == 0 ? 30000LL : timeout_ms) : 30000LL;
+    const char *cur_method = method;
+    const char *cur_url = url ? url : "";
+    const char *cur_body = has_body && body ? body : "";
+    size_t cur_body_len = has_body && body ? strlen(body) : 0u;
+
+    for (int hop = 0; hop < 6; hop++) {
+        bool is_https = false;
+        char host[256];
+        char port[32];
+        char host_hdr[300];
+        char target[2048];
+        mora_http_parse_url(
+            cur_url,
+            &is_https,
+            host,
+            sizeof(host),
+            port,
+            sizeof(port),
+            host_hdr,
+            sizeof(host_hdr),
+            target,
+            sizeof(target)
+        );
+
+        const char *location = NULL;
+        MoraHttpResponse resp;
+#if defined(_WIN32)
+        if (is_https) {
+            resp = mora_http_client_winhttp(
+                a,
+                cur_method,
+                cur_url,
+                true,
+                host,
+                port,
+                target,
+                headers,
+                has_headers,
+                has_ct_header,
+                cur_body,
+                cur_body_len,
+                eff_timeout,
+                auto_json_ct,
+                &location
+            );
+        } else {
+            int64_t deadline = mora_rt_now_ms() + eff_timeout;
+            mora_sock_t fd = mora_http_client_connect_tcp(host, port, cur_url, deadline);
+            MoraPlainIoCtx ctx = {fd, deadline, cur_url};
+            resp = mora_http_client_exchange_io(
+                a,
+                cur_method,
+                cur_url,
+                host_hdr,
+                target,
+                headers,
+                has_headers,
+                has_ct_header,
+                cur_body,
+                cur_body_len,
+                auto_json_ct,
+                &ctx,
+                mora_plain_io_write,
+                mora_plain_io_read,
+                &location
+            );
+            mora_sock_close(fd);
+        }
+#else
+        int64_t deadline = mora_rt_now_ms() + eff_timeout;
+        mora_sock_t fd = mora_http_client_connect_tcp(host, port, cur_url, deadline);
+        if (is_https) {
+            if (!mora_ssl_ensure_loaded()) {
+                mora_sock_close(fd);
+                fprintf(stderr, "error[E0401]: OpenSSL (libssl) tidak ditemukan untuk HTTPS '%s'\n", cur_url);
+                exit(1);
+            }
+            void *ssl_ctx = g_mora_ssl.SSL_CTX_new(g_mora_ssl.TLS_client_method());
+            if (!ssl_ctx) {
+                mora_sock_close(fd);
+                fprintf(stderr, "error[E0401]: gagal membuat SSL_CTX untuk '%s'\n", cur_url);
+                exit(1);
+            }
+            if (g_mora_ssl.SSL_CTX_set_default_verify_paths) {
+                (void)g_mora_ssl.SSL_CTX_set_default_verify_paths(ssl_ctx);
+            }
+            if (g_mora_ssl.SSL_CTX_set_verify) {
+                g_mora_ssl.SSL_CTX_set_verify(ssl_ctx, 1 /* SSL_VERIFY_PEER */, NULL);
+            }
+            void *ssl = g_mora_ssl.SSL_new(ssl_ctx);
+            if (!ssl) {
+                g_mora_ssl.SSL_CTX_free(ssl_ctx);
+                mora_sock_close(fd);
+                fprintf(stderr, "error[E0401]: gagal membuat SSL handle untuk '%s'\n", cur_url);
+                exit(1);
+            }
+            (void)g_mora_ssl.SSL_set_fd(ssl, fd);
+            if (g_mora_ssl.SSL_ctrl) {
+                (void)g_mora_ssl.SSL_ctrl(ssl, 55 /* SSL_CTRL_SET_TLSEXT_HOSTNAME */, 0, (void *)host);
+            }
+            if (g_mora_ssl.SSL_set1_host) {
+                (void)g_mora_ssl.SSL_set1_host(ssl, host);
+            }
+            for (;;) {
+                int crc = g_mora_ssl.SSL_connect(ssl);
+                if (crc == 1) break;
+                int err = g_mora_ssl.SSL_get_error ? g_mora_ssl.SSL_get_error(ssl, crc) : 0;
+                if (err == 2 || err == 3) {
+                    int wrc = mora_ssl_wait_fd(fd, err, deadline);
+                    if (wrc == 0) continue;
+                }
+                g_mora_ssl.SSL_free(ssl);
+                g_mora_ssl.SSL_CTX_free(ssl_ctx);
+                mora_sock_close(fd);
+                fprintf(stderr, "error[E0401]: TLS handshake gagal untuk '%s'\n", cur_url);
+                exit(1);
+            }
+            MoraSslIoCtx sctx = {ssl, fd, deadline};
+            resp = mora_http_client_exchange_io(
+                a,
+                cur_method,
+                cur_url,
+                host_hdr,
+                target,
+                headers,
+                has_headers,
+                has_ct_header,
+                cur_body,
+                cur_body_len,
+                auto_json_ct,
+                &sctx,
+                mora_ssl_io_write,
+                mora_ssl_io_read,
+                &location
+            );
+            if (g_mora_ssl.SSL_shutdown) (void)g_mora_ssl.SSL_shutdown(ssl);
+            g_mora_ssl.SSL_free(ssl);
+            g_mora_ssl.SSL_CTX_free(ssl_ctx);
+            mora_sock_close(fd);
+        } else {
+            MoraPlainIoCtx ctx = {fd, deadline, cur_url};
+            resp = mora_http_client_exchange_io(
+                a,
+                cur_method,
+                cur_url,
+                host_hdr,
+                target,
+                headers,
+                has_headers,
+                has_ct_header,
+                cur_body,
+                cur_body_len,
+                auto_json_ct,
+                &ctx,
+                mora_plain_io_write,
+                mora_plain_io_read,
+                &location
+            );
+            mora_sock_close(fd);
+        }
+#endif
+
+        if ((resp.f_status == 301 || resp.f_status == 302 || resp.f_status == 303 ||
+             resp.f_status == 307 || resp.f_status == 308) &&
+            location && *location && hop < 5) {
+            if (mora_http_starts_with_ci(location, "http://") ||
+                mora_http_starts_with_ci(location, "https://")) {
+                cur_url = location;
+            } else if (location[0] == '/') {
+                size_t ulen = strlen(is_https ? "https://" : "http://") + strlen(host_hdr) + strlen(location) + 1u;
+                char *next_u = (char *)mora_arena_alloc(a, ulen);
+                snprintf(next_u, ulen, "%s%s%s", is_https ? "https://" : "http://", host_hdr, location);
+                cur_url = next_u;
+            } else {
+                return resp;
+            }
+            if (resp.f_status == 303 ||
+                ((resp.f_status == 301 || resp.f_status == 302) && !mora_ascii_ieq(cur_method, "HEAD"))) {
+                cur_method = "GET";
+                cur_body = "";
+                cur_body_len = 0u;
+            }
+            continue;
+        }
+        return resp;
+    }
+
+    fprintf(stderr, "error[E0401]: terlalu banyak HTTP redirect untuk '%s'\n", url ? url : "");
+    exit(1);
+}
+
+static const char *mora_http_client_text(
+    MoraArena *a,
+    const char *method,
+    const char *url,
+    const char *body,
+    bool has_body,
+    bool auto_json_ct
+) {
+    MoraMap empty_hdrs = {NULL};
+    MoraHttpResponse resp = mora_http_client_request(
+        a,
+        method,
+        url,
+        empty_hdrs,
+        false,
+        body,
+        has_body,
+        false,
+        0,
+        auto_json_ct
+    );
+    if (resp.f_status < 200 || resp.f_status >= 300) {
+        fprintf(
+            stderr,
+            "error[E0401]: HTTP %s %s mengembalikan status %lld: %s\n",
+            method ? method : "GET",
+            url ? url : "",
+            (long long)resp.f_status,
+            resp.f_body ? resp.f_body : ""
+        );
+        exit(1);
+    }
+    return resp.f_body ? resp.f_body : "";
 }

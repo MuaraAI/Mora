@@ -29,6 +29,11 @@ pub(super) fn c_type_mode(ty: &IrType, uses_autograd: bool) -> String {
             format!("MoraRes_{}_V_{}", ir_type_mangle(ok), ir_type_mangle(err))
         }
         IrType::Enum(name) => format!("MoraEnum_{}", name),
+        IrType::Task(_) => "MoraTask *".to_string(),
+        IrType::Chan(_) => "MoraChan *".to_string(),
+        IrType::Mutex(_) => "MoraMutex *".to_string(),
+        IrType::UnixListener => "MoraUnixListener *".to_string(),
+        IrType::UnixStream => "MoraUnixStream *".to_string(),
     }
 }
 
@@ -43,7 +48,12 @@ pub(super) fn c_zero_init_mode(ty: &IrType, uses_autograd: bool) -> &'static str
         IrType::Bool => "false",
         IrType::Str => "\"\"",
         IrType::Void => "",
-        IrType::Ptr => "NULL",
+        IrType::Ptr
+        | IrType::Task(_)
+        | IrType::Chan(_)
+        | IrType::Mutex(_)
+        | IrType::UnixListener
+        | IrType::UnixStream => "NULL",
         IrType::Tensor { .. } => if uses_autograd { "{{{0}}, -1, 0u}" } else { "{0}" },
         IrType::ShapeList
         | IrType::List(_)
@@ -293,6 +303,78 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::JsonParse { dst, target_ty, .. } if *target_ty != IrType::Void => {
                 types[dst.0] = target_ty.clone();
             }
+            IrInstr::Spawn { dst, ret_ty, .. } => {
+                types[dst.0] = IrType::Task(Box::new(ret_ty.clone()));
+            }
+            IrInstr::Join { dst, ret_ty, .. } if *ret_ty != IrType::Void => {
+                types[dst.0] = ret_ty.clone();
+            }
+            IrInstr::ChanNew { dst, elem_ty, .. } => {
+                types[dst.0] = IrType::Chan(Box::new(elem_ty.clone()));
+            }
+            IrInstr::ChanSend { dst, .. } | IrInstr::ChanIsClosed { dst, .. } => {
+                types[dst.0] = IrType::Bool;
+            }
+            IrInstr::ChanLen { dst, .. } => {
+                types[dst.0] = IrType::I64;
+            }
+            IrInstr::ChanRecv { dst, elem_ty, .. } => {
+                types[dst.0] = IrType::Option(Box::new(elem_ty.clone()));
+            }
+            IrInstr::MutexNew { dst, elem_ty, .. } => {
+                types[dst.0] = IrType::Mutex(Box::new(elem_ty.clone()));
+            }
+            IrInstr::MutexOp {
+                dst, op, elem_ty, ..
+            } => {
+                types[dst.0] = match op {
+                    crate::ir::MutexOpKind::Get | crate::ir::MutexOpKind::Swap => elem_ty.clone(),
+                    crate::ir::MutexOpKind::TryLock => IrType::Bool,
+                    crate::ir::MutexOpKind::Set
+                    | crate::ir::MutexOpKind::Lock
+                    | crate::ir::MutexOpKind::Unlock => IrType::Void,
+                };
+            }
+            IrInstr::SelectWait { winner_dst, arms } => {
+                types[winner_dst.0] = IrType::I64;
+                for arm in arms {
+                    match arm {
+                        crate::ir::IrSelectArm::ChanRecv {
+                            out_dst, elem_ty, ..
+                        } => {
+                            types[out_dst.0] = IrType::Option(Box::new(elem_ty.clone()));
+                        }
+                        crate::ir::IrSelectArm::UnixAccept { out_dst, .. } => {
+                            types[out_dst.0] = IrType::Option(Box::new(IrType::UnixStream));
+                        }
+                        crate::ir::IrSelectArm::UnixReadLine { out_dst, .. } => {
+                            types[out_dst.0] = IrType::Option(Box::new(IrType::Str));
+                        }
+                        crate::ir::IrSelectArm::Timeout { .. }
+                        | crate::ir::IrSelectArm::Default => {}
+                    }
+                }
+            }
+            IrInstr::UnixListen { dst, .. } => {
+                types[dst.0] = IrType::UnixListener;
+            }
+            IrInstr::UnixConnect { dst, .. } => {
+                types[dst.0] = IrType::UnixStream;
+            }
+            IrInstr::UnixOp { dst, out_ty, .. } if *out_ty != IrType::Void => {
+                types[dst.0] = out_ty.clone();
+            }
+            IrInstr::HttpClientRequest {
+                dst,
+                return_response,
+                ..
+            } => {
+                types[dst.0] = if *return_response {
+                    IrType::Response
+                } else {
+                    IrType::Str
+                };
+            }
             _ => {}
         }
     }
@@ -360,6 +442,11 @@ pub(super) fn ir_type_mangle(ty: &IrType) -> String {
             format!("R_{}_V_{}_E", ir_type_mangle(ok), ir_type_mangle(err))
         }
         IrType::Enum(name) => format!("E{}_{}", name.len(), name),
+        IrType::Task(inner) => format!("T_{}_E", ir_type_mangle(inner)),
+        IrType::Chan(inner) => format!("C_{}_E", ir_type_mangle(inner)),
+        IrType::Mutex(inner) => format!("X_{}_E", ir_type_mangle(inner)),
+        IrType::UnixListener => "unix_listener".to_string(),
+        IrType::UnixStream => "unix_stream".to_string(),
     }
 }
 
@@ -485,7 +572,89 @@ fn ir_type_is_sys_composite(ty: &IrType) -> bool {
             | IrType::Option(_)
             | IrType::Result(_, _)
             | IrType::Enum(_)
+            | IrType::Task(_)
+            | IrType::Chan(_)
+            | IrType::Mutex(_)
+            | IrType::UnixListener
+            | IrType::UnixStream
     )
+}
+
+pub(super) fn program_uses_conc(program: &IrProgram) -> bool {
+    fn uses_conc_ty(ty: &IrType) -> bool {
+        match ty {
+            IrType::Task(_) | IrType::Chan(_) | IrType::Mutex(_) => true,
+            IrType::List(i) | IrType::Option(i) => uses_conc_ty(i),
+            IrType::Map(k, v) | IrType::Result(k, v) => uses_conc_ty(k) || uses_conc_ty(v),
+            _ => false,
+        }
+    }
+    for func in &program.functions {
+        if uses_conc_ty(&func.ret_ty)
+            || func.params.iter().any(|(_, t)| uses_conc_ty(t))
+            || func.locals.iter().any(|v| uses_conc_ty(&v.ty))
+        {
+            return true;
+        }
+        for instr in &func.instrs {
+            if matches!(
+                instr,
+                IrInstr::Spawn { .. }
+                    | IrInstr::Join { .. }
+                    | IrInstr::ChanNew { .. }
+                    | IrInstr::ChanSend { .. }
+                    | IrInstr::ChanRecv { .. }
+                    | IrInstr::ChanClose { .. }
+                    | IrInstr::ChanIsClosed { .. }
+                    | IrInstr::ChanLen { .. }
+                    | IrInstr::MutexNew { .. }
+                    | IrInstr::MutexOp { .. }
+                    | IrInstr::SelectWait { .. }
+            ) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn program_uses_unix(program: &IrProgram) -> bool {
+    fn uses_unix_ty(ty: &IrType) -> bool {
+        match ty {
+            IrType::UnixListener | IrType::UnixStream => true,
+            IrType::List(i) | IrType::Option(i) | IrType::Task(i) | IrType::Chan(i) | IrType::Mutex(i) => uses_unix_ty(i),
+            IrType::Map(k, v) | IrType::Result(k, v) => uses_unix_ty(k) || uses_unix_ty(v),
+            _ => false,
+        }
+    }
+    for func in &program.functions {
+        if uses_unix_ty(&func.ret_ty)
+            || func.params.iter().any(|(_, t)| uses_unix_ty(t))
+            || func.locals.iter().any(|v| uses_unix_ty(&v.ty))
+        {
+            return true;
+        }
+        for instr in &func.instrs {
+            match instr {
+                IrInstr::UnixListen { .. }
+                | IrInstr::UnixConnect { .. }
+                | IrInstr::UnixOp { .. } => return true,
+                IrInstr::SelectWait { arms, .. }
+                    if arms.iter().any(|a| {
+                        matches!(
+                            a,
+                            crate::ir::IrSelectArm::UnixAccept { .. }
+                                | crate::ir::IrSelectArm::UnixReadLine { .. }
+                        )
+                    }) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 pub(super) fn program_uses_http(program: &IrProgram) -> bool {
@@ -523,6 +692,7 @@ pub(super) fn program_uses_http(program: &IrProgram) -> bool {
                 IrInstr::HttpHeaderGet { .. }
                     | IrInstr::HttpMakeResponse { .. }
                     | IrInstr::HttpServe { .. }
+                    | IrInstr::HttpClientRequest { .. }
                     | IrInstr::McpServeHttp { .. }
             ) {
                 return true;
@@ -585,6 +755,8 @@ pub(super) fn program_uses_sys(program: &IrProgram) -> bool {
         || program_uses_http(program)
         || program_uses_mcp(program)
         || program_uses_prod(program)
+        || program_uses_conc(program)
+        || program_uses_unix(program)
         || !program.enums.is_empty()
     {
         return true;
@@ -849,6 +1021,74 @@ pub(super) fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
                     if *out_ty != IrType::Void =>
                 {
                     roots.push(out_ty.clone());
+                }
+                IrInstr::Spawn {
+                    arg_tys, ret_ty, ..
+                } => {
+                    for at in arg_tys {
+                        roots.push(at.clone());
+                    }
+                    if *ret_ty != IrType::Void {
+                        roots.push(ret_ty.clone());
+                    }
+                    roots.push(IrType::Task(Box::new(ret_ty.clone())));
+                }
+                IrInstr::Join { ret_ty, .. } => {
+                    if *ret_ty != IrType::Void {
+                        roots.push(ret_ty.clone());
+                    }
+                }
+                IrInstr::ChanNew { elem_ty, .. } | IrInstr::ChanSend { elem_ty, .. } => {
+                    roots.push(elem_ty.clone());
+                    roots.push(IrType::Chan(Box::new(elem_ty.clone())));
+                }
+                IrInstr::ChanRecv { elem_ty, .. } => {
+                    roots.push(IrType::Option(Box::new(elem_ty.clone())));
+                }
+                IrInstr::MutexNew { elem_ty, .. } | IrInstr::MutexOp { elem_ty, .. } => {
+                    roots.push(elem_ty.clone());
+                    roots.push(IrType::Mutex(Box::new(elem_ty.clone())));
+                }
+                IrInstr::SelectWait { arms, .. } => {
+                    for arm in arms {
+                        match arm {
+                            crate::ir::IrSelectArm::ChanRecv { elem_ty, .. } => {
+                                roots.push(IrType::Option(Box::new(elem_ty.clone())));
+                            }
+                            crate::ir::IrSelectArm::UnixAccept { .. } => {
+                                roots.push(IrType::Option(Box::new(IrType::UnixStream)));
+                            }
+                            crate::ir::IrSelectArm::UnixReadLine { .. } => {
+                                roots.push(IrType::Option(Box::new(IrType::Str)));
+                            }
+                            crate::ir::IrSelectArm::Timeout { .. }
+                            | crate::ir::IrSelectArm::Default => {}
+                        }
+                    }
+                }
+                IrInstr::UnixListen { .. } => {
+                    roots.push(IrType::UnixListener);
+                }
+                IrInstr::UnixConnect { .. } => {
+                    roots.push(IrType::UnixStream);
+                }
+                IrInstr::UnixOp { out_ty, .. } if *out_ty != IrType::Void => {
+                    roots.push(out_ty.clone());
+                }
+                IrInstr::HttpClientRequest {
+                    headers,
+                    return_response,
+                    ..
+                } => {
+                    if headers.is_some() {
+                        roots.push(IrType::Map(
+                            Box::new(IrType::Str),
+                            Box::new(IrType::Str),
+                        ));
+                    }
+                    if *return_response {
+                        roots.push(IrType::Response);
+                    }
                 }
                 _ => {}
             }

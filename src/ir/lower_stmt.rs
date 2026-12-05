@@ -226,6 +226,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             ),
             TypeAnn::Task(inner, _) => Type::Task(Box::new(self.resolve_type_ann(inner))),
             TypeAnn::Chan(inner, _) => Type::Chan(Box::new(self.resolve_type_ann(inner))),
+            TypeAnn::Mutex(inner, _) => Type::Mutex(Box::new(self.resolve_type_ann(inner))),
             TypeAnn::Option(inner, _) => Type::Option(Box::new(self.resolve_type_ann(inner))),
             TypeAnn::Result(ok, err, _) => Type::Result(
                 Box::new(self.resolve_type_ann(ok)),

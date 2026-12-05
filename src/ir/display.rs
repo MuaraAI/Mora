@@ -747,6 +747,98 @@ impl fmt::Display for IrInstr {
             IrInstr::FfiCallback { dst, func, ret_ty, .. } => {
                 write!(f, "{} = FFI_CALLBACK({}) -> {}", dst, func, ret_ty)
             }
+            IrInstr::Spawn {
+                dst,
+                func_name,
+                args,
+                ret_ty,
+                ..
+            } => {
+                let a: Vec<String> = args.iter().map(|r| r.to_string()).collect();
+                write!(f, "{} = SPAWN {}({}) -> {}", dst, func_name, a.join(", "), ret_ty)
+            }
+            IrInstr::Join { dst, task, ret_ty } => {
+                write!(f, "{} = JOIN({}) -> {}", dst, task, ret_ty)
+            }
+            IrInstr::ChanNew { dst, elem_ty, cap } => match cap {
+                Some(c) => write!(f, "{} = CHAN_NEW<{}>({})", dst, elem_ty, c),
+                None => write!(f, "{} = CHAN_NEW<{}>()", dst, elem_ty),
+            },
+            IrInstr::ChanSend {
+                dst,
+                chan,
+                val,
+                try_only,
+                ..
+            } => {
+                let kind = if *try_only { "CHAN_TRY_SEND" } else { "CHAN_SEND" };
+                write!(f, "{} = {}({}, {})", dst, kind, chan, val)
+            }
+            IrInstr::ChanRecv {
+                dst,
+                chan,
+                timeout_ms,
+                try_only,
+                ..
+            } => {
+                if *try_only {
+                    write!(f, "{} = CHAN_TRY_RECV({})", dst, chan)
+                } else if let Some(ms) = timeout_ms {
+                    write!(f, "{} = CHAN_RECV({}, timeout={})", dst, chan, ms)
+                } else {
+                    write!(f, "{} = CHAN_RECV({})", dst, chan)
+                }
+            }
+            IrInstr::ChanClose { chan } => write!(f, "CHAN_CLOSE({})", chan),
+            IrInstr::ChanIsClosed { dst, chan } => write!(f, "{} = CHAN_IS_CLOSED({})", dst, chan),
+            IrInstr::ChanLen { dst, chan } => write!(f, "{} = CHAN_LEN({})", dst, chan),
+            IrInstr::MutexNew { dst, init, elem_ty } => {
+                write!(f, "{} = MUTEX_NEW<{}>({})", dst, elem_ty, init)
+            }
+            IrInstr::MutexOp {
+                dst,
+                mutex,
+                op,
+                arg,
+                ..
+            } => match arg {
+                Some(a) => write!(f, "{} = MUTEX_{}({}, {})", dst, op, mutex, a),
+                None => write!(f, "{} = MUTEX_{}({})", dst, op, mutex),
+            },
+            IrInstr::SelectWait { winner_dst, arms } => {
+                write!(f, "{} = SELECT_WAIT({} arms)", winner_dst, arms.len())
+            }
+            IrInstr::UnixListen { dst, path, mode } => match mode {
+                Some(m) => write!(f, "{} = UNIX_LISTEN({}, mode={})", dst, path, m),
+                None => write!(f, "{} = UNIX_LISTEN({})", dst, path),
+            },
+            IrInstr::UnixConnect { dst, path } => write!(f, "{} = UNIX_CONNECT({})", dst, path),
+            IrInstr::UnixOp {
+                dst,
+                target,
+                op,
+                arg,
+                region,
+                ..
+            } => match arg {
+                Some(a) => write!(f, "{} = UNIX_{}({}, {}) [{}]", dst, op, target, a, region),
+                None => write!(f, "{} = UNIX_{}({}) [{}]", dst, op, target, region),
+            },
+            IrInstr::HttpClientRequest {
+                dst,
+                method,
+                url,
+                return_response,
+                region,
+                ..
+            } => {
+                let kind = if *return_response {
+                    "HTTP_REQUEST"
+                } else {
+                    "HTTP_TEXT"
+                };
+                write!(f, "{} = {}({}, {}) [{}]", dst, kind, method, url, region)
+            }
             IrInstr::Print { src, ty } => write!(f, "PRINT {} : {}", src, ty),
             IrInstr::LoopStart { id, .. } => write!(f, "LOOP_START #{}", id),
             IrInstr::LoopEnd { id } => write!(f, "LOOP_END #{}", id),

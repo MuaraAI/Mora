@@ -55,6 +55,9 @@ fn instr_allocates_frame(instr: &IrInstr) -> bool {
         IrInstr::Unary { ty, region, .. } => {
             *region == ArenaRegion::Frame && matches!(ty, IrType::Tensor { .. })
         }
+        IrInstr::UnixOp { region, .. } | IrInstr::HttpClientRequest { region, .. } => {
+            *region == ArenaRegion::Frame
+        }
         IrInstr::Binary { out_ty, region, .. } => {
             *region == ArenaRegion::Frame && matches!(out_ty, IrType::Tensor { .. } | IrType::Str)
         }
@@ -80,6 +83,11 @@ fn var_needs_arena(ty: &IrType) -> bool {
             | IrType::Option(_)
             | IrType::Result(_, _)
             | IrType::Enum(_)
+            | IrType::Task(_)
+            | IrType::Chan(_)
+            | IrType::Mutex(_)
+            | IrType::UnixListener
+            | IrType::UnixStream
     )
 }
 

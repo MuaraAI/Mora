@@ -974,6 +974,26 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                     });
                 }
                 IrInstr::Return(opt) => code.push(VmOp::Ret(opt.as_ref().map(|(r, _)| *r))),
+                IrInstr::Spawn { .. }
+                | IrInstr::Join { .. }
+                | IrInstr::ChanNew { .. }
+                | IrInstr::ChanSend { .. }
+                | IrInstr::ChanRecv { .. }
+                | IrInstr::ChanClose { .. }
+                | IrInstr::ChanIsClosed { .. }
+                | IrInstr::ChanLen { .. }
+                | IrInstr::MutexNew { .. }
+                | IrInstr::MutexOp { .. }
+                | IrInstr::SelectWait { .. }
+                | IrInstr::UnixListen { .. }
+                | IrInstr::UnixConnect { .. }
+                | IrInstr::UnixOp { .. }
+                | IrInstr::HttpClientRequest { .. } => {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "operasi konkurensi/IPC/HTTP client tidak didukung di VM tensor sinkron",
+                    ));
+                }
             }
         }
 

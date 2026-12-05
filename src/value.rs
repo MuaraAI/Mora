@@ -105,6 +105,27 @@ impl ChanInner {
 
 pub type ChanHandle = Rc<ChanInner>;
 
+#[derive(Debug)]
+pub struct MutexInner {
+    pub value: RefCell<Value>,
+    pub owner: Cell<Option<Option<tokio::task::Id>>>,
+    pub depth: Cell<usize>,
+    pub notify: tokio::sync::Notify,
+}
+
+impl MutexInner {
+    pub fn new(initial: Value) -> MutexHandle {
+        Rc::new(Self {
+            value: RefCell::new(initial),
+            owner: Cell::new(None),
+            depth: Cell::new(0),
+            notify: tokio::sync::Notify::new(),
+        })
+    }
+}
+
+pub type MutexHandle = Rc<MutexInner>;
+
 pub struct UnixListenerInner {
     pub path: String,
     pub closed: Cell<bool>,
@@ -202,6 +223,7 @@ pub enum Value {
     ProcResult(Rc<ProcOutput>),
     ChildProc(ChildProcHandle),
     Chan(ChanHandle),
+    Mutex(MutexHandle),
     UnixListener(UnixListenerHandle),
     UnixStream(UnixStreamHandle),
     Ptr(usize),
@@ -243,6 +265,7 @@ impl fmt::Debug for Value {
                 "<Chan len={}>",
                 c.state.try_borrow().map(|s| s.buf.len()).unwrap_or(0)
             ),
+            Value::Mutex(_) => write!(f, "<Mutex>"),
             Value::UnixListener(u) => write!(f, "UnixListener({})", u.path),
             Value::UnixStream(u) => write!(f, "UnixStream({})", u.path),
             Value::Ptr(addr) => {
@@ -368,6 +391,7 @@ impl fmt::Display for Value {
             Value::ProcResult(p) => write!(f, "ProcResult(status={})", p.status),
             Value::ChildProc(p) => write!(f, "ChildProc(pid={})", p.pid),
             Value::Chan(_) => write!(f, "<Chan>"),
+            Value::Mutex(_) => write!(f, "<Mutex>"),
             Value::UnixListener(u) => write!(f, "UnixListener({})", u.path),
             Value::UnixStream(u) => write!(f, "UnixStream({})", u.path),
             Value::Ptr(addr) => {
@@ -432,6 +456,7 @@ impl PartialEq for Value {
             (Value::ProcResult(a), Value::ProcResult(b)) => a == b,
             (Value::ChildProc(a), Value::ChildProc(b)) => Rc::ptr_eq(a, b),
             (Value::Chan(a), Value::Chan(b)) => Rc::ptr_eq(a, b),
+            (Value::Mutex(a), Value::Mutex(b)) => Rc::ptr_eq(a, b),
             (Value::UnixListener(a), Value::UnixListener(b)) => Rc::ptr_eq(a, b),
             (Value::UnixStream(a), Value::UnixStream(b)) => Rc::ptr_eq(a, b),
             (Value::Ptr(a), Value::Ptr(b)) => a == b,

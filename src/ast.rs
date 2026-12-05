@@ -136,6 +136,7 @@ pub enum TypeAnn {
     Result(Box<TypeAnn>, Box<TypeAnn>, Span),
     Task(Box<TypeAnn>, Span),
     Chan(Box<TypeAnn>, Span),
+    Mutex(Box<TypeAnn>, Span),
     Tensor(Vec<DimAnn>, Span),
     Named(String, Span),
 }
@@ -160,6 +161,7 @@ impl TypeAnn {
             | TypeAnn::Result(_, _, s)
             | TypeAnn::Task(_, s)
             | TypeAnn::Chan(_, s)
+            | TypeAnn::Mutex(_, s)
             | TypeAnn::Tensor(_, s)
             | TypeAnn::Named(_, s) => *s,
         }

@@ -31,6 +31,8 @@ pub fn lower_program(
         source,
         checked,
         errors: Vec::new(),
+        extra_fns: Vec::new(),
+        thunk_counter: 0,
     };
     let prog = lowerer.lower();
     if lowerer.errors.is_empty() {
@@ -44,6 +46,8 @@ pub(super) struct Lowerer<'a> {
     pub(super) source: &'a SourceFile,
     pub(super) checked: &'a CheckedProgram,
     pub(super) errors: Vec<Diagnostic>,
+    pub(super) extra_fns: Vec<IrFn>,
+    pub(super) thunk_counter: usize,
 }
 
 impl<'a> Lowerer<'a> {
@@ -151,6 +155,11 @@ impl<'a> Lowerer<'a> {
             Type::ProcResult => IrType::ProcResult,
             Type::Request => IrType::Request,
             Type::Response => IrType::Response,
+            Type::Task(inner) => IrType::Task(Box::new(self.type_to_ir(inner, span))),
+            Type::Chan(inner) => IrType::Chan(Box::new(self.type_to_ir(inner, span))),
+            Type::Mutex(inner) => IrType::Mutex(Box::new(self.type_to_ir(inner, span))),
+            Type::UnixListener => IrType::UnixListener,
+            Type::UnixStream => IrType::UnixStream,
             other => {
                 self.unsupported(span, &format!("tipe {}", other));
                 IrType::Void
@@ -169,10 +178,16 @@ impl<'a> Lowerer<'a> {
             | Type::UncheckedTensor { .. }
             | Type::ProcResult
             | Type::Request
-            | Type::Response => {
+            | Type::Response
+            | Type::UnixListener
+            | Type::UnixStream => {
                 true
             }
-            Type::List(inner) | Type::Option(inner) => self.type_is_native(inner, visiting),
+            Type::List(inner)
+            | Type::Option(inner)
+            | Type::Task(inner)
+            | Type::Chan(inner)
+            | Type::Mutex(inner) => self.type_is_native(inner, visiting),
             Type::Map(k, v) | Type::Result(k, v) => {
                 self.type_is_native(k, visiting) && self.type_is_native(v, visiting)
             }
@@ -322,6 +337,8 @@ impl<'a> Lowerer<'a> {
                 _ => {}
             }
         }
+
+        functions.append(&mut self.extra_fns);
 
         IrProgram {
             schemas,

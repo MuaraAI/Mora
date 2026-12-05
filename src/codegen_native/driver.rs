@@ -121,6 +121,8 @@ pub fn compile_native(
     let needs_sqlite = super::sys_types::program_uses_db(&ir);
     let needs_prod = super::sys_types::program_uses_prod(&ir);
     let needs_http = super::sys_types::program_uses_http(&ir);
+    let needs_unix = super::sys_types::program_uses_unix(&ir);
+    let needs_conc = super::sys_types::program_uses_conc(&ir);
     let is_windows = cfg!(target_os = "windows");
     let env_cc = std::env::var("MORA_CC").ok();
     let (cc_bin, is_msvc) = select_c_compiler(env_cc.as_deref(), is_windows);
@@ -130,9 +132,14 @@ pub fn compile_native(
         if needs_prod && !has_link_named(&effective_links, "bcrypt") {
             effective_links.push("bcrypt".to_string());
         }
-        if needs_http && !has_link_named(&effective_links, "ws2_32") {
+        if (needs_http || needs_unix || needs_conc) && !has_link_named(&effective_links, "ws2_32") {
             effective_links.push("ws2_32".to_string());
         }
+        if needs_http && !has_link_named(&effective_links, "winhttp") {
+            effective_links.push("winhttp".to_string());
+        }
+    } else if needs_http && !has_link_named(&effective_links, "dl") {
+        effective_links.push("-ldl".to_string());
     }
     if needs_sqlite {
         if let Some(sqlite_dir) = resolve_bundled_sqlite_dir() {

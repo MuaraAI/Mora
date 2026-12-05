@@ -427,6 +427,86 @@ impl<'a> Checker<'a> {
                     }
                     return Some(Type::I64);
                 }
+                (Type::Mutex(inner), "get") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.get()' pada Mutex tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(*inner);
+                }
+                (Type::Mutex(inner), "set") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.set()' membutuhkan 1 argumen bertipe {}, ditemukan {}",
+                                inner,
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &inner, "nilai '.set'", ctx);
+                    return Some(Type::Void);
+                }
+                (Type::Mutex(inner), "swap") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.swap()' membutuhkan 1 argumen bertipe {}, ditemukan {}",
+                                inner,
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &inner, "nilai '.swap'", ctx);
+                    return Some(*inner);
+                }
+                (Type::Mutex(_), "lock") | (Type::Mutex(_), "unlock") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.{}()' tidak menerima argumen, ditemukan {}",
+                                field,
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Void);
+                }
+                (Type::Mutex(_), "try_lock") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.try_lock()' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Bool);
+                }
                 (Type::UnixListener, "accept") => {
                     if args.len() > 1 {
                         self.error(

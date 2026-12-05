@@ -18,7 +18,7 @@ use std::sync::atomic::AtomicUsize;
 use crate::gpu::{
     emit_c99_vulkan_runtime, emit_cuda_gpu_runtime, emit_metal_gpu_runtime, GpuTarget,
 };
-use crate::ir::{IrInstr, IrProgram, IrType};
+use crate::ir::{IrEnum, IrInstr, IrProgram, IrSchema, IrType};
 
 pub use driver::compile_native;
 pub use hybrid::{compile_hybrid_worker, emit_c99_hybrid_worker};
@@ -26,9 +26,9 @@ pub use hybrid::{compile_hybrid_worker, emit_c99_hybrid_worker};
 use emit_fn::emit_fn;
 use serde_helpers::{emit_server_adapters, emit_sys_type_helpers};
 use sys_types::{
-    c_type, c_type_mode, emit_c_header_schema_typedefs, emit_composite_typedefs, is_c_abi_type,
-    program_uses_db, program_uses_http, program_uses_mcp, program_uses_os, program_uses_prod,
-    program_uses_sys,
+    c_type, c_type_mode, emit_c_header_schema_typedefs, emit_composite_typedefs, ir_type_mangle,
+    is_c_abi_type, program_uses_conc, program_uses_db, program_uses_http, program_uses_mcp,
+    program_uses_os, program_uses_prod, program_uses_sys, program_uses_unix, type_contains_cow,
 };
 
 pub(super) static TMP_C_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -43,6 +43,8 @@ const C99_PROD_RUNTIME: &str = include_str!("runtime/prod.c");
 const C99_DB_RUNTIME: &str = include_str!("runtime/db.c");
 const C99_HTTP_RUNTIME: &str = include_str!("runtime/http.c");
 const C99_MCP_RUNTIME: &str = include_str!("runtime/mcp.c");
+const C99_UNIX_RUNTIME: &str = include_str!("runtime/unix.c");
+const C99_CONC_RUNTIME: &str = include_str!("runtime/conc.c");
 
 #[derive(Debug, Clone, Default)]
 pub struct NativeBuildOptions {
@@ -156,6 +158,8 @@ pub(super) fn emit_c99_definitions_mode(
     let uses_db = program_uses_db(program);
     let uses_http = program_uses_http(program);
     let uses_mcp = program_uses_mcp(program);
+    let uses_unix = program_uses_unix(program);
+    let uses_conc = program_uses_conc(program);
     let uses_sys = program_uses_sys(program);
     if uses_sys {
         out.push_str(C99_SYS_RUNTIME);
@@ -182,6 +186,17 @@ pub(super) fn emit_c99_definitions_mode(
             out.push_str("#define MORA_HAS_HTTP\n");
         }
         out.push_str(C99_MCP_RUNTIME);
+        out.push('\n');
+    }
+    if uses_unix {
+        out.push_str(C99_UNIX_RUNTIME);
+        out.push('\n');
+    }
+    if uses_conc {
+        if uses_unix {
+            out.push_str("#define MORA_HAS_UNIX 1\n");
+        }
+        out.push_str(C99_CONC_RUNTIME);
         out.push('\n');
     }
 
@@ -260,10 +275,11 @@ pub(super) fn emit_c99_definitions_mode(
     out.push('\n');
 
     emit_server_adapters(out, program, uses_autograd, true);
+    emit_spawn_trampolines(out, program, uses_autograd, uses_sys, &schema_map, &enum_map);
 
     // Function definitions
-    for func in &program.functions {
-        emit_fn(out, func, uses_autograd, uses_sys, &schema_map, &enum_map, gpu);
+    for (fn_idx, func) in program.functions.iter().enumerate() {
+        emit_fn(out, func, fn_idx, uses_autograd, uses_sys, &schema_map, &enum_map, gpu);
     }
 
     emit_server_adapters(out, program, uses_autograd, false);
@@ -463,26 +479,40 @@ MORA_EXPORT void mora_free_str(char *s) {
         };
         let ag_cleanup = if uses_autograd { "\n    mora_ag_free();" } else { "" };
         let db_cleanup = if uses_db { "\n    mora_db_free();" } else { "" };
+        let conc_cleanup = if program_uses_conc(program) {
+            "\n    mora_conc_free();"
+        } else {
+            ""
+        };
+        let unix_cleanup = if program_uses_unix(program) {
+            "\n    mora_unix_free();"
+        } else {
+            ""
+        };
         let sys_cleanup = if uses_sys { "\n    mora_sys_free();" } else { "" };
         let win_bin_stdio = "\n#if defined(_WIN32)\n    _setmode(_fileno(stdout), _O_BINARY);\n    _setmode(_fileno(stderr), _O_BINARY);\n#endif";
         if uses_os {
             let _ = writeln!(
                 out,
-                "int main(int argc, char **argv) {{{}\n    g_mora_argc = argc;\n    g_mora_argv = argv;\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
+                "int main(int argc, char **argv) {{{}\n    g_mora_argc = argc;\n    g_mora_argv = argv;\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}{}{}{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
                 win_bin_stdio,
                 ag_cleanup,
                 gpu_cleanup,
                 db_cleanup,
+                conc_cleanup,
+                unix_cleanup,
                 sys_cleanup
             );
         } else {
             let _ = writeln!(
                 out,
-                "int main(void) {{{}\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
+                "int main(void) {{{}\n    MoraArenaPool pool = {{NULL, 0}};\n    mora_fn_main(&pool, 0);{}{}{}{}{}{}\n    mora_pool_free(&pool);\n    return 0;\n}}",
                 win_bin_stdio,
                 ag_cleanup,
                 gpu_cleanup,
                 db_cleanup,
+                conc_cleanup,
+                unix_cleanup,
                 sys_cleanup
             );
         }
@@ -567,5 +597,75 @@ void mora_free_str(char *s);
 "#,
     );
     out
+}
+
+fn emit_spawn_trampolines(
+    out: &mut String,
+    program: &IrProgram,
+    uses_autograd: bool,
+    uses_sys: bool,
+    schema_map: &BTreeMap<String, &IrSchema>,
+    enum_map: &BTreeMap<String, &IrEnum>,
+) {
+    for (fn_idx, func) in program.functions.iter().enumerate() {
+        for (instr_idx, instr) in func.instrs.iter().enumerate() {
+            if let IrInstr::Spawn {
+                func_name,
+                arg_tys,
+                ret_ty,
+                ..
+            } = instr
+            {
+                let ctx_name = format!("MoraSpawnCtx_{}_{}", fn_idx, instr_idx);
+                let entry_name = format!("mora_spawn_entry_{}_{}", fn_idx, instr_idx);
+                let _ = writeln!(out, "typedef struct {{");
+                let _ = writeln!(out, "    MoraTask base;");
+                if *ret_ty != IrType::Void {
+                    let _ = writeln!(out, "    {} result;", c_type_mode(ret_ty, uses_autograd));
+                }
+                for (ai, aty) in arg_tys.iter().enumerate() {
+                    let _ = writeln!(out, "    {} a{};", c_type_mode(aty, uses_autograd), ai);
+                }
+                let _ = writeln!(out, "}} {};", ctx_name);
+                let _ = writeln!(out, "static void {}(MoraTask *_t) {{", entry_name);
+                let _ = writeln!(out, "    {} *ctx = ({} *)_t;", ctx_name, ctx_name);
+                let _ = writeln!(out, "    MoraArenaPool pool = {{NULL, 0}};");
+                let mut call_args = vec!["&pool".to_string(), "0".to_string()];
+                for ai in 0..arg_tys.len() {
+                    call_args.push(format!("ctx->a{}", ai));
+                }
+                let call_expr = format!("{}({})", c_fn_ident(func_name), call_args.join(", "));
+                if *ret_ty == IrType::Void {
+                    let _ = writeln!(out, "    {};", call_expr);
+                } else {
+                    let rct = c_type_mode(ret_ty, uses_autograd);
+                    let _ = writeln!(out, "    {} res = {};", rct, call_expr);
+                    if uses_sys && matches!(ret_ty, IrType::Tensor { .. }) {
+                        if uses_autograd {
+                            let _ = writeln!(
+                                out,
+                                "    res.t = mora_tensor_promote(&g_mora_sys_arena, res.t);"
+                            );
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "    res = mora_tensor_promote(&g_mora_sys_arena, res);"
+                            );
+                        }
+                    }
+                    if uses_sys && type_contains_cow(ret_ty, schema_map, enum_map) {
+                        let _ = writeln!(
+                            out,
+                            "    mora_mark_shared_{}(&res);",
+                            ir_type_mangle(ret_ty)
+                        );
+                    }
+                    let _ = writeln!(out, "    ctx->result = res;");
+                }
+                let _ = writeln!(out, "    mora_pool_free(&pool);");
+                let _ = writeln!(out, "}}\n");
+            }
+        }
+    }
 }
 

@@ -628,7 +628,12 @@ pub(super) fn emit_stdlib_and_server_op(
                 | IrType::Response
                 | IrType::Option(_)
                 | IrType::Result(_, _)
-                | IrType::Enum(_) => {
+                | IrType::Enum(_)
+                | IrType::Task(_)
+                | IrType::Chan(_)
+                | IrType::Mutex(_)
+                | IrType::UnixListener
+                | IrType::UnixStream => {
                     let m = ir_type_mangle(ty);
                     let _ = writeln!(
                         out,

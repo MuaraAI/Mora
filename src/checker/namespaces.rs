@@ -431,6 +431,10 @@ impl<'a> Checker<'a> {
                             | Type::Request
                             | Type::Response
                             | Type::Task(_)
+                            | Type::Chan(_)
+                            | Type::Mutex(_)
+                            | Type::UnixListener
+                            | Type::UnixStream
                             | Type::UncheckedTensor { .. }
                     ) {
                         self.error(
@@ -1270,6 +1274,31 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Chan(Box::new(elem_ty)))
             }
+            ("sync", "mutex") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'sync.mutex' membutuhkan 1 argumen nilai awal, ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                let init_ty = self.check_expr(&args[0], None, ctx)?;
+                if matches!(init_ty, Type::Void | Type::Error | Type::UncheckedTensor { .. }) {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("tipe '{}' tidak dapat dibungkus dengan 'sync.mutex'", init_ty),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Mutex(Box::new(init_ty)))
+            }
             ("proc", "run") | ("proc", "spawn") => {
                 let is_spawn = method == "spawn";
                 let ctx_name = if is_spawn { "proc.spawn" } else { "proc.run" };
@@ -1943,6 +1972,7 @@ impl<'a> Checker<'a> {
                                 | Type::Response
                                 | Type::Task(_)
                                 | Type::Chan(_)
+                                | Type::Mutex(_)
                                 | Type::UnixListener
                                 | Type::UnixStream
                                 | Type::UncheckedTensor { .. }

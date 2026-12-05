@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::span::Span;
@@ -150,10 +150,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 self.parent.unsupported(expr.span, "type argument");
                 (self.alloc_reg(), Type::Void)
             }
-            ExprKind::Spawn(_) => {
-                self.parent.unsupported(expr.span, "spawn / Task");
-                (self.alloc_reg(), Type::Void)
-            }
+            ExprKind::Spawn(inner) => self.lower_spawn(inner, expr.span),
             ExprKind::EnumCtor {
                 enum_name,
                 variant,
@@ -163,10 +160,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             ExprKind::Match { scrutinee, arms } => {
                 self.lower_match(scrutinee, arms, expr.span, expected)
             }
-            ExprKind::Select { .. } => {
-                self.parent.unsupported(expr.span, "select");
-                (self.alloc_reg(), Type::Void)
-            }
+            ExprKind::Select { arms } => self.lower_select(arms, expr.span, expected),
             ExprKind::TryOp(inner) => self.lower_try_op(inner, expr.span, expected),
             ExprKind::StructLit { name, fields, .. } => {
                 let target_name = self.resolve_target_name(name).to_string();
@@ -984,6 +978,446 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             None => {
                                 let ir_ty = self.parent.type_to_ir(&arm_ty, expr.span);
                                 let vid = self.alloc_temp_var("__match_res", ir_ty.clone());
+                                res_slot = Some((vid, ir_ty.clone(), arm_ty));
+                                (vid, ir_ty)
+                            }
+                        };
+                        self.instrs.push(IrInstr::StoreVar {
+                            var: vid,
+                            src: arm_r,
+                            ty: ir_ty,
+                        });
+                    }
+                }
+            }
+
+            self.scopes.pop();
+            self.instrs.push(IrInstr::Jump(end_lbl));
+            if let Some(nl) = next_lbl {
+                self.instrs.push(IrInstr::Label(nl));
+            }
+        }
+
+        self.instrs.push(IrInstr::Label(end_lbl));
+        if let Some((vid, ir_ty, sem_ty)) = res_slot {
+            let dst = self.alloc_reg();
+            self.instrs.push(IrInstr::LoadVar {
+                dst,
+                var: vid,
+                ty: ir_ty,
+            });
+            (dst, sem_ty)
+        } else {
+            (self.alloc_reg(), Type::Void)
+        }
+    }
+
+    fn lower_spawn(&mut self, inner: &Expr, span: Span) -> (Reg, Type) {
+        if let ExprKind::Call { callee, args } = &inner.kind {
+            if let ExprKind::Ident(fn_name) = &callee.kind {
+                if let Some(sig) = self
+                    .parent
+                    .checked
+                    .functions
+                    .get(fn_name)
+                    .filter(|s| !s.is_extern)
+                    .cloned()
+                {
+                    let mut sym_map: HashMap<String, Dim> = HashMap::new();
+                    let mut arg_regs = Vec::with_capacity(args.len());
+                    let mut arg_ir_tys = Vec::with_capacity(args.len());
+                    let mut arg_types = Vec::with_capacity(args.len());
+                    for ((_, pty), a) in sig.params.iter().zip(args.iter()) {
+                        let (mut ar, aty) = self.lower_expr_expected(a, Some(pty));
+                        if matches!(pty, Type::List(_)) {
+                            ar = self.coerce_shape_to_list(ar);
+                        }
+                        let ir_ty = self.parent.type_to_ir(&aty, a.span);
+                        arg_regs.push(ar);
+                        arg_ir_tys.push(ir_ty);
+                        arg_types.push((pty.clone(), aty));
+                    }
+                    for (pty, aty) in &arg_types {
+                        if let (Type::Tensor(pd), Type::Tensor(ad)) = (pty, aty) {
+                            for (p_dim, a_dim) in pd.iter().zip(ad.iter()) {
+                                if let Dim::Sym(s) = p_dim {
+                                    sym_map.entry(s.clone()).or_insert_with(|| a_dim.clone());
+                                }
+                            }
+                        }
+                    }
+                    for (pty, aty) in &arg_types {
+                        if let (Type::Tensor(pd), Type::Tensor(ad)) = (pty, aty) {
+                            for (p_dim, a_dim) in pd.iter().zip(ad.iter()) {
+                                if matches!(p_dim, Dim::BinOp { .. }) {
+                                    if let Dim::Lit(target) = a_dim {
+                                        let sub = p_dim.substitute(&sym_map);
+                                        if let Some((sym, val)) = sub.solve_linear_eq(*target) {
+                                            sym_map.entry(sym).or_insert(Dim::Lit(val));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let ret_sem = substitute_dims(&sig.return_type, &sym_map);
+                    let ret_ir = self.parent.type_to_ir(&ret_sem, span);
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::Spawn {
+                        dst,
+                        func_name: fn_name.clone(),
+                        args: arg_regs,
+                        arg_tys: arg_ir_tys,
+                        ret_ty: ret_ir,
+                    });
+                    return (dst, Type::Task(Box::new(ret_sem)));
+                }
+            }
+        }
+
+        // General spawn thunk synthesis (for methods, enum-style calls, or namespace/extern/builtin calls)
+        let mut captured_regs: Vec<Reg> = Vec::new();
+        let mut captured_params: Vec<(String, IrType, Type)> = Vec::new();
+        let synthetic_expr = match &inner.kind {
+            ExprKind::Call { callee, args } => {
+                let mut idx_counter = 0usize;
+                let new_callee = match &callee.kind {
+                    ExprKind::Field {
+                        object,
+                        field,
+                        field_span,
+                    } => {
+                        let is_ns_or_type = if let ExprKind::Ident(id) = &object.kind {
+                            self.lookup_var(id).is_none()
+                        } else {
+                            false
+                        };
+                        if is_ns_or_type {
+                            let resolved_obj = match &object.kind {
+                                ExprKind::Ident(id) if id == "Self" => Expr {
+                                    kind: ExprKind::Ident(
+                                        self.resolve_target_name(id).to_string(),
+                                    ),
+                                    span: object.span,
+                                },
+                                _ => (**object).clone(),
+                            };
+                            Expr {
+                                kind: ExprKind::Field {
+                                    object: Box::new(resolved_obj),
+                                    field: field.clone(),
+                                    field_span: *field_span,
+                                },
+                                span: callee.span,
+                            }
+                        } else {
+                            let (mut r, ty) = self.lower_expr(object);
+                            r = self.coerce_shape_to_list(r);
+                            let ir_ty = self.parent.type_to_ir(&ty, object.span);
+                            let pname = format!("__sp_arg_{}", idx_counter);
+                            idx_counter += 1;
+                            captured_regs.push(r);
+                            captured_params.push((pname.clone(), ir_ty, ty));
+                            Expr {
+                                kind: ExprKind::Field {
+                                    object: Box::new(Expr {
+                                        kind: ExprKind::Ident(pname),
+                                        span: object.span,
+                                    }),
+                                    field: field.clone(),
+                                    field_span: *field_span,
+                                },
+                                span: callee.span,
+                            }
+                        }
+                    }
+                    _ => (**callee).clone(),
+                };
+
+                let mut new_args = Vec::with_capacity(args.len());
+                for a in args {
+                    if self.is_spawn_type_arg(a) {
+                        new_args.push(a.clone());
+                    } else {
+                        let (mut r, ty) = self.lower_expr(a);
+                        r = self.coerce_shape_to_list(r);
+                        let ir_ty = self.parent.type_to_ir(&ty, a.span);
+                        let pname = format!("__sp_arg_{}", idx_counter);
+                        idx_counter += 1;
+                        captured_regs.push(r);
+                        captured_params.push((pname.clone(), ir_ty, ty));
+                        new_args.push(Expr {
+                            kind: ExprKind::Ident(pname),
+                            span: a.span,
+                        });
+                    }
+                }
+                Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(new_callee),
+                        args: new_args,
+                    },
+                    span: inner.span,
+                }
+            }
+            ExprKind::EnumCtor {
+                enum_name,
+                enum_span,
+                variant,
+                variant_span,
+                args,
+                has_parens,
+            } => {
+                let target_name = self.resolve_target_name(enum_name).to_string();
+                let mut new_args = Vec::with_capacity(args.len());
+                for (i, a) in args.iter().enumerate() {
+                    let (mut r, ty) = self.lower_expr(a);
+                    r = self.coerce_shape_to_list(r);
+                    let ir_ty = self.parent.type_to_ir(&ty, a.span);
+                    let pname = format!("__sp_arg_{}", i);
+                    captured_regs.push(r);
+                    captured_params.push((pname.clone(), ir_ty, ty));
+                    new_args.push(Expr {
+                        kind: ExprKind::Ident(pname),
+                        span: a.span,
+                    });
+                }
+                Expr {
+                    kind: ExprKind::EnumCtor {
+                        enum_name: target_name,
+                        enum_span: *enum_span,
+                        variant: variant.clone(),
+                        variant_span: *variant_span,
+                        args: new_args,
+                        has_parens: *has_parens,
+                    },
+                    span: inner.span,
+                }
+            }
+            _ => {
+                self.parent.unsupported(span, "spawn ekspresi ini");
+                return (self.alloc_reg(), Type::Void);
+            }
+        };
+
+        let thunk_id = self.parent.thunk_counter;
+        self.parent.thunk_counter += 1;
+        let thunk_name = format!("__mora_spawn_thunk_{}", thunk_id);
+
+        let mut thunk_low = FnLowerer {
+            parent: self.parent,
+            next_reg: 0,
+            next_var: 0,
+            next_label: 0,
+            next_loop: 0,
+            locals: Vec::new(),
+            scopes: vec![HashMap::new()],
+            loop_stack: Vec::new(),
+            instrs: Vec::new(),
+            sig_syms: HashMap::new(),
+            ret_sem_ty: Type::Void,
+            reg_is_shape_list: HashSet::new(),
+            impl_target: self.impl_target.clone(),
+        };
+        let mut params = Vec::with_capacity(captured_params.len());
+        let mut arg_ir_tys = Vec::with_capacity(captured_params.len());
+        for (pname, ir_ty, sem_ty) in &captured_params {
+            let vid = thunk_low.alloc_var(pname, ir_ty.clone(), sem_ty.clone());
+            params.push((vid, ir_ty.clone()));
+            arg_ir_tys.push(ir_ty.clone());
+        }
+        let (res_r, ret_sem) = thunk_low.lower_expr(&synthetic_expr);
+        let ret_ir = thunk_low.parent.type_to_ir(&ret_sem, span);
+        thunk_low.ret_sem_ty = ret_sem.clone();
+        if ret_ir == IrType::Void {
+            thunk_low.instrs.push(IrInstr::Return(None));
+        } else {
+            let coerced = thunk_low.coerce_shape_to_list(res_r);
+            thunk_low.instrs.push(IrInstr::Return(Some((coerced, ret_ir.clone()))));
+        }
+        let thunk_fn = IrFn {
+            name: thunk_name.clone(),
+            mut_self: false,
+            params,
+            locals: thunk_low.locals,
+            ret_ty: ret_ir.clone(),
+            instrs: thunk_low.instrs,
+            num_regs: thunk_low.next_reg,
+        };
+        self.parent.extra_fns.push(thunk_fn);
+
+        let dst = self.alloc_reg();
+        self.instrs.push(IrInstr::Spawn {
+            dst,
+            func_name: thunk_name,
+            args: captured_regs,
+            arg_tys: arg_ir_tys,
+            ret_ty: ret_ir,
+        });
+        (dst, Type::Task(Box::new(ret_sem)))
+    }
+
+    fn is_spawn_type_arg(&self, arg: &Expr) -> bool {
+        if self
+            .parent
+            .checked
+            .resolved_type_args
+            .contains_key(&(arg.span.start, arg.span.end))
+        {
+            return true;
+        }
+        match &arg.kind {
+            ExprKind::TypeArg(_) => true,
+            ExprKind::Ident(name) => {
+                self.lookup_var(name).is_none()
+                    && (self.parent.checked.schemas.contains_key(name)
+                        || self.parent.checked.enums.contains_key(name))
+            }
+            _ => false,
+        }
+    }
+
+    fn lower_select(
+        &mut self,
+        arms: &[SelectArm],
+        span: Span,
+        expected: Option<&Type>,
+    ) -> (Reg, Type) {
+        let mut ir_arms = Vec::with_capacity(arms.len());
+        let mut bound_regs: Vec<Option<(Reg, Type)>> = Vec::with_capacity(arms.len());
+
+        for arm in arms {
+            match &arm.source {
+                SelectSource::ChanRecv(ch_expr) => {
+                    let (ch_r, ch_ty) = self.lower_expr(ch_expr);
+                    let Type::Chan(elem_sem) = ch_ty else {
+                        self.parent.unsupported(ch_expr.span, "select .recv() non-chan");
+                        return (self.alloc_reg(), Type::Void);
+                    };
+                    let elem_ir = self.parent.type_to_ir(&elem_sem, ch_expr.span);
+                    let out_dst = self.alloc_reg();
+                    ir_arms.push(IrSelectArm::ChanRecv {
+                        chan: ch_r,
+                        out_dst,
+                        elem_ty: elem_ir,
+                    });
+                    bound_regs.push(Some((out_dst, Type::Option(elem_sem))));
+                }
+                SelectSource::UnixAccept(srv_expr) => {
+                    let (ul_r, _) = self.lower_expr(srv_expr);
+                    let out_dst = self.alloc_reg();
+                    ir_arms.push(IrSelectArm::UnixAccept {
+                        listener: ul_r,
+                        out_dst,
+                    });
+                    bound_regs.push(Some((
+                        out_dst,
+                        Type::Option(Box::new(Type::UnixStream)),
+                    )));
+                }
+                SelectSource::ReadLine(src_expr) => {
+                    let (src_r, src_ty) = self.lower_expr(src_expr);
+                    if src_ty != Type::UnixStream {
+                        self.parent
+                            .unsupported(src_expr.span, "select ChildProc.read_line()");
+                        return (self.alloc_reg(), Type::Void);
+                    }
+                    let out_dst = self.alloc_reg();
+                    ir_arms.push(IrSelectArm::UnixReadLine {
+                        stream: src_r,
+                        out_dst,
+                    });
+                    bound_regs.push(Some((out_dst, Type::Option(Box::new(Type::Str)))));
+                }
+                SelectSource::ChildStderr(proc_expr) => {
+                    self.parent
+                        .unsupported(proc_expr.span, "select ChildProc.read_stderr_line()");
+                    return (self.alloc_reg(), Type::Void);
+                }
+                SelectSource::Timeout(ms_expr) => {
+                    let (ms_r, _) = self.lower_expr_expected(ms_expr, Some(&Type::I64));
+                    ir_arms.push(IrSelectArm::Timeout { ms: ms_r });
+                    bound_regs.push(None);
+                }
+                SelectSource::Default(_) => {
+                    ir_arms.push(IrSelectArm::Default);
+                    bound_regs.push(None);
+                }
+            }
+        }
+
+        let winner_dst = self.alloc_reg();
+        self.instrs.push(IrInstr::SelectWait {
+            winner_dst,
+            arms: ir_arms,
+        });
+
+        let end_lbl = self.alloc_label();
+        let mut res_slot: Option<(VarId, IrType, Type)> =
+            expected.filter(|t| **t != Type::Void).map(|t| {
+                let ir_ty = self.parent.type_to_ir(t, span);
+                let vid = self.alloc_temp_var("__select_res", ir_ty.clone());
+                (vid, ir_ty, t.clone())
+            });
+
+        for (idx, (arm, bound)) in arms.iter().zip(bound_regs).enumerate() {
+            let is_last = idx + 1 == arms.len();
+            let next_lbl = if is_last {
+                None
+            } else {
+                Some(self.alloc_label())
+            };
+            if let Some(nl) = next_lbl {
+                let lit_r = self.alloc_reg();
+                self.instrs.push(IrInstr::ConstInt {
+                    dst: lit_r,
+                    val: idx as i64,
+                });
+                let cmp_r = self.alloc_reg();
+                self.instrs.push(IrInstr::Binary {
+                    dst: cmp_r,
+                    op: BinaryOp::Eq,
+                    lhs: winner_dst,
+                    rhs: lit_r,
+                    lhs_ty: IrType::I64,
+                    rhs_ty: IrType::I64,
+                    out_ty: IrType::Bool,
+                    region: ArenaRegion::Frame,
+                });
+                self.instrs.push(IrInstr::JumpIfFalse {
+                    cond: cmp_r,
+                    target: nl,
+                });
+            }
+
+            self.scopes.push(HashMap::new());
+            if let (Some((bname, _)), Some((out_r, b_sem_ty))) = (&arm.binding, bound) {
+                if bname != "_" {
+                    let b_ir_ty = self.parent.type_to_ir(&b_sem_ty, arm.span);
+                    let vid = self.alloc_var(bname, b_ir_ty.clone(), b_sem_ty);
+                    self.instrs.push(IrInstr::StoreVar {
+                        var: vid,
+                        src: out_r,
+                        ty: b_ir_ty,
+                    });
+                }
+            }
+
+            match &arm.body {
+                MatchArmBody::Block(block) => {
+                    self.lower_block(block, false);
+                }
+                MatchArmBody::Expr(expr) => {
+                    let hint_ty = res_slot.as_ref().map(|(_, _, st)| st.clone());
+                    let (mut arm_r, arm_ty) =
+                        self.lower_expr_expected(expr, hint_ty.as_ref().or(expected));
+                    arm_r = self.coerce_shape_to_list(arm_r);
+                    if arm_ty != Type::Void {
+                        let (vid, ir_ty) = match &res_slot {
+                            Some((vid, ir_ty, _)) => (*vid, ir_ty.clone()),
+                            None => {
+                                let ir_ty = self.parent.type_to_ir(&arm_ty, expr.span);
+                                let vid = self.alloc_temp_var("__select_res", ir_ty.clone());
                                 res_slot = Some((vid, ir_ty.clone(), arm_ty));
                                 (vid, ir_ty)
                             }

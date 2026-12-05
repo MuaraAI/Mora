@@ -1390,3 +1390,44 @@ fn main() {
         let out = eval_code(code).expect("sync/async interoperability ok");
         assert_eq!(out, vec!["47:18"]);
     }
+
+    #[test]
+    fn sync_mutex_concurrent_and_reentrant() {
+        let code = r#"
+fn bump(m: Mutex[i64], rounds: i64) -> i64 {
+    var i = 0
+    while i < rounds {
+        m.lock()
+        m.lock()
+        let cur = m.get()
+        m.set(cur + 1)
+        m.unlock()
+        m.unlock()
+        i = i + 1
+    }
+    return rounds
+}
+
+fn main() {
+    let m: Mutex[i64] = sync.mutex(0)
+    assert(m.try_lock())
+    assert(m.try_lock())
+    let prev = m.swap(5)
+    assert_eq(prev, 0)
+    assert_eq(m.get(), 5)
+    m.unlock()
+    m.unlock()
+
+    var tasks: list[Task[i64]] = []
+    for _w in 0..4 {
+        tasks.push(spawn bump(m, 25))
+    }
+    for t in tasks {
+        let _r = join(t)
+    }
+    print(m.get())
+}
+"#;
+        let out = eval_code(code).expect("sync_mutex_concurrent_and_reentrant ok");
+        assert_eq!(out, vec!["105"]);
+    }

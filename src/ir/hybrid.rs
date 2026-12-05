@@ -58,6 +58,21 @@ fn instr_is_hybrid_pure(instr: &IrInstr) -> bool {
             | IrInstr::McpDispatchJsonrpc { .. }
             | IrInstr::McpServeStdio { .. }
             | IrInstr::McpServeHttp { .. }
+            | IrInstr::Spawn { .. }
+            | IrInstr::Join { .. }
+            | IrInstr::ChanNew { .. }
+            | IrInstr::ChanSend { .. }
+            | IrInstr::ChanRecv { .. }
+            | IrInstr::ChanClose { .. }
+            | IrInstr::ChanIsClosed { .. }
+            | IrInstr::ChanLen { .. }
+            | IrInstr::MutexNew { .. }
+            | IrInstr::MutexOp { .. }
+            | IrInstr::SelectWait { .. }
+            | IrInstr::UnixListen { .. }
+            | IrInstr::UnixConnect { .. }
+            | IrInstr::UnixOp { .. }
+            | IrInstr::HttpClientRequest { .. }
     )
 }
 
@@ -118,6 +133,8 @@ pub fn lower_hybrid_subset(
         source,
         checked,
         errors: Vec::new(),
+        extra_fns: Vec::new(),
+        thunk_counter: 0,
     };
     let schemas = lowerer.collect_native_schemas();
     let enums = lowerer.collect_native_enums();
