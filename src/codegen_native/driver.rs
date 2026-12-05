@@ -12,7 +12,10 @@ use crate::diagnostic::{codes, Diagnostic, Severity};
 use crate::gpu::{emit_gpu_kernels, plan_gpu_offload, GpuTarget};
 use crate::ir::lower_program;
 
-use super::{emit_c99_with_options, emit_c_header, NativeBuildOptions, TMP_C_COUNTER};
+use super::{
+    emit_c99_runtime_unit, emit_c99_split_user, emit_c99_with_options, emit_c_header,
+    NativeBuildOptions, C99_RUNTIME_PREAMBLE, C99_RUNTIME_PREAMBLE_DECL, TMP_C_COUNTER,
+};
 
 pub fn compile_native(
     source_path: &Path,
@@ -70,8 +73,6 @@ pub fn compile_native(
             ))
         })?;
     }
-    let c_code = emit_c99_with_options(&ir, opts.shared, opts.gpu);
-
     if let Some(hdr_path) = &opts.emit_header {
         if let Some(parent) = hdr_path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -106,6 +107,7 @@ pub fn compile_native(
     }
 
     if opts.emit_c_only {
+        let c_code = emit_c99_with_options(&ir, opts.shared, opts.gpu);
         fs::write(output_path, c_code).map_err(|e| {
             BuildError::Io(format!(
                 "gagal menulis C99 ke '{}': {}",
@@ -116,7 +118,55 @@ pub fn compile_native(
         return Ok(());
     }
 
-    invoke_c_compiler(&c_code, output_path, opts.shared, opts.portable, &opts.links, opts.gpu)
+    let needs_sqlite = super::sys_types::program_uses_db(&ir);
+    let mut effective_links = opts.links.clone();
+    if needs_sqlite
+        && !effective_links.iter().any(|l| {
+            let low = l.to_ascii_lowercase();
+            low == "-lsqlite3" || low == "sqlite3" || low.ends_with("sqlite3.lib")
+        })
+    {
+        effective_links.push("-lsqlite3".to_string());
+    }
+
+    let is_windows = cfg!(target_os = "windows");
+    let env_cc = std::env::var("MORA_CC").ok();
+    let (cc_bin, is_msvc) = select_c_compiler(env_cc.as_deref(), is_windows);
+
+    if !opts.gpu.is_enabled() && !is_msvc {
+        let rt_obj = ensure_cached_runtime_obj(&cc_bin, is_windows, opts.shared, opts.portable)?;
+        let c_code = emit_c99_split_user(&ir, opts.shared, opts.gpu);
+        let mut links_with_rt = Vec::with_capacity(1 + effective_links.len());
+        links_with_rt.push(rt_obj.to_string_lossy().into_owned());
+        links_with_rt.extend(effective_links.iter().cloned());
+        return invoke_c_compiler_with(
+            &cc_bin,
+            is_msvc,
+            is_windows,
+            &c_code,
+            output_path,
+            opts.shared,
+            opts.portable,
+            opts.fast,
+            &links_with_rt,
+            opts.gpu,
+        );
+    }
+
+    let c_code = emit_c99_with_options(&ir, opts.shared, opts.gpu);
+
+    invoke_c_compiler_with(
+        &cc_bin,
+        is_msvc,
+        is_windows,
+        &c_code,
+        output_path,
+        opts.shared,
+        opts.portable,
+        opts.fast,
+        &effective_links,
+        opts.gpu,
+    )
 }
 
 fn is_msvc_binary(bin: &str) -> bool {
@@ -164,11 +214,14 @@ pub(crate) fn configure_c_compiler_args(
     output_path: &Path,
     shared: bool,
     portable: bool,
+    fast: bool,
     links: &[String],
     gpu: GpuTarget,
 ) {
     if is_msvc {
-        cmd.arg("/nologo").arg("/O2").arg("/std:c11");
+        cmd.arg("/nologo")
+            .arg(if fast { "/O1" } else { "/O2" })
+            .arg("/std:c11");
         if shared {
             cmd.arg("/LD");
         }
@@ -191,7 +244,7 @@ pub(crate) fn configure_c_compiler_args(
         return;
     }
 
-    cmd.arg("-std=c99").arg("-O3");
+    cmd.arg("-std=c99").arg(if fast { "-O1" } else { "-O3" });
     if !is_windows {
         cmd.arg("-pthread");
     }
@@ -225,11 +278,125 @@ pub(crate) fn configure_c_compiler_args(
     }
 }
 
-pub(super) fn invoke_c_compiler(
+fn fnv1a_64_runtime_key(cc_bin: &str, shared: bool, portable: bool) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let feed = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= b as u64;
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    feed(&mut hash, cc_bin.as_bytes());
+    feed(&mut hash, &[u8::from(shared), u8::from(portable)]);
+    feed(&mut hash, C99_RUNTIME_PREAMBLE_DECL.as_bytes());
+    feed(&mut hash, C99_RUNTIME_PREAMBLE.as_bytes());
+    format!("{:016x}", hash)
+}
+
+fn resolve_runtime_cache_dir() -> std::path::PathBuf {
+    let mut candidates = Vec::new();
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            candidates.push(Path::new(trimmed).join("mora").join("native-rt"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            candidates.push(Path::new(trimmed).join(".cache").join("mora").join("native-rt"));
+        }
+    }
+    candidates.push(std::env::temp_dir().join("mora-native-rt-cache"));
+
+    for dir in &candidates {
+        if fs::create_dir_all(dir).is_ok() {
+            let probe = dir.join(format!(".probe_{}", std::process::id()));
+            if fs::write(&probe, b"").is_ok() {
+                let _ = fs::remove_file(&probe);
+                return dir.clone();
+            }
+        }
+    }
+    std::env::temp_dir()
+}
+
+fn ensure_cached_runtime_obj(
+    cc_bin: &str,
+    is_windows: bool,
+    shared: bool,
+    portable: bool,
+) -> Result<std::path::PathBuf, BuildError> {
+    let key = fnv1a_64_runtime_key(cc_bin, shared, portable);
+    let cache_dir = resolve_runtime_cache_dir();
+    let obj_path = cache_dir.join(format!("mora_rt_{}.o", key));
+    if obj_path.is_file() {
+        return Ok(obj_path);
+    }
+
+    let seq = TMP_C_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_rt = cache_dir.join(format!("mora_rt_src_{}_{}.c", std::process::id(), seq));
+    let tmp_obj = cache_dir.join(format!("mora_rt_tmp_{}_{}.o", std::process::id(), seq));
+    fs::write(&tmp_rt, emit_c99_runtime_unit())
+        .map_err(|e| BuildError::Io(format!("gagal menulis runtime C sementara: {}", e)))?;
+
+    let mut cmd = Command::new(cc_bin);
+    cmd.arg("-std=c99").arg("-O3");
+    if !is_windows {
+        cmd.arg("-pthread");
+    }
+    if !portable {
+        cmd.arg("-march=native");
+    }
+    if shared && !is_windows {
+        cmd.arg("-fPIC");
+    }
+    cmd.arg("-c").arg(&tmp_rt).arg("-o").arg(&tmp_obj);
+    let output = cmd.output();
+    let _ = fs::remove_file(&tmp_rt);
+
+    match output {
+        Ok(out) if out.status.success() => {
+            if let Err(err) = fs::rename(&tmp_obj, &obj_path) {
+                let _ = fs::remove_file(&tmp_obj);
+                if !obj_path.is_file() {
+                    return Err(BuildError::Io(format!(
+                        "gagal menyimpan cache object runtime '{}': {}",
+                        obj_path.display(),
+                        err
+                    )));
+                }
+            }
+            Ok(obj_path)
+        }
+        Ok(out) => {
+            let _ = fs::remove_file(&tmp_obj);
+            Err(BuildError::Io(format!(
+                "kompilasi cache runtime C99 gagal (exit {:?}): {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr)
+            )))
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_obj);
+            Err(BuildError::Io(format!(
+                "gagal menjalankan compiler C (`{}`; dapat diubah lewat `MORA_CC`): {}",
+                cc_bin, e
+            )))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn invoke_c_compiler_with(
+    cc_bin: &str,
+    is_msvc: bool,
+    is_windows: bool,
     c_code: &str,
     output_path: &Path,
     shared: bool,
     portable: bool,
+    fast: bool,
     links: &[String],
     gpu: GpuTarget,
 ) -> Result<(), BuildError> {
@@ -244,14 +411,10 @@ pub(super) fn invoke_c_compiler(
     fs::write(&tmp_c, c_code)
         .map_err(|e| BuildError::Io(format!("gagal menulis file C sementara: {}", e)))?;
 
-    let is_windows = cfg!(target_os = "windows");
-    let env_cc = std::env::var("MORA_CC").ok();
-    let (cc_bin, is_msvc) = select_c_compiler(env_cc.as_deref(), is_windows);
-
     let mut cmd = match gpu {
         GpuTarget::Cuda => {
             let mut c = Command::new("nvcc");
-            c.arg("-O3");
+            c.arg(if fast { "-O1" } else { "-O3" });
             if shared {
                 c.arg("-Xcompiler").arg("-fPIC").arg("-shared");
             }
@@ -274,7 +437,7 @@ pub(super) fn invoke_c_compiler(
         GpuTarget::Metal => {
             let mut c = Command::new("clang++");
             c.arg("-ObjC++")
-                .arg("-O3")
+                .arg(if fast { "-O1" } else { "-O3" })
                 .arg("-framework")
                 .arg("Metal")
                 .arg("-framework")
@@ -287,7 +450,7 @@ pub(super) fn invoke_c_compiler(
             c
         }
         _ => {
-            let mut c = Command::new(&cc_bin);
+            let mut c = Command::new(cc_bin);
             configure_c_compiler_args(
                 &mut c,
                 is_msvc,
@@ -296,6 +459,7 @@ pub(super) fn invoke_c_compiler(
                 output_path,
                 shared,
                 portable,
+                fast,
                 links,
                 gpu,
             );
@@ -339,5 +503,30 @@ pub(super) fn invoke_c_compiler(
             Err(BuildError::Io(format!("{}: {}", hint, e)))
         }
     }
+}
+
+pub(super) fn invoke_c_compiler(
+    c_code: &str,
+    output_path: &Path,
+    shared: bool,
+    portable: bool,
+    links: &[String],
+    gpu: GpuTarget,
+) -> Result<(), BuildError> {
+    let is_windows = cfg!(target_os = "windows");
+    let env_cc = std::env::var("MORA_CC").ok();
+    let (cc_bin, is_msvc) = select_c_compiler(env_cc.as_deref(), is_windows);
+    invoke_c_compiler_with(
+        &cc_bin,
+        is_msvc,
+        is_windows,
+        c_code,
+        output_path,
+        shared,
+        portable,
+        false,
+        links,
+        gpu,
+    )
 }
 

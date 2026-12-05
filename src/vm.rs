@@ -850,7 +850,24 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::OsChmod { .. }
                 | IrInstr::ProcRun { .. }
                 | IrInstr::Eprint { .. }
-                | IrInstr::IoReadLine { .. } => {
+                | IrInstr::IoReadLine { .. }
+                | IrInstr::TimeOp { .. }
+                | IrInstr::CryptoOp { .. }
+                | IrInstr::HttpQueryParam { .. }
+                | IrInstr::TensorCosineSim { .. }
+                | IrInstr::TensorL2Norm { .. }
+                | IrInstr::TensorTopk { .. }
+                | IrInstr::JsonStringify { .. }
+                | IrInstr::JsonParse { .. }
+                | IrInstr::DbOp { .. }
+                | IrInstr::TensorIndex { .. }
+                | IrInstr::HttpHeaderGet { .. }
+                | IrInstr::HttpMakeResponse { .. }
+                | IrInstr::HttpServe { .. }
+                | IrInstr::McpRegisterTool { .. }
+                | IrInstr::McpDispatchJsonrpc { .. }
+                | IrInstr::McpServeStdio { .. }
+                | IrInstr::McpServeHttp { .. } => {
                     return Err(RuntimeError::new(
                         "native",
                         "fitur list[T] / map[K, V] / str.* / fs.* / os.* / proc.* / io.* belum didukung di --vm; gunakan interpreter atau --native",

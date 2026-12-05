@@ -382,6 +382,7 @@ fn main() {
             Path::new("out.dll"),
             true,
             false,
+            false,
             &["user32".to_string()],
             crate::gpu::GpuTarget::None,
         );
@@ -405,6 +406,7 @@ fn main() {
             Path::new("out"),
             false,
             true,
+            false,
             &[],
             crate::gpu::GpuTarget::None,
         );
@@ -417,6 +419,46 @@ fn main() {
         assert!(posix_args.contains(&"-pthread".to_string()));
         assert!(posix_args.contains(&"-lm".to_string()));
         assert!(!posix_args.contains(&"-march=native".to_string()));
+
+        let mut fast_posix_cmd = Command::new("cc");
+        super::driver::configure_c_compiler_args(
+            &mut fast_posix_cmd,
+            false,
+            false,
+            Path::new("tmp.c"),
+            Path::new("out"),
+            false,
+            false,
+            true,
+            &[],
+            crate::gpu::GpuTarget::None,
+        );
+        let fast_args: Vec<String> = fast_posix_cmd
+            .get_args()
+            .map(|a: &OsStr| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(fast_args.contains(&"-O1".to_string()));
+        assert!(!fast_args.contains(&"-O3".to_string()));
+
+        let mut fast_msvc_cmd = Command::new("cl.exe");
+        super::driver::configure_c_compiler_args(
+            &mut fast_msvc_cmd,
+            true,
+            true,
+            Path::new("tmp.c"),
+            Path::new("out.exe"),
+            false,
+            false,
+            true,
+            &[],
+            crate::gpu::GpuTarget::None,
+        );
+        let fast_msvc_args: Vec<String> = fast_msvc_cmd
+            .get_args()
+            .map(|a: &OsStr| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(fast_msvc_args.contains(&"/O1".to_string()));
+        assert!(!fast_msvc_args.contains(&"/O2".to_string()));
     }
 
     #[test]
@@ -451,4 +493,33 @@ fn main() {
         assert!(c.contains("mora_m3_Acc_add("));
         assert!(c.contains("*p_0 = v0;"));
         assert!(c.contains("_mora_mut_self"));
+    }
+
+    #[test]
+    fn emit_c99_split_unit_vs_standalone() {
+        let code = r#"
+fn main() {
+    let a = ones(2, 3)
+    let b = ones(3, 2)
+    print(sum(a @ b))
+}
+"#;
+        let src = SourceFile::new("split_unit.mr", code);
+        let checked = check_source("split_unit.mr", code).unwrap();
+        let mut ir = lower_program(&src, &checked).unwrap();
+        let _ = plan_arenas(&mut ir);
+
+        let standalone = emit_c99(&ir);
+        assert!(!standalone.contains("#define MORA_RT_DECL_ONLY"));
+        assert!(!standalone.contains("#define MORA_RT_IMPL"));
+        assert!(standalone.contains("mora_arena_add_slab"));
+
+        let rt_unit = super::emit_c99_runtime_unit();
+        assert!(rt_unit.contains("#define MORA_RT_IMPL"));
+        assert!(rt_unit.contains("mora_arena_add_slab"));
+
+        let user_unit = super::emit_c99_split_user(&ir, false, crate::gpu::GpuTarget::None);
+        assert!(user_unit.contains("#define MORA_RT_DECL_ONLY"));
+        assert!(!user_unit.contains("mora_arena_add_slab"));
+        assert!(user_unit.contains("mora_fn_main("));
     }

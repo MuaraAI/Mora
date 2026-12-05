@@ -101,6 +101,9 @@ pub enum Command {
         /// Omit -march=native for portable binaries across CPUs
         #[arg(long)]
         portable: bool,
+        /// Compile native user C99 with -O1 against cached -O3 runtime for Go-like build speed
+        #[arg(long)]
+        fast: bool,
         /// Emit C header (.h) declarations for exported Mora functions
         #[arg(long = "emit-header")]
         emit_header: Option<PathBuf>,
@@ -633,6 +636,7 @@ fn execute_clap_cli() -> ExitCode {
             emit_c,
             shared,
             portable,
+            fast,
             emit_header,
             link,
             gpu,
@@ -667,6 +671,7 @@ fn execute_clap_cli() -> ExitCode {
                         emit_c_only: emit_c,
                         shared,
                         portable,
+                        fast,
                         emit_header,
                         links: link,
                         gpu: resolved_gpu,

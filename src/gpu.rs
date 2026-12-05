@@ -327,6 +327,93 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                 }
             }
             IrInstr::Eprint { src, .. } => bump(*src),
+            IrInstr::TimeOp { args, .. }
+            | IrInstr::CryptoOp { args, .. }
+            | IrInstr::DbOp { args, .. } => {
+                for r in args {
+                    bump(*r);
+                }
+            }
+            IrInstr::HttpQueryParam { query, key, .. } => {
+                bump(*query);
+                bump(*key);
+            }
+            IrInstr::TensorCosineSim { a, b, .. } => {
+                bump(*a);
+                bump(*b);
+            }
+            IrInstr::TensorL2Norm { src, .. } | IrInstr::JsonStringify { src, .. } => bump(*src),
+            IrInstr::TensorTopk { scores, k, .. } => {
+                bump(*scores);
+                bump(*k);
+            }
+            IrInstr::JsonParse { raw, .. } => bump(*raw),
+            IrInstr::TensorIndex { src, idx, .. } => {
+                bump(*src);
+                bump(*idx);
+            }
+            IrInstr::HttpHeaderGet { src, name, .. } => {
+                bump(*src);
+                bump(*name);
+            }
+            IrInstr::HttpMakeResponse {
+                status,
+                content_type,
+                body,
+                headers,
+                ..
+            } => {
+                bump(*status);
+                if let Some(c) = content_type {
+                    bump(*c);
+                }
+                bump(*body);
+                if let Some(h) = headers {
+                    bump(*h);
+                }
+            }
+            IrInstr::HttpServe { addr, workers, .. } => {
+                bump(*addr);
+                if let Some(w) = workers {
+                    bump(*w);
+                }
+            }
+            IrInstr::McpRegisterTool {
+                name, description, ..
+            } => {
+                bump(*name);
+                bump(*description);
+            }
+            IrInstr::McpDispatchJsonrpc {
+                body,
+                server_name,
+                server_version,
+                ..
+            } => {
+                bump(*body);
+                bump(*server_name);
+                bump(*server_version);
+            }
+            IrInstr::McpServeStdio {
+                server_name,
+                server_version,
+            } => {
+                bump(*server_name);
+                bump(*server_version);
+            }
+            IrInstr::McpServeHttp {
+                addr,
+                server_name,
+                server_version,
+                workers,
+            } => {
+                bump(*addr);
+                bump(*server_name);
+                bump(*server_version);
+                if let Some(w) = workers {
+                    bump(*w);
+                }
+            }
             IrInstr::OptionSome { val, .. }
             | IrInstr::ResultOk { val, .. }
             | IrInstr::ResultErr { val, .. } => bump(*val),
