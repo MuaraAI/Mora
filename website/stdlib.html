@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mora Standard Library | Tensors, Autograd, GGUF, Agents, MCP, SQLite</title>
+  <meta name="description" content="Searchable Mora standard library reference: tensor, autograd, gguf, agent, mcp, vec, db, http, json, toml, chan, proc, fs, and unix modules.">
+  <link rel="icon" type="image/svg+xml" href="assets/mora-mark.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="index.html" aria-label="Mora home">
+        <img class="wordmark-dark" src="assets/mora-wordmark-dark.svg" width="108" height="28" alt="Mora" fetchpriority="high">
+        <img class="wordmark-light" src="assets/mora-wordmark-light.svg" width="108" height="28" alt="Mora" fetchpriority="high">
+      </a>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <a class="nav-link" href="index.html" data-i18n="nav.home">Home</a>
+        <a class="nav-link" href="docs.html" data-i18n="nav.docs">Learn</a>
+        <a class="nav-link" href="stdlib.html" aria-current="page" data-i18n="nav.stdlib">Stdlib</a>
+        <a class="nav-link" href="benchmarks.html" data-i18n="nav.benchmarks">Benchmarks</a>
+        <a class="nav-link" href="download.html" data-i18n="nav.download">Download</a>
+        <a class="nav-link nav-link-ext" href="https://github.com/MuaraAI/Mora" target="_blank" rel="noopener noreferrer" data-i18n="nav.github">GitHub</a>
+      </nav>
+
+      <div class="header-actions">
+        <button id="lang-toggle" class="ctrl-btn" type="button">ID</button>
+        <button id="theme-toggle" class="ctrl-btn" type="button">Light</button>
+        <button id="menu-toggle" class="ctrl-btn menu-toggle" type="button" aria-expanded="false" aria-controls="mobile-nav" data-i18n="nav.menu">Menu</button>
+      </div>
+    </div>
+
+    <nav id="mobile-nav" class="mobile-nav" aria-label="Mobile navigation" hidden>
+      <div class="mobile-nav-list">
+        <a class="nav-link" href="index.html" data-i18n="nav.home">Home</a>
+        <a class="nav-link" href="docs.html" data-i18n="nav.docs">Learn</a>
+        <a class="nav-link" href="stdlib.html" aria-current="page" data-i18n="nav.stdlib">Stdlib</a>
+        <a class="nav-link" href="benchmarks.html" data-i18n="nav.benchmarks">Benchmarks</a>
+        <a class="nav-link" href="download.html" data-i18n="nav.download">Download</a>
+        <a class="nav-link nav-link-ext" href="https://github.com/MuaraAI/Mora" target="_blank" rel="noopener noreferrer" data-i18n="nav.github">GitHub</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main-content">
+    <section class="page-banner">
+      <div class="container">
+        <span class="eyebrow" data-i18n="std.eyebrow">Standard Library / v0.4.0</span>
+        <h1 data-i18n="std.title">Built-In Standard Library Reference</h1>
+        <p class="lead" data-i18n="std.lead">Filter Mora stdlib modules across tensor compute, autograd, GGUF reading, AI agents, stdio MCP, SQLite, HTTP keep-alive, and OS utilities.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="filter-bar">
+          <div class="filter-search-wrap">
+            <label class="sr-only" for="stdlib-search" data-i18n="std.searchLabel">Search standard library modules or functions</label>
+            <input id="stdlib-search" class="search-input" type="search" placeholder="Search modules or symbols (e.g. cosine_sim, sqlite, gguf)..." data-i18n-placeholder="std.searchPlaceholder">
+          </div>
+
+          <div id="stdlib-cats" class="pill-row" role="tablist" aria-label="Module categories">
+            <button class="pill-btn" type="button" role="tab" aria-selected="true" tabindex="0" data-cat="all" data-i18n="std.catAll">All</button>
+            <button class="pill-btn" type="button" role="tab" aria-selected="false" tabindex="-1" data-cat="ml" data-i18n="std.catMl">Tensors &amp; ML</button>
+            <button class="pill-btn" type="button" role="tab" aria-selected="false" tabindex="-1" data-cat="ai" data-i18n="std.catAi">Agents &amp; MCP</button>
+            <button class="pill-btn" type="button" role="tab" aria-selected="false" tabindex="-1" data-cat="sys" data-i18n="std.catSys">Data &amp; System</button>
+            <button class="pill-btn" type="button" role="tab" aria-selected="false" tabindex="-1" data-cat="core" data-i18n="std.catCore">Core &amp; Async</button>
+          </div>
+        </div>
+
+        <div id="stdlib-count" class="copy-status" style="color: var(--mora-text-muted); margin-bottom: 16px;">12 modules</div>
+
+        <div id="stdlib-empty" class="empty-state" hidden>
+          <strong data-i18n="std.emptyTitle">No stdlib modules match this filter.</strong>
+          <p class="lead" data-i18n="std.emptyDesc">Clear the search query or switch back to the All category.</p>
+          <button id="stdlib-reset" class="btn btn-secondary btn-sm" type="button" data-i18n="common.reset">Reset filter</button>
+        </div>
+
+        <div id="stdlib-grid" class="stdlib-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <img class="wordmark-dark" src="assets/mora-wordmark-dark.svg" width="96" height="24" alt="Mora">
+          <img class="wordmark-light" src="assets/mora-wordmark-light.svg" width="96" height="24" alt="Mora">
+          <p style="margin-top: 10px;" data-i18n="footer.tagline">A statically typed programming language for native compute, AI agents, and MCP servers.</p>
+        </div>
+
+        <div>
+          <div class="footer-col-title" data-i18n="footer.colLang">Language</div>
+          <ul class="footer-links">
+            <li><a href="docs.html" data-i18n="nav.docs">Learn</a></li>
+            <li><a href="stdlib.html" data-i18n="nav.stdlib">Stdlib</a></li>
+            <li><a href="docs.html#tensors">Tensor Shapes (E0301)</a></li>
+            <li><a href="docs.html#native-aot">Native AOT</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <div class="footer-col-title" data-i18n="footer.colTools">Resources</div>
+          <ul class="footer-links">
+            <li><a href="download.html" data-i18n="nav.download">Download</a></li>
+            <li><a href="benchmarks.html" data-i18n="nav.benchmarks">Benchmarks</a></li>
+            <li><a href="download.html#editors">Editor &amp; LSP Setup</a></li>
+            <li><a href="download.html#checksums" data-i18n="footer.checksums">SHA-256 Checksums</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <div class="footer-col-title" data-i18n="footer.colProject">Project</div>
+          <ul class="footer-links">
+            <li><a href="https://github.com/MuaraAI/Mora" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+            <li><a href="https://github.com/MuaraAI/Mora/releases/tag/v0.4.0" target="_blank" rel="noopener noreferrer" data-i18n="footer.release">v0.4.0 Release</a></li>
+            <li><a href="https://github.com/MuaraAI/Mora/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="footer.license">Apache-2.0 License</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span data-i18n="footer.copyright">MuaraAI / Mora contributors. Apache-2.0 open source.</span>
+        <span>mora-lang v0.4.0</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site.js" defer></script>
+  <script src="stdlib.js" defer></script>
+</body>
+</html>

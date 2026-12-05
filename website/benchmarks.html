@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mora Benchmarks | Native AOT, AI Agents, and MCP Server Measurements</title>
+  <meta name="description" content="Reproducible Mora v0.4.0 and 8-target benchmark measurements across AI agents, native MLP tensor training, and stdio MCP second-brain servers.">
+  <link rel="icon" type="image/svg+xml" href="assets/mora-mark.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="index.html" aria-label="Mora home">
+        <img class="wordmark-dark" src="assets/mora-wordmark-dark.svg" width="108" height="28" alt="Mora" fetchpriority="high">
+        <img class="wordmark-light" src="assets/mora-wordmark-light.svg" width="108" height="28" alt="Mora" fetchpriority="high">
+      </a>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <a class="nav-link" href="index.html" data-i18n="nav.home">Home</a>
+        <a class="nav-link" href="docs.html" data-i18n="nav.docs">Learn</a>
+        <a class="nav-link" href="stdlib.html" data-i18n="nav.stdlib">Stdlib</a>
+        <a class="nav-link" href="benchmarks.html" aria-current="page" data-i18n="nav.benchmarks">Benchmarks</a>
+        <a class="nav-link" href="download.html" data-i18n="nav.download">Download</a>
+        <a class="nav-link nav-link-ext" href="https://github.com/MuaraAI/Mora" target="_blank" rel="noopener noreferrer" data-i18n="nav.github">GitHub</a>
+      </nav>
+
+      <div class="header-actions">
+        <button id="lang-toggle" class="ctrl-btn" type="button">ID</button>
+        <button id="theme-toggle" class="ctrl-btn" type="button">Light</button>
+        <button id="menu-toggle" class="ctrl-btn menu-toggle" type="button" aria-expanded="false" aria-controls="mobile-nav" data-i18n="nav.menu">Menu</button>
+      </div>
+    </div>
+
+    <nav id="mobile-nav" class="mobile-nav" aria-label="Mobile navigation" hidden>
+      <div class="mobile-nav-list">
+        <a class="nav-link" href="index.html" data-i18n="nav.home">Home</a>
+        <a class="nav-link" href="docs.html" data-i18n="nav.docs">Learn</a>
+        <a class="nav-link" href="stdlib.html" data-i18n="nav.stdlib">Stdlib</a>
+        <a class="nav-link" href="benchmarks.html" aria-current="page" data-i18n="nav.benchmarks">Benchmarks</a>
+        <a class="nav-link" href="download.html" data-i18n="nav.download">Download</a>
+        <a class="nav-link nav-link-ext" href="https://github.com/MuaraAI/Mora" target="_blank" rel="noopener noreferrer" data-i18n="nav.github">GitHub</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main-content">
+    <section class="page-banner">
+      <div class="container">
+        <span class="eyebrow" data-i18n="bm.eyebrow">Benchmarks / v0.4.0 + Baseline</span>
+        <h1 data-i18n="bm.title">Measured Runtime &amp; Native Compute Benchmarks</h1>
+        <p class="lead" data-i18n="bm.lead">End-to-end process timings, peak RSS memory, binary sizes, and code density across Mora, Rust, Go, Bun, Node, Python, Mojo, NumPy, C99, Julia, and PyTorch.</p>
+      </div>
+    </section>
+
+    <section class="section-tight">
+      <div class="container">
+        <div class="callout">
+          <strong data-i18n="bm.methTitle">Hardware &amp; Methodology Disclosure:</strong>
+          <span data-i18n="bm.methText">Measured on Intel Core i5-6300U (2C/4T, AVX2/FMA) on Linux x86_64. Mora HTTP clients use HTTP/1.1 Connection: keep-alive pooling (src/runtime.rs), matching Rust and Go against bench.py's Python ThreadingHTTPServer (which exhibits ~40 ms TCP delayed ACK without server TCP_NODELAY).</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div id="bench-tabs" class="pill-row" role="tablist" aria-label="Benchmark suites" style="margin-bottom: 24px;">
+          <button class="pill-btn" type="button" role="tab" aria-selected="true" tabindex="0" data-suite="s3" data-i18n="bm.tabS3">Suite 3: MCP Server</button>
+          <button class="pill-btn" type="button" role="tab" aria-selected="false" tabindex="-1" data-suite="s2" data-i18n="bm.tabS2">Suite 2: Native Compute</button>
+          <button class="pill-btn" type="button" role="tab" aria-selected="false" tabindex="-1" data-suite="s1" data-i18n="bm.tabS1">Suite 1: AI Agent</button>
+        </div>
+
+        <div id="bench-content"></div>
+
+        <div class="code-card" style="margin-top: 28px;">
+          <div class="code-card-head">
+            <span data-i18n="bm.reproTitle">Reproduce locally from the repository</span>
+            <button class="copy-btn" type="button" data-copy-target="bm-repro-cmd" data-status-target="bm-repro-st" data-i18n="common.copy">Copy</button>
+          </div>
+          <pre><code id="bm-repro-cmd">python3 benchmarks/bench.py --offline --runs 5
+python3 benchmarks/bench_mcp.py --runs 5
+./target/release/mora run --native benchmarks/mlp_compute.mr</code></pre>
+        </div>
+        <div id="bm-repro-st" class="copy-status" aria-live="polite" style="margin-top: 8px;"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <img class="wordmark-dark" src="assets/mora-wordmark-dark.svg" width="96" height="24" alt="Mora">
+          <img class="wordmark-light" src="assets/mora-wordmark-light.svg" width="96" height="24" alt="Mora">
+          <p style="margin-top: 10px;" data-i18n="footer.tagline">A statically typed programming language for native compute, AI agents, and MCP servers.</p>
+        </div>
+
+        <div>
+          <div class="footer-col-title" data-i18n="footer.colLang">Language</div>
+          <ul class="footer-links">
+            <li><a href="docs.html" data-i18n="nav.docs">Learn</a></li>
+            <li><a href="stdlib.html" data-i18n="nav.stdlib">Stdlib</a></li>
+            <li><a href="docs.html#tensors">Tensor Shapes (E0301)</a></li>
+            <li><a href="docs.html#native-aot">Native AOT</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <div class="footer-col-title" data-i18n="footer.colTools">Resources</div>
+          <ul class="footer-links">
+            <li><a href="download.html" data-i18n="nav.download">Download</a></li>
+            <li><a href="benchmarks.html" data-i18n="nav.benchmarks">Benchmarks</a></li>
+            <li><a href="download.html#editors">Editor &amp; LSP Setup</a></li>
+            <li><a href="download.html#checksums" data-i18n="footer.checksums">SHA-256 Checksums</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <div class="footer-col-title" data-i18n="footer.colProject">Project</div>
+          <ul class="footer-links">
+            <li><a href="https://github.com/MuaraAI/Mora" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+            <li><a href="https://github.com/MuaraAI/Mora/releases/tag/v0.4.0" target="_blank" rel="noopener noreferrer" data-i18n="footer.release">v0.4.0 Release</a></li>
+            <li><a href="https://github.com/MuaraAI/Mora/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="footer.license">Apache-2.0 License</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span data-i18n="footer.copyright">MuaraAI / Mora contributors. Apache-2.0 open source.</span>
+        <span>mora-lang v0.4.0</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site.js" defer></script>
+  <script src="benchmarks.js" defer></script>
+</body>
+</html>

@@ -1,15 +1,19 @@
-# Mora Landing Page (`website/`)
+# Mora Website
 
-Static HTML, CSS, and vanilla JavaScript landing page for **Mora (`.mr`)**, aligned with [`DESIGN.md`](../DESIGN.md) (`Graphite & Vermilion`) and verified `v0.4.0` benchmarks. Zero build step or npm dependencies.
+Static 5-page programming language portal for Mora (`https://mora-lang.vercel.app` / `https://mora.muaraai.com`), built in plain HTML, CSS, and vanilla JS with zero build dependencies.
+
+## Pages
+
+- `index.html` + `home.js`: Overview, quick-install bar, 3-tab interactive `.mr` workbench with `E0301` toggle, workload domains, toolchain matrix, and release/benchmark summary.
+- `docs.html` + `docs.js`: Searchable 9-section language guide (quickstart, syntax, types, `impl`, tensors/E0301, agents, MCP stdio, Native AOT vs VM, diagnostic codes).
+- `stdlib.html` + `stdlib.js`: Category-filterable and searchable standard library reference across 12 built-in modules.
+- `download.html` + `download.js`: OS/source installer selector, v0.4.0 binary footprint cards, full 12-asset release matrix with verified SHA-256 checksums, and 8 editor LSP setup guides.
+- `benchmarks.html` + `benchmarks.js`: Interactive Suite 1/2/3 comparison charts and complete benchmark tables with methodology disclosures.
 
 ## Local Preview
 
-```bash
-python3 -m http.server -d website 4173
+```sh
+python3 -m http.server --directory website 4173
 ```
 
-Open `http://127.0.0.1:4173/` in a browser.
-
-## Deployment
-
-Upload or point **GitHub Pages** or **Cloudflare Pages** directly at the `website/` directory (build command: none, output directory: `website`).
+Open `http://127.0.0.1:4173`. `vercel.json` enables `cleanUrls: true` for extensionless routes in production.

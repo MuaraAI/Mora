@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Learn Mora | Language Guide, Tensor Shapes, Agents, and Native AOT</title>
+  <meta name="description" content="Official Mora v0.4.0 language documentation: quickstart, syntax, impl methods, compile-time E0301 tensor shape checking, agents, MCP servers, native C99 AOT, and CLI toolchain.">
+  <link rel="icon" type="image/svg+xml" href="assets/mora-mark.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="index.html" aria-label="Mora home">
+        <img class="wordmark-dark" src="assets/mora-wordmark-dark.svg" width="108" height="28" alt="Mora" fetchpriority="high">
+        <img class="wordmark-light" src="assets/mora-wordmark-light.svg" width="108" height="28" alt="Mora" fetchpriority="high">
+      </a>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <a class="nav-link" href="index.html" data-i18n="nav.home">Home</a>
+        <a class="nav-link" href="docs.html" aria-current="page" data-i18n="nav.docs">Learn</a>
+        <a class="nav-link" href="stdlib.html" data-i18n="nav.stdlib">Stdlib</a>
+        <a class="nav-link" href="benchmarks.html" data-i18n="nav.benchmarks">Benchmarks</a>
+        <a class="nav-link" href="download.html" data-i18n="nav.download">Download</a>
+        <a class="nav-link nav-link-ext" href="https://github.com/MuaraAI/Mora" target="_blank" rel="noopener noreferrer" data-i18n="nav.github">GitHub</a>
+      </nav>
+
+      <div class="header-actions">
+        <button id="lang-toggle" class="ctrl-btn" type="button">ID</button>
+        <button id="theme-toggle" class="ctrl-btn" type="button">Light</button>
+        <button id="menu-toggle" class="ctrl-btn menu-toggle" type="button" aria-expanded="false" aria-controls="mobile-nav" data-i18n="nav.menu">Menu</button>
+      </div>
+    </div>
+
+    <nav id="mobile-nav" class="mobile-nav" aria-label="Mobile navigation" hidden>
+      <div class="mobile-nav-list">
+        <a class="nav-link" href="index.html" data-i18n="nav.home">Home</a>
+        <a class="nav-link" href="docs.html" aria-current="page" data-i18n="nav.docs">Learn</a>
+        <a class="nav-link" href="stdlib.html" data-i18n="nav.stdlib">Stdlib</a>
+        <a class="nav-link" href="benchmarks.html" data-i18n="nav.benchmarks">Benchmarks</a>
+        <a class="nav-link" href="download.html" data-i18n="nav.download">Download</a>
+        <a class="nav-link nav-link-ext" href="https://github.com/MuaraAI/Mora" target="_blank" rel="noopener noreferrer" data-i18n="nav.github">GitHub</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main-content">
+    <section class="page-banner">
+      <div class="container">
+        <span class="eyebrow" data-i18n="docs.eyebrow">Documentation / v0.4.0</span>
+        <h1 data-i18n="docs.title">Learn the Mora Language</h1>
+        <p class="lead" data-i18n="docs.lead">Syntax, static tensor shapes, impl methods, native C99 AOT vs VM execution, AI agents, stdio MCP servers, and CLI diagnostics.</p>
+      </div>
+    </section>
+
+    <div class="container docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation sections">
+        <label class="sr-only" for="docs-search" data-i18n="docs.searchLabel">Filter documentation topics</label>
+        <input id="docs-search" class="search-input" type="search" placeholder="Filter topics (e.g. E0301, native, agent)..." data-i18n-placeholder="docs.searchPlaceholder">
+        <div id="docs-count" class="copy-status" style="color: var(--mora-text-muted);">9 sections</div>
+
+        <div>
+          <div class="sidebar-group-title" data-i18n="docs.grpCore">Core Language</div>
+          <ul class="sidebar-links">
+            <li><a href="#quickstart" data-i18n="docs.navQuick">Quickstart</a></li>
+            <li><a href="#syntax" data-i18n="docs.navSyntax">Syntax &amp; Control Flow</a></li>
+            <li><a href="#types" data-i18n="docs.navTypes">Types, Structs &amp; Enums</a></li>
+            <li><a href="#impl" data-i18n="docs.navImpl">impl Methods &amp; Traits</a></li>
+            <li><a href="#tensors" data-i18n="docs.navTensors">Tensors &amp; E0301</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <div class="sidebar-group-title" data-i18n="docs.grpRuntime">Agents &amp; Runtimes</div>
+          <ul class="sidebar-links">
+            <li><a href="#agents" data-i18n="docs.navAgents">Agents, @tool &amp; Channels</a></li>
+            <li><a href="#mcp" data-i18n="docs.navMcp">MCP Stdio Servers</a></li>
+            <li><a href="#native-aot" data-i18n="docs.navAot">Native AOT vs VM</a></li>
+            <li><a href="#toolchain" data-i18n="docs.navTool">CLI &amp; Diagnostics</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <div class="docs-content" id="docs-sections">
+        <div id="docs-empty" class="empty-state" hidden>
+          <strong data-i18n="docs.emptyTitle">No documentation sections match your filter.</strong>
+          <p class="lead" data-i18n="docs.emptyDesc">Clear the search query to restore all nine language guide sections.</p>
+          <button id="docs-reset" class="btn btn-secondary btn-sm" type="button" data-i18n="common.reset">Reset filter</button>
+        </div>
+
+        <section id="quickstart" class="doc-section" data-doc-keywords="quickstart install hello check run build test">
+          <h2 data-i18n="docs.s1Title">1. Quickstart</h2>
+          <p data-i18n="docs.s1Desc">Install the single static mora CLI binary, typecheck a .mr source file, run it in the bytecode VM, or emit a standalone executable.</p>
+          <div class="code-card">
+            <div class="code-card-head">
+              <span>shell</span>
+              <button class="copy-btn" type="button" data-copy-target="doc-code-1" data-status-target="doc-st-1" data-i18n="common.copy">Copy</button>
+            </div>
+            <pre><code id="doc-code-1">curl -fsSL https://raw.githubusercontent.com/MuaraAI/Mora/main/install.sh | sh
+mora check hello.mr
+mora run hello.mr
+mora build --native hello.mr -o hello
+mora test</code></pre>
+          </div>
+          <div id="doc-st-1" class="copy-status" aria-live="polite"></div>
+        </section>
+
+        <section id="syntax" class="doc-section" data-doc-keywords="syntax let mut fn match for while use pub test">
+          <h2 data-i18n="docs.s2Title">2. Syntax &amp; Control Flow</h2>
+          <p data-i18n="docs.s2Desc">Mora uses explicit mutability with let mut, expression blocks, pattern matching with match, and inline test blocks verified by mora test.</p>
+          <div class="code-card">
+            <div class="code-card-head"><span>basics.mr</span></div>
+            <pre><code class="mora-snippet">fn classify(score: i64) -> str {
+  if score >= 90 { return "pass"; }
+  return "retry";
+}
+
+let mut total = 0;
+for n in 1..5 {
+  total = total + n;
+}
+
+test {
+  assert_eq(classify(92), "pass");
+  assert_eq(total, 10);
+}</code></pre>
+          </div>
+        </section>
+
+        <section id="types" class="doc-section" data-doc-keywords="types primitives i64 f32 struct enum option result">
+          <h2 data-i18n="docs.s3Title">3. Types, Structs &amp; Enums</h2>
+          <p data-i18n="docs.s3Desc">Built-in scalars include i8..i64, u8..u64, f16, f32, f64, bool, str, and unit, alongside product structs, tagged enums, Option, and Result.</p>
+          <div class="code-card">
+            <div class="code-card-head"><span>types.mr</span></div>
+            <pre><code class="mora-snippet">struct ModelCfg { layers: i64, lr: f32 }
+
+enum Backend { Native, Bytecode, TreeWalk }
+
+fn describe(b: Backend) -> str {
+  match b {
+    Backend::Native => "C99 AOT",
+    Backend::Bytecode => "VM Bundle",
+    Backend::TreeWalk => "Interpreter"
+  }
+}</code></pre>
+          </div>
+        </section>
+
+        <section id="impl" class="doc-section" data-doc-keywords="impl self method trait struct enum v0.3">
+          <h2 data-i18n="docs.s4Title">4. impl Methods &amp; Traits</h2>
+          <p data-i18n="docs.s4Desc">Introduced in v0.3.0, impl blocks attach associated methods directly to structs and enums using self receivers, verified across both the VM and Native AOT backends.</p>
+          <div class="code-card">
+            <div class="code-card-head"><span>impl_demo.mr</span></div>
+            <pre><code class="mora-snippet">struct Counter { val: i64 }
+
+impl Counter {
+  fn inc(self, delta: i64) -> Counter {
+    return Counter { val: self.val + delta };
+  }
+}
+
+let c = Counter { val: 1 }.inc(4);</code></pre>
+          </div>
+        </section>
+
+        <section id="tensors" class="doc-section" data-doc-keywords="tensor shape e0301 matmul linear_relu mse_loss f32 f16">
+          <h2 data-i18n="docs.s5Title">5. Tensors &amp; E0301 Shape Checking</h2>
+          <p data-i18n="docs.s5Desc">Matrix dimensions are part of the static type. Matrix multiplication @ and fused linear_relu check inner dimensions before code generation and emit diagnostic E0301 on mismatch.</p>
+          <div class="code-card">
+            <div class="code-card-head"><span>mlp.mr</span></div>
+            <pre><code class="mora-snippet">fn forward(x: Tensor[f32, 32, 784],
+           w1: Tensor[f32, 784, 128],
+           b1: Tensor[f32, 128],
+           w2: Tensor[f32, 128, 10]) -> Tensor[f32, 32, 10] {
+  let h = linear_relu(x, w1, b1);
+  return h @ w2;
+}</code></pre>
+          </div>
+          <div class="callout">
+            <strong data-i18n="docs.s5NoteTitle">Static Diagnostic E0301:</strong>
+            <span data-i18n="docs.s5Note">Passing w1: Tensor[f32, 256, 128] fails mora check immediately with expected inner dimension 784, got 256.</span>
+          </div>
+        </section>
+
+        <section id="agents" class="doc-section" data-doc-keywords="agent tool spawn select channel llm env MORA_LLM">
+          <h2 data-i18n="docs.s6Title">6. Agents, @tool &amp; Channels</h2>
+          <p data-i18n="docs.s6Desc">Mora treats agent declarations and typed @tool schemas as first-class syntax, backed by HTTP/1.1 keep-alive pooling and concurrent spawn/select channels.</p>
+          <div class="code-card">
+            <div class="code-card-head"><span>agent.mr</span></div>
+            <pre><code class="mora-snippet">@tool("Query order state")
+fn order_status(id: i64) -> str {
+  return "shipped";
+}
+
+agent Ops { model: "local-llm", tools: [order_status] }
+// Configure endpoint via MORA_LLM_BASE_URL and MORA_LLM_API_KEY</code></pre>
+          </div>
+        </section>
+
+        <section id="mcp" class="doc-section" data-doc-keywords="mcp stdio sqlite vec cosine_sim serve_stdio">
+          <h2 data-i18n="docs.s7Title">7. MCP Stdio Servers</h2>
+          <p data-i18n="docs.s7Desc">Build standalone Model Context Protocol stdio servers using db.open_sqlite, vec.cosine_sim, and mcp.serve_stdio in under 100 lines with 4.46 ms cold-start.</p>
+          <div class="code-card">
+            <div class="code-card-head"><span>brain_mcp.mr</span></div>
+            <pre><code class="mora-snippet">use db;
+use vec;
+use mcp;
+
+let conn = db.open_sqlite("memory.db");
+// Serve JSON-RPC over stdin/stdout with zero external packages
+mcp.serve_stdio(handle_tool);</code></pre>
+          </div>
+        </section>
+
+        <section id="native-aot" class="doc-section" data-doc-keywords="native aot c99 pthreads avx2 fma vm bundle mora-rt slim">
+          <h2 data-i18n="docs.s8Title">8. Native AOT vs Bytecode VM</h2>
+          <p data-i18n="docs.s8Desc">Choose Native AOT for CPU-bound tensor loops and AVX2/FMA throughput, or Bytecode Bundling (mora-rt / mora-rt-slim) for AI agents, SQLite, HTTP, and MCP servers.</p>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="docs.colBackend">Execution Mode</th>
+                  <th data-i18n="docs.colCmd">Command</th>
+                  <th data-i18n="docs.colBest">Best Workload</th>
+                  <th data-i18n="docs.colNotes">Runtime Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Native AOT</td>
+                  <td><code>mora build --native</code></td>
+                  <td data-i18n="docs.b1Best">Tensors, ML loops, C99 math</td>
+                  <td data-i18n="docs.b1Note">Emits C99 + pthreads + AVX2/FMA (Win32 threads on Windows)</td>
+                </tr>
+                <tr>
+                  <td>Bytecode Bundle</td>
+                  <td><code>mora build --bundle</code></td>
+                  <td data-i18n="docs.b2Best">AI agents, MCP, SQLite, CLI</td>
+                  <td data-i18n="docs.b2Note">Single binary via mora-rt (4.16 MiB) or mora-rt-slim (1.62 MiB)</td>
+                </tr>
+                <tr>
+                  <td>Bytecode VM</td>
+                  <td><code>mora run</code></td>
+                  <td data-i18n="docs.b3Best">Fast dev iteration</td>
+                  <td data-i18n="docs.b3Note">Full stdlib (HTTP keep-alive, SQLite, MCP, autograd)</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="toolchain" class="doc-section" data-doc-keywords="cli toolchain morac lsp fmt pkg publish E0101 E0201 E0301 E0401 E0501">
+          <h2 data-i18n="docs.s9Title">9. CLI Toolchain &amp; Diagnostic Codes</h2>
+          <p data-i18n="docs.s9Desc">Every compilation stage exposes deterministic exit behavior and structured diagnostic codes from lexing to runtime guards.</p>
+          <ul>
+            <li><code>E0101</code>: <span data-i18n="docs.e101">Lexer errors (unterminated string literal, invalid numeric token).</span></li>
+            <li><code>E0201</code>: <span data-i18n="docs.e201">Parser errors (unexpected token, missing delimiter).</span></li>
+            <li><code>E0301</code>: <span data-i18n="docs.e301">Static type and tensor shape mismatches before execution.</span></li>
+            <li><code>E0401</code>: <span data-i18n="docs.e401">Native C99 AOT lowering or C compiler invocation failures (respects MORA_CC).</span></li>
+            <li><code>E0501</code>: <span data-i18n="docs.e501">Runtime/VM boundary errors (division by zero, file I/O, socket bounds).</span></li>
+          </ul>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <img class="wordmark-dark" src="assets/mora-wordmark-dark.svg" width="96" height="24" alt="Mora">
+          <img class="wordmark-light" src="assets/mora-wordmark-light.svg" width="96" height="24" alt="Mora">
+          <p style="margin-top: 10px;" data-i18n="footer.tagline">A statically typed programming language for native compute, AI agents, and MCP servers.</p>
+        </div>
+
+        <div>
+          <div class="footer-col-title" data-i18n="footer.colLang">Language</div>
+          <ul class="footer-links">
+            <li><a href="docs.html" data-i18n="nav.docs">Learn</a></li>
+            <li><a href="stdlib.html" data-i18n="nav.stdlib">Stdlib</a></li>
+            <li><a href="docs.html#tensors">Tensor Shapes (E0301)</a></li>
+            <li><a href="docs.html#native-aot">Native AOT</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <div class="footer-col-title" data-i18n="footer.colTools">Resources</div>
+          <ul class="footer-links">
+            <li><a href="download.html" data-i18n="nav.download">Download</a></li>
+            <li><a href="benchmarks.html" data-i18n="nav.benchmarks">Benchmarks</a></li>
+            <li><a href="download.html#editors">Editor &amp; LSP Setup</a></li>
+            <li><a href="download.html#checksums" data-i18n="footer.checksums">SHA-256 Checksums</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <div class="footer-col-title" data-i18n="footer.colProject">Project</div>
+          <ul class="footer-links">
+            <li><a href="https://github.com/MuaraAI/Mora" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+            <li><a href="https://github.com/MuaraAI/Mora/releases/tag/v0.4.0" target="_blank" rel="noopener noreferrer" data-i18n="footer.release">v0.4.0 Release</a></li>
+            <li><a href="https://github.com/MuaraAI/Mora/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="footer.license">Apache-2.0 License</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span data-i18n="footer.copyright">MuaraAI / Mora contributors. Apache-2.0 open source.</span>
+        <span>mora-lang v0.4.0</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site.js" defer></script>
+  <script src="docs.js" defer></script>
+</body>
+</html>
