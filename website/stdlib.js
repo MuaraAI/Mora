@@ -96,9 +96,9 @@
       summaryEn: "Stdio JSON-RPC 2.0 Model Context Protocol server toolkit.",
       summaryId: "Perkakas server Model Context Protocol JSON-RPC 2.0 via stdio.",
       fns: [
-        ["mcp.serve_stdio(handler)", "Run blocking stdin/stdout JSON-RPC tool loop.", "Jalankan loop JSON-RPC stdin/stdout untuk tool."],
-        ["mcp.tool_schema(name, params)", "Emit MCP tools/list metadata payload.", "Hasilkan payload metadata tools/list MCP."],
-        ["mcp.ok_json(id, body) / mcp.err_json(id, msg)", "Structured MCP tool response serialization.", "Serialisasi respons tool MCP terstruktur."]
+        ["mcp.tool(name, desc, handler)", "Register Schema-typed MCP tool handler.", "Daftarkan handler tool MCP bertipe Schema."],
+        ["mcp.serve_stdio(name, ver) / mcp.serve_http(...)", "Run stdio or dedicated HTTP JSON-RPC 2.0 server.", "Jalankan server JSON-RPC 2.0 via stdio atau HTTP."],
+        ["mcp.dispatch_jsonrpc(body, name, ver) -> str", "Dispatch MCP JSON-RPC payload inside http.serve.", "Proses payload JSON-RPC MCP di dalam handler http.serve."]
       ]
     },
     {
@@ -122,9 +122,9 @@
       summaryEn: "Embedded SQLite driver bundled directly in Mora CLI and mora-rt.",
       summaryId: "Driver SQLite tertanam langsung dalam CLI Mora dan mora-rt.",
       fns: [
-        ["db.open_sqlite(path) -> Conn", "Open or create a local SQLite database file.", "Buka atau buat berkas basis data SQLite lokal."],
-        ["db.exec(conn, sql, ...)", "Execute parameterized DDL/DML statements.", "Jalankan pernyataan DDL/DML berparameter."],
-        ["db.query(conn, sql, ...) -> Vec[Row]", "Fetch structured rows with zero external C deps.", "Ambil baris terstruktur tanpa dependensi C eksternal."]
+        ["db.exec(path, sql) / db.query_params(...)", "Execute SQLite WAL queries returning Schema rows.", "Jalankan query SQLite WAL dan kembalikan baris Schema."],
+        ["db.put_vec(...) / db.get_vec(...)", "Store and load f32 little-endian vector BLOBs.", "Simpan dan muat vektor BLOB f32 little-endian."],
+        ["db.load_vecs(p, t) / db.load_vecs_by_keys(p, t, keys)", "Load full table or key-filtered vector tensor rows.", "Muat seluruh tabel atau subset vektor sesuai daftar key."]
       ]
     },
     {
@@ -135,8 +135,8 @@
       summaryEn: "Pooled HTTP/1.1 keep-alive + TLS client and minimal HTTP server.",
       summaryId: "Klien HTTP/1.1 keep-alive + TLS dengan koneksi pool serta server minimal.",
       fns: [
-        ["http.get(url) / http.post_json(url, body)", "Reuses open TCP sockets per host automatically.", "Memakai ulang soket TCP terbuka per host secara otomatis."],
-        ["http.listen(addr, handler)", "Bind lightweight local HTTP request handler.", "Jalankan handler permintaan HTTP lokal ringan."]
+        ["http.get(url) / http.request(method, url, ...)", "Reuses open TCP keep-alive sockets per host.", "Memakai ulang soket TCP keep-alive per host."],
+        ["http.serve(addr, handler) / http.query_param(q, k)", "Persistent multi-worker server and URL query parser.", "Server multi-worker keep-alive serta parser parameter query URL."]
       ]
     },
     {
@@ -184,7 +184,19 @@
       summaryId: "Soket domain Unix, inspeksi PID, dan penunjuk waktu milidetik monotonik.",
       fns: [
         ["unix.listen(sock) / unix.connect(sock)", "Low-overhead local IPC stream transport.", "Transpor IPC aliran lokal berbiaya rendah."],
-        ["unix.time_ms() / unix.pid()", "Wall/monotonic timestamps and process ID.", "Stempel waktu milidetik dan ID proses."]
+        ["time.now_ms() / time.now_iso() / unix.pid()", "Epoch ms, UTC RFC-3339 timestamps, and process ID.", "Stempel waktu ms, UTC RFC-3339, dan ID proses."]
+      ]
+    },
+    {
+      name: "crypto",
+      cat: "core",
+      badgeEn: "Core & Async",
+      badgeId: "Inti & Asinkron",
+      summaryEn: "Pure-Rust SHA-256 hashing, constant-time auth comparison, RNG hex, and UUID v4.",
+      summaryId: "Hash SHA-256, perbandingan constant-time untuk auth, hex acak RNG, dan UUID v4.",
+      fns: [
+        ["crypto.sha256(text) -> str / crypto.ct_eq(a, b) -> bool", "Content hashing and constant-time API key verification.", "Hashing konten dan verifikasi API key constant-time."],
+        ["crypto.random_hex(n_bytes) / crypto.uuid4()", "CSPRNG hex tokens (1..=1024 B) and RFC 4122 v4 UUIDs.", "Token hex CSPRNG (1..=1024 B) dan UUID v4 RFC 4122."]
       ]
     }
   ];
