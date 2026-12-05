@@ -31,9 +31,9 @@ For tag `vX.Y.Z` (version `X.Y.Z`):
 
 - [`build-deb.sh`](build-deb.sh): Builds `mora_<ver>_<amd64|arm64>.deb` using `dpkg-deb --build --root-owner-group`.
 - [`build-pacman-pkg.sh`](build-pacman-pkg.sh): Builds `mora-<ver>-1-<x86_64|aarch64>.pkg.tar.zst` with `.PKGINFO`, `usr/bin/mora`, and Apache-2.0 license files compressed via `zstd`.
-- [`arch/PKGBUILD`](arch/PKGBUILD): Ready-to-maintain AUR `mora-bin` `PKGBUILD` template (`updpkgsums` updates checksums from GitHub Releases).
+- [`arch/PKGBUILD`](arch/PKGBUILD) & [`arch/.SRCINFO`](arch/.SRCINFO): Verified AUR `mora-bin` `PKGBUILD` and `.SRCINFO` (`updpkgsums` updates checksums from GitHub Releases; verified with `makepkg`).
 - [`windows/mora.iss`](windows/mora.iss): Inno Setup 6 script producing `mora-<ver>-setup-x86_64.exe` (`PrivilegesRequired=lowest`, safe `HKCU\Environment\Path` add/remove).
-- [`homebrew/mora.rb`](homebrew/mora.rb): Homebrew tap formula template (`MuaraAI/homebrew-tap`).
+- [`homebrew/mora.rb`](homebrew/mora.rb): Official Homebrew formula published in [`MuaraAI/homebrew-tap`](https://github.com/MuaraAI/homebrew-tap) (`brew install muaraai/tap/mora`).
 
 ---
 

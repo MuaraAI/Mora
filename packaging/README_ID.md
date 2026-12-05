@@ -31,9 +31,9 @@ Untuk tag `vX.Y.Z` (versi `X.Y.Z`):
 
 - [`build-deb.sh`](build-deb.sh): Membangun `mora_<ver>_<amd64|arm64>.deb` memakai `dpkg-deb --build --root-owner-group`.
 - [`build-pacman-pkg.sh`](build-pacman-pkg.sh): Membangun `mora-<ver>-1-<x86_64|aarch64>.pkg.tar.zst` berisi `.PKGINFO`, `usr/bin/mora`, dan lisensi Apache-2.0 terkompresi `zstd`.
-- [`arch/PKGBUILD`](arch/PKGBUILD): Templat AUR `mora-bin` (`updpkgsums` otomatis mengisi hash dari GitHub Releases).
+- [`arch/PKGBUILD`](arch/PKGBUILD) & [`arch/.SRCINFO`](arch/.SRCINFO): Paket AUR `mora-bin` (`PKGBUILD` & `.SRCINFO` terverifikasi `makepkg`; `updpkgsums` memperbarui hash dari GitHub Releases).
 - [`windows/mora.iss`](windows/mora.iss): Skrip Inno Setup 6 yang menghasilkan `mora-<ver>-setup-x86_64.exe` (`PrivilegesRequired=lowest`, tambah/hapus bersih di `HKCU\Environment\Path`).
-- [`homebrew/mora.rb`](homebrew/mora.rb): Templat formula Homebrew tap (`MuaraAI/homebrew-tap`).
+- [`homebrew/mora.rb`](homebrew/mora.rb): Formula Homebrew resmi yang sudah terbit di [`MuaraAI/homebrew-tap`](https://github.com/MuaraAI/homebrew-tap) (`brew install muaraai/tap/mora`).
 
 ---
 
