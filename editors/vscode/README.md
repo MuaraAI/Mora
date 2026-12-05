@@ -12,7 +12,7 @@ Compatible with **Antigravity IDE**, **Cursor**, **Windsurf**, **VSCodium**, **V
 - Hover information for inferred tensor shapes (`f32[Batch, D]`, `f32[?N, 1536]`), functions, schemas, Transformer operations, and assertions
 - Go to Definition across local bindings, schemas, functions, and `import "./path.mr"` modules
 - Document formatting via canonical `mora fmt`
-- Document outline symbols (`fn`, `extern fn`, `schema`, `enum`, `test "..."`), Phase 4 syntax highlighting (`select`, `chan[T]`, `0o`/`0x`, `proc.spawn`, `unix.*`, `http.request`/`sse`, `llm.chat`, `toml.parse`), code snippets, and namespace dot-completions (`llm.`, `gguf.`, `autograd.`, `http.`, `toml.`, `json.`, `fs.`, `env.`, `mcp.`, `db.`, `str.`, `time.`, `io.`, `os.`, `proc.`, `unix.`, `chan.`, `py.`)
+- Document outline symbols (`fn`, `extern fn`, `schema`, `enum`, `impl`, `test "..."`), Phase 4-5 syntax highlighting (`impl`, `Self`, `self`, `select`, `chan[T]`, `0o`/`0x`, `proc.spawn`, `unix.*`, `http.request`/`sse`, `llm.chat`, `toml.parse`), code snippets (`impl`, `method`, Phase 4 templates), and namespace dot-completions (`llm.`, `gguf.`, `autograd.`, `http.`, `toml.`, `json.`, `fs.`, `env.`, `mcp.`, `db.`, `str.`, `time.`, `io.`, `os.`, `proc.`, `unix.`, `chan.`, `py.`)
 - Graphite & Vermilion theme (`Mora Graphite Dark`) and `.mr` file icon matching [`DESIGN.md`](https://github.com/MuaraAI/Mora/blob/main/DESIGN.md)
 
 ## Requirements
@@ -33,7 +33,7 @@ In **Antigravity**, **Cursor**, **Windsurf**, **VSCodium**, or any Open VSX edit
 
 ```bash
 python3 ../package-vsix.py
-code --install-extension ../mora-lang-0.3.1.vsix
+code --install-extension ../mora-lang-0.4.0.vsix
 ```
 
-(The same `.vsix` also installs in Cursor, Windsurf, VSCodium, Antigravity, or FluxCode via local VSIX import, or copy this directory to `~/.vscode/extensions/MuaraAI.mora-lang-0.3.1`.)
+(The same `.vsix` also installs in Cursor, Windsurf, VSCodium, Antigravity, or FluxCode via local VSIX import, or copy this directory to `~/.vscode/extensions/MuaraAI.mora-lang-0.4.0`.)

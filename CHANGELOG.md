@@ -10,6 +10,24 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ---
 
+## [0.4.0] - 2026-12-05
+
+### Added
+- **`impl` Blocks & Methods on `schema` and `enum` (PR #31):** Added full-stack `impl Target { ... }` support across Lexer, Parser, Type/Shape Checker, Interpreter, V2 Bundler (`MORA_BUNDLE_V02!`), IR/Arena Planner/GPU/Bytecode VM, Native C99 AOT (`mora_m<len>_<T>_<m>`), Formatter, LSP 3.17 (hover, outline symbols, `Type::`/`obj.` completions), and self-hosted 3-stage `morac` (`mc_m<len>_<T>_<m>`, verified in `p32_v04_impl_methods_full_stack`):
+  - Associated constructors & functions (`Type::fn(...)`), `Self` resolution across types, struct literals, and variant paths (`Self::Variant`), immutable `self` methods, and mutating `var self` methods (`E0308` on `let` receivers, copy-in/copy-out write-back across nested fields, indexed list elements, early `return`, `spawn`, and postfix `?`).
+  - User-defined methods cleanly shadow built-in methods (e.g. `.len()`, `.get()`) and unify symbolic tensor dimensions (`f32[B, 4] -> f32[B, 2]`).
+  - Added idiomatic showcase [`examples/impl_methods.mr`](examples/impl_methods.mr) and synced editor syntax grammars/snippets (`editors/vscode/`, `editors/neovim/`, `editors/emacs/`).
+- **Native Win32 Threading & Windows C Compiler Driver (PR #30):** Replaced unconditional `<pthread.h>`/`<unistd.h>` includes in [`src/codegen_native/runtime/preamble.c`](src/codegen_native/runtime/preamble.c) with `_WIN32` (`_beginthreadex`, `InitOnceExecuteOnce`, `__declspec(dllexport)`) vs POSIX guards, and updated `src/codegen_native/driver.rs` to auto-detect `MORA_CC`, MSVC `cl`, `clang`, or `gcc` with platform-appropriate compiler flags.
+- **`mora-registry` Production Deployment Pack (PR #29):** Added [`registry/Dockerfile`](registry/Dockerfile), hardened `systemd` unit [`registry/deploy/mora-registry.service`](registry/deploy/mora-registry.service), configurable `max_body_bytes` (`413`) and rolling 60s `publish_rate_limit` (`429` + `Retry-After`) guards, and HTML/JSON web index at `GET /` (`registry/src/web.mr`).
+- **`mora init --template` Project Starters (PR #28):** Added `--template <default|agent|mcp|daemon|tensor>` to `mora init` (`src/manifest.rs`, `src/cli.rs`), scaffolding formatted `mora.toml` + `src/main.mr` + `test` blocks across AI agent, MCP server, daemon orchestrator, and shape-checked tensor projects (`p31_init_templates_check_fmt_test_and_run`).
+
+### Changed & Packaging
+- **GitHub Actions Node 24 Modernization (PR #28):** Updated CI and release workflows to Node 24-compatible actions (`actions/checkout@v5`, `actions/setup-node@v5`, `actions/upload-artifact@v6`, `actions/download-artifact@v7`, `actions/github-script@v8`).
+- **Verified Checksum Pinning (PR #27):** Pinned verified `v0.3.1` SHA-256 digests in [`packaging/homebrew/mora.rb`](packaging/homebrew/mora.rb) and [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD).
+- **Bilingual Docs & AI Skills Sync:** Updated `README*.md`, `SKILL.md`, `skills/mora*/SKILL.md`, `llms.txt`, and `docs/*` (EN + ID) for `v0.4.0` (`impl` methods, `--template`, `MORA_CC`, Win32 native AOT, and Phase 5 status).
+
+---
+
 ## [0.3.1] - 2026-12-04
 
 ### Added

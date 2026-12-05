@@ -27,10 +27,10 @@ cp editors/fluxcode/extension.json ~/.fluxcode/extensions/mora/extension.json
 3. Buat dan pasang paket visual (tema `Mora Graphite Dark` dan ikon file `.mr`):
 
 ```bash
-python3 editors/package-vsix.py --out editors/mora-lang-0.3.1.vsix
+python3 editors/package-vsix.py --out editors/mora-lang-0.4.0.vsix
 ```
 
-Lalu pasang `editors/mora-lang-0.3.1.vsix` melalui installer VSIX lokal FluxCode (atau salin `editors/vscode/` ke `~/.fluxcode/vscode-extensions/MuaraAI.mora-lang-0.3.1`).
+Lalu pasang `editors/mora-lang-0.4.0.vsix` melalui installer VSIX lokal FluxCode (atau salin `editors/vscode/` ke `~/.fluxcode/vscode-extensions/MuaraAI.mora-lang-0.4.0`).
 
 ## Catatan Cakupan Saat Ini
 

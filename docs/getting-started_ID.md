@@ -16,14 +16,14 @@ Panduan ini membahas instalasi Mora via 1-perintah/paket OS maupun build dari so
   ```powershell
   irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
   ```
-  Atau klik 2x `mora-0.3.0-setup-x86_64.exe` dari [GitHub Releases](https://github.com/MuaraAI/Mora/releases).
+  Atau klik 2x `mora-0.4.0-setup-x86_64.exe` dari [GitHub Releases](https://github.com/MuaraAI/Mora/releases).
 - **Debian / Ubuntu (`.deb` untuk `amd64` & `arm64`):**
   ```bash
-  sudo apt install ./mora_0.3.0_amd64.deb
+  sudo apt install ./mora_0.4.0_amd64.deb
   ```
 - **Arch / CachyOS / Manjaro (`pacman` untuk `x86_64` & `aarch64`):**
   ```bash
-  sudo pacman -U mora-0.3.0-1-x86_64.pkg.tar.zst
+  sudo pacman -U mora-0.4.0-1-x86_64.pkg.tar.zst
   ```
 
 Lihat [`packaging/README_ID.md`](../packaging/README_ID.md) untuk templat Homebrew tap dan AUR `PKGBUILD`.
@@ -33,7 +33,7 @@ Lihat [`packaging/README_ID.md`](../packaging/README_ID.md) untuk templat Homebr
 ## 2. Prasyarat & Build dari Source
 
 - **Rust toolchain (`cargo` / `rustc`):** Wajib untuk mem-build kompiler `mora` dan runtime `mora-rt` (`Cargo.toml` memakai Rust edition `2021` dengan 6 crate langsung: `clap`, `serde`, `serde_json`, `tokio`, `reqwest`, `rusqlite`).
-- **Kompiler C99 (`cc`, `gcc`, atau `clang`) + `pthread` + `libm`:** Opsional, hanya dibutuhkan saat memakai `mora build --native` atau `mora build --shared`. *(Di Windows, `mora.exe` berjalan native penuh, sementara mode `--native` C99 saat ini membutuhkan MinGW-w64 / MSYS2 / WSL untuk `<pthread.h>`.)*
+- **Kompiler C99 (`cc`, `gcc`, `clang`, atau `cl` / `MORA_CC` di Windows):** Opsional, hanya dibutuhkan saat memakai `mora build --native` atau `mora build --shared`. *(Di POSIX, `--native` menautkan `-pthread -lm`; di Windows, `--native` memakai threading Win32 `_beginthreadex` secara native dan otomatis mendeteksi MSVC `cl`, `clang`, `gcc`, atau `MORA_CC`.)*
 - **Python 3 (`python3` atau `MORA_PYTHON_BIN`):** Opsional, hanya dibutuhkan jika program memanggil `py.eval` atau `py.call`.
 
 Masuk ke direktori repository Mora dan build binary rilis yang teroptimasi:

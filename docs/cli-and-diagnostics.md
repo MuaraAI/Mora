@@ -2,7 +2,7 @@
 
 > Language: **English** | [Bahasa Indonesia](cli-and-diagnostics_ID.md)
 
-Every Mora compiler, bundler, AOT backend, package manager, formatter, test runner, and language server feature ships inside one `mora` binary (`v0.3.0`, `5,465,056 B` release build), alongside optional standalone bundle stub `mora-rt` (`4,343,392 B` full with TLS + SQLite, or `1,678,256 B` slim `--no-default-features`, `~1.60 MiB`).
+Every Mora compiler, bundler, AOT backend, package manager, formatter, test runner, and language server feature ships inside one `mora` binary (`v0.4.0`; `v0.3.0` baseline measured `5,465,056 B` release build), alongside optional standalone bundle stub `mora-rt` (`4,343,392 B` full with TLS + SQLite, or `1,678,256 B` slim `--no-default-features`, `~1.60 MiB`).
 
 ---
 
@@ -39,7 +39,8 @@ Running `./app` directly consumes leading `--trace` and `--json` via `split_bund
 | `MORA_LLM_MAX_RETRIES` | `2` (max `5`) | Interpreter | Retry limit on strict `Schema` validation failure |
 | `MORA_HTTP_WORKERS` | `1` (max `32`) | Interpreter | Default OS worker threads for `http.serve` / `mcp.serve_http` |
 | `MORA_PYTHON_BIN` | `python3` | Interpreter | Python executable used by `py.eval` / `py.call` |
-| `MORA_NUM_THREADS` | Online CPUs (`1..=32`) | Native AOT | Maximum worker threads for multi-core `pthread` GEMM |
+| `MORA_CC` | Auto (`cc`/`cl`/`clang`/`gcc`) | Native AOT | Override C compiler driver used by `--native` and `--shared` |
+| `MORA_NUM_THREADS` | Online CPUs (`1..=32`) | Native AOT | Maximum worker threads for multi-core `pthread` / Win32 GEMM |
 | `MORA_GPU` | `1` (auto when compiled with `--gpu`) | Native GPU | Set to `0` to disable GPU init and force CPU AVX2/NEON fallback |
 | `MORA_GPU_TRACE` | `0` | Native GPU | Set to `1` to log selected Vulkan device and exit dispatch/fallback stats to `stderr` |
 | `MORA_GPU_MIN_OPS` | `131072` FLOPs / `65536` elems | Native GPU | Minimum matmul FLOP or elementwise length before offloading to GPU |

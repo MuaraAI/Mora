@@ -1,4 +1,4 @@
 [package]
 name = "morac"
-version = "0.3.1"
+version = "0.4.0"
 entry = "src/main.mr"

@@ -1,0 +1,47 @@
+// Demonstrates v0.4.0 impl blocks and methods on schema and enum
+enum Mode {
+    Train
+    Eval
+}
+
+impl Mode {
+    fn label(self) -> str {
+        match self {
+            Mode::Train => {
+                return "train"
+            }
+            Mode::Eval => {
+                return "eval"
+            }
+        }
+    }
+}
+
+schema LinearLayer {
+    w: f32[4, 2]
+    b: f32[2]
+    steps: i64
+}
+
+impl LinearLayer {
+    fn new(w: f32[4, 2], b: f32[2]) -> Self {
+        return LinearLayer { w: w, b: b, steps: 0 }
+    }
+
+    fn forward(self, x: f32[B, 4]) -> f32[B, 2] {
+        return relu(x @ self.w + self.b)
+    }
+
+    fn step(var self, delta: i64) -> i64 {
+        self.steps = self.steps + delta
+        return self.steps
+    }
+}
+
+fn main() {
+    var layer = LinearLayer::new(ones(4, 2), zeros(2))
+    let mode = Mode::Eval
+    let out = layer.forward(ones(3, 4))
+    let count = layer.step(1)
+    print(mode.label() + " step=" + str(count) + " sum=" + str(sum(out)))
+}

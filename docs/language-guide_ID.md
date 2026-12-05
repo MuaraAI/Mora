@@ -14,6 +14,7 @@ Mora (`.mr`) menggabungkan sintaks kurung kurawal yang ringkas, semantik nilai *
   - `import "./rel/path.mr"` atau `import "pkg"`
   - `schema Nama { ... }`
   - `enum Nama { Varian, Payload(T1, T2) }`
+  - `impl Nama { fn ... }`
   - `fn nama(...) -> Tipe { ... }` (tanpa `-> Tipe` berarti `void`)
   - `extern fn nama(...) -> Tipe`
   - `test "deskripsi" { ... }`
@@ -115,11 +116,41 @@ Mora mewajibkan deklarasi mutabilitas eksplisit dengan semantik nilai (*Copy-on-
 
 ---
 
-## 5. Fungsi & Ekspresi
+## 5. Fungsi, Ekspresi & Method `impl`
 
 - Fungsi yang mengembalikan nilai **wajib** mencantumkan `-> ReturnType`; tanpa `->` berarti `void`.
 - Cabang eksekusi yang tidak mengembalikan nilai pada fungsi non-`void` ditolak saat check (`E0310`).
 - Operator: aritmetika `+`, `-`, `*`, `/` (skalar & tensor broadcasting elementwise), perkalian matriks `@`, perbandingan `==`, `!=`, `<`, `<=`, `>`, `>=`, serta logika `&&`, `||`, `!`.
+
+### Blok `impl` & Method (`schema` dan `enum`)
+
+Tambahkan konstruktor asosiasi dan method langsung pada `schema` atau `enum` dengan `impl Nama { ... }`:
+
+```text
+schema Counter {
+    value: i64
+}
+
+impl Counter {
+    fn new(start: i64) -> Self {
+        return Counter { value: start }
+    }
+
+    fn get(self) -> i64 {
+        return self.value
+    }
+
+    fn add(var self, delta: i64) -> i64 {
+        self.value = self.value + delta
+        return self.value
+    }
+}
+```
+
+- **Fungsi asosiasi (`Type::fn(...)`):** Fungsi di dalam `impl` tanpa parameter `self` dipanggil sebagai `Counter::new(10)`. `Self` merujuk ke tipe `schema` atau `enum` target pada anotasi tipe, struct literal, maupun path varian (`Self::Variant`).
+- **Method immutabel (`self`):** Dapat dipanggil pada nilai `let` maupun `var` (`c.get()`), menerima salinan CoW baca-saja dari `self`. Nama method pengguna mendahului built-in tanpa bentrok.
+- **Method mutasi (`var self`):** Wajib dipanggil pada receiver `var` (`var c = Counter::new(0); c.add(5)`, atau field/elemen list bersarang yang mutable) dan ditolak statis dengan `E0308` pada `let`. Perubahan ditulis balik (copy-in/copy-out) termasuk saat `return` awal dan propagasi `?`.
+- **Method tensor simbolik:** Signature method mendukung dimensi tensor simbolik (mis. `fn forward(self, x: f32[B, 4]) -> f32[B, 2]`), diselesaikan per call site, serta berjalan identik di Interpreter, `--vm`, `--native`, dan `morac`.
 
 ---
 

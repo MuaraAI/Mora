@@ -71,7 +71,7 @@
         },
         {
           "name": "keyword.declaration.mora",
-          "match": "\\b(import|schema|enum|fn|extern|test|let|var)\\b"
+          "match": "\\b(import|schema|enum|impl|fn|extern|test|let|var)\\b"
         }
       ]
     },
@@ -79,7 +79,7 @@
       "patterns": [
         {
           "name": "storage.type.primitive.mora",
-          "match": "\\b(f32|i64|bool|str|void|list|map|chan|Option|Result|Task|Request|Response|ProcResult|ChildProc|UnixListener|UnixStream|error)\\b"
+          "match": "\\b(f32|i64|bool|str|void|list|map|chan|Option|Result|Task|Request|Response|ProcResult|ChildProc|UnixListener|UnixStream|error|Self)\\b"
         }
       ]
     },
@@ -108,6 +108,10 @@
         {
           "name": "constant.language.enum-variant.mora",
           "match": "\\b(Some|None|Ok|Err)\\b"
+        },
+        {
+          "name": "variable.language.self.mora",
+          "match": "\\bself\\b"
         }
       ]
     },

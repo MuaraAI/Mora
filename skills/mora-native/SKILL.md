@@ -40,7 +40,7 @@ Note: The self-hosting 13-module `morac` compiler (`compiler/`) compiles pure `.
 
 | Mora Feature | Interpreter | `--vm` | `--native` / `--shared` |
 | --- | --- | --- | --- |
-| Numeric/Tensor control flow (`if`, `while`, `for 0..n`), functions, `schema`, `import` | Yes | Yes | Yes |
+| Numeric/Tensor control flow (`if`, `while`, `for 0..n`), functions, `schema`, `impl` (`Type::fn`, `self`, `var self`), `import` | Yes | Yes | Yes |
 | `list[T]`, `map[K, V]`, `for-in`, full `schema`, `enum` (incl. recursive `list[Self]`/`map[K, Self]`), `Option[T]`, `Result[T, E]`, `match`, postfix `?`, `str.*`, `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`/`ProcResult`, `io.{eprint, read_line}` | Yes | `E0501` | Yes (conditional `C99_SYS_RUNTIME` / `C99_OS_RUNTIME`, 0 overhead if unused) |
 | Tensors `@`, broadcasting, symbolic dim arithmetic, activations, losses, 7 Transformer primitives | Yes | Yes | Yes (SIMD AVX2/NEON + `pthread`) |
 | `env.get`, `env.get_or`, `env(key)` | Yes | Yes | Yes |
@@ -50,9 +50,9 @@ Note: The self-hosting 13-module `morac` compiler (`compiler/`) compiles pure `.
 | `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `time.*`, `db.*`, `mcp.*` | Yes | `E0501` | `E0501` |
 | `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `llm.*`, `http.*`, `toml.parse`, non-literal `json.*`, `py.*`, `spawn`/`join`, `try`/`catch` | Yes | `E0501` | `E0501` |
 
-## Multi-Core `pthread` GEMM & Arena Memory Model
+## Multi-Core Threading (`pthread` / Win32) & Arena Memory Model
 
-- **Multi-core matmul:** 2D×2D matrix multiplication in C99 uses cache-blocked kernels with **AVX2/FMA** or **ARM NEON** auto-SIMD and automatically spawns `pthread_create` worker threads when `threads > 1 && m >= 16 && (m * k * n) >= 262144`.
+- **Multi-core matmul:** 2D×2D matrix multiplication in C99 uses cache-blocked kernels with **AVX2/FMA** or **ARM NEON** auto-SIMD and spawns worker threads (`pthread_create` on POSIX, `_beginthreadex` / `InitOnceExecuteOnce` on Windows; auto-detects MSVC `cl`, `clang`, `gcc`, or `MORA_CC`) when `threads > 1 && m >= 16 && (m * k * n) >= 262144`.
 - Tune worker threads with **`MORA_NUM_THREADS`** (`1..=32`; defaults to `_SC_NPROCESSORS_ONLN`, fallback `1`).
 - **O(1) Arena Lifetime:** `arena_planner` inserts `ARENA_MARK`/`ARENA_RESET` per loop iteration whenever no arena variable escapes the loop or comes from parameters, and promotes returned values via `PROMOTE_TO_CALLER`.
 

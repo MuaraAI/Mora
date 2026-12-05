@@ -123,7 +123,7 @@ test "rate limiter and web index html escaping handle limits and special chars" 
     assert_eq(html_escape("<a&\"'b>"), "&lt;a&amp;&quot;&#39;b&gt;")
     let stats = RegistryStats { packages: 1, versions: 2 }
     let pkgs = [PackageSummary { name: "pkg<x>", latest_version: "0.1.0", description: "desc & \"quote\"", version_count: 2, total_downloads: 5 }]
-    let html = render_index_html("0.3.1", stats, pkgs)
+    let html = render_index_html("0.4.0", stats, pkgs)
     assert(str.contains(html, "mora-registry"))
     assert(str.contains(html, "pkg&lt;x&gt;"))
     assert(str.contains(html, "desc &amp; &quot;quote&quot;"))

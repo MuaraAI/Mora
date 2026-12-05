@@ -7,15 +7,15 @@ Mora is an AI-first language with compile-time tensor shape checking and native 
 - `mora run [file.mr] [--trace] [--vm] [--json] [-- <args...>]`: Type/shape check and run in the interpreter (default) or Mora Bytecode VM (`--vm`). `--trace` prints HTTP/LLM traces to `stderr` with `MORA_LLM_API_KEY` redacted as `***`; trailing `<args...>` are read by `os.args()` (bundled binaries also forward user args cleanly).
 - `mora build [file.mr] -o app [--slim] [--runtime bin] [--native] [--emit-c] [--shared] [--portable] [--emit-header path.h] [--link item] [--gpu [auto|vulkan|cuda|metal|none]] [--emit-gpu path] [--json]`: Bundle with ultra-slim `mora-rt-slim` (`--slim`), `mora-rt`, or `mora`, or compile via Mora IR + GPU fusion (`--gpu`) + Arena Planner + C99/CUDA/Metal AOT.
 - `mora ir [file.mr] [--gpu [auto|vulkan|cuda|metal]] [--json]`: Lower to Mora IR and print GPU fusion (`GPU_MATMUL_FUSED`) + Arena Memory Planner output (`ARENA_MARK`, `PROMOTE_TO_CALLER`, `ARENA_RESET`).
-- `mora init [dir] [--name pkg] [--json]`, `mora pkg <list|check|add|lock|publish> ...` & `mora publish [--registry url] [--token tok] [--dry-run] [--no-verify] [--json]`: Scaffold `mora.toml` + `src/main.mr`, register path/git/registry dependencies (`add <name> --path <dir>` / `--git <url>` / `--version <ver> [--registry url]`), verify package graph, write SHA-256 `mora.lock`, and publish `mora-pkg-v1` bundles.
+- `mora init [dir] [--name pkg] [--template <default|agent|mcp|daemon|tensor>] [--json]`, `mora pkg <list|check|add|lock|publish> ...` & `mora publish [--registry url] [--token tok] [--dry-run] [--no-verify] [--json]`: Scaffold `mora.toml` + `src/main.mr` (+ starter templates & tests), register path/git/registry dependencies (`add <name> --path <dir>` / `--git <url>` / `--version <ver> [--registry url]`), verify package graph, write SHA-256 `mora.lock`, and publish `mora-pkg-v1` bundles.
 - `mora fmt file.mr... [--check] [--stdout] [--json]`: Format `.mr` files canonically (preserving comments); `--check` exits `1` if formatting differs.
 - `mora test [paths...] [--filter substr] [--json]`: Discover and run `test "name" { ... }` blocks (isolated per test; files with only `test` blocks do not require `fn main()`).
 - `mora lsp`: Start the pure-Rust LSP 3.17 server over stdio (`publishDiagnostics`, `hover`, `definition` incl. `mora.toml` packages, `references`, `rename`, `workspaceSymbol`, `codeAction` quick-fixes for `E0301`-`E0304`/`E0308`, `semanticTokens`, `formatting`, `documentSymbol`, `completion`; see `editors/README.md`).
 
-Env vars (never hardcode keys; `mora run`/`test` auto-loads `<file_dir>/.env` then `./.env` without overwriting shell env): `MORA_LLM_API_KEY`, `MORA_LLM_BASE_URL` (default `https://api.openai.com/v1`), `MORA_LLM_MODEL` (`gpt-4o-mini`), `MORA_EMBED_MODEL` (`text-embedding-3-small`), `MORA_LLM_MAX_RETRIES` (`2`, max `5`), `MORA_HTTP_WORKERS` (`1`, max `32`), `MORA_PYTHON_BIN` (default `python3`), `MORA_NUM_THREADS` (1..=32, native `pthread` GEMM thread cap), `MORA_GPU` (`0` disables GPU), `MORA_GPU_TRACE` (`1` logs GPU dispatches), `MORA_GPU_MIN_OPS`, `MORA_RT_BIN`, `MORA_PKG_CACHE`, `MORA_REGISTRY_URL` (`https://registry.mora-lang.org`), `MORA_REGISTRY_TOKEN`.
+Env vars (never hardcode keys; `mora run`/`test` auto-loads `<file_dir>/.env` then `./.env` without overwriting shell env): `MORA_LLM_API_KEY`, `MORA_LLM_BASE_URL` (default `https://api.openai.com/v1`), `MORA_LLM_MODEL` (`gpt-4o-mini`), `MORA_EMBED_MODEL` (`text-embedding-3-small`), `MORA_LLM_MAX_RETRIES` (`2`, max `5`), `MORA_HTTP_WORKERS` (`1`, max `32`), `MORA_PYTHON_BIN` (default `python3`), `MORA_CC` (C compiler override for `--native`/`--shared`), `MORA_NUM_THREADS` (1..=32, native `pthread`/Win32 GEMM thread cap), `MORA_GPU` (`0` disables GPU), `MORA_GPU_TRACE` (`1` logs GPU dispatches), `MORA_GPU_MIN_OPS`, `MORA_RT_BIN`, `MORA_PKG_CACHE`, `MORA_REGISTRY_URL` (`https://registry.mora-lang.org`), `MORA_REGISTRY_TOKEN`.
 
 ## 2. Syntax & Core Types
-Top-level items may ONLY be `import "..."`, `schema`, `enum`, `fn`, `extern fn`, or `test "name" { ... }` (no top-level statements). Comments: `// line` and `/* block */`.
+Top-level items may ONLY be `import "..."`, `schema`, `enum`, `impl`, `fn`, `extern fn`, or `test "name" { ... }` (no top-level statements). Comments: `// line` and `/* block */`.
 - `import "./rel/path.mr"` or `import "pkg"` / `import "pkg/sub"` resolves relative modules or `[dependencies]` from nearest `mora.toml` (missing files, undeclared packages, or cycles fail with `E0204`).
 - `extern fn name(p: Type) -> RetType` declares an external C ABI function (supports `i64`, `f32`, `bool`, `str`, `void`, `f32[...]`; runnable via `mora build --native`/`--shared`).
 Functions returning a value MUST declare `-> ReturnType` (omitting `->` means `void`).
@@ -29,6 +29,10 @@ Variables and mutability (value semantics / copy-on-write):
 - Empty lists and empty maps MUST have an explicit type annotation: `var items: list[str] = []`, `var counts: map[str, i64] = {}`.
 - Function parameters are immutable; copy to `var copy = param` to mutate inside a function.
 - Struct literals: `Answer { text: "ok", confidence: 0.9 }`.
+- Methods & `impl` blocks on `schema`/`enum` (full stack: Interpreter, `--vm`, `--native`, and self-hosted `morac`):
+  - `impl Counter { fn new(v: i64) -> Self { return Counter { value: v } }, fn get(self) -> i64 { return self.value }, fn inc(var self, d: i64) { self.value = self.value + d } }`.
+  - Associated functions are called with `Type::fn(...)`; `Self` resolves to the target type; user methods shadow built-ins cleanly (e.g., `.len()`) and unify symbolic tensor dimensions (`f32[B, 4] -> f32[B, 2]`).
+  - Methods taking `var self` require a mutable receiver (`var c = Counter::new(0); c.inc(1)` or `var` nested field/list element) and fail `E0308` on `let` bindings.
 
 Control flow:
 - `if cond { ... } else if other { ... } else { ... }`
@@ -233,7 +237,7 @@ fn main() {
 - Writing semicolons or `async`/`await` or `catch (e)` with parens (use `catch e { ... }`).
 - Writing `let vecs = llm.embed(docs)` without `: f32[?N, D]`.
 - Writing `let vecs: f32[N, 1536] = llm.embed(docs)` without `?` before `N`.
-- Mutating a `let` binding (`let xs = [1]; xs.push(2)`) instead of `var xs = [1]`.
+- Mutating a `let` binding or calling a `var self` method on a `let` receiver (`let c = Counter::new(0); c.inc(1)`) instead of `var`.
 - Ignoring the return value of `cache_write(kc, pos, k)` instead of `kc = cache_write(kc, pos, k)`.
 - Passing an odd feature dimension `D` to `rope(...)`, or leaving circular imports (`E0204`).
 - Creating an empty list or map without type annotation (`var xs = []` or `let m = {}` instead of `var xs: list[str] = []` / `let m: map[str, i64] = {}`).

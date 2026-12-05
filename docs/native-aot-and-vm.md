@@ -12,7 +12,7 @@ All three execution modes share the same parser, `import` module resolver, and s
 
 | Language Feature | Interpreter (`mora run` / bundle) | Bytecode VM (`--vm`) | Native C99 AOT (`--native` / `--shared`) |
 | --- | --- | --- | --- |
-| Functions, `schema` (incl. `str`, `list[T]`, `map[K, V]`, `ProcResult`, nested `schema`), control flow (`if`, `while`, `for 0..n`), `import` | Yes | Numeric/Tensor/`schema` only (`list`/`map`/`ProcResult` -> `E0501`) | Yes |
+| Functions, `schema` (incl. `str`, `list[T]`, `map[K, V]`, `ProcResult`, nested `schema`), `impl` blocks (`Type::fn`, `self`, `var self`), control flow (`if`, `while`, `for 0..n`), `import` | Yes | Numeric/Tensor/`schema`/`impl` (`list`/`map`/`ProcResult` -> `E0501`) | Yes |
 | `list[T]`, `map[K, V]`, `for .. in list[T]`, `.push`, `append`, `.get`/`.has`/`.remove`/`.keys`/`.values`, `enum` (incl. `list[Self]`/`map[K, Self]`), `Option[T]`, `Result[T, E]`, exhaustive `match`, postfix `?`, `str.*` (`split`, `replace`, `slice`, `join`, `byte_at`, `from_byte`, ...), `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`, `io.{eprint, read_line}` | Yes | `E0501` | Yes (conditional `C99_SYS_RUNTIME` / `C99_OS_RUNTIME`, 0 overhead if unused) |
 | Tensors `f32[...]`, `@`, broadcasting `+ - * /`, activations, losses | Yes | Yes | Yes (Auto-SIMD AVX2/NEON + `pthread`) |
 | 7 Transformer ops (`silu`, `rmsnorm`, `embed`, `rope`, `cache_write`, `kv_attention`, `causal_attention`) | Yes | Yes | Yes |
@@ -62,8 +62,8 @@ In generated C99 code (`src/codegen_native/`):
 
 Note: Mora also ships a 13-module pure-Mora self-hosting compiler `morac` under [`compiler/`](../compiler/mora.toml) that compiles native C99 executables (including symbolic tensor checks `E0301`-`E0305`, NN/Transformer ops, autograd, GGUF, `fmt`, `test`, `run`, and `mora.toml`/`mora.lock`) and reproduces itself identically (`stage2.c == stage3.c`).
 - 2D matrix multiplications use cache-blocked kernels tailored for compiler auto-vectorization (**AVX2/FMA** on x86_64, **ARM NEON** on AArch64 when built with `--native`, or baseline portable vectorization with `--portable`).
-- Worker threads parallelize rows automatically using POSIX threads (`pthread_create`) whenever `threads > 1 && m >= 16 && (m * k * n) >= 262144`.
-- Tune worker thread concurrency at runtime via **`MORA_NUM_THREADS`** (clamped to `1..=32`; defaults to online CPU count `_SC_NPROCESSORS_ONLN`, falling back to `1`):
+- Worker threads parallelize rows automatically using POSIX threads (`pthread_create`) or Win32 native threads (`_beginthreadex` and `InitOnceExecuteOnce` on Windows) whenever `threads > 1 && m >= 16 && (m * k * n) >= 262144`. `driver.rs` auto-detects `MORA_CC`, MSVC `cl`, `clang`, or `gcc`/`cc`.
+- Tune worker thread concurrency at runtime via **`MORA_NUM_THREADS`** (clamped to `1..=32`; defaults to online CPU count `_SC_NPROCESSORS_ONLN` on POSIX / active processors on Windows, falling back to `1`):
 
 ```bash
 MORA_NUM_THREADS=1 ./mlp_native
