@@ -134,8 +134,8 @@ static MoraUnixStream *mora_unix_stream_alloc(mora_unix_fd_t fd, const char *pat
     s->closed = false;
     s->eof = false;
 #if defined(_WIN32)
-    s->rd_lock = MORA_RT_MUTEX_INIT;
-    s->wr_lock = MORA_RT_MUTEX_INIT;
+    InitializeSRWLock(&s->rd_lock);
+    InitializeSRWLock(&s->wr_lock);
 #else
     pthread_mutex_init(&s->rd_lock, NULL);
     pthread_mutex_init(&s->wr_lock, NULL);
@@ -252,7 +252,7 @@ static MoraUnixListener *mora_unix_listen(const char *path, bool has_mode, int64
     ul->path = mora_unix_strdup(p);
     ul->closed = false;
 #if defined(_WIN32)
-    ul->lock = MORA_RT_MUTEX_INIT;
+    InitializeSRWLock(&ul->lock);
 #else
     pthread_mutex_init(&ul->lock, NULL);
     if (pipe(ul->close_pipe) != 0) {
