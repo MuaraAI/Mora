@@ -43,7 +43,7 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "llm" => Some("`llm` namespace: `llm.ask`, `llm.stream`, `llm.embed`, `llm.embed_one`, `llm.chat`."),
         "Request" => Some("```mora\nRequest { method: str, path: str, query: str, body: str, headers: map[str, str] }\n```\nIncoming HTTP request passed to `http.serve(...)` handlers. Use `req.header(name)` for case-insensitive lookup."),
         "Response" => Some("```mora\nResponse { status: i64, body: str, content_type: str, headers: map[str, str] }\n```\nHTTP response returned by `http.request(...)` or constructed via `http.text`, `http.json`, or `http.response`. Use `resp.header(name)` for case-insensitive lookup."),
-        "http" => Some("`http` namespace: `http.get`, `http.post`, `http.get_json`, `http.request`, `http.sse`, `http.serve`, `http.text`, `http.json`, `http.response`."),
+        "http" => Some("`http` namespace: `http.get`, `http.post`, `http.get_json`, `http.request`, `http.sse`, `http.serve`, `http.text`, `http.json`, `http.response`, `http.query_param`."),
         "json" => Some("`json` namespace: `json.parse(raw, Type)`, `json.stringify(val)`."),
         "toml" => Some("`toml` namespace: `toml.parse(raw, Type)`."),
         "fs" => Some("`fs` namespace: `fs.read`, `fs.write`, `fs.exists`, `fs.list_dir`, `fs.mkdir`, `fs.remove`, `fs.is_dir`."),
@@ -51,10 +51,11 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "gguf" => Some("`gguf` namespace: `gguf.load`, `gguf.meta`, `gguf.tensors`, `gguf.save`, `gguf.set_meta`."),
         "autograd" => Some("`autograd` namespace: `autograd.reset`, `autograd.track`, `autograd.detach`, `autograd.backward`, `autograd.grad`."),
         "py" => Some("`py` namespace: `py.eval(expr, Type)`, `py.call(module, func, [arg], Type)`."),
-        "mcp" => Some("`mcp` namespace: `mcp.tool`, `mcp.serve_stdio`, `mcp.serve_http`."),
-        "db" => Some("`db` namespace: `db.exec`, `db.exec_params`, `db.query`, `db.query_params`, `db.put_vec`, `db.get_vec`, `db.load_vecs`, `db.vec_keys`, `db.delete_vec`."),
+        "mcp" => Some("`mcp` namespace: `mcp.tool`, `mcp.serve_stdio`, `mcp.serve_http`, `mcp.dispatch_jsonrpc`."),
+        "db" => Some("`db` namespace: `db.exec`, `db.exec_params`, `db.query`, `db.query_params`, `db.put_vec`, `db.get_vec`, `db.load_vecs`, `db.load_vecs_by_keys`, `db.vec_keys`, `db.delete_vec`."),
         "str" => Some("`str` namespace: `str.split`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.trim`, `str.replace`, `str.slice`, `str.join`, `str.byte_at`, `str.from_byte`."),
-        "time" => Some("`time` namespace: `time.now_ms`, `time.sleep_ms`."),
+        "time" => Some("`time` namespace: `time.now_ms`, `time.now_iso`, `time.sleep_ms`."),
+        "crypto" => Some("`crypto` namespace: `crypto.sha256`, `crypto.ct_eq`, `crypto.random_hex`, `crypto.uuid4`."),
         "io" => Some("`io` namespace: `io.eprint`, `io.read_line`."),
         "os" => Some("`os` namespace: `os.args`, `os.exit`, `os.pid`, `os.chmod`, `os.signal_chan`."),
         "proc" => Some("`proc` namespace: `proc.run`, `proc.spawn`."),
@@ -105,7 +106,12 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("proc", "spawn") => Some("```mora\nproc.spawn(cmd: str, args: list[str], [env: map[str, str]]) -> ChildProc\n```"),
         ("chan", "new") => Some("```mora\nchan.new(T, [cap: i64]) -> chan[T]\n```"),
         ("time", "now_ms") => Some("```mora\ntime.now_ms() -> i64\n```"),
+        ("time", "now_iso") => Some("```mora\ntime.now_iso() -> str  (UTC RFC-3339 YYYY-MM-DDTHH:MM:SS.mmmZ)\n```"),
         ("time", "sleep_ms") => Some("```mora\ntime.sleep_ms(ms: i64) -> void\n```"),
+        ("crypto", "sha256") => Some("```mora\ncrypto.sha256(text: str) -> str\n```"),
+        ("crypto", "ct_eq") => Some("```mora\ncrypto.ct_eq(a: str, b: str) -> bool\n```"),
+        ("crypto", "random_hex") => Some("```mora\ncrypto.random_hex(n_bytes: i64) -> str  (1..=1024)\n```"),
+        ("crypto", "uuid4") => Some("```mora\ncrypto.uuid4() -> str\n```"),
         ("io", "eprint") => Some("```mora\nio.eprint(value: any) -> void\n```"),
         ("io", "read_line") => Some("```mora\nio.read_line() -> str\n```"),
         ("db", "exec") => Some("```mora\ndb.exec(path: str, sql: str) -> i64\n```"),
@@ -115,11 +121,13 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("db", "put_vec") => Some("```mora\ndb.put_vec(path: str, table: str, key: str, vec: f32[D]) -> void\n```"),
         ("db", "get_vec") => Some("```mora\ndb.get_vec(path: str, table: str, key: str) -> f32[?D]\n```"),
         ("db", "load_vecs") => Some("```mora\ndb.load_vecs(path: str, table: str) -> f32[?N, ?D]\n```"),
+        ("db", "load_vecs_by_keys") => Some("```mora\ndb.load_vecs_by_keys(path: str, table: str, keys: list[str]) -> f32[?N, ?D]\n```"),
         ("db", "vec_keys") => Some("```mora\ndb.vec_keys(path: str, table: str) -> list[str]\n```"),
         ("db", "delete_vec") => Some("```mora\ndb.delete_vec(path: str, table: str, key: str) -> bool\n```"),
         ("mcp", "tool") => Some("```mora\nmcp.tool(name: str, description: str, handler_fn) -> void\n```"),
         ("mcp", "serve_stdio") => Some("```mora\nmcp.serve_stdio(name: str, version: str) -> void\n```"),
         ("mcp", "serve_http") => Some("```mora\nmcp.serve_http(addr: str, name: str, version: str, [workers: i64]) -> void\n```"),
+        ("mcp", "dispatch_jsonrpc") => Some("```mora\nmcp.dispatch_jsonrpc(body: str, name: str, version: str) -> str\n```"),
         ("env", "get") => Some("```mora\nenv.get(key: str) -> str\n```"),
         ("env", "get_or") => Some("```mora\nenv.get_or(key: str, default: str) -> str\n```"),
         ("json", "parse") => Some("```mora\njson.parse(raw: str, TargetType) -> TargetType\n```"),
@@ -134,6 +142,7 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("http", "text") => Some("```mora\nhttp.text(status: i64, body: str) -> Response\n```"),
         ("http", "json") => Some("```mora\nhttp.json(status: i64, value: any) -> Response\n```"),
         ("http", "response") => Some("```mora\nhttp.response(status: i64, content_type: str, body: str, [headers: map[str, str]]) -> Response\n```"),
+        ("http", "query_param") => Some("```mora\nhttp.query_param(query: str, key: str) -> Option[str]\n```"),
         ("autograd", "reset") => Some("```mora\nautograd.reset() -> void\n```"),
         ("autograd", "track") => Some("```mora\nautograd.track(t: f32[..]) -> f32[..]\n```"),
         ("autograd", "detach") => Some("```mora\nautograd.detach(t: f32[..]) -> f32[..]\n```"),
@@ -164,6 +173,7 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
             ("text", "http.text(status, body) -> Response"),
             ("json", "http.json(status, value) -> Response"),
             ("response", "http.response(status, content_type, body, [headers]) -> Response"),
+            ("query_param", "http.query_param(query, key) -> Option[str]"),
         ],
         "json" => vec![
             ("parse", "json.parse(raw, TargetType) -> TargetType"),
@@ -212,7 +222,14 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
         ],
         "time" => vec![
             ("now_ms", "time.now_ms() -> i64"),
+            ("now_iso", "time.now_iso() -> str"),
             ("sleep_ms", "time.sleep_ms(ms) -> void"),
+        ],
+        "crypto" => vec![
+            ("sha256", "crypto.sha256(text) -> str"),
+            ("ct_eq", "crypto.ct_eq(a, b) -> bool"),
+            ("random_hex", "crypto.random_hex(n_bytes) -> str"),
+            ("uuid4", "crypto.uuid4() -> str"),
         ],
         "io" => vec![
             ("eprint", "io.eprint(value) -> void"),
@@ -226,6 +243,7 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
             ("put_vec", "db.put_vec(path, table, key, vec) -> void"),
             ("get_vec", "db.get_vec(path, table, key) -> f32[?D]"),
             ("load_vecs", "db.load_vecs(path, table) -> f32[?N, ?D]"),
+            ("load_vecs_by_keys", "db.load_vecs_by_keys(path, table, keys) -> f32[?N, ?D]"),
             ("vec_keys", "db.vec_keys(path, table) -> list[str]"),
             ("delete_vec", "db.delete_vec(path, table, key) -> bool"),
         ],
@@ -233,6 +251,7 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
             ("tool", "mcp.tool(name, description, handler_fn) -> void"),
             ("serve_stdio", "mcp.serve_stdio(name, version) -> void"),
             ("serve_http", "mcp.serve_http(addr, name, version, [workers]) -> void"),
+            ("dispatch_jsonrpc", "mcp.dispatch_jsonrpc(body, name, version) -> str"),
         ],
         "env" => vec![
             ("get", "env.get(key) -> str"),
@@ -343,6 +362,7 @@ pub(super) fn is_builtin_namespace(name: &str) -> bool {
             | "db"
             | "str"
             | "time"
+            | "crypto"
             | "io"
             | "os"
             | "proc"

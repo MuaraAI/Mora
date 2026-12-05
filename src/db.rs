@@ -328,6 +328,100 @@ impl DbPool {
         Tensor::from_vec(vec![row_count, dim], flat)
     }
 
+    pub fn load_vecs_by_keys(
+        &mut self,
+        path: &str,
+        table: &str,
+        keys: &[String],
+    ) -> Result<Tensor, RuntimeError> {
+        validate_table_ident(table)?;
+        if keys.is_empty() {
+            return Err(RuntimeError::new(
+                "db",
+                "argumen keys 'db.load_vecs_by_keys' tidak boleh kosong",
+            ));
+        }
+        let conn = self.connection(path)?;
+        if !vec_table_exists(conn, table)? {
+            return Err(RuntimeError::new(
+                "db",
+                format!("tabel vektor '{}' tidak ditemukan di '{}'", table, path),
+            ));
+        }
+
+        let mut by_key: HashMap<String, Vec<f32>> = HashMap::with_capacity(keys.len());
+        let mut expected_dim: Option<usize> = None;
+
+        for chunk in keys.chunks(900) {
+            let placeholders: Vec<String> =
+                (1..=chunk.len()).map(|i| format!("?{}", i)).collect();
+            let sql = format!(
+                "SELECT key, dim, vec FROM \"{}\" WHERE key IN ({})",
+                table,
+                placeholders.join(", ")
+            );
+            let mut stmt = conn.prepare(&sql).map_err(|e| {
+                RuntimeError::new("db", format!("gagal menyiapkan load_vecs_by_keys: {}", e))
+            })?;
+            let mut rows = stmt
+                .query(params_from_iter(chunk.iter()))
+                .map_err(|e| {
+                    RuntimeError::new("db", format!("gagal membaca load_vecs_by_keys: {}", e))
+                })?;
+            while let Some(r) = rows.next().map_err(|e| {
+                RuntimeError::new("db", format!("gagal iterasi load_vecs_by_keys: {}", e))
+            })? {
+                let key: String = r.get(0).map_err(|e| {
+                    RuntimeError::new("db", format!("gagal membaca key vektor: {}", e))
+                })?;
+                let dim_i64: i64 = r.get(1).map_err(|e| {
+                    RuntimeError::new("db", format!("gagal membaca dim vektor: {}", e))
+                })?;
+                let blob: Vec<u8> = r.get(2).map_err(|e| {
+                    RuntimeError::new("db", format!("gagal membaca BLOB vektor: {}", e))
+                })?;
+                let vec = decode_vec_blob(table, &key, dim_i64, &blob)?;
+                let dim = vec.shape[0];
+                match expected_dim {
+                    Some(d) if d != dim => {
+                        return Err(RuntimeError::new(
+                            "db",
+                            format!(
+                                "dimensi vektor tidak seragam di tabel '{}': '{}' berdimensi {}, mengharapkan {}",
+                                table, key, dim, d
+                            ),
+                        ));
+                    }
+                    None => expected_dim = Some(dim),
+                    _ => {}
+                }
+                by_key.insert(key, vec.data);
+            }
+        }
+
+        let Some(dim) = expected_dim else {
+            return Err(RuntimeError::new(
+                "db",
+                format!(
+                    "tidak ada vektor yang cocok untuk keys pada tabel '{}'",
+                    table
+                ),
+            ));
+        };
+
+        let mut flat = Vec::with_capacity(keys.len() * dim);
+        for key in keys {
+            let Some(vec_data) = by_key.get(key) else {
+                return Err(RuntimeError::new(
+                    "db",
+                    format!("vektor key '{}' tidak ditemukan di tabel '{}'", key, table),
+                ));
+            };
+            flat.extend_from_slice(vec_data);
+        }
+        Tensor::from_vec(vec![keys.len(), dim], flat)
+    }
+
     pub fn delete_vec(
         &mut self,
         path: &str,
@@ -636,6 +730,15 @@ mod slim_stub {
             &mut self,
             _path: &str,
             _table: &str,
+        ) -> Result<Tensor, RuntimeError> {
+            Err(slim_err())
+        }
+
+        pub fn load_vecs_by_keys(
+            &mut self,
+            _path: &str,
+            _table: &str,
+            _keys: &[String],
         ) -> Result<Tensor, RuntimeError> {
             Err(slim_err())
         }

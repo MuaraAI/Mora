@@ -356,6 +356,41 @@ pub(super) async fn eval_call(
                             )
                             .await;
                         }
+                        "dispatch_jsonrpc" => {
+                            let Value::Str(body) = eval_expr(shared.clone(), &args[0], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "body mcp.dispatch_jsonrpc harus str",
+                                )
+                                .with_span(span));
+                            };
+                            let Value::Str(name) = eval_expr(shared.clone(), &args[1], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "server_name mcp.dispatch_jsonrpc harus str",
+                                )
+                                .with_span(span));
+                            };
+                            let Value::Str(version) =
+                                eval_expr(shared.clone(), &args[2], env).await?
+                            else {
+                                return Err(RuntimeError::new(
+                                    "mcp",
+                                    "version mcp.dispatch_jsonrpc harus str",
+                                )
+                                .with_span(span));
+                            };
+                            return crate::mcp::dispatch_mcp_jsonrpc(
+                                shared,
+                                body.as_str(),
+                                name.as_str(),
+                                version.as_str(),
+                                span,
+                            )
+                            .await;
+                        }
                         _ => {}
                     }
                 }
