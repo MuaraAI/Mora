@@ -577,6 +577,15 @@ pub(super) fn invoke_c_compiler_with(
     fs::write(&tmp_c, c_code)
         .map_err(|e| BuildError::Io(format!("gagal menulis file C sementara: {}", e)))?;
 
+    let msvc_obj_dir = if is_msvc && !matches!(gpu, GpuTarget::Cuda | GpuTarget::Metal) {
+        let dir =
+            std::env::temp_dir().join(format!("mora_aot_obj_{}_{}", std::process::id(), seq));
+        let _ = fs::create_dir_all(&dir);
+        Some(dir)
+    } else {
+        None
+    };
+
     let mut cmd = match gpu {
         GpuTarget::Cuda => {
             let mut c = Command::new("nvcc");
@@ -629,8 +638,8 @@ pub(super) fn invoke_c_compiler_with(
                 links,
                 gpu,
             );
-            if is_msvc {
-                c.arg(format!("/Fo:{}", tmp_c.with_extension("obj").display()));
+            if let Some(dir) = &msvc_obj_dir {
+                c.arg(format!("/Fo:{}/", dir.display()));
             }
             c
         }
@@ -638,8 +647,8 @@ pub(super) fn invoke_c_compiler_with(
     let status = cmd.output();
 
     let _ = fs::remove_file(&tmp_c);
-    if is_msvc {
-        let _ = fs::remove_file(tmp_c.with_extension("obj"));
+    if let Some(dir) = msvc_obj_dir {
+        let _ = fs::remove_dir_all(dir);
     }
 
     match status {
