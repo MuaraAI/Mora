@@ -4,8 +4,20 @@ static size_t mora_align32(size_t n) {
     return (n + 31u) & ~(size_t)31u;
 }
 
+#ifndef MORA_INITIAL_SLAB_BYTES
+#define MORA_INITIAL_SLAB_BYTES (4u * 1024u)
+#endif
+#ifndef MORA_MAX_SLAB_BYTES
+#define MORA_MAX_SLAB_BYTES (4u * 1024u * 1024u)
+#endif
+
 static void mora_arena_add_slab(MoraArena *a, size_t min_cap) {
-    size_t cap = 4u * 1024u * 1024u;
+    size_t cap = (size_t)MORA_INITIAL_SLAB_BYTES;
+    for (size_t i = 0; i < a->num_slabs && cap < (size_t)MORA_MAX_SLAB_BYTES; i++) {
+        cap = (cap <= (size_t)MORA_MAX_SLAB_BYTES / 4u)
+            ? (cap * 4u)
+            : (size_t)MORA_MAX_SLAB_BYTES;
+    }
     if (min_cap > cap) cap = mora_align32(min_cap);
     if (a->num_slabs == a->cap_slabs) {
         size_t new_cap = a->cap_slabs == 0 ? 4 : a->cap_slabs * 2;

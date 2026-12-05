@@ -1,0 +1,938 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+use std::fmt;
+
+use crate::ast::{BinaryOp, UnaryOp};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Reg(pub usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VarId(pub usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LabelId(pub usize);
+
+impl fmt::Display for Reg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "r{}", self.0)
+    }
+}
+
+impl fmt::Display for VarId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "v{}", self.0)
+    }
+}
+
+impl fmt::Display for LabelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "L{}", self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArenaRegion {
+    Frame,
+    Caller,
+}
+
+impl fmt::Display for ArenaRegion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ArenaRegion::Frame => write!(f, "frame"),
+            ArenaRegion::Caller => write!(f, "caller"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuActivation {
+    None,
+    Relu,
+    Silu,
+    Tanh,
+    Sigmoid,
+}
+
+impl GpuActivation {
+    pub fn code(self) -> u32 {
+        match self {
+            GpuActivation::None => 0,
+            GpuActivation::Relu => 1,
+            GpuActivation::Silu => 2,
+            GpuActivation::Tanh => 3,
+            GpuActivation::Sigmoid => 4,
+        }
+    }
+}
+
+impl fmt::Display for GpuActivation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GpuActivation::None => write!(f, "none"),
+            GpuActivation::Relu => write!(f, "relu"),
+            GpuActivation::Silu => write!(f, "silu"),
+            GpuActivation::Tanh => write!(f, "tanh"),
+            GpuActivation::Sigmoid => write!(f, "sigmoid"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IrType {
+    I64,
+    F32,
+    Bool,
+    Str,
+    Void,
+    Tensor { rank: usize },
+    ShapeList,
+    List(Box<IrType>),
+    Map(Box<IrType>, Box<IrType>),
+    Schema(String),
+    ProcResult,
+    Request,
+    Response,
+    Option(Box<IrType>),
+    Result(Box<IrType>, Box<IrType>),
+    Enum(String),
+}
+
+impl fmt::Display for IrType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IrType::I64 => write!(f, "i64"),
+            IrType::F32 => write!(f, "f32"),
+            IrType::Bool => write!(f, "bool"),
+            IrType::Str => write!(f, "str"),
+            IrType::Void => write!(f, "void"),
+            IrType::Tensor { rank } => write!(f, "tensor<{}>", rank),
+            IrType::ShapeList => write!(f, "shape"),
+            IrType::List(inner) => write!(f, "list<{}>", inner),
+            IrType::Map(k, v) => write!(f, "map<{}, {}>", k, v),
+            IrType::Schema(name) => write!(f, "schema<{}>", name),
+            IrType::ProcResult => write!(f, "proc_result"),
+            IrType::Request => write!(f, "request"),
+            IrType::Response => write!(f, "response"),
+            IrType::Option(inner) => write!(f, "option<{}>", inner),
+            IrType::Result(ok, err) => write!(f, "result<{}, {}>", ok, err),
+            IrType::Enum(name) => write!(f, "enum<{}>", name),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IrLValueStep {
+    Field {
+        owner_schema: String,
+        field: String,
+    },
+    Index {
+        idx: Reg,
+        elem_ty: IrType,
+    },
+    MapIndex {
+        key: Reg,
+        key_ty: IrType,
+        val_ty: IrType,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FsOpKind {
+    Read,
+    Write,
+    Exists,
+    ListDir,
+    Mkdir,
+    Remove,
+    IsDir,
+}
+
+impl fmt::Display for FsOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FsOpKind::Read => write!(f, "READ"),
+            FsOpKind::Write => write!(f, "WRITE"),
+            FsOpKind::Exists => write!(f, "EXISTS"),
+            FsOpKind::ListDir => write!(f, "LIST_DIR"),
+            FsOpKind::Mkdir => write!(f, "MKDIR"),
+            FsOpKind::Remove => write!(f, "REMOVE"),
+            FsOpKind::IsDir => write!(f, "IS_DIR"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrOpKind {
+    Split,
+    Contains,
+    StartsWith,
+    EndsWith,
+    Lower,
+    Upper,
+    Trim,
+    Replace,
+    Slice,
+    Join,
+    ByteAt,
+    FromByte,
+}
+
+impl fmt::Display for StrOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StrOpKind::Split => write!(f, "SPLIT"),
+            StrOpKind::Contains => write!(f, "CONTAINS"),
+            StrOpKind::StartsWith => write!(f, "STARTS_WITH"),
+            StrOpKind::EndsWith => write!(f, "ENDS_WITH"),
+            StrOpKind::Lower => write!(f, "LOWER"),
+            StrOpKind::Upper => write!(f, "UPPER"),
+            StrOpKind::Trim => write!(f, "TRIM"),
+            StrOpKind::Replace => write!(f, "REPLACE"),
+            StrOpKind::Slice => write!(f, "SLICE"),
+            StrOpKind::Join => write!(f, "JOIN"),
+            StrOpKind::ByteAt => write!(f, "BYTE_AT"),
+            StrOpKind::FromByte => write!(f, "FROM_BYTE"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeOpKind {
+    NowMs,
+    NowIso,
+    SleepMs,
+}
+
+impl fmt::Display for TimeOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TimeOpKind::NowMs => write!(f, "NOW_MS"),
+            TimeOpKind::NowIso => write!(f, "NOW_ISO"),
+            TimeOpKind::SleepMs => write!(f, "SLEEP_MS"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CryptoOpKind {
+    Sha256,
+    CtEq,
+    RandomHex,
+    Uuid4,
+}
+
+impl fmt::Display for CryptoOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CryptoOpKind::Sha256 => write!(f, "SHA256"),
+            CryptoOpKind::CtEq => write!(f, "CT_EQ"),
+            CryptoOpKind::RandomHex => write!(f, "RANDOM_HEX"),
+            CryptoOpKind::Uuid4 => write!(f, "UUID4"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbOpKind {
+    Exec,
+    ExecParams,
+    Query,
+    QueryParams,
+    PutVec,
+    GetVec,
+    LoadVecs,
+    LoadVecsByKeys,
+    VecKeys,
+    DeleteVec,
+}
+
+impl fmt::Display for DbOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DbOpKind::Exec => write!(f, "EXEC"),
+            DbOpKind::ExecParams => write!(f, "EXEC_PARAMS"),
+            DbOpKind::Query => write!(f, "QUERY"),
+            DbOpKind::QueryParams => write!(f, "QUERY_PARAMS"),
+            DbOpKind::PutVec => write!(f, "PUT_VEC"),
+            DbOpKind::GetVec => write!(f, "GET_VEC"),
+            DbOpKind::LoadVecs => write!(f, "LOAD_VECS"),
+            DbOpKind::LoadVecsByKeys => write!(f, "LOAD_VECS_BY_KEYS"),
+            DbOpKind::VecKeys => write!(f, "VEC_KEYS"),
+            DbOpKind::DeleteVec => write!(f, "DELETE_VEC"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct IrSchema {
+    pub name: String,
+    pub fields: Vec<(String, IrType)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrEnum {
+    pub name: String,
+    pub variants: Vec<(String, Vec<IrType>)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrVar {
+    pub id: VarId,
+    pub name: String,
+    pub ty: IrType,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrFn {
+    pub name: String,
+    pub mut_self: bool,
+    pub params: Vec<(VarId, IrType)>,
+    pub locals: Vec<IrVar>,
+    pub ret_ty: IrType,
+    pub instrs: Vec<IrInstr>,
+    pub num_regs: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrExternFn {
+    pub name: String,
+    pub params: Vec<IrType>,
+    pub ret_ty: IrType,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrProgram {
+    pub schemas: Vec<IrSchema>,
+    pub enums: Vec<IrEnum>,
+    pub extern_fns: Vec<IrExternFn>,
+    pub functions: Vec<IrFn>,
+}
+
+#[derive(Debug, Clone)]
+pub enum IrInstr {
+    ArenaMark {
+        id: usize,
+        region: ArenaRegion,
+    },
+    ArenaReset {
+        id: usize,
+        region: ArenaRegion,
+    },
+    PromoteTensor {
+        dst: Reg,
+        src: Reg,
+    },
+    PromoteStr {
+        dst: Reg,
+        src: Reg,
+    },
+    ConstInt {
+        dst: Reg,
+        val: i64,
+    },
+    ConstFloat {
+        dst: Reg,
+        val: f32,
+    },
+    ConstBool {
+        dst: Reg,
+        val: bool,
+    },
+    ConstStr {
+        dst: Reg,
+        val: String,
+    },
+    LoadVar {
+        dst: Reg,
+        var: VarId,
+        ty: IrType,
+    },
+    StoreVar {
+        var: VarId,
+        src: Reg,
+        ty: IrType,
+    },
+    Unary {
+        dst: Reg,
+        op: UnaryOp,
+        src: Reg,
+        ty: IrType,
+        region: ArenaRegion,
+    },
+    Binary {
+        dst: Reg,
+        op: BinaryOp,
+        lhs: Reg,
+        rhs: Reg,
+        lhs_ty: IrType,
+        rhs_ty: IrType,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    TensorZeros {
+        dst: Reg,
+        dims: Vec<Reg>,
+        region: ArenaRegion,
+    },
+    TensorOnes {
+        dst: Reg,
+        dims: Vec<Reg>,
+        region: ArenaRegion,
+    },
+    TensorRand {
+        dst: Reg,
+        dims: Vec<Reg>,
+        region: ArenaRegion,
+    },
+    TensorRelu {
+        dst: Reg,
+        src: Reg,
+        region: ArenaRegion,
+    },
+    TensorTranspose {
+        dst: Reg,
+        src: Reg,
+        region: ArenaRegion,
+    },
+    TensorExp {
+        dst: Reg,
+        src: Reg,
+        region: ArenaRegion,
+    },
+    TensorLog {
+        dst: Reg,
+        src: Reg,
+        region: ArenaRegion,
+    },
+    TensorSigmoid {
+        dst: Reg,
+        src: Reg,
+        region: ArenaRegion,
+    },
+    TensorTanh {
+        dst: Reg,
+        src: Reg,
+        region: ArenaRegion,
+    },
+    TensorSoftmax {
+        dst: Reg,
+        src: Reg,
+        region: ArenaRegion,
+    },
+    TensorSilu {
+        dst: Reg,
+        src: Reg,
+        region: ArenaRegion,
+    },
+    GpuMatmulFused {
+        dst: Reg,
+        lhs: Reg,
+        rhs: Reg,
+        bias: Option<Reg>,
+        act: GpuActivation,
+        region: ArenaRegion,
+    },
+    TensorRmsNorm {
+        dst: Reg,
+        x: Reg,
+        weight: Reg,
+        eps: Reg,
+        region: ArenaRegion,
+    },
+    TensorEmbed {
+        dst: Reg,
+        table: Reg,
+        id: Reg,
+        region: ArenaRegion,
+    },
+    TensorRope {
+        dst: Reg,
+        x: Reg,
+        pos: Reg,
+        theta: Reg,
+        region: ArenaRegion,
+    },
+    TensorCacheWrite {
+        dst: Reg,
+        cache: Reg,
+        pos: Reg,
+        row: Reg,
+        region: ArenaRegion,
+    },
+    TensorKvAttention {
+        dst: Reg,
+        q: Reg,
+        k_cache: Reg,
+        v_cache: Reg,
+        kv_len: Reg,
+        region: ArenaRegion,
+    },
+    TensorCausalAttention {
+        dst: Reg,
+        q: Reg,
+        k: Reg,
+        v: Reg,
+        region: ArenaRegion,
+    },
+    TensorArgmax {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorSum {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorMean {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorMseLoss {
+        dst: Reg,
+        pred: Reg,
+        target: Reg,
+    },
+    TensorCrossEntropy {
+        dst: Reg,
+        logits: Reg,
+        targets: Reg,
+    },
+    TensorShape {
+        dst: Reg,
+        src: Reg,
+    },
+    ShapeLen {
+        dst: Reg,
+        src: Reg,
+    },
+    ShapeIndex {
+        dst: Reg,
+        src: Reg,
+        idx: Reg,
+    },
+    StrLen {
+        dst: Reg,
+        src: Reg,
+    },
+    EnvGet {
+        dst: Reg,
+        key: Reg,
+        region: ArenaRegion,
+    },
+    EnvGetOr {
+        dst: Reg,
+        key: Reg,
+        default: Reg,
+        region: ArenaRegion,
+    },
+    GgufMeta {
+        dst: Reg,
+        path: Reg,
+        key: Reg,
+        region: ArenaRegion,
+    },
+    GgufLoad {
+        dst: Reg,
+        path: Reg,
+        name: Reg,
+        region: ArenaRegion,
+    },
+    TensorConst {
+        dst: Reg,
+        shape: Vec<usize>,
+        data: Vec<f32>,
+        region: ArenaRegion,
+    },
+    AutogradReset,
+    AutogradTrack {
+        dst: Reg,
+        src: Reg,
+        region: ArenaRegion,
+    },
+    AutogradDetach {
+        dst: Reg,
+        src: Reg,
+        region: ArenaRegion,
+    },
+    AutogradBackward {
+        loss: Reg,
+    },
+    AutogradGrad {
+        dst: Reg,
+        src: Reg,
+        region: ArenaRegion,
+    },
+    AssertTensorShape {
+        src: Reg,
+        expected_dims: Vec<Option<usize>>,
+    },
+    CastInt {
+        dst: Reg,
+        src: Reg,
+        src_ty: IrType,
+    },
+    CastFloat {
+        dst: Reg,
+        src: Reg,
+        src_ty: IrType,
+    },
+    ToStr {
+        dst: Reg,
+        src: Reg,
+        src_ty: IrType,
+        region: ArenaRegion,
+    },
+    StructInit {
+        dst: Reg,
+        schema: String,
+        fields: Vec<(String, Reg, IrType)>,
+    },
+    FieldGet {
+        dst: Reg,
+        obj: Reg,
+        schema: String,
+        field: String,
+        ty: IrType,
+    },
+    FieldSet {
+        var: VarId,
+        root_schema: String,
+        path: Vec<IrLValueStep>,
+        val: Reg,
+        ty: IrType,
+    },
+    ListNew {
+        dst: Reg,
+        elem_ty: IrType,
+        items: Vec<Reg>,
+    },
+    ListLen {
+        dst: Reg,
+        src: Reg,
+    },
+    ListGet {
+        dst: Reg,
+        list: Reg,
+        idx: Reg,
+        elem_ty: IrType,
+    },
+    ListSet {
+        var: VarId,
+        path: Vec<IrLValueStep>,
+        idx: Reg,
+        val: Reg,
+        elem_ty: IrType,
+    },
+    ListPush {
+        var: VarId,
+        path: Vec<IrLValueStep>,
+        val: Reg,
+        elem_ty: IrType,
+    },
+    ListAppend {
+        dst: Reg,
+        list: Reg,
+        val: Reg,
+        elem_ty: IrType,
+    },
+    ShapeToList {
+        dst: Reg,
+        src: Reg,
+    },
+    StrOp {
+        dst: Reg,
+        op: StrOpKind,
+        args: Vec<Reg>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    MapNew {
+        dst: Reg,
+        key_ty: IrType,
+        val_ty: IrType,
+        entries: Vec<(Reg, Reg)>,
+    },
+    MapLen {
+        dst: Reg,
+        src: Reg,
+    },
+    MapGet {
+        dst: Reg,
+        map: Reg,
+        key: Reg,
+        key_ty: IrType,
+        val_ty: IrType,
+    },
+    MapGetOr {
+        dst: Reg,
+        map: Reg,
+        key: Reg,
+        default: Reg,
+        key_ty: IrType,
+        val_ty: IrType,
+    },
+    MapHas {
+        dst: Reg,
+        map: Reg,
+        key: Reg,
+        key_ty: IrType,
+    },
+    MapSet {
+        var: VarId,
+        path: Vec<IrLValueStep>,
+        key: Reg,
+        val: Reg,
+        key_ty: IrType,
+        val_ty: IrType,
+    },
+    MapRemove {
+        dst: Reg,
+        var: VarId,
+        path: Vec<IrLValueStep>,
+        key: Reg,
+        key_ty: IrType,
+        val_ty: IrType,
+    },
+    MapKeys {
+        dst: Reg,
+        map: Reg,
+        key_ty: IrType,
+    },
+    MapValues {
+        dst: Reg,
+        map: Reg,
+        val_ty: IrType,
+    },
+    FsOp {
+        dst: Reg,
+        op: FsOpKind,
+        args: Vec<Reg>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    OsArgs {
+        dst: Reg,
+    },
+    OsExit {
+        code: Reg,
+    },
+    OsPid {
+        dst: Reg,
+    },
+    OsChmod {
+        path: Reg,
+        mode: Reg,
+    },
+    ProcRun {
+        dst: Reg,
+        cmd: Reg,
+        args: Reg,
+        env: Option<Reg>,
+        region: ArenaRegion,
+    },
+    Eprint {
+        src: Reg,
+        ty: IrType,
+    },
+    IoReadLine {
+        dst: Reg,
+        region: ArenaRegion,
+    },
+    OptionSome {
+        dst: Reg,
+        val: Reg,
+        inner_ty: IrType,
+    },
+    OptionNone {
+        dst: Reg,
+        inner_ty: IrType,
+    },
+    ResultOk {
+        dst: Reg,
+        val: Reg,
+        ok_ty: IrType,
+        err_ty: IrType,
+    },
+    ResultErr {
+        dst: Reg,
+        val: Reg,
+        ok_ty: IrType,
+        err_ty: IrType,
+    },
+    EnumInit {
+        dst: Reg,
+        enum_name: String,
+        tag: usize,
+        fields: Vec<(Reg, IrType)>,
+    },
+    SumTag {
+        dst: Reg,
+        src: Reg,
+        sum_ty: IrType,
+    },
+    SumField {
+        dst: Reg,
+        src: Reg,
+        sum_ty: IrType,
+        tag: usize,
+        field_idx: usize,
+        field_ty: IrType,
+    },
+    Call {
+        dst: Reg,
+        func: String,
+        args: Vec<(Reg, IrType)>,
+        ret_ty: IrType,
+        region: ArenaRegion,
+    },
+    CallMutSelf {
+        dst: Reg,
+        func: String,
+        target_var: VarId,
+        target_path: Vec<IrLValueStep>,
+        target_ty: IrType,
+        args: Vec<(Reg, IrType)>,
+        ret_ty: IrType,
+        region: ArenaRegion,
+    },
+    ExternCall {
+        dst: Reg,
+        func: String,
+        args: Vec<(Reg, IrType)>,
+        ret_ty: IrType,
+    },
+    TimeOp {
+        dst: Reg,
+        op: TimeOpKind,
+        args: Vec<Reg>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    CryptoOp {
+        dst: Reg,
+        op: CryptoOpKind,
+        args: Vec<Reg>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    HttpQueryParam {
+        dst: Reg,
+        query: Reg,
+        key: Reg,
+        region: ArenaRegion,
+    },
+    TensorCosineSim {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    TensorL2Norm {
+        dst: Reg,
+        src: Reg,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    TensorTopk {
+        dst: Reg,
+        scores: Reg,
+        k: Reg,
+        region: ArenaRegion,
+    },
+    JsonStringify {
+        dst: Reg,
+        src: Reg,
+        src_ty: IrType,
+        region: ArenaRegion,
+    },
+    JsonParse {
+        dst: Reg,
+        raw: Reg,
+        target_ty: IrType,
+        expected_dims: Vec<i64>,
+        region: ArenaRegion,
+    },
+    DbOp {
+        dst: Reg,
+        op: DbOpKind,
+        args: Vec<Reg>,
+        schema: Option<String>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    TensorIndex {
+        dst: Reg,
+        src: Reg,
+        idx: Reg,
+    },
+    HttpHeaderGet {
+        dst: Reg,
+        src: Reg,
+        is_response: bool,
+        name: Reg,
+        region: ArenaRegion,
+    },
+    HttpMakeResponse {
+        dst: Reg,
+        status: Reg,
+        content_type: Option<Reg>,
+        body: Reg,
+        body_json_ty: Option<IrType>,
+        headers: Option<Reg>,
+        region: ArenaRegion,
+    },
+    HttpServe {
+        addr: Reg,
+        handler_fn: String,
+        workers: Option<Reg>,
+    },
+    McpRegisterTool {
+        name: Reg,
+        description: Reg,
+        handler_fn: String,
+        input_schema: Option<String>,
+        input_json_schema: String,
+        ret_ty: IrType,
+    },
+    McpDispatchJsonrpc {
+        dst: Reg,
+        body: Reg,
+        server_name: Reg,
+        server_version: Reg,
+        region: ArenaRegion,
+    },
+    McpServeStdio {
+        server_name: Reg,
+        server_version: Reg,
+    },
+    McpServeHttp {
+        addr: Reg,
+        server_name: Reg,
+        server_version: Reg,
+        workers: Option<Reg>,
+    },
+    Print {
+        src: Reg,
+        ty: IrType,
+    },
+    LoopStart {
+        id: usize,
+        header: LabelId,
+        cont: LabelId,
+        exit: LabelId,
+    },
+    LoopEnd {
+        id: usize,
+    },
+    Label(LabelId),
+    Jump(LabelId),
+    JumpIfFalse {
+        cond: Reg,
+        target: LabelId,
+    },
+    Return(Option<(Reg, IrType)>),
+}

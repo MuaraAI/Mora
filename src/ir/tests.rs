@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+    use super::*;
+    use crate::check_source;
+
+    #[test]
+    fn lower_tensor_mlp_and_shape_list_coercion() {
+        let code = r#"
+fn step(x: f32[2, 4], w: f32[4, 3]) -> list[i64] {
+    let h = relu(x @ w)
+    let shp = h.shape
+    let first: i64 = shp[0]
+    print(first)
+    return shp
+}
+fn main() {
+    let out = step(zeros(2, 4), ones(4, 3))
+    print(out.len())
+}
+"#;
+        let src = SourceFile::new("ir_tensor.mr", code);
+        let checked = check_source("ir_tensor.mr", code).unwrap();
+        let ir = lower_program(&src, &checked).unwrap();
+        let rendered = format!("{}", ir);
+        assert!(rendered.contains("TENSOR_ZEROS"));
+        assert!(rendered.contains("BIN MatMul"));
+        assert!(rendered.contains("TENSOR_RELU"));
+        assert!(rendered.contains("TENSOR_SHAPE"));
+        assert!(rendered.contains("SHAPE_INDEX"));
+        assert!(rendered.contains("SHAPE_TO_LIST"));
+        assert!(rendered.contains("LIST_LEN"));
+    }
+
+    #[test]
+    fn lower_sys_map_fs_os_proc_io_and_for_in() {
+        let code = r#"
+schema Node {
+    name: str
+    tags: list[str]
+}
+fn main() {
+    var xs: list[Node] = [Node { name: "a", tags: [] }]
+    xs.push(Node { name: "b", tags: ["t"] })
+    for n in xs {
+        print(n)
+    }
+    var m: map[str, i64] = { "x": 1 }
+    m["y"] = 2
+    let v: i64 = m["x"]
+    let vd: i64 = m.get("z", 0)
+    let has_y: bool = m.has("y")
+    let rm: bool = m.remove("x")
+    let ks: list[str] = m.keys()
+    let vs: list[i64] = m.values()
+    let joined: str = str.join(ks, ",")
+    let args: list[str] = os.args()
+    if !fs.exists("tmp_ir_check") {
+        fs.mkdir("tmp_ir_check")
+    }
+    let line: str = io.read_line()
+    let res: ProcResult = proc.run("echo", args, { "K": joined })
+    io.eprint(res.status + v + vd + vs.len() + str(has_y).len() + str(rm).len() + line.len())
+    if false {
+        os.exit(1)
+    }
+}
+"#;
+        let src = SourceFile::new("ir_sys.mr", code);
+        let checked = check_source("ir_sys.mr", code).unwrap();
+        let ir = lower_program(&src, &checked).unwrap();
+        let rendered = format!("{}", ir);
+        for needle in [
+            "schema Node",
+            "LIST_NEW<",
+            "LIST_PUSH<",
+            "MAP_NEW<str, i64>",
+            "MAP_SET<str, i64>",
+            "MAP_GET<str, i64>",
+            "MAP_GET_OR<str, i64>",
+            "MAP_HAS<str>",
+            "MAP_REMOVE<str, i64>",
+            "MAP_KEYS<str>",
+            "MAP_VALUES<i64>",
+            "STR_JOIN(",
+            "OS_ARGS()",
+            "FS_EXISTS(",
+            "FS_MKDIR(",
+            "IO_READ_LINE()",
+            "PROC_RUN(",
+            "FIELD_GET",
+            "EPRINT ",
+            "OS_EXIT ",
+            "LOOP_START",
+        ] {
+            assert!(rendered.contains(needle), "missing {} in:\n{}", needle, rendered);
+        }
+    }
+
+    #[test]
+    fn lower_rejects_interpreter_only_features_with_e0501() {
+        let cases = [
+            ("try_catch", "fn main() {\n    try {\n        print(1)\n    } catch e {\n        print(e.message)\n    }\n}\n"),
+            ("spawn", "fn w() -> i64 { return 1 }\nfn main() {\n    let h = spawn w()\n    print(join(h))\n}\n"),
+            ("toml_parse", "schema Cfg { a: i64 }\nfn main() {\n    print(toml.parse(\"a = 1\", Cfg))\n}\n"),
+            ("http_get", "fn main() {\n    print(http.get(\"http://localhost\"))\n}\n"),
+            ("py_eval", "fn main() {\n    let _v = py.eval(\"1 + 1\", i64)\n}\n"),
+            ("llm_ask", "fn main() {\n    print(llm.ask(\"hi\"))\n}\n"),
+        ];
+        for (name, code) in cases {
+            let src = SourceFile::new(format!("{}.mr", name), code);
+            let checked = check_source(&format!("{}.mr", name), code).unwrap();
+            let err = lower_program(&src, &checked).unwrap_err();
+            assert!(
+                err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+                "{} expected E0501, got {:?}",
+                name,
+                err
+            );
+        }
+    }
+
+    #[test]
+    fn lower_hybrid_subset_isolates_pure_tensor_kernels_from_agent_code() {
+        let code = r#"
+fn act_fn(x: f32[B, D]) -> f32[B, D] {
+    return relu(x)
+}
+
+fn mlp_block(x: f32[B, D], w1: f32[D, D * 2], w2: f32[D * 2, D]) -> f32[B, D] {
+    let h = act_fn(x @ w1)
+    return h @ w2
+}
+
+fn log_tensor(x: f32[B, D]) -> f32 {
+    print(x.shape)
+    return sum(x)
+}
+
+fn pure_scalar(a: i64, b: i64) -> i64 {
+    return a + b
+}
+
+fn main() {
+    let h = db.exec(":memory:", "SELECT 1")
+    try {
+        let y = mlp_block(ones(2, 4), ones(4, 8), ones(8, 4))
+        print(log_tensor(y))
+        print(pure_scalar(1, 2))
+    } catch e {
+        print(e.message)
+    }
+    print(h)
+}
+"#;
+        let src = SourceFile::new("hybrid_subset.mr", code);
+        let checked = check_source("hybrid_subset.mr", code).unwrap();
+        let (ir_prog, exports) = lower_hybrid_subset(&src, &checked).expect("expected subset");
+        let export_names: Vec<&str> = exports.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(export_names, vec!["act_fn", "mlp_block"]);
+        let fn_names: Vec<&str> = ir_prog.functions.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(fn_names, vec!["act_fn", "mlp_block"]);
+    }
+
+    #[test]
+    fn lower_enums_option_result_match_and_try_op() {
+        let code = r#"
+enum Expr {
+    Num(i64)
+    Add(list[Expr])
+}
+
+fn safe_div(a: i64, b: i64) -> Result[i64, str] {
+    if b == 0 {
+        return Err("zero")
+    }
+    return Ok(a / b)
+}
+
+fn pipeline(a: i64, b: i64) -> Result[i64, str] {
+    let q = safe_div(a, b)?
+    return Ok(q + 1)
+}
+
+fn opt_chain(x: Option[i64]) -> Option[i64] {
+    let v = x?
+    return Some(v * 2)
+}
+
+fn eval(e: Expr) -> i64 {
+    return match e {
+        Expr::Num(n) => n
+        Expr::Add(kids) => {
+            var acc = 0
+            for k in kids {
+                acc = acc + eval(k)
+            }
+            return acc
+        }
+    }
+}
+
+fn main() {
+    let e = Expr::Add([Expr::Num(3), Expr::Num(4)])
+    print(eval(e))
+    let o: Option[i64] = None
+    print(opt_chain(o).is_none())
+    print(pipeline(10, 2).unwrap_or(-1))
+}
+"#;
+        let src = SourceFile::new("ir_sum.mr", code);
+        let checked = check_source("ir_sum.mr", code).unwrap();
+        let ir = lower_program(&src, &checked).unwrap();
+        let rendered = format!("{}", ir);
+        for needle in [
+            "enum Expr",
+            "ENUM_INIT Expr#",
+            "OPTION_SOME<i64>",
+            "OPTION_NONE<i64>",
+            "RESULT_OK<i64, str>",
+            "RESULT_ERR<i64, str>",
+            "SUM_TAG<",
+            "SUM_FIELD<",
+        ] {
+            assert!(
+                rendered.contains(needle),
+                "missing {} in:\n{}",
+                needle,
+                rendered
+            );
+        }
+
+        // Direct by-value recursive enum must fail lowering with E0501
+        let bad = r#"
+enum BadCycle {
+    Leaf
+    Wrap(BadCycle)
+}
+fn main() {
+    let x = BadCycle::Leaf
+    print(x)
+}
+"#;
+        let bad_src = SourceFile::new("bad_cycle.mr", bad);
+        let bad_checked = check_source("bad_cycle.mr", bad).unwrap();
+        let err = lower_program(&bad_src, &bad_checked).unwrap_err();
+        assert!(
+            err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for direct by-value cycle, got {:?}",
+            err
+        );
+    }
+
+    #[test]
+    fn proc_spawn_and_child_proc_rejected_with_e0501() {
+        let code = r#"
+fn main() {
+    let p: ChildProc = proc.spawn("echo", ["hi"])
+    print(p.pid())
+}
+"#;
+        let src = SourceFile::new("ir_child.mr", code);
+        let checked = check_source("ir_child.mr", code).unwrap();
+        let err = lower_program(&src, &checked).unwrap_err();
+        assert!(
+            err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for proc.spawn / ChildProc, got {:?}",
+            err
+        );
+    }
+
+    #[test]
+    fn chan_and_select_rejected_with_e0501() {
+        let code = r#"
+fn main() {
+    let c: chan[i64] = chan.new(i64)
+    select {
+        c.recv() => _ {}
+        default => {}
+    }
+}
+"#;
+        let src = SourceFile::new("ir_chan.mr", code);
+        let checked = check_source("ir_chan.mr", code).unwrap();
+        let err = lower_program(&src, &checked).unwrap_err();
+        assert!(
+            err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for chan / select, got {:?}",
+            err
+        );
+    }
+
+    #[test]
+    fn os_chmod_pid_lower_and_unix_rejected_with_e0501() {
+        let ok_code = r#"
+fn main() {
+    let p: i64 = os.pid()
+    os.chmod("/tmp/mora_ir_dummy", 0o600)
+    print(p)
+}
+"#;
+        let ok_src = SourceFile::new("ir_os_ok.mr", ok_code);
+        let ok_checked = check_source("ir_os_ok.mr", ok_code).unwrap();
+        let ir = lower_program(&ok_src, &ok_checked).expect("os.pid / os.chmod lower cleanly");
+        assert!(
+            ir.functions
+                .iter()
+                .flat_map(|f| &f.instrs)
+                .any(|i| matches!(i, IrInstr::OsPid { .. })),
+            "expected OsPid IR instr"
+        );
+        assert!(
+            ir.functions
+                .iter()
+                .flat_map(|f| &f.instrs)
+                .any(|i| matches!(i, IrInstr::OsChmod { .. })),
+            "expected OsChmod IR instr"
+        );
+
+        let unix_code = r#"
+fn main() {
+    let s = unix.listen("/tmp/no.sock", 0o600)
+    s.close()
+}
+"#;
+        let unix_src = SourceFile::new("ir_unix.mr", unix_code);
+        let unix_checked = check_source("ir_unix.mr", unix_code).unwrap();
+        let err = lower_program(&unix_src, &unix_checked).unwrap_err();
+        assert!(
+            err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for unix.listen, got {:?}",
+            err
+        );
+
+        let sig_code = r#"
+fn main() {
+    let sigs = os.signal_chan(["SIGTERM"])
+    sigs.close()
+}
+"#;
+        let sig_src = SourceFile::new("ir_sig.mr", sig_code);
+        let sig_checked = check_source("ir_sig.mr", sig_code).unwrap();
+        let sig_err = lower_program(&sig_src, &sig_checked).unwrap_err();
+        assert!(
+            sig_err
+                .iter()
+                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for os.signal_chan, got {:?}",
+            sig_err
+        );
+    }
+
+    #[test]
+    fn http_request_and_sse_rejected_with_e0501() {
+        let req_code = r#"
+fn main() {
+    let r = http.request("GET", "http://127.0.0.1:8080/x")
+    print(r.status)
+}
+"#;
+        let req_src = SourceFile::new("ir_http_req.mr", req_code);
+        let req_checked = check_source("ir_http_req.mr", req_code).unwrap();
+        let req_err = lower_program(&req_src, &req_checked).unwrap_err();
+        assert!(
+            req_err
+                .iter()
+                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for http.request, got {:?}",
+            req_err
+        );
+
+        let sse_code = r#"
+fn main() {
+    let c = http.sse("http://127.0.0.1:8080/events")
+    c.close()
+}
+"#;
+        let sse_src = SourceFile::new("ir_http_sse.mr", sse_code);
+        let sse_checked = check_source("ir_http_sse.mr", sse_code).unwrap();
+        let sse_err = lower_program(&sse_src, &sse_checked).unwrap_err();
+        assert!(
+            sse_err
+                .iter()
+                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for http.sse, got {:?}",
+            sse_err
+        );
+    }
+
+    #[test]
+    fn llm_chat_and_toml_parse_rejected_with_e0501() {
+        let chat_code = r#"
+fn main() {
+    let r = llm.chat([{"role": "user", "content": "hi"}])
+    print(r["content"])
+}
+"#;
+        let chat_src = SourceFile::new("ir_llm_chat.mr", chat_code);
+        let chat_checked = check_source("ir_llm_chat.mr", chat_code).unwrap();
+        let chat_err = lower_program(&chat_src, &chat_checked).unwrap_err();
+        assert!(
+            chat_err
+                .iter()
+                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for llm.chat, got {:?}",
+            chat_err
+        );
+
+        let toml_code = r#"
+schema Small {
+    k: str,
+}
+
+fn main() {
+    let s = toml.parse("k = \"v\"\n", Small)
+    print(s.k)
+}
+"#;
+        let toml_src = SourceFile::new("ir_toml_parse.mr", toml_code);
+        let toml_checked = check_source("ir_toml_parse.mr", toml_code).unwrap();
+        let toml_err = lower_program(&toml_src, &toml_checked).unwrap_err();
+        assert!(
+            toml_err
+                .iter()
+                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for toml.parse, got {:?}",
+            toml_err
+        );
+    }

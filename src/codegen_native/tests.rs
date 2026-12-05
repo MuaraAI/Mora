@@ -516,6 +516,8 @@ fn main() {
 
         let rt_unit = super::emit_c99_runtime_unit();
         assert!(rt_unit.contains("#define MORA_RT_IMPL"));
+        assert!(rt_unit.contains("MORA_INITIAL_SLAB_BYTES"));
+        assert!(rt_unit.contains("MORA_MAX_SLAB_BYTES"));
         assert!(rt_unit.contains("mora_arena_add_slab"));
 
         let user_unit = super::emit_c99_split_user(&ir, false, crate::gpu::GpuTarget::None);
