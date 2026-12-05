@@ -814,7 +814,11 @@ impl<'a> Checker<'a> {
                 visiting_enums.remove(ename);
                 cyc
             }
-            Type::List(inner) | Type::Task(inner) | Type::Chan(inner) | Type::Option(inner) => {
+            Type::List(inner)
+            | Type::Task(inner)
+            | Type::Chan(inner)
+            | Type::Mutex(inner)
+            | Type::Option(inner) => {
                 self.type_has_schema_cycle(inner, visiting, visited, visiting_enums)
             }
             Type::Map(k, v) | Type::Result(k, v) => {
@@ -893,12 +897,14 @@ impl<'a> Checker<'a> {
                 Box::new(self.resolve_schema_type(ok)?),
                 Box::new(self.resolve_schema_type(err)?),
             )),
-            TypeAnn::Task(sp_inner, sp) | TypeAnn::Chan(sp_inner, sp) => {
+            TypeAnn::Task(sp_inner, sp)
+            | TypeAnn::Chan(sp_inner, sp)
+            | TypeAnn::Mutex(sp_inner, sp) => {
                 let _ = sp_inner;
                 self.error(
                     codes::E0306_TYPE_MISMATCH,
                     *sp,
-                    "field schema tidak boleh bertipe Task atau chan",
+                    "field schema tidak boleh bertipe Task, chan, atau Mutex",
                     None,
                 );
                 None
@@ -956,6 +962,9 @@ impl<'a> Checker<'a> {
             TypeAnn::Chan(inner, _) => Some(Type::Chan(Box::new(
                 self.resolve_sig_param_type(inner, sig_syms)?,
             ))),
+            TypeAnn::Mutex(inner, _) => Some(Type::Mutex(Box::new(
+                self.resolve_sig_param_type(inner, sig_syms)?,
+            ))),
             TypeAnn::Tensor(dims, _) => {
                 let mut out = Vec::with_capacity(dims.len());
                 for d in dims {
@@ -1006,6 +1015,9 @@ impl<'a> Checker<'a> {
                 self.resolve_sig_return_type(inner, sig_syms)?,
             ))),
             TypeAnn::Chan(inner, _) => Some(Type::Chan(Box::new(
+                self.resolve_sig_return_type(inner, sig_syms)?,
+            ))),
+            TypeAnn::Mutex(inner, _) => Some(Type::Mutex(Box::new(
                 self.resolve_sig_return_type(inner, sig_syms)?,
             ))),
             TypeAnn::Tensor(dims, _) => {
@@ -1059,6 +1071,9 @@ impl<'a> Checker<'a> {
                 self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
             ))),
             TypeAnn::Chan(inner, _) => Some(Type::Chan(Box::new(
+                self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
+            ))),
+            TypeAnn::Mutex(inner, _) => Some(Type::Mutex(Box::new(
                 self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
             ))),
             TypeAnn::Tensor(dims, _) => {
@@ -1453,6 +1468,7 @@ impl<'a> Checker<'a> {
             (Type::List(p_in), Type::List(a_in))
             | (Type::Task(p_in), Type::Task(a_in))
             | (Type::Chan(p_in), Type::Chan(a_in))
+            | (Type::Mutex(p_in), Type::Mutex(a_in))
             | (Type::Option(p_in), Type::Option(a_in)) => {
                 Self::collect_direct_dim_bindings(p_in, a_in, sym_bindings);
             }
@@ -1486,6 +1502,7 @@ impl<'a> Checker<'a> {
             (Type::List(p_in), Type::List(a_in))
             | (Type::Task(p_in), Type::Task(a_in))
             | (Type::Chan(p_in), Type::Chan(a_in))
+            | (Type::Mutex(p_in), Type::Mutex(a_in))
             | (Type::Option(p_in), Type::Option(a_in)) => {
                 Self::solve_linear_dim_bindings(p_in, a_in, sym_bindings);
             }
@@ -1630,6 +1647,7 @@ impl<'a> Checker<'a> {
             }
             (Type::Task(p_in), Type::Task(a_in))
             | (Type::Chan(p_in), Type::Chan(a_in))
+            | (Type::Mutex(p_in), Type::Mutex(a_in))
             | (Type::Option(p_in), Type::Option(a_in)) => {
                 self.unify_call_arg(
                     fn_name,
@@ -1696,6 +1714,7 @@ impl<'a> Checker<'a> {
             ),
             Type::Task(inner) => Type::Task(Box::new(Self::substitute_type(inner, sym_bindings))),
             Type::Chan(inner) => Type::Chan(Box::new(Self::substitute_type(inner, sym_bindings))),
+            Type::Mutex(inner) => Type::Mutex(Box::new(Self::substitute_type(inner, sym_bindings))),
             other => other.clone(),
         }
     }

@@ -1,5 +1,5 @@
 
-static MoraArena g_mora_sys_arena = {NULL, 0, 0, 0};
+static MoraArena g_mora_sys_arena = {NULL, 0, 0, 0, true, MORA_RT_MUTEX_INIT};
 
 typedef struct MoraListBuf {
     size_t len;
@@ -38,6 +38,7 @@ typedef struct {
 
 static MoraListBuf *g_mora_all_lists = NULL;
 static MoraMapBuf *g_mora_all_maps = NULL;
+static MoraRtMutex g_mora_sys_alloc_lock = MORA_RT_MUTEX_INIT;
 
 static void mora_sys_free(void) {
     MoraListBuf *cur = g_mora_all_lists;
@@ -76,8 +77,10 @@ static MoraListBuf *mora_list_buf_alloc(size_t elem_size, size_t len, size_t cap
     b->shared = false;
     b->data = cap > 0 ? (uint8_t *)calloc(cap, b->elem_size) : NULL;
     if (cap > 0 && !b->data) { fprintf(stderr, "mora native OOM (list data)\n"); exit(1); }
+    mora_rt_mutex_lock(&g_mora_sys_alloc_lock);
     b->alloc_next = g_mora_all_lists;
     g_mora_all_lists = b;
+    mora_rt_mutex_unlock(&g_mora_sys_alloc_lock);
     return b;
 }
 
@@ -212,8 +215,10 @@ static MoraMapBuf *mora_map_buf_alloc(MoraMapKeyKind kind, size_t ks, size_t vs,
     b->keys = cap > 0 ? (uint8_t *)calloc(cap, b->key_size) : NULL;
     b->vals = cap > 0 ? (uint8_t *)calloc(cap, b->val_size) : NULL;
     if (cap > 0 && (!b->keys || !b->vals)) { fprintf(stderr, "mora native OOM (map data)\n"); exit(1); }
+    mora_rt_mutex_lock(&g_mora_sys_alloc_lock);
     b->alloc_next = g_mora_all_maps;
     g_mora_all_maps = b;
+    mora_rt_mutex_unlock(&g_mora_sys_alloc_lock);
     return b;
 }
 

@@ -160,7 +160,12 @@ pub(super) fn emit_sys_type_helpers(
                     "    return strcmp(a ? a : \"\", b ? b : \"\") == 0;"
                 );
             }
-            IrType::Ptr => {
+            IrType::Ptr
+            | IrType::Task(_)
+            | IrType::Chan(_)
+            | IrType::Mutex(_)
+            | IrType::UnixListener
+            | IrType::UnixStream => {
                 let _ = writeln!(out, "    return a == b;");
             }
             IrType::ShapeList => {
@@ -324,6 +329,27 @@ pub(super) fn emit_sys_type_helpers(
                 let _ = writeln!(
                     out,
                     "    if (!v) mora_sb_push_str(sb, \"null\"); else {{ char tmp[32]; snprintf(tmp, sizeof(tmp), \"0x%llx\", (unsigned long long)(uintptr_t)v); mora_sb_push_str(sb, tmp); }}"
+                );
+            }
+            IrType::Task(_) => {
+                let _ = writeln!(out, "    mora_sb_push_str(sb, \"<Task>\");");
+            }
+            IrType::Chan(_) => {
+                let _ = writeln!(out, "    mora_sb_push_str(sb, \"<Chan>\");");
+            }
+            IrType::Mutex(_) => {
+                let _ = writeln!(out, "    mora_sb_push_str(sb, \"<Mutex>\");");
+            }
+            IrType::UnixListener => {
+                let _ = writeln!(
+                    out,
+                    "    mora_sb_push_str(sb, \"UnixListener(\"); mora_sb_push_str(sb, (v && v->path) ? v->path : \"\"); mora_sb_push_bytes(sb, \")\", 1);"
+                );
+            }
+            IrType::UnixStream => {
+                let _ = writeln!(
+                    out,
+                    "    mora_sb_push_str(sb, \"UnixStream(\"); mora_sb_push_str(sb, (v && v->path) ? v->path : \"\"); mora_sb_push_bytes(sb, \")\", 1);"
                 );
             }
             IrType::ShapeList => {
@@ -636,7 +662,13 @@ fn emit_json_and_db_helpers(
                         hdr_m
                     );
                 }
-                IrType::Result(_, _) | IrType::Enum(_) => {
+                IrType::Result(_, _)
+                | IrType::Enum(_)
+                | IrType::Task(_)
+                | IrType::Chan(_)
+                | IrType::Mutex(_)
+                | IrType::UnixListener
+                | IrType::UnixStream => {
                     let _ = writeln!(
                         out,
                         "    MoraStrBuf fsb; mora_sb_init(&fsb); mora_fmt_{}(&fsb, v, false); mora_json_write_escaped_str(sb, fsb.buf ? fsb.buf : \"\"); free(fsb.buf);",

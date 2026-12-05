@@ -36,6 +36,7 @@ static void mora_arena_add_slab(MoraArena *a, size_t min_cap) {
 
 MORA_RT_API void *mora_arena_alloc(MoraArena *a, size_t bytes) {
     size_t size = bytes == 0 ? 32 : mora_align32(bytes);
+    if (a->use_lock) mora_rt_mutex_lock(&a->lock);
     if (a->num_slabs == 0) {
         mora_arena_add_slab(a, size);
         a->cur_slab = 0;
@@ -47,6 +48,7 @@ MORA_RT_API void *mora_arena_alloc(MoraArena *a, size_t bytes) {
         if (s->used + pad + size <= s->cap) {
             void *ptr = s->buf + s->used + pad;
             s->used += pad + size;
+            if (a->use_lock) mora_rt_mutex_unlock(&a->lock);
             return ptr;
         }
         if (a->cur_slab + 1 < a->num_slabs) {
@@ -60,6 +62,7 @@ MORA_RT_API void *mora_arena_alloc(MoraArena *a, size_t bytes) {
 }
 
 MORA_RT_API MoraMark mora_arena_mark(MoraArena *a) {
+    if (a->use_lock) mora_rt_mutex_lock(&a->lock);
     MoraMark m;
     if (a->num_slabs == 0) {
         m.slab_idx = 0;
@@ -68,17 +71,33 @@ MORA_RT_API MoraMark mora_arena_mark(MoraArena *a) {
         m.slab_idx = a->cur_slab;
         m.used = a->slabs[a->cur_slab].used;
     }
+    if (a->use_lock) mora_rt_mutex_unlock(&a->lock);
     return m;
 }
 
 MORA_RT_API void mora_arena_reset(MoraArena *a, MoraMark m) {
-    if (a->num_slabs == 0) return;
-    if (m.slab_idx >= a->num_slabs) return;
-    for (size_t i = m.slab_idx + 1; i < a->num_slabs; i++) {
-        a->slabs[i].used = 0;
+    if (a->use_lock) mora_rt_mutex_lock(&a->lock);
+    if (a->num_slabs == 0 || m.slab_idx >= a->num_slabs) {
+        if (a->use_lock) mora_rt_mutex_unlock(&a->lock);
+        return;
     }
+    size_t write_idx = m.slab_idx + 1u;
+    size_t kept_spares = 0u;
+    size_t max_regular_cap = (size_t)MORA_MAX_SLAB_BYTES + 31u;
+    for (size_t i = m.slab_idx + 1u; i < a->num_slabs; i++) {
+        MoraSlab sl = a->slabs[i];
+        if (kept_spares < 2u && sl.cap <= max_regular_cap) {
+            sl.used = 0u;
+            a->slabs[write_idx++] = sl;
+            kept_spares++;
+        } else {
+            free(sl.buf);
+        }
+    }
+    a->num_slabs = write_idx;
     a->cur_slab = m.slab_idx;
     a->slabs[m.slab_idx].used = m.used;
+    if (a->use_lock) mora_rt_mutex_unlock(&a->lock);
 }
 
 MORA_RT_API MoraArena *mora_pool_get(MoraArenaPool *p, size_t depth) {
@@ -88,10 +107,7 @@ MORA_RT_API MoraArena *mora_pool_get(MoraArenaPool *p, size_t depth) {
         MoraArena *na = (MoraArena *)realloc(p->arenas, new_cap * sizeof(MoraArena));
         if (!na) { fprintf(stderr, "mora native OOM (arena pool)\n"); exit(1); }
         for (size_t i = p->cap; i < new_cap; i++) {
-            na[i].slabs = NULL;
-            na[i].num_slabs = 0;
-            na[i].cap_slabs = 0;
-            na[i].cur_slab = 0;
+            memset(&na[i], 0, sizeof(MoraArena));
         }
         p->arenas = na;
         p->cap = new_cap;

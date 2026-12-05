@@ -101,9 +101,7 @@ fn main() {
     fn lower_rejects_interpreter_only_features_with_e0501() {
         let cases = [
             ("try_catch", "fn main() {\n    try {\n        print(1)\n    } catch e {\n        print(e.message)\n    }\n}\n"),
-            ("spawn", "fn w() -> i64 { return 1 }\nfn main() {\n    let h = spawn w()\n    print(join(h))\n}\n"),
             ("toml_parse", "schema Cfg { a: i64 }\nfn main() {\n    print(toml.parse(\"a = 1\", Cfg))\n}\n"),
-            ("http_get", "fn main() {\n    print(http.get(\"http://localhost\"))\n}\n"),
             ("py_eval", "fn main() {\n    let _v = py.eval(\"1 + 1\", i64)\n}\n"),
             ("llm_ask", "fn main() {\n    print(llm.ask(\"hi\"))\n}\n"),
         ];
@@ -270,28 +268,55 @@ fn main() {
     }
 
     #[test]
-    fn chan_and_select_rejected_with_e0501() {
+    fn chan_select_spawn_mutex_and_unix_lower_cleanly() {
         let code = r#"
+fn worker(ch: chan[i64], m: Mutex[i64]) -> i64 {
+    m.lock()
+    let prev = m.swap(42)
+    m.unlock()
+    ch.send(prev)
+    return prev + 1
+}
+
 fn main() {
-    let c: chan[i64] = chan.new(i64)
+    let ch: chan[i64] = chan.new(i64, 4)
+    let m: Mutex[i64] = sync.mutex(10)
+    let h: Task[i64] = spawn worker(ch, m)
     select {
-        c.recv() => _ {}
+        ch.recv() => v { print(v) }
+        timeout(100) => { print("to") }
         default => {}
     }
+    print(join(h))
+    ch.close()
 }
 "#;
-        let src = SourceFile::new("ir_chan.mr", code);
-        let checked = check_source("ir_chan.mr", code).unwrap();
-        let err = lower_program(&src, &checked).unwrap_err();
-        assert!(
-            err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
-            "expected E0501 for chan / select, got {:?}",
-            err
-        );
+        let src = SourceFile::new("ir_conc.mr", code);
+        let checked = check_source("ir_conc.mr", code).unwrap();
+        let ir = lower_program(&src, &checked).expect("concurrency primitives lower cleanly");
+        let rendered = format!("{}", ir);
+        for needle in [
+            "CHAN_NEW<i64>",
+            "MUTEX_NEW<i64>",
+            "SPAWN worker",
+            "JOIN(",
+            "SELECT_WAIT(",
+            "MUTEX_LOCK(",
+            "MUTEX_SWAP(",
+            "MUTEX_UNLOCK(",
+            "CHAN_CLOSE(",
+        ] {
+            assert!(
+                rendered.contains(needle),
+                "missing {} in:\n{}",
+                needle,
+                rendered
+            );
+        }
     }
 
     #[test]
-    fn os_chmod_pid_lower_and_unix_rejected_with_e0501() {
+    fn os_chmod_pid_and_unix_lower_while_signal_chan_rejected_with_e0501() {
         let ok_code = r#"
 fn main() {
     let p: i64 = os.pid()
@@ -320,17 +345,17 @@ fn main() {
         let unix_code = r#"
 fn main() {
     let s = unix.listen("/tmp/no.sock", 0o600)
+    let _c = s.accept(1)
     s.close()
 }
 "#;
         let unix_src = SourceFile::new("ir_unix.mr", unix_code);
         let unix_checked = check_source("ir_unix.mr", unix_code).unwrap();
-        let err = lower_program(&unix_src, &unix_checked).unwrap_err();
-        assert!(
-            err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
-            "expected E0501 for unix.listen, got {:?}",
-            err
-        );
+        let unix_ir = lower_program(&unix_src, &unix_checked).expect("unix.listen lowers cleanly");
+        let rendered = format!("{}", unix_ir);
+        assert!(rendered.contains("UNIX_LISTEN("));
+        assert!(rendered.contains("UNIX_ACCEPT("));
+        assert!(rendered.contains("UNIX_CLOSE_LISTENER("));
 
         let sig_code = r#"
 fn main() {
@@ -351,23 +376,21 @@ fn main() {
     }
 
     #[test]
-    fn http_request_and_sse_rejected_with_e0501() {
+    fn http_client_lowers_while_sse_rejected_with_e0501() {
         let req_code = r#"
 fn main() {
     let r = http.request("GET", "http://127.0.0.1:8080/x")
+    let t = http.get("http://127.0.0.1:8080/x")
     print(r.status)
+    print(t)
 }
 "#;
         let req_src = SourceFile::new("ir_http_req.mr", req_code);
         let req_checked = check_source("ir_http_req.mr", req_code).unwrap();
-        let req_err = lower_program(&req_src, &req_checked).unwrap_err();
-        assert!(
-            req_err
-                .iter()
-                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
-            "expected E0501 for http.request, got {:?}",
-            req_err
-        );
+        let req_ir = lower_program(&req_src, &req_checked).expect("http.request lowers cleanly");
+        let rendered = format!("{}", req_ir);
+        assert!(rendered.contains("HTTP_REQUEST("));
+        assert!(rendered.contains("HTTP_TEXT("));
 
         let sse_code = r#"
 fn main() {

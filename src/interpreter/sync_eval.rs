@@ -220,6 +220,7 @@ fn is_builtin_namespace(ns: &str) -> bool {
             | "os"
             | "proc"
             | "chan"
+            | "sync"
             | "unix"
             | "ffi"
     )
@@ -352,6 +353,9 @@ fn expr_is_sync_with(
                         if is_builtin_namespace(ns) {
                             return false;
                         }
+                    }
+                    if field == "get" && args.is_empty() {
+                        return false;
                     }
                     is_sync_receiver_method(field)
                         || has_any_impl_method(field, method_to_impl_keys, shared)

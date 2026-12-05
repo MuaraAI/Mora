@@ -676,3 +676,65 @@ fn main() {
         assert!(mac_args.contains(&"Foundation".to_string()));
         assert!(!mac_args.contains(&"-lFoundation".to_string()));
     }
+
+    #[test]
+    fn emit_c99_concurrency_mutex_unix_and_http_client() {
+        let code = r#"
+schema PingResp {
+    ok: bool
+}
+
+fn worker(ch: chan[i64], m: Mutex[i64], step: i64) -> i64 {
+    m.lock()
+    m.set(m.get() + step)
+    m.unlock()
+    ch.send(step)
+    return step
+}
+
+fn main() {
+    let ch: chan[i64] = chan.new(i64, 4)
+    let m: Mutex[i64] = sync.mutex(0)
+    let t = spawn worker(ch, m, 7)
+    let srv = unix.listen("/tmp/mora_ut_dummy.sock", 0o600)
+    select {
+        ch.recv() => v { print(v) }
+        srv.accept() => c {
+            match c {
+                Some(s) => { s.close() }
+                None => {}
+            }
+        }
+        timeout(10) => { print("to") }
+    }
+    srv.close()
+    print(join(t))
+    let _txt = http.get("http://127.0.0.1:9999/hi")
+    let _res = http.request("POST", "http://127.0.0.1:9999/p", {"X-A": "1"}, "{\"ok\":true}", 500)
+}
+"#;
+        let src = SourceFile::new("conc_c99.mr", code);
+        let checked = check_source("conc_c99.mr", code).unwrap();
+        let mut ir = lower_program(&src, &checked).unwrap();
+        let _ = plan_arenas(&mut ir);
+        let c = emit_c99(&ir);
+
+        for needle in [
+            "MoraTask",
+            "MoraSpawnCtx_",
+            "mora_spawn_entry_",
+            "MoraChan",
+            "MoraMutex",
+            "mora_select_wait(",
+            "MoraUnixListener",
+            "MORA_HAS_UNIX",
+            "mora_http_client_request(",
+            "mora_http_client_text(",
+            "mora_conc_free();",
+            "mora_unix_free();",
+            "use_lock",
+            "kept_spares",
+        ] {
+            assert!(c.contains(needle), "missing {} in emitted C99", needle);
+        }
+    }

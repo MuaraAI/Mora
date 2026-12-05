@@ -99,6 +99,11 @@ pub enum IrType {
     Option(Box<IrType>),
     Result(Box<IrType>, Box<IrType>),
     Enum(String),
+    Task(Box<IrType>),
+    Chan(Box<IrType>),
+    Mutex(Box<IrType>),
+    UnixListener,
+    UnixStream,
 }
 
 impl fmt::Display for IrType {
@@ -121,8 +126,84 @@ impl fmt::Display for IrType {
             IrType::Option(inner) => write!(f, "option<{}>", inner),
             IrType::Result(ok, err) => write!(f, "result<{}, {}>", ok, err),
             IrType::Enum(name) => write!(f, "enum<{}>", name),
+            IrType::Task(inner) => write!(f, "task<{}>", inner),
+            IrType::Chan(inner) => write!(f, "chan<{}>", inner),
+            IrType::Mutex(inner) => write!(f, "mutex<{}>", inner),
+            IrType::UnixListener => write!(f, "unix_listener"),
+            IrType::UnixStream => write!(f, "unix_stream"),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MutexOpKind {
+    Get,
+    Set,
+    Swap,
+    Lock,
+    Unlock,
+    TryLock,
+}
+
+impl fmt::Display for MutexOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MutexOpKind::Get => write!(f, "GET"),
+            MutexOpKind::Set => write!(f, "SET"),
+            MutexOpKind::Swap => write!(f, "SWAP"),
+            MutexOpKind::Lock => write!(f, "LOCK"),
+            MutexOpKind::Unlock => write!(f, "UNLOCK"),
+            MutexOpKind::TryLock => write!(f, "TRY_LOCK"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnixOpKind {
+    Accept,
+    CloseListener,
+    PathListener,
+    ReadLine,
+    Write,
+    WriteLine,
+    CloseStream,
+    PathStream,
+}
+
+impl fmt::Display for UnixOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            UnixOpKind::Accept => write!(f, "ACCEPT"),
+            UnixOpKind::CloseListener => write!(f, "CLOSE_LISTENER"),
+            UnixOpKind::PathListener => write!(f, "PATH_LISTENER"),
+            UnixOpKind::ReadLine => write!(f, "READ_LINE"),
+            UnixOpKind::Write => write!(f, "WRITE"),
+            UnixOpKind::WriteLine => write!(f, "WRITE_LINE"),
+            UnixOpKind::CloseStream => write!(f, "CLOSE_STREAM"),
+            UnixOpKind::PathStream => write!(f, "PATH_STREAM"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum IrSelectArm {
+    ChanRecv {
+        chan: Reg,
+        out_dst: Reg,
+        elem_ty: IrType,
+    },
+    UnixAccept {
+        listener: Reg,
+        out_dst: Reg,
+    },
+    UnixReadLine {
+        stream: Reg,
+        out_dst: Reg,
+    },
+    Timeout {
+        ms: Reg,
+    },
+    Default,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -946,6 +1027,93 @@ pub enum IrInstr {
         server_name: Reg,
         server_version: Reg,
         workers: Option<Reg>,
+    },
+    Spawn {
+        dst: Reg,
+        func_name: String,
+        args: Vec<Reg>,
+        arg_tys: Vec<IrType>,
+        ret_ty: IrType,
+    },
+    Join {
+        dst: Reg,
+        task: Reg,
+        ret_ty: IrType,
+    },
+    ChanNew {
+        dst: Reg,
+        elem_ty: IrType,
+        cap: Option<Reg>,
+    },
+    ChanSend {
+        dst: Reg,
+        chan: Reg,
+        val: Reg,
+        elem_ty: IrType,
+        try_only: bool,
+    },
+    ChanRecv {
+        dst: Reg,
+        chan: Reg,
+        elem_ty: IrType,
+        timeout_ms: Option<Reg>,
+        try_only: bool,
+    },
+    ChanClose {
+        chan: Reg,
+    },
+    ChanIsClosed {
+        dst: Reg,
+        chan: Reg,
+    },
+    ChanLen {
+        dst: Reg,
+        chan: Reg,
+    },
+    MutexNew {
+        dst: Reg,
+        init: Reg,
+        elem_ty: IrType,
+    },
+    MutexOp {
+        dst: Reg,
+        mutex: Reg,
+        op: MutexOpKind,
+        arg: Option<Reg>,
+        elem_ty: IrType,
+    },
+    SelectWait {
+        winner_dst: Reg,
+        arms: Vec<IrSelectArm>,
+    },
+    UnixListen {
+        dst: Reg,
+        path: Reg,
+        mode: Option<Reg>,
+    },
+    UnixConnect {
+        dst: Reg,
+        path: Reg,
+    },
+    UnixOp {
+        dst: Reg,
+        target: Reg,
+        op: UnixOpKind,
+        arg: Option<Reg>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    HttpClientRequest {
+        dst: Reg,
+        method: Reg,
+        url: Reg,
+        headers: Option<Reg>,
+        body: Option<Reg>,
+        timeout_ms: Option<Reg>,
+        check_status: bool,
+        return_response: bool,
+        auto_json_ct: bool,
+        region: ArenaRegion,
     },
     Print {
         src: Reg,

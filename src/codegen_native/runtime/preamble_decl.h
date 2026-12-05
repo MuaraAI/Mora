@@ -58,6 +58,36 @@
 #  endif
 #endif
 
+#if defined(_WIN32)
+typedef SRWLOCK MoraRtMutex;
+#define MORA_RT_MUTEX_INIT SRWLOCK_INIT
+static inline void mora_rt_mutex_lock(MoraRtMutex *m) {
+    AcquireSRWLockExclusive(m);
+}
+static inline void mora_rt_mutex_unlock(MoraRtMutex *m) {
+    ReleaseSRWLockExclusive(m);
+}
+#else
+typedef pthread_mutex_t MoraRtMutex;
+#define MORA_RT_MUTEX_INIT PTHREAD_MUTEX_INITIALIZER
+static inline void mora_rt_mutex_lock(MoraRtMutex *m) {
+    pthread_mutex_lock(m);
+}
+static inline void mora_rt_mutex_unlock(MoraRtMutex *m) {
+    pthread_mutex_unlock(m);
+}
+#endif
+
+static inline int64_t mora_rt_now_ms(void) {
+#if defined(_WIN32)
+    return (int64_t)GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+#endif
+}
+
 typedef struct {
     uint8_t *buf;
     size_t cap;
@@ -69,6 +99,8 @@ typedef struct {
     size_t num_slabs;
     size_t cap_slabs;
     size_t cur_slab;
+    bool use_lock;
+    MoraRtMutex lock;
 } MoraArena;
 
 typedef struct {

@@ -10,7 +10,7 @@ use crate::diagnostic::RuntimeError;
 use crate::span::Span;
 use crate::tensor::{MatmulOut, Tensor};
 use crate::types::Type;
-use crate::value::{ChanHandle, ChanInner, UnixListenerHandle, UnixStreamHandle, Value};
+use crate::value::{ChanHandle, ChanInner, MutexHandle, UnixListenerHandle, UnixStreamHandle, Value};
 
 use super::eval::{collect_lvalue_path, eval_expr, map_key_to_value, navigate_mut, value_to_map_key};
 use super::namespaces::{call_namespace_eval, eval_llm_stream_args, run_llm_stream};
@@ -513,9 +513,55 @@ pub(super) async fn eval_call(
                 return apply_push_method(env, &root_name, &steps, item_val, span);
             }
             "get" => {
+                if let Value::Mutex(mu) = obj_val {
+                    mutex_lock_wait(&mu).await;
+                    let val = mu.value.borrow().clone();
+                    mutex_unlock(&mu);
+                    return Ok(val);
+                }
                 let key_val = eval_expr(shared.clone(), &args[0], env).await?;
                 let default_val = eval_expr(shared, &args[1], env).await?;
                 return eval_get_method(obj_val, key_val, default_val, span);
+            }
+            "set" => {
+                let val = eval_expr(shared, &args[0], env).await?;
+                let Value::Mutex(mu) = obj_val else {
+                    return Err(RuntimeError::new("sync", "method '.set()' hanya untuk Mutex[T]").with_span(span));
+                };
+                mutex_lock_wait(&mu).await;
+                *mu.value.borrow_mut() = val;
+                mutex_unlock(&mu);
+                return Ok(Value::Void);
+            }
+            "swap" => {
+                let val = eval_expr(shared, &args[0], env).await?;
+                let Value::Mutex(mu) = obj_val else {
+                    return Err(RuntimeError::new("sync", "method '.swap()' hanya untuk Mutex[T]").with_span(span));
+                };
+                mutex_lock_wait(&mu).await;
+                let prev = std::mem::replace(&mut *mu.value.borrow_mut(), val);
+                mutex_unlock(&mu);
+                return Ok(prev);
+            }
+            "lock" => {
+                let Value::Mutex(mu) = obj_val else {
+                    return Err(RuntimeError::new("sync", "method '.lock()' hanya untuk Mutex[T]").with_span(span));
+                };
+                mutex_lock_wait(&mu).await;
+                return Ok(Value::Void);
+            }
+            "unlock" => {
+                let Value::Mutex(mu) = obj_val else {
+                    return Err(RuntimeError::new("sync", "method '.unlock()' hanya untuk Mutex[T]").with_span(span));
+                };
+                mutex_unlock(&mu);
+                return Ok(Value::Void);
+            }
+            "try_lock" => {
+                let Value::Mutex(mu) = obj_val else {
+                    return Err(RuntimeError::new("sync", "method '.try_lock()' hanya untuk Mutex[T]").with_span(span));
+                };
+                return Ok(Value::Bool(mutex_try_lock(&mu)));
             }
             "has" => {
                 let key_val = eval_expr(shared, &args[0], env).await?;
@@ -1632,6 +1678,56 @@ pub(super) async fn chan_recv_wait(ch: &ChanHandle) -> Option<Value> {
             }
         }
         notified.await;
+    }
+}
+
+async fn mutex_lock_wait(mu: &MutexHandle) {
+    let cur_tid = tokio::task::try_id();
+    loop {
+        let notified = mu.notify.notified();
+        let mut notified = std::pin::pin!(notified);
+        notified.as_mut().enable();
+        match mu.owner.get() {
+            None => {
+                mu.owner.set(Some(cur_tid));
+                mu.depth.set(1);
+                return;
+            }
+            Some(owner_tid) if owner_tid == cur_tid => {
+                mu.depth.set(mu.depth.get() + 1);
+                return;
+            }
+            Some(_) => {}
+        }
+        notified.await;
+    }
+}
+
+fn mutex_try_lock(mu: &MutexHandle) -> bool {
+    let cur_tid = tokio::task::try_id();
+    match mu.owner.get() {
+        None => {
+            mu.owner.set(Some(cur_tid));
+            mu.depth.set(1);
+            true
+        }
+        Some(owner_tid) if owner_tid == cur_tid => {
+            mu.depth.set(mu.depth.get() + 1);
+            true
+        }
+        Some(_) => false,
+    }
+}
+
+fn mutex_unlock(mu: &MutexHandle) {
+    let cur_tid = tokio::task::try_id();
+    if mu.owner.get() == Some(cur_tid) && mu.depth.get() > 0 {
+        let next = mu.depth.get() - 1;
+        mu.depth.set(next);
+        if next == 0 {
+            mu.owner.set(None);
+            mu.notify.notify_waiters();
+        }
     }
 }
 

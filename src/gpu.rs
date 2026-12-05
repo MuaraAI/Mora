@@ -452,6 +452,83 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
             IrInstr::JumpIfFalse { cond, .. } => bump(*cond),
             IrInstr::Return(Some((r, _))) => bump(*r),
             IrInstr::Return(None) => {}
+            IrInstr::Spawn { args, .. } => {
+                for r in args {
+                    bump(*r);
+                }
+            }
+            IrInstr::Join { task, .. } => bump(*task),
+            IrInstr::ChanNew { cap, .. } => {
+                if let Some(r) = cap {
+                    bump(*r);
+                }
+            }
+            IrInstr::ChanSend { chan, val, .. } => {
+                bump(*chan);
+                bump(*val);
+            }
+            IrInstr::ChanRecv {
+                chan, timeout_ms, ..
+            } => {
+                bump(*chan);
+                if let Some(r) = timeout_ms {
+                    bump(*r);
+                }
+            }
+            IrInstr::ChanClose { chan }
+            | IrInstr::ChanIsClosed { chan, .. }
+            | IrInstr::ChanLen { chan, .. } => bump(*chan),
+            IrInstr::MutexNew { init, .. } => bump(*init),
+            IrInstr::MutexOp { mutex, arg, .. } => {
+                bump(*mutex);
+                if let Some(r) = arg {
+                    bump(*r);
+                }
+            }
+            IrInstr::SelectWait { arms, .. } => {
+                for arm in arms {
+                    match arm {
+                        crate::ir::IrSelectArm::ChanRecv { chan, .. } => bump(*chan),
+                        crate::ir::IrSelectArm::UnixAccept { listener, .. } => bump(*listener),
+                        crate::ir::IrSelectArm::UnixReadLine { stream, .. } => bump(*stream),
+                        crate::ir::IrSelectArm::Timeout { ms } => bump(*ms),
+                        crate::ir::IrSelectArm::Default => {}
+                    }
+                }
+            }
+            IrInstr::UnixListen { path, mode, .. } => {
+                bump(*path);
+                if let Some(r) = mode {
+                    bump(*r);
+                }
+            }
+            IrInstr::UnixConnect { path, .. } => bump(*path),
+            IrInstr::UnixOp { target, arg, .. } => {
+                bump(*target);
+                if let Some(r) = arg {
+                    bump(*r);
+                }
+            }
+            IrInstr::HttpClientRequest {
+                method,
+                url,
+                headers,
+                body,
+                timeout_ms,
+                ..
+            } => {
+                bump(*method);
+                bump(*url);
+                if let Some(r) = headers {
+                    bump(*r);
+                }
+                if let Some(r) = body {
+                    bump(*r);
+                }
+                if let Some(r) = timeout_ms {
+                    bump(*r);
+                }
+            }
         }
     }
     counts

@@ -22,6 +22,7 @@ use super::sys_types::{
 pub(super) fn emit_fn(
     out: &mut String,
     func: &IrFn,
+    fn_idx: usize,
     uses_autograd: bool,
     uses_sys: bool,
     schema_map: &BTreeMap<String, &IrSchema>,
@@ -107,7 +108,7 @@ pub(super) fn emit_fn(
     let f_arg = |r: crate::ir::Reg| f_arg_val(r, uses_autograd);
     let wrap_t = |expr: &str| wrap_t_val(expr, uses_autograd);
 
-    for instr in &func.instrs {
+    for (instr_idx, instr) in func.instrs.iter().enumerate() {
         if emit_tensor_and_autograd_op(out, instr, uses_autograd)
             || emit_stdlib_and_server_op(out, instr, uses_autograd)
         {
@@ -415,7 +416,12 @@ pub(super) fn emit_fn(
                     | IrType::Response
                     | IrType::Option(_)
                     | IrType::Result(_, _)
-                    | IrType::Enum(_) => {
+                    | IrType::Enum(_)
+                    | IrType::Task(_)
+                    | IrType::Chan(_)
+                    | IrType::Mutex(_)
+                    | IrType::UnixListener
+                    | IrType::UnixStream => {
                         let m = ir_type_mangle(src_ty);
                         let _ = writeln!(
                             out,
@@ -1323,7 +1329,12 @@ pub(super) fn emit_fn(
                 | IrType::Response
                 | IrType::Option(_)
                 | IrType::Result(_, _)
-                | IrType::Enum(_) => {
+                | IrType::Enum(_)
+                | IrType::Task(_)
+                | IrType::Chan(_)
+                | IrType::Mutex(_)
+                | IrType::UnixListener
+                | IrType::UnixStream => {
                     let m = ir_type_mangle(ty);
                     let _ = writeln!(
                         out,
@@ -1354,6 +1365,416 @@ pub(super) fn emit_fn(
                     let _ = writeln!(out, "    *p_{} = v{};", sv, sv);
                 }
                 let _ = writeln!(out, "    return;");
+            }
+            IrInstr::Spawn {
+                dst,
+                args,
+                arg_tys,
+                ret_ty,
+                ..
+            } => {
+                let ctx_name = format!("MoraSpawnCtx_{}_{}", fn_idx, instr_idx);
+                let entry_name = format!("mora_spawn_entry_{}_{}", fn_idx, instr_idx);
+                let _ = writeln!(
+                    out,
+                    "    {{ {} *_sctx = ({} *)calloc(1u, sizeof({}));",
+                    ctx_name, ctx_name, ctx_name
+                );
+                let _ = writeln!(
+                    out,
+                    "      if (!_sctx) {{ fprintf(stderr, \"mora native OOM (spawn)\\n\"); exit(1); }}"
+                );
+                if *ret_ty != IrType::Void {
+                    let _ = writeln!(out, "      _sctx->base.result_ptr = &_sctx->result;");
+                } else {
+                    let _ = writeln!(out, "      _sctx->base.result_ptr = NULL;");
+                }
+                for (ai, (ar, aty)) in args.iter().zip(arg_tys.iter()).enumerate() {
+                    if uses_sys && type_contains_cow(aty, schema_map, enum_map) {
+                        let _ = writeln!(
+                            out,
+                            "      mora_mark_shared_{}(&r{});",
+                            ir_type_mangle(aty),
+                            ar.0
+                        );
+                    }
+                    if uses_sys && matches!(aty, IrType::Tensor { .. }) {
+                        if uses_autograd {
+                            let _ = writeln!(
+                                out,
+                                "      {{ MoraAgTensor _tp = r{}; _tp.t = mora_tensor_promote(&g_mora_sys_arena, _tp.t); _sctx->a{} = _tp; }}",
+                                ar.0, ai
+                            );
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "      _sctx->a{} = mora_tensor_promote(&g_mora_sys_arena, r{});",
+                                ai, ar.0
+                            );
+                        }
+                    } else {
+                        let _ = writeln!(out, "      _sctx->a{} = r{};", ai, ar.0);
+                    }
+                }
+                let _ = writeln!(out, "      mora_task_start(&_sctx->base, {});", entry_name);
+                let _ = writeln!(out, "      r{} = &_sctx->base; }}", dst.0);
+            }
+            IrInstr::Join { dst, task, ret_ty } => {
+                let _ = writeln!(out, "    mora_task_join(r{});", task.0);
+                if *ret_ty != IrType::Void {
+                    let rct = c_type_mode(ret_ty, uses_autograd);
+                    let _ = writeln!(
+                        out,
+                        "    if (r{} && r{}->result_ptr) {{ r{} = *({} *)r{}->result_ptr; }}",
+                        task.0, task.0, dst.0, rct, task.0
+                    );
+                }
+            }
+            IrInstr::ChanNew { dst, elem_ty, cap } => {
+                let ct = c_type_mode(elem_ty, uses_autograd);
+                let (has_cap, cap_expr) = match cap {
+                    Some(cr) => ("true", format!("r{}", cr.0)),
+                    None => ("false", "0LL".to_string()),
+                };
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_chan_new(sizeof({}), {}, {});",
+                    dst.0, ct, has_cap, cap_expr
+                );
+            }
+            IrInstr::ChanSend {
+                dst,
+                chan,
+                val,
+                elem_ty,
+                try_only,
+            } => {
+                let ct = c_type_mode(elem_ty, uses_autograd);
+                let _ = writeln!(out, "    {{ {} _cv = r{};", ct, val.0);
+                if uses_sys && type_contains_cow(elem_ty, schema_map, enum_map) {
+                    let _ = writeln!(
+                        out,
+                        "      mora_mark_shared_{}(&_cv);",
+                        ir_type_mangle(elem_ty)
+                    );
+                }
+                if uses_sys && matches!(elem_ty, IrType::Tensor { .. }) {
+                    if uses_autograd {
+                        let _ = writeln!(
+                            out,
+                            "      _cv.t = mora_tensor_promote(&g_mora_sys_arena, _cv.t);"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "      _cv = mora_tensor_promote(&g_mora_sys_arena, _cv);"
+                        );
+                    }
+                }
+                let _ = writeln!(
+                    out,
+                    "      r{} = mora_chan_send(r{}, &_cv, {}); }}",
+                    dst.0, chan.0, try_only
+                );
+            }
+            IrInstr::ChanRecv {
+                dst,
+                chan,
+                elem_ty,
+                timeout_ms,
+                try_only,
+            } => {
+                let opt_ct = c_type_mode(&IrType::Option(Box::new(elem_ty.clone())), uses_autograd);
+                let (has_to, to_expr) = match timeout_ms {
+                    Some(tr) => ("true", format!("r{}", tr.0)),
+                    None => ("false", "0LL".to_string()),
+                };
+                let _ = writeln!(
+                    out,
+                    "    {{ {} _opt = {{0}}; if (mora_chan_recv(r{}, &_opt.val, {}, {}, {})) {{ _opt.tag = 1u; }} else {{ _opt.tag = 0u; }} r{} = _opt; }}",
+                    opt_ct, chan.0, has_to, to_expr, try_only, dst.0
+                );
+            }
+            IrInstr::ChanClose { chan } => {
+                let _ = writeln!(out, "    mora_chan_close(r{});", chan.0);
+            }
+            IrInstr::ChanIsClosed { dst, chan } => {
+                let _ = writeln!(out, "    r{} = mora_chan_is_closed(r{});", dst.0, chan.0);
+            }
+            IrInstr::ChanLen { dst, chan } => {
+                let _ = writeln!(out, "    r{} = mora_chan_len(r{});", dst.0, chan.0);
+            }
+            IrInstr::MutexNew { dst, init, elem_ty } => {
+                let ct = c_type_mode(elem_ty, uses_autograd);
+                let _ = writeln!(out, "    {{ {} _mv = r{};", ct, init.0);
+                if uses_sys && type_contains_cow(elem_ty, schema_map, enum_map) {
+                    let _ = writeln!(
+                        out,
+                        "      mora_mark_shared_{}(&_mv);",
+                        ir_type_mangle(elem_ty)
+                    );
+                }
+                if uses_sys && matches!(elem_ty, IrType::Tensor { .. }) {
+                    if uses_autograd {
+                        let _ = writeln!(
+                            out,
+                            "      _mv.t = mora_tensor_promote(&g_mora_sys_arena, _mv.t);"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "      _mv = mora_tensor_promote(&g_mora_sys_arena, _mv);"
+                        );
+                    }
+                }
+                let _ = writeln!(
+                    out,
+                    "      r{} = mora_mutex_new(sizeof({}), &_mv); }}",
+                    dst.0, ct
+                );
+            }
+            IrInstr::MutexOp {
+                dst,
+                mutex,
+                op,
+                arg,
+                elem_ty,
+            } => {
+                let ct = c_type_mode(elem_ty, uses_autograd);
+                let z = c_zero_init_mode(elem_ty, uses_autograd);
+                match op {
+                    crate::ir::MutexOpKind::Get => {
+                        let _ = writeln!(
+                            out,
+                            "    {{ {} _mv = {}; mora_mutex_get(r{}, &_mv); r{} = _mv; }}",
+                            ct, z, mutex.0, dst.0
+                        );
+                    }
+                    crate::ir::MutexOpKind::Set => {
+                        let ar = arg.expect("MutexOp Set requires arg");
+                        let _ = writeln!(out, "    {{ {} _mv = r{};", ct, ar.0);
+                        if uses_sys && type_contains_cow(elem_ty, schema_map, enum_map) {
+                            let _ = writeln!(
+                                out,
+                                "      mora_mark_shared_{}(&_mv);",
+                                ir_type_mangle(elem_ty)
+                            );
+                        }
+                        if uses_sys && matches!(elem_ty, IrType::Tensor { .. }) {
+                            if uses_autograd {
+                                let _ = writeln!(
+                                    out,
+                                    "      _mv.t = mora_tensor_promote(&g_mora_sys_arena, _mv.t);"
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    out,
+                                    "      _mv = mora_tensor_promote(&g_mora_sys_arena, _mv);"
+                                );
+                            }
+                        }
+                        let _ = writeln!(out, "      mora_mutex_set(r{}, &_mv); }}", mutex.0);
+                    }
+                    crate::ir::MutexOpKind::Swap => {
+                        let ar = arg.expect("MutexOp Swap requires arg");
+                        let _ = writeln!(out, "    {{ {} _in = r{};", ct, ar.0);
+                        if uses_sys && type_contains_cow(elem_ty, schema_map, enum_map) {
+                            let _ = writeln!(
+                                out,
+                                "      mora_mark_shared_{}(&_in);",
+                                ir_type_mangle(elem_ty)
+                            );
+                        }
+                        if uses_sys && matches!(elem_ty, IrType::Tensor { .. }) {
+                            if uses_autograd {
+                                let _ = writeln!(
+                                    out,
+                                    "      _in.t = mora_tensor_promote(&g_mora_sys_arena, _in.t);"
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    out,
+                                    "      _in = mora_tensor_promote(&g_mora_sys_arena, _in);"
+                                );
+                            }
+                        }
+                        let _ = writeln!(
+                            out,
+                            "      {} _prev = {}; mora_mutex_swap(r{}, &_in, &_prev); r{} = _prev; }}",
+                            ct, z, mutex.0, dst.0
+                        );
+                    }
+                    crate::ir::MutexOpKind::Lock => {
+                        let _ = writeln!(out, "    mora_mutex_lock(r{});", mutex.0);
+                    }
+                    crate::ir::MutexOpKind::Unlock => {
+                        let _ = writeln!(out, "    mora_mutex_unlock(r{});", mutex.0);
+                    }
+                    crate::ir::MutexOpKind::TryLock => {
+                        let _ = writeln!(out, "    r{} = mora_mutex_try_lock(r{});", dst.0, mutex.0);
+                    }
+                }
+            }
+            IrInstr::SelectWait { winner_dst, arms } => {
+                let n = arms.len();
+                let _ = writeln!(out, "    {{ MoraSelectCase _sc[{}];", n);
+                for (i, arm) in arms.iter().enumerate() {
+                    match arm {
+                        crate::ir::IrSelectArm::ChanRecv { chan, out_dst, .. } => {
+                            let _ = writeln!(
+                                out,
+                                "      memset(&r{}, 0, sizeof(r{})); _sc[{}].kind = MORA_SEL_CHAN_RECV; _sc[{}].handle = r{}; _sc[{}].timeout_ms = 0LL; _sc[{}].tag_out = &r{}.tag; _sc[{}].val_out = &r{}.val;",
+                                out_dst.0, out_dst.0, i, i, chan.0, i, i, out_dst.0, i, out_dst.0
+                            );
+                        }
+                        crate::ir::IrSelectArm::UnixAccept { listener, out_dst } => {
+                            let _ = writeln!(
+                                out,
+                                "      memset(&r{}, 0, sizeof(r{})); _sc[{}].kind = MORA_SEL_UNIX_ACCEPT; _sc[{}].handle = r{}; _sc[{}].timeout_ms = 0LL; _sc[{}].tag_out = &r{}.tag; _sc[{}].val_out = &r{}.val;",
+                                out_dst.0, out_dst.0, i, i, listener.0, i, i, out_dst.0, i, out_dst.0
+                            );
+                        }
+                        crate::ir::IrSelectArm::UnixReadLine { stream, out_dst } => {
+                            let _ = writeln!(
+                                out,
+                                "      memset(&r{}, 0, sizeof(r{})); _sc[{}].kind = MORA_SEL_UNIX_READ_LINE; _sc[{}].handle = r{}; _sc[{}].timeout_ms = 0LL; _sc[{}].tag_out = &r{}.tag; _sc[{}].val_out = &r{}.val;",
+                                out_dst.0, out_dst.0, i, i, stream.0, i, i, out_dst.0, i, out_dst.0
+                            );
+                        }
+                        crate::ir::IrSelectArm::Timeout { ms } => {
+                            let _ = writeln!(
+                                out,
+                                "      _sc[{}].kind = MORA_SEL_TIMEOUT; _sc[{}].handle = NULL; _sc[{}].timeout_ms = r{}; _sc[{}].tag_out = NULL; _sc[{}].val_out = NULL;",
+                                i, i, i, ms.0, i, i
+                            );
+                        }
+                        crate::ir::IrSelectArm::Default => {
+                            let _ = writeln!(
+                                out,
+                                "      _sc[{}].kind = MORA_SEL_DEFAULT; _sc[{}].handle = NULL; _sc[{}].timeout_ms = 0LL; _sc[{}].tag_out = NULL; _sc[{}].val_out = NULL;",
+                                i, i, i, i, i
+                            );
+                        }
+                    }
+                }
+                let _ = writeln!(
+                    out,
+                    "      r{} = mora_select_wait(_sc, {}u); }}",
+                    winner_dst.0, n
+                );
+            }
+            IrInstr::UnixListen { dst, path, mode } => {
+                let (has_m, m_expr) = match mode {
+                    Some(mr) => ("true", format!("r{}", mr.0)),
+                    None => ("false", "0LL".to_string()),
+                };
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_unix_listen(r{}, {}, {});",
+                    dst.0, path.0, has_m, m_expr
+                );
+            }
+            IrInstr::UnixConnect { dst, path } => {
+                let _ = writeln!(out, "    r{} = mora_unix_connect(r{});", dst.0, path.0);
+            }
+            IrInstr::UnixOp {
+                dst,
+                target,
+                op,
+                arg,
+                out_ty,
+                ..
+            } => match op {
+                crate::ir::UnixOpKind::Accept => {
+                    let opt_ct = c_type_mode(out_ty, uses_autograd);
+                    let (has_to, to_expr) = match arg {
+                        Some(ar) => ("true", format!("r{}", ar.0)),
+                        None => ("false", "0LL".to_string()),
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    {{ {} _opt = {{0}}; MoraUnixStream *_us = NULL; if (mora_unix_accept(r{}, {}, {}, &_us)) {{ _opt.tag = 1u; _opt.val = _us; }} r{} = _opt; }}",
+                        opt_ct, target.0, has_to, to_expr, dst.0
+                    );
+                }
+                crate::ir::UnixOpKind::CloseListener => {
+                    let _ = writeln!(out, "    mora_unix_listener_close(r{});", target.0);
+                }
+                crate::ir::UnixOpKind::PathListener => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_unix_listener_path(r{});",
+                        dst.0, target.0
+                    );
+                }
+                crate::ir::UnixOpKind::ReadLine => {
+                    let opt_ct = c_type_mode(out_ty, uses_autograd);
+                    let (has_to, to_expr) = match arg {
+                        Some(ar) => ("true", format!("r{}", ar.0)),
+                        None => ("false", "0LL".to_string()),
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    {{ {} _opt = {{0}}; const char *_ln = \"\"; if (mora_unix_read_line(r{}, {}, {}, &_ln)) {{ _opt.tag = 1u; _opt.val = _ln; }} r{} = _opt; }}",
+                        opt_ct, target.0, has_to, to_expr, dst.0
+                    );
+                }
+                crate::ir::UnixOpKind::Write | crate::ir::UnixOpKind::WriteLine => {
+                    let ar = arg.expect("UnixOp Write requires arg");
+                    let append_nl = *op == crate::ir::UnixOpKind::WriteLine;
+                    let _ = writeln!(
+                        out,
+                        "    mora_unix_write(r{}, r{}, {});",
+                        target.0, ar.0, append_nl
+                    );
+                }
+                crate::ir::UnixOpKind::CloseStream => {
+                    let _ = writeln!(out, "    mora_unix_stream_close(r{});", target.0);
+                }
+                crate::ir::UnixOpKind::PathStream => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_unix_stream_path(r{});",
+                        dst.0, target.0
+                    );
+                }
+            },
+            IrInstr::HttpClientRequest {
+                dst,
+                method,
+                url,
+                headers,
+                body,
+                timeout_ms,
+                return_response,
+                auto_json_ct,
+                ..
+            } => {
+                let (b_expr, has_b) = match body {
+                    Some(br) => (format!("r{}", br.0), "true"),
+                    None => ("\"\"".to_string(), "false"),
+                };
+                if *return_response {
+                    let (h_expr, has_h) = match headers {
+                        Some(hr) => (format!("r{}", hr.0), "true"),
+                        None => ("(MoraMap){NULL}".to_string(), "false"),
+                    };
+                    let (to_expr, has_to) = match timeout_ms {
+                        Some(tr) => (format!("r{}", tr.0), "true"),
+                        None => ("0LL".to_string(), "false"),
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_http_client_request(&g_mora_sys_arena, r{}, r{}, {}, {}, {}, {}, {}, {}, {});",
+                        dst.0, method.0, url.0, h_expr, has_h, b_expr, has_b, has_to, to_expr, auto_json_ct
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_http_client_text(&g_mora_sys_arena, r{}, r{}, {}, {}, {});",
+                        dst.0, method.0, url.0, b_expr, has_b, auto_json_ct
+                    );
+                }
             }
             _ => {}
         }

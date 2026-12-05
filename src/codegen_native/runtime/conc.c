@@ -1,0 +1,956 @@
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
+#endif
+
+typedef struct MoraTask {
+    void *result_ptr;
+    void (*entry)(struct MoraTask *);
+    bool started;
+    bool joined;
+#if defined(_WIN32)
+    CRITICAL_SECTION join_cs;
+    HANDLE handle;
+#else
+    pthread_mutex_t join_mu;
+    pthread_t thread;
+#endif
+    struct MoraTask *alloc_next;
+} MoraTask;
+
+typedef struct MoraMutex {
+    size_t elem_size;
+    uint8_t *val;
+#if defined(_WIN32)
+    CRITICAL_SECTION cs;
+#else
+    pthread_mutex_t mu;
+#endif
+    struct MoraMutex *alloc_next;
+} MoraMutex;
+
+typedef struct MoraSelectNotifier {
+    bool signaled;
+#if defined(_WIN32)
+    CRITICAL_SECTION cs;
+    CONDITION_VARIABLE cv;
+#else
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    bool has_pipe;
+    int wake_pipe[2];
+#endif
+} MoraSelectNotifier;
+
+typedef struct MoraSelectWaiterNode {
+    MoraSelectNotifier *notifier;
+    struct MoraSelectWaiterNode *next;
+} MoraSelectWaiterNode;
+
+typedef struct MoraChan {
+    uint8_t *buf;
+    size_t elem_size;
+    size_t cap;
+    size_t max_cap;
+    size_t head;
+    size_t len;
+    bool closed;
+#if defined(_WIN32)
+    CRITICAL_SECTION cs;
+    CONDITION_VARIABLE not_empty;
+    CONDITION_VARIABLE not_full;
+#else
+    pthread_mutex_t mu;
+    pthread_cond_t not_empty;
+    pthread_cond_t not_full;
+#endif
+    MoraSelectWaiterNode *waiters;
+    struct MoraChan *alloc_next;
+} MoraChan;
+
+typedef enum {
+    MORA_SEL_CHAN_RECV = 0,
+    MORA_SEL_UNIX_ACCEPT = 1,
+    MORA_SEL_UNIX_READ_LINE = 2,
+    MORA_SEL_TIMEOUT = 3,
+    MORA_SEL_DEFAULT = 4
+} MoraSelectKind;
+
+typedef struct {
+    MoraSelectKind kind;
+    void *handle;
+    int64_t timeout_ms;
+    uint8_t *tag_out;
+    void *val_out;
+} MoraSelectCase;
+
+static MoraRtMutex g_mora_conc_alloc_lock = MORA_RT_MUTEX_INIT;
+static MoraTask *g_mora_all_tasks = NULL;
+static MoraChan *g_mora_all_chans = NULL;
+static MoraMutex *g_mora_all_mutexes = NULL;
+static MoraRtMutex g_mora_select_rr_lock = MORA_RT_MUTEX_INIT;
+static size_t g_mora_select_rr = 0;
+
+#if !defined(_WIN32)
+static void mora_conc_timespec_after_ms(struct timespec *out, int64_t ms) {
+    clock_gettime(CLOCK_REALTIME, out);
+    if (ms <= 0) return;
+    int64_t ns = (int64_t)out->tv_nsec + (ms % 1000LL) * 1000000LL;
+    out->tv_sec += (time_t)(ms / 1000LL) + (time_t)(ns / 1000000000LL);
+    out->tv_nsec = (long)(ns % 1000000000LL);
+}
+#endif
+
+/* -------- Tasks (OS threads) -------- */
+
+#if defined(_WIN32)
+static unsigned __stdcall mora_win_task_trampoline(void *arg) {
+    MoraTask *t = (MoraTask *)arg;
+    t->entry(t);
+    return 0u;
+}
+#else
+static void *mora_posix_task_trampoline(void *arg) {
+    MoraTask *t = (MoraTask *)arg;
+    t->entry(t);
+    return NULL;
+}
+#endif
+
+static void mora_task_start(MoraTask *t, void (*entry)(MoraTask *)) {
+    t->entry = entry;
+    t->started = true;
+    t->joined = false;
+#if defined(_WIN32)
+    InitializeCriticalSection(&t->join_cs);
+#else
+    pthread_mutex_init(&t->join_mu, NULL);
+#endif
+    mora_rt_mutex_lock(&g_mora_conc_alloc_lock);
+    t->alloc_next = g_mora_all_tasks;
+    g_mora_all_tasks = t;
+    mora_rt_mutex_unlock(&g_mora_conc_alloc_lock);
+
+#if defined(_WIN32)
+    uintptr_t h = _beginthreadex(NULL, 0u, mora_win_task_trampoline, t, 0u, NULL);
+    if (h == 0) {
+        fprintf(stderr, "error[E0401]: gagal membuat OS thread spawn: errno=%d\n", errno);
+        exit(1);
+    }
+    t->handle = (HANDLE)h;
+#else
+    int rc = pthread_create(&t->thread, NULL, mora_posix_task_trampoline, t);
+    if (rc != 0) {
+        fprintf(stderr, "error[E0401]: gagal membuat pthread spawn: %s\n", strerror(rc));
+        exit(1);
+    }
+#endif
+}
+
+static void mora_task_join(MoraTask *t) {
+    if (!t) return;
+#if defined(_WIN32)
+    EnterCriticalSection(&t->join_cs);
+    if (t->started && !t->joined) {
+        WaitForSingleObject(t->handle, INFINITE);
+        CloseHandle(t->handle);
+        t->handle = NULL;
+        t->joined = true;
+    }
+    LeaveCriticalSection(&t->join_cs);
+#else
+    pthread_mutex_lock(&t->join_mu);
+    if (t->started && !t->joined) {
+        (void)pthread_join(t->thread, NULL);
+        t->joined = true;
+    }
+    pthread_mutex_unlock(&t->join_mu);
+#endif
+}
+
+/* -------- Reentrant Mutex[T] -------- */
+
+static MoraMutex *mora_mutex_new(size_t elem_size, const void *init_ptr) {
+    size_t es = elem_size == 0u ? 1u : elem_size;
+    MoraMutex *m = (MoraMutex *)calloc(1u, sizeof(MoraMutex));
+    if (!m) { fprintf(stderr, "mora native OOM (mutex)\n"); exit(1); }
+    m->elem_size = es;
+    m->val = (uint8_t *)calloc(1u, es);
+    if (!m->val) { fprintf(stderr, "mora native OOM (mutex val)\n"); exit(1); }
+    if (init_ptr && elem_size > 0u) {
+        memcpy(m->val, init_ptr, elem_size);
+    }
+#if defined(_WIN32)
+    InitializeCriticalSection(&m->cs);
+#else
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&m->mu, &attr);
+    pthread_mutexattr_destroy(&attr);
+#endif
+    mora_rt_mutex_lock(&g_mora_conc_alloc_lock);
+    m->alloc_next = g_mora_all_mutexes;
+    g_mora_all_mutexes = m;
+    mora_rt_mutex_unlock(&g_mora_conc_alloc_lock);
+    return m;
+}
+
+static void mora_mutex_lock(MoraMutex *m) {
+    if (!m) return;
+#if defined(_WIN32)
+    EnterCriticalSection(&m->cs);
+#else
+    pthread_mutex_lock(&m->mu);
+#endif
+}
+
+static void mora_mutex_unlock(MoraMutex *m) {
+    if (!m) return;
+#if defined(_WIN32)
+    LeaveCriticalSection(&m->cs);
+#else
+    pthread_mutex_unlock(&m->mu);
+#endif
+}
+
+static bool mora_mutex_try_lock(MoraMutex *m) {
+    if (!m) return false;
+#if defined(_WIN32)
+    return TryEnterCriticalSection(&m->cs) != 0;
+#else
+    return pthread_mutex_trylock(&m->mu) == 0;
+#endif
+}
+
+static void mora_mutex_get(MoraMutex *m, void *out_ptr) {
+    mora_mutex_lock(m);
+    if (out_ptr && m->elem_size > 0u) memcpy(out_ptr, m->val, m->elem_size);
+    mora_mutex_unlock(m);
+}
+
+static void mora_mutex_set(MoraMutex *m, const void *in_ptr) {
+    mora_mutex_lock(m);
+    if (in_ptr && m->elem_size > 0u) memcpy(m->val, in_ptr, m->elem_size);
+    mora_mutex_unlock(m);
+}
+
+static void mora_mutex_swap(MoraMutex *m, const void *in_ptr, void *out_ptr) {
+    mora_mutex_lock(m);
+    if (out_ptr && m->elem_size > 0u) memcpy(out_ptr, m->val, m->elem_size);
+    if (in_ptr && m->elem_size > 0u) memcpy(m->val, in_ptr, m->elem_size);
+    mora_mutex_unlock(m);
+}
+
+/* -------- Select Notifier -------- */
+
+static void mora_select_notifier_init(MoraSelectNotifier *n, bool need_pipe) {
+    n->signaled = false;
+#if defined(_WIN32)
+    (void)need_pipe;
+    InitializeCriticalSection(&n->cs);
+    InitializeConditionVariable(&n->cv);
+#else
+    pthread_mutex_init(&n->mu, NULL);
+    pthread_cond_init(&n->cv, NULL);
+    n->has_pipe = false;
+    n->wake_pipe[0] = -1;
+    n->wake_pipe[1] = -1;
+    if (need_pipe && pipe(n->wake_pipe) == 0) {
+        int f0 = fcntl(n->wake_pipe[0], F_GETFL, 0);
+        if (f0 >= 0) (void)fcntl(n->wake_pipe[0], F_SETFL, f0 | O_NONBLOCK);
+        int f1 = fcntl(n->wake_pipe[1], F_GETFL, 0);
+        if (f1 >= 0) (void)fcntl(n->wake_pipe[1], F_SETFL, f1 | O_NONBLOCK);
+        n->has_pipe = true;
+    }
+#endif
+}
+
+static void mora_select_notifier_destroy(MoraSelectNotifier *n) {
+#if defined(_WIN32)
+    DeleteCriticalSection(&n->cs);
+#else
+    if (n->has_pipe) {
+        if (n->wake_pipe[0] >= 0) close(n->wake_pipe[0]);
+        if (n->wake_pipe[1] >= 0) close(n->wake_pipe[1]);
+    }
+    pthread_cond_destroy(&n->cv);
+    pthread_mutex_destroy(&n->mu);
+#endif
+}
+
+static void mora_select_notifier_signal(MoraSelectNotifier *n) {
+#if defined(_WIN32)
+    EnterCriticalSection(&n->cs);
+    n->signaled = true;
+    WakeAllConditionVariable(&n->cv);
+    LeaveCriticalSection(&n->cs);
+#else
+    pthread_mutex_lock(&n->mu);
+    n->signaled = true;
+    pthread_cond_broadcast(&n->cv);
+    if (n->has_pipe && n->wake_pipe[1] >= 0) {
+        char b = 1;
+        ssize_t wr = write(n->wake_pipe[1], &b, 1u);
+        (void)wr;
+    }
+    pthread_mutex_unlock(&n->mu);
+#endif
+}
+
+/* -------- Bounded & Unbounded Thread-Safe Channels -------- */
+
+static MoraChan *mora_chan_new(size_t elem_size, bool has_cap, int64_t cap_val) {
+    if (has_cap && cap_val <= 0) {
+        fprintf(stderr, "error[E0401]: kapasitas channel harus > 0, ditemukan %lld\n", (long long)cap_val);
+        exit(1);
+    }
+    size_t es = elem_size == 0u ? 1u : elem_size;
+    size_t init_cap = has_cap ? (size_t)cap_val : 8u;
+    MoraChan *ch = (MoraChan *)calloc(1u, sizeof(MoraChan));
+    if (!ch) { fprintf(stderr, "mora native OOM (chan)\n"); exit(1); }
+    ch->elem_size = es;
+    ch->cap = init_cap;
+    ch->max_cap = has_cap ? (size_t)cap_val : 0u;
+    ch->head = 0u;
+    ch->len = 0u;
+    ch->closed = false;
+    ch->buf = (uint8_t *)calloc(init_cap, es);
+    if (!ch->buf) { fprintf(stderr, "mora native OOM (chan buf)\n"); exit(1); }
+#if defined(_WIN32)
+    InitializeCriticalSection(&ch->cs);
+    InitializeConditionVariable(&ch->not_empty);
+    InitializeConditionVariable(&ch->not_full);
+#else
+    pthread_mutex_init(&ch->mu, NULL);
+    pthread_cond_init(&ch->not_empty, NULL);
+    pthread_cond_init(&ch->not_full, NULL);
+#endif
+    mora_rt_mutex_lock(&g_mora_conc_alloc_lock);
+    ch->alloc_next = g_mora_all_chans;
+    g_mora_all_chans = ch;
+    mora_rt_mutex_unlock(&g_mora_conc_alloc_lock);
+    return ch;
+}
+
+static void mora_chan_notify_select_waiters_locked(MoraChan *ch) {
+    for (MoraSelectWaiterNode *w = ch->waiters; w != NULL; w = w->next) {
+        mora_select_notifier_signal(w->notifier);
+    }
+}
+
+static void mora_chan_push_locked(MoraChan *ch, const void *in_ptr) {
+    if (ch->max_cap == 0u && ch->len == ch->cap) {
+        size_t new_cap = ch->cap == 0u ? 8u : ch->cap * 2u;
+        uint8_t *nb = (uint8_t *)calloc(new_cap, ch->elem_size);
+        if (!nb) { fprintf(stderr, "mora native OOM (chan grow)\n"); exit(1); }
+        for (size_t i = 0u; i < ch->len; i++) {
+            size_t src_idx = (ch->head + i) % ch->cap;
+            memcpy(nb + i * ch->elem_size, ch->buf + src_idx * ch->elem_size, ch->elem_size);
+        }
+        free(ch->buf);
+        ch->buf = nb;
+        ch->cap = new_cap;
+        ch->head = 0u;
+    }
+    size_t tail = (ch->head + ch->len) % ch->cap;
+    if (in_ptr) {
+        memcpy(ch->buf + tail * ch->elem_size, in_ptr, ch->elem_size);
+    }
+    ch->len++;
+}
+
+static void mora_chan_pop_locked(MoraChan *ch, void *out_ptr) {
+    if (out_ptr) {
+        memcpy(out_ptr, ch->buf + ch->head * ch->elem_size, ch->elem_size);
+    }
+    ch->head = (ch->head + 1u) % ch->cap;
+    ch->len--;
+}
+
+static bool mora_chan_send(MoraChan *ch, const void *in_ptr, bool try_only) {
+    if (!ch) return false;
+#if defined(_WIN32)
+    EnterCriticalSection(&ch->cs);
+    if (ch->closed) {
+        LeaveCriticalSection(&ch->cs);
+        return false;
+    }
+    if (ch->max_cap > 0u) {
+        while (!ch->closed && ch->len >= ch->max_cap) {
+            if (try_only) {
+                LeaveCriticalSection(&ch->cs);
+                return false;
+            }
+            SleepConditionVariableCS(&ch->not_full, &ch->cs, INFINITE);
+        }
+    }
+    if (ch->closed) {
+        LeaveCriticalSection(&ch->cs);
+        return false;
+    }
+    mora_chan_push_locked(ch, in_ptr);
+    WakeConditionVariable(&ch->not_empty);
+    mora_chan_notify_select_waiters_locked(ch);
+    LeaveCriticalSection(&ch->cs);
+    return true;
+#else
+    pthread_mutex_lock(&ch->mu);
+    if (ch->closed) {
+        pthread_mutex_unlock(&ch->mu);
+        return false;
+    }
+    if (ch->max_cap > 0u) {
+        while (!ch->closed && ch->len >= ch->max_cap) {
+            if (try_only) {
+                pthread_mutex_unlock(&ch->mu);
+                return false;
+            }
+            pthread_cond_wait(&ch->not_full, &ch->mu);
+        }
+    }
+    if (ch->closed) {
+        pthread_mutex_unlock(&ch->mu);
+        return false;
+    }
+    mora_chan_push_locked(ch, in_ptr);
+    pthread_cond_signal(&ch->not_empty);
+    mora_chan_notify_select_waiters_locked(ch);
+    pthread_mutex_unlock(&ch->mu);
+    return true;
+#endif
+}
+
+static bool mora_chan_recv(
+    MoraChan *ch,
+    void *out_ptr,
+    bool has_timeout,
+    int64_t timeout_ms,
+    bool try_only
+) {
+    if (!ch) return false;
+    if (has_timeout && timeout_ms < 0) {
+        fprintf(stderr, "error[E0401]: timeout '.recv()' tidak boleh negatif: %lld\n", (long long)timeout_ms);
+        exit(1);
+    }
+    int64_t deadline = has_timeout ? (mora_rt_now_ms() + timeout_ms) : 0;
+#if defined(_WIN32)
+    EnterCriticalSection(&ch->cs);
+    while (ch->len == 0u && !ch->closed) {
+        if (try_only) {
+            LeaveCriticalSection(&ch->cs);
+            return false;
+        }
+        DWORD wait_ms = INFINITE;
+        if (has_timeout) {
+            int64_t rem = deadline - mora_rt_now_ms();
+            if (rem <= 0) {
+                LeaveCriticalSection(&ch->cs);
+                fprintf(stderr, "error[E0401]: timeout pada '.recv()' setelah %lld ms\n", (long long)timeout_ms);
+                exit(1);
+            }
+            wait_ms = (DWORD)rem;
+        }
+        (void)SleepConditionVariableCS(&ch->not_empty, &ch->cs, wait_ms);
+    }
+    if (ch->len > 0u) {
+        mora_chan_pop_locked(ch, out_ptr);
+        WakeConditionVariable(&ch->not_full);
+        LeaveCriticalSection(&ch->cs);
+        return true;
+    }
+    LeaveCriticalSection(&ch->cs);
+    return false;
+#else
+    pthread_mutex_lock(&ch->mu);
+    while (ch->len == 0u && !ch->closed) {
+        if (try_only) {
+            pthread_mutex_unlock(&ch->mu);
+            return false;
+        }
+        if (has_timeout) {
+            int64_t rem = deadline - mora_rt_now_ms();
+            if (rem <= 0) {
+                pthread_mutex_unlock(&ch->mu);
+                fprintf(stderr, "error[E0401]: timeout pada '.recv()' setelah %lld ms\n", (long long)timeout_ms);
+                exit(1);
+            }
+            struct timespec ts;
+            mora_conc_timespec_after_ms(&ts, rem);
+            (void)pthread_cond_timedwait(&ch->not_empty, &ch->mu, &ts);
+        } else {
+            pthread_cond_wait(&ch->not_empty, &ch->mu);
+        }
+    }
+    if (ch->len > 0u) {
+        mora_chan_pop_locked(ch, out_ptr);
+        pthread_cond_signal(&ch->not_full);
+        pthread_mutex_unlock(&ch->mu);
+        return true;
+    }
+    pthread_mutex_unlock(&ch->mu);
+    return false;
+#endif
+}
+
+static void mora_chan_close(MoraChan *ch) {
+    if (!ch) return;
+#if defined(_WIN32)
+    EnterCriticalSection(&ch->cs);
+    ch->closed = true;
+    WakeAllConditionVariable(&ch->not_empty);
+    WakeAllConditionVariable(&ch->not_full);
+    mora_chan_notify_select_waiters_locked(ch);
+    LeaveCriticalSection(&ch->cs);
+#else
+    pthread_mutex_lock(&ch->mu);
+    ch->closed = true;
+    pthread_cond_broadcast(&ch->not_empty);
+    pthread_cond_broadcast(&ch->not_full);
+    mora_chan_notify_select_waiters_locked(ch);
+    pthread_mutex_unlock(&ch->mu);
+#endif
+}
+
+static bool mora_chan_is_closed(MoraChan *ch) {
+    if (!ch) return true;
+#if defined(_WIN32)
+    EnterCriticalSection(&ch->cs);
+    bool r = ch->closed;
+    LeaveCriticalSection(&ch->cs);
+    return r;
+#else
+    pthread_mutex_lock(&ch->mu);
+    bool r = ch->closed;
+    pthread_mutex_unlock(&ch->mu);
+    return r;
+#endif
+}
+
+static int64_t mora_chan_len(MoraChan *ch) {
+    if (!ch) return 0;
+#if defined(_WIN32)
+    EnterCriticalSection(&ch->cs);
+    int64_t r = (int64_t)ch->len;
+    LeaveCriticalSection(&ch->cs);
+    return r;
+#else
+    pthread_mutex_lock(&ch->mu);
+    int64_t r = (int64_t)ch->len;
+    pthread_mutex_unlock(&ch->mu);
+    return r;
+#endif
+}
+
+static bool mora_chan_try_select_recv(MoraChan *ch, void *out_ptr, uint8_t *tag_out) {
+    if (!ch) {
+        *tag_out = 0u;
+        return true;
+    }
+#if defined(_WIN32)
+    EnterCriticalSection(&ch->cs);
+    if (ch->len > 0u) {
+        mora_chan_pop_locked(ch, out_ptr);
+        WakeConditionVariable(&ch->not_full);
+        LeaveCriticalSection(&ch->cs);
+        *tag_out = 1u;
+        return true;
+    }
+    if (ch->closed) {
+        LeaveCriticalSection(&ch->cs);
+        *tag_out = 0u;
+        return true;
+    }
+    LeaveCriticalSection(&ch->cs);
+    return false;
+#else
+    pthread_mutex_lock(&ch->mu);
+    if (ch->len > 0u) {
+        mora_chan_pop_locked(ch, out_ptr);
+        pthread_cond_signal(&ch->not_full);
+        pthread_mutex_unlock(&ch->mu);
+        *tag_out = 1u;
+        return true;
+    }
+    if (ch->closed) {
+        pthread_mutex_unlock(&ch->mu);
+        *tag_out = 0u;
+        return true;
+    }
+    pthread_mutex_unlock(&ch->mu);
+    return false;
+#endif
+}
+
+static void mora_chan_add_waiter(MoraChan *ch, MoraSelectWaiterNode *node) {
+    if (!ch) return;
+#if defined(_WIN32)
+    EnterCriticalSection(&ch->cs);
+    node->next = ch->waiters;
+    ch->waiters = node;
+    LeaveCriticalSection(&ch->cs);
+#else
+    pthread_mutex_lock(&ch->mu);
+    node->next = ch->waiters;
+    ch->waiters = node;
+    pthread_mutex_unlock(&ch->mu);
+#endif
+}
+
+static void mora_chan_remove_waiter(MoraChan *ch, MoraSelectWaiterNode *node) {
+    if (!ch) return;
+#if defined(_WIN32)
+    EnterCriticalSection(&ch->cs);
+    MoraSelectWaiterNode **pp = &ch->waiters;
+    while (*pp) {
+        if (*pp == node) {
+            *pp = node->next;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    LeaveCriticalSection(&ch->cs);
+#else
+    pthread_mutex_lock(&ch->mu);
+    MoraSelectWaiterNode **pp = &ch->waiters;
+    while (*pp) {
+        if (*pp == node) {
+            *pp = node->next;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    pthread_mutex_unlock(&ch->mu);
+#endif
+}
+
+/* -------- Multiplexed select -------- */
+
+static int64_t mora_select_try_poll_once(
+    MoraSelectCase *cases,
+    size_t n,
+    size_t start,
+    const int64_t *deadlines,
+    int64_t now_ms
+) {
+    for (size_t step = 0u; step < n; step++) {
+        size_t i = (start + step) % n;
+        MoraSelectCase *c = &cases[i];
+        switch (c->kind) {
+            case MORA_SEL_CHAN_RECV:
+                if (mora_chan_try_select_recv((MoraChan *)c->handle, c->val_out, c->tag_out)) {
+                    return (int64_t)i;
+                }
+                break;
+            case MORA_SEL_UNIX_ACCEPT:
+#if defined(MORA_HAS_UNIX)
+            {
+                bool is_some = false;
+                if (mora_unix_try_accept_nonblock(
+                        (MoraUnixListener *)c->handle,
+                        (MoraUnixStream **)c->val_out,
+                        &is_some
+                    )) {
+                    *c->tag_out = is_some ? 1u : 0u;
+                    return (int64_t)i;
+                }
+            }
+#endif
+            break;
+            case MORA_SEL_UNIX_READ_LINE:
+#if defined(MORA_HAS_UNIX)
+            {
+                bool is_some = false;
+                if (mora_unix_try_read_line_nonblock(
+                        (MoraUnixStream *)c->handle,
+                        (const char **)c->val_out,
+                        &is_some
+                    )) {
+                    *c->tag_out = is_some ? 1u : 0u;
+                    return (int64_t)i;
+                }
+            }
+#endif
+            break;
+            case MORA_SEL_TIMEOUT:
+                if (now_ms >= deadlines[i]) {
+                    return (int64_t)i;
+                }
+                break;
+            case MORA_SEL_DEFAULT:
+                break;
+        }
+    }
+    return -1;
+}
+
+static int64_t mora_select_wait(MoraSelectCase *cases, size_t n) {
+    if (n == 0u) return 0;
+
+    int64_t deadlines_stack[32];
+    int64_t *deadlines = (n <= 32u) ? deadlines_stack : (int64_t *)calloc(n, sizeof(int64_t));
+    MoraSelectWaiterNode nodes_stack[32];
+    MoraSelectWaiterNode *nodes = (n <= 32u) ? nodes_stack : (MoraSelectWaiterNode *)calloc(n, sizeof(MoraSelectWaiterNode));
+    if (!deadlines || !nodes) { fprintf(stderr, "mora native OOM (select)\n"); exit(1); }
+
+    int64_t now_init = mora_rt_now_ms();
+    int64_t default_idx = -1;
+    bool has_unix = false;
+    bool has_chan = false;
+    for (size_t i = 0u; i < n; i++) {
+        deadlines[i] = 0;
+        if (cases[i].kind == MORA_SEL_TIMEOUT) {
+            if (cases[i].timeout_ms < 0) {
+                if (deadlines != deadlines_stack) free(deadlines);
+                if (nodes != nodes_stack) free(nodes);
+                fprintf(stderr, "error[E0401]: durasi 'timeout' di select tidak boleh negatif: %lld\n", (long long)cases[i].timeout_ms);
+                exit(1);
+            }
+            deadlines[i] = now_init + cases[i].timeout_ms;
+        } else if (cases[i].kind == MORA_SEL_DEFAULT) {
+            default_idx = (int64_t)i;
+        } else if (cases[i].kind == MORA_SEL_UNIX_ACCEPT || cases[i].kind == MORA_SEL_UNIX_READ_LINE) {
+            has_unix = true;
+        } else if (cases[i].kind == MORA_SEL_CHAN_RECV) {
+            has_chan = true;
+        }
+    }
+
+    mora_rt_mutex_lock(&g_mora_select_rr_lock);
+    size_t start = g_mora_select_rr % n;
+    g_mora_select_rr++;
+    mora_rt_mutex_unlock(&g_mora_select_rr_lock);
+
+    int64_t fast = mora_select_try_poll_once(cases, n, start, deadlines, now_init);
+    if (fast >= 0) {
+        if (deadlines != deadlines_stack) free(deadlines);
+        if (nodes != nodes_stack) free(nodes);
+        return fast;
+    }
+    if (default_idx >= 0) {
+        if (deadlines != deadlines_stack) free(deadlines);
+        if (nodes != nodes_stack) free(nodes);
+        return default_idx;
+    }
+
+    MoraSelectNotifier notifier;
+    mora_select_notifier_init(&notifier, has_unix);
+    for (size_t i = 0u; i < n; i++) {
+        nodes[i].notifier = &notifier;
+        nodes[i].next = NULL;
+        if (cases[i].kind == MORA_SEL_CHAN_RECV) {
+            mora_chan_add_waiter((MoraChan *)cases[i].handle, &nodes[i]);
+        }
+    }
+
+    int64_t winner = -1;
+    for (;;) {
+        int64_t now_ms = mora_rt_now_ms();
+        winner = mora_select_try_poll_once(cases, n, start, deadlines, now_ms);
+        if (winner >= 0) break;
+
+        int64_t rem_ms = -1;
+        for (size_t i = 0u; i < n; i++) {
+            if (cases[i].kind == MORA_SEL_TIMEOUT) {
+                int64_t r = deadlines[i] - now_ms;
+                if (r < 0) r = 0;
+                if (rem_ms < 0 || r < rem_ms) rem_ms = r;
+            }
+        }
+
+        if (!has_unix) {
+#if defined(_WIN32)
+            EnterCriticalSection(&notifier.cs);
+            while (!notifier.signaled) {
+                DWORD w = (rem_ms < 0) ? INFINITE : (DWORD)(rem_ms > 60000LL ? 60000LL : rem_ms);
+                (void)SleepConditionVariableCS(&notifier.cv, &notifier.cs, w);
+                if (rem_ms >= 0) break;
+            }
+            notifier.signaled = false;
+            LeaveCriticalSection(&notifier.cs);
+#else
+            pthread_mutex_lock(&notifier.mu);
+            while (!notifier.signaled) {
+                if (rem_ms >= 0) {
+                    struct timespec ts;
+                    mora_conc_timespec_after_ms(&ts, rem_ms);
+                    (void)pthread_cond_timedwait(&notifier.cv, &notifier.mu, &ts);
+                    break;
+                } else {
+                    pthread_cond_wait(&notifier.cv, &notifier.mu);
+                }
+            }
+            notifier.signaled = false;
+            pthread_mutex_unlock(&notifier.mu);
+#endif
+        } else {
+#if defined(_WIN32)
+            int slice_ms = (has_chan && (rem_ms < 0 || rem_ms > 5)) ? 5 : (rem_ms < 0 ? 20 : (int)rem_ms);
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            bool any_fd = false;
+#if defined(MORA_HAS_UNIX)
+            for (size_t i = 0u; i < n; i++) {
+                if (cases[i].kind == MORA_SEL_UNIX_ACCEPT) {
+                    MoraUnixListener *ul = (MoraUnixListener *)cases[i].handle;
+                    if (ul && mora_unix_fd_valid(ul->fd)) { FD_SET(ul->fd, &rfds); any_fd = true; }
+                } else if (cases[i].kind == MORA_SEL_UNIX_READ_LINE) {
+                    MoraUnixStream *us = (MoraUnixStream *)cases[i].handle;
+                    if (us && mora_unix_fd_valid(us->fd)) { FD_SET(us->fd, &rfds); any_fd = true; }
+                }
+            }
+#endif
+            if (any_fd) {
+                struct timeval tv;
+                tv.tv_sec = slice_ms / 1000;
+                tv.tv_usec = (slice_ms % 1000) * 1000;
+                (void)select(0, &rfds, NULL, NULL, &tv);
+            } else {
+                Sleep((DWORD)(slice_ms > 0 ? slice_ms : 1));
+            }
+            EnterCriticalSection(&notifier.cs);
+            notifier.signaled = false;
+            LeaveCriticalSection(&notifier.cs);
+#else
+            struct pollfd pfds_stack[64];
+            size_t max_pfds = 1u + n * 2u;
+            struct pollfd *pfds = (max_pfds <= 64u) ? pfds_stack : (struct pollfd *)malloc(max_pfds * sizeof(struct pollfd));
+            nfds_t nfds = 0;
+            bool already_signaled = false;
+            pthread_mutex_lock(&notifier.mu);
+            already_signaled = notifier.signaled;
+            notifier.signaled = false;
+            if (notifier.has_pipe && notifier.wake_pipe[0] >= 0) {
+                char drain[64];
+                while (read(notifier.wake_pipe[0], drain, sizeof(drain)) > 0) {}
+                pfds[nfds].fd = notifier.wake_pipe[0];
+                pfds[nfds].events = POLLIN;
+                pfds[nfds].revents = 0;
+                nfds++;
+            }
+            pthread_mutex_unlock(&notifier.mu);
+
+            if (!already_signaled) {
+#if defined(MORA_HAS_UNIX)
+                for (size_t i = 0u; i < n; i++) {
+                    if (cases[i].kind == MORA_SEL_UNIX_ACCEPT) {
+                        MoraUnixListener *ul = (MoraUnixListener *)cases[i].handle;
+                        if (ul) {
+                            mora_rt_mutex_lock(&ul->lock);
+                            if (ul->fd >= 0) {
+                                pfds[nfds].fd = ul->fd;
+                                pfds[nfds].events = POLLIN;
+                                pfds[nfds].revents = 0;
+                                nfds++;
+                            }
+                            if (ul->close_pipe[0] >= 0) {
+                                pfds[nfds].fd = ul->close_pipe[0];
+                                pfds[nfds].events = POLLIN;
+                                pfds[nfds].revents = 0;
+                                nfds++;
+                            }
+                            mora_rt_mutex_unlock(&ul->lock);
+                        }
+                    } else if (cases[i].kind == MORA_SEL_UNIX_READ_LINE) {
+                        MoraUnixStream *us = (MoraUnixStream *)cases[i].handle;
+                        if (us) {
+                            if (us->fd >= 0) {
+                                pfds[nfds].fd = us->fd;
+                                pfds[nfds].events = POLLIN;
+                                pfds[nfds].revents = 0;
+                                nfds++;
+                            }
+                            if (us->close_pipe[0] >= 0) {
+                                pfds[nfds].fd = us->close_pipe[0];
+                                pfds[nfds].events = POLLIN;
+                                pfds[nfds].revents = 0;
+                                nfds++;
+                            }
+                        }
+                    }
+                }
+#endif
+                int pwait = (rem_ms < 0) ? -1 : (rem_ms > 60000LL ? 60000 : (int)rem_ms);
+                if (nfds > 0) {
+                    (void)poll(pfds, nfds, pwait);
+                }
+                if (notifier.has_pipe && notifier.wake_pipe[0] >= 0) {
+                    char drain[64];
+                    while (read(notifier.wake_pipe[0], drain, sizeof(drain)) > 0) {}
+                }
+            }
+            if (pfds != pfds_stack) free(pfds);
+#endif
+        }
+    }
+
+    for (size_t i = 0u; i < n; i++) {
+        if (cases[i].kind == MORA_SEL_CHAN_RECV) {
+            mora_chan_remove_waiter((MoraChan *)cases[i].handle, &nodes[i]);
+        }
+    }
+    mora_select_notifier_destroy(&notifier);
+    if (deadlines != deadlines_stack) free(deadlines);
+    if (nodes != nodes_stack) free(nodes);
+    return winner;
+}
+
+static void mora_conc_free(void) {
+    /* First join any unjoined tasks so no worker thread remains alive during cleanup */
+    for (;;) {
+        mora_rt_mutex_lock(&g_mora_conc_alloc_lock);
+        MoraTask *t = g_mora_all_tasks;
+        while (t && t->joined) t = t->alloc_next;
+        mora_rt_mutex_unlock(&g_mora_conc_alloc_lock);
+        if (!t) break;
+        mora_task_join(t);
+    }
+
+    mora_rt_mutex_lock(&g_mora_conc_alloc_lock);
+    MoraTask *tcur = g_mora_all_tasks;
+    g_mora_all_tasks = NULL;
+    MoraChan *ccur = g_mora_all_chans;
+    g_mora_all_chans = NULL;
+    MoraMutex *mcur = g_mora_all_mutexes;
+    g_mora_all_mutexes = NULL;
+    mora_rt_mutex_unlock(&g_mora_conc_alloc_lock);
+
+    while (tcur) {
+        MoraTask *nxt = tcur->alloc_next;
+#if defined(_WIN32)
+        DeleteCriticalSection(&tcur->join_cs);
+#else
+        pthread_mutex_destroy(&tcur->join_mu);
+#endif
+        free(tcur);
+        tcur = nxt;
+    }
+    while (ccur) {
+        MoraChan *nxt = ccur->alloc_next;
+#if defined(_WIN32)
+        DeleteCriticalSection(&ccur->cs);
+#else
+        pthread_cond_destroy(&ccur->not_empty);
+        pthread_cond_destroy(&ccur->not_full);
+        pthread_mutex_destroy(&ccur->mu);
+#endif
+        free(ccur->buf);
+        free(ccur);
+        ccur = nxt;
+    }
+    while (mcur) {
+        MoraMutex *nxt = mcur->alloc_next;
+#if defined(_WIN32)
+        DeleteCriticalSection(&mcur->cs);
+#else
+        pthread_mutex_destroy(&mcur->mu);
+#endif
+        free(mcur->val);
+        free(mcur);
+        mcur = nxt;
+    }
+}

@@ -2108,3 +2108,379 @@ fn main() {
         "NULL=true|null\nHANDLE=false|30\nRECT=1,2,9,10\nCB=210\nROUND=true|30\n"
     );
 }
+
+#[test]
+fn p38_native_aot_concurrency_mutex_unix_ipc_and_http_client() {
+    use std::collections::HashMap;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+
+    let srv_thread = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 2048];
+                    let hdr_end;
+                    loop {
+                        match stream.read(&mut tmp) {
+                            Ok(0) => {
+                                hdr_end = None;
+                                break;
+                            }
+                            Ok(n) => {
+                                buf.extend_from_slice(&tmp[..n]);
+                                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    hdr_end = Some(pos + 4);
+                                    break;
+                                }
+                            }
+                            Err(_) => {
+                                hdr_end = None;
+                                break;
+                            }
+                        }
+                    }
+                    let Some(hend) = hdr_end else {
+                        continue;
+                    };
+                    let hdr_str = String::from_utf8_lossy(&buf[..hend - 4]).into_owned();
+                    let mut lines = hdr_str.lines();
+                    let req_line = lines.next().unwrap_or("");
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("GET");
+                    let path = parts.next().unwrap_or("/");
+                    let mut hdrs = HashMap::new();
+                    for line in lines {
+                        if let Some((k, v)) = line.split_once(':') {
+                            hdrs.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                        }
+                    }
+                    let cl: usize = hdrs
+                        .get("content-length")
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                    while buf.len() < hend + cl {
+                        match stream.read(&mut tmp) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        }
+                    }
+                    let body = String::from_utf8_lossy(&buf[hend..buf.len().min(hend + cl)]).into_owned();
+
+                    match (method, path) {
+                        ("GET", "/hello") => {
+                            let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\nhello-native";
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                        ("POST", "/echo") => {
+                            let ct = hdrs.get("content-type").cloned().unwrap_or_default();
+                            let j = format!("{{\"echo\":{},\"ct\":\"{}\"}}", body.len(), ct);
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                j.len(),
+                                j
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                        ("GET", "/item") => {
+                            let j = r#"{"name":"herdr","count":7}"#;
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                j.len(),
+                                j
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                        ("GET", "/chunked") => {
+                            let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nchu\r\n7\r\nnked-ok\r\n0\r\n\r\n";
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                        ("PUT", "/custom") => {
+                            let xr = hdrs.get("x-req").cloned().unwrap_or_default();
+                            let out_body = format!("put:{}:{}", xr, body);
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Reply: pong\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                out_body.len(),
+                                out_body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                        ("GET", "/missing") => {
+                            let resp = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope";
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                        _ => {
+                            let resp = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                    }
+                    let _ = stream.flush();
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let dir = TempDirGuard::new("p38_native_conc_ipc_http");
+    let parity_mr = dir.file("p38_parity.mr");
+    let parity_src = format!(
+        r#"schema Item {{
+    name: str
+    count: i64
+}}
+
+schema EchoRes {{
+    echo: i64
+    ct: str
+}}
+
+fn inc_worker(m: Mutex[i64], base: list[i64], rounds: i64, out_ch: chan[i64]) -> i64 {{
+    var local_list = base
+    local_list.push(rounds)
+    var i = 0
+    while i < rounds {{
+        m.lock()
+        let cur = m.get()
+        m.set(cur + 1)
+        m.unlock()
+        i = i + 1
+    }}
+    out_ch.send(len(local_list))
+    return rounds
+}}
+
+fn tensor_worker() -> f32[2] {{
+    let t = ones(2)
+    return t + t
+}}
+
+fn main() {{
+    let base_url = "http://127.0.0.1:{port}"
+    let shared_list = [10, 20]
+    let m: Mutex[i64] = sync.mutex(0)
+    if !m.try_lock() {{ os.exit(1) }}
+    let prev = m.swap(5)
+    if prev != 0 {{ os.exit(1) }}
+    m.unlock()
+
+    let ch: chan[i64] = chan.new(i64, 8)
+    var tasks: list[Task[i64]] = []
+    for _i in 0..4 {{
+        tasks.push(spawn inc_worker(m, shared_list, 50, ch))
+    }}
+    var task_sum = 0
+    for t in tasks {{
+        task_sum = task_sum + join(t)
+    }}
+    if len(shared_list) != 2 {{ os.exit(1) }}
+    if m.get() != 205 {{ os.exit(1) }}
+    if ch.len() != 4 {{ os.exit(1) }}
+    ch.close()
+    if !ch.is_closed() {{ os.exit(1) }}
+
+    var ch_sum = 0
+    var draining = true
+    while draining {{
+        select {{
+            ch.recv() => opt {{
+                match opt {{
+                    Some(v) => {{ ch_sum = ch_sum + v }}
+                    None => {{ draining = false }}
+                }}
+            }}
+            timeout(2000) => {{ draining = false }}
+        }}
+    }}
+    if ch_sum != 12 {{ os.exit(1) }}
+
+    let empty_ch: chan[i64] = chan()
+    let picked = select {{
+        empty_ch.recv() => _ -1
+        default => 99
+    }}
+    let timed = select {{
+        empty_ch.recv() => _ -1
+        timeout(15) => 77
+    }}
+    empty_ch.close()
+
+    let tw = spawn tensor_worker()
+    let t_res = join(tw)
+
+    let fetch_task = spawn http.get(base_url + "/hello")
+    let post_txt = http.post(base_url + "/echo", "{{\"k\":1}}")
+    let post_obj = json.parse(post_txt, EchoRes)
+    let item = http.get_json(base_url + "/item", Item)
+    let chunked = http.get(base_url + "/chunked")
+    let put_resp = http.request("PUT", base_url + "/custom", {{"X-Req": "abc"}}, "payload", 5000)
+    let miss_resp = http.request("GET", base_url + "/missing")
+
+    print("TASK_SUM=" + str(task_sum) + "|MU=" + str(m.get()))
+    print("SEL=" + str(picked) + "|" + str(timed) + "|T=" + str(int(sum(t_res))))
+    print("HTTP=" + join(fetch_task) + "|" + str(post_obj.echo) + "|" + post_obj.ct)
+    print("ITEM=" + item.name + ":" + str(item.count) + "|" + chunked)
+    print("REQ=" + str(put_resp.status) + "|" + put_resp.header("X-Reply") + "|" + put_resp.body + "|" + str(miss_resp.status) + "|" + miss_resp.body)
+}}
+"#,
+        port = port
+    );
+    fs::write(&parity_mr, &parity_src).unwrap();
+
+    let interp_out = Command::new(mora_bin())
+        .arg("run")
+        .arg(&parity_mr)
+        .output()
+        .unwrap();
+    assert!(
+        interp_out.status.success(),
+        "interpreter run failed: {}",
+        String::from_utf8_lossy(&interp_out.stderr)
+    );
+    let interp_stdout = String::from_utf8_lossy(&interp_out.stdout).into_owned();
+
+    let parity_bin = exe_file(&dir, "p38_parity_native");
+    let bld_parity = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&parity_mr)
+        .arg("-o")
+        .arg(&parity_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld_parity.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&bld_parity.stdout),
+        String::from_utf8_lossy(&bld_parity.stderr)
+    );
+    let nat_out = Command::new(&parity_bin).output().unwrap();
+    assert!(
+        nat_out.status.success(),
+        "native binary failed: {}",
+        String::from_utf8_lossy(&nat_out.stderr)
+    );
+    let nat_stdout = String::from_utf8_lossy(&nat_out.stdout).into_owned();
+    assert_eq!(nat_stdout, interp_stdout);
+    assert_eq!(
+        nat_stdout,
+        "TASK_SUM=200|MU=205\nSEL=99|77|T=4\nHTTP=hello-native|7|application/json\nITEM=herdr:7|chunked-ok\nREQ=200|pong|put:abc:payload|404|nope\n"
+    );
+
+    // Native AOT Unix Domain Socket + multiplexed select (listener.accept + stream.read_line + chan.recv)
+    let sock_path = std::env::temp_dir().join(format!(
+        "mora_p38_{}_{}.sock",
+        std::process::id(),
+        port
+    ));
+    let _ = fs::remove_file(&sock_path);
+    let unix_mr = dir.file("p38_unix_select.mr");
+    fs::write(
+        &unix_mr,
+        r#"fn unix_client(sock_path: str, done: chan[str]) {
+    time.sleep_ms(20)
+    let cli: UnixStream = unix.connect(sock_path)
+    cli.write_line("ping-1")
+    match cli.read_line(2000) {
+        Some(line) => { done.send(line) }
+        None => { done.send("ERR_EOF") }
+    }
+    cli.close()
+}
+
+fn main() {
+    let sp = env.get("MORA_P38_SOCK")
+    let srv: UnixListener = unix.listen(sp, 0o600)
+    if srv.path() != sp { os.exit(1) }
+    let done: chan[str] = chan.new(str, 2)
+    let t = spawn unix_client(sp, done)
+
+    var got_accept = false
+    var peer_line = ""
+    var client_reply = ""
+    var steps = 0
+    while steps < 5 {
+        select {
+            srv.accept() => copt {
+                match copt {
+                    Some(conn) => {
+                        got_accept = true
+                        match conn.read_line(2000) {
+                            Some(msg) => {
+                                peer_line = msg
+                                conn.write_line("pong:" + msg)
+                            }
+                            None => {}
+                        }
+                        conn.close()
+                    }
+                    None => {}
+                }
+            }
+            done.recv() => ropt {
+                match ropt {
+                    Some(rep) => {
+                        client_reply = rep
+                        steps = 10
+                    }
+                    None => {}
+                }
+            }
+            timeout(2000) => { steps = 10 }
+        }
+        steps = steps + 1
+    }
+
+    join(t)
+    srv.close()
+    done.close()
+    print("UNIX=" + str(got_accept) + "|" + peer_line + "|" + client_reply)
+}
+"#,
+    )
+    .unwrap();
+
+    let unix_bin = exe_file(&dir, "p38_unix_native");
+    let bld_unix = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&unix_mr)
+        .arg("-o")
+        .arg(&unix_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld_unix.status.success(),
+        "unix native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&bld_unix.stdout),
+        String::from_utf8_lossy(&bld_unix.stderr)
+    );
+    let unix_out = Command::new(&unix_bin)
+        .env("MORA_P38_SOCK", &sock_path)
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&sock_path);
+    assert!(
+        unix_out.status.success(),
+        "unix native run failed: {}",
+        String::from_utf8_lossy(&unix_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&unix_out.stdout),
+        "UNIX=true|ping-1|pong:ping-1\n"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = srv_thread.join();
+}

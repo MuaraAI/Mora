@@ -559,6 +559,179 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (self.alloc_reg(), Type::Void);
                         }
+                        ("http", "get") => {
+                            let method = self.alloc_reg();
+                            self.instrs.push(IrInstr::ConstStr {
+                                dst: method,
+                                val: "GET".to_string(),
+                            });
+                            let (url, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpClientRequest {
+                                dst,
+                                method,
+                                url,
+                                headers: None,
+                                body: None,
+                                timeout_ms: None,
+                                check_status: true,
+                                return_response: false,
+                                auto_json_ct: false,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Str);
+                        }
+                        ("http", "post") => {
+                            let method = self.alloc_reg();
+                            self.instrs.push(IrInstr::ConstStr {
+                                dst: method,
+                                val: "POST".to_string(),
+                            });
+                            let (url, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (body, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpClientRequest {
+                                dst,
+                                method,
+                                url,
+                                headers: None,
+                                body: Some(body),
+                                timeout_ms: None,
+                                check_status: true,
+                                return_response: false,
+                                auto_json_ct: true,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Str);
+                        }
+                        ("http", "get_json") => {
+                            let Some(target_sem_ty) = self.resolve_ir_type_arg(&args[1]) else {
+                                self.parent.unsupported(span, "http.get_json()");
+                                return (self.alloc_reg(), Type::Void);
+                            };
+                            let expected_dims = match &target_sem_ty {
+                                Type::Tensor(dims) => dims
+                                    .iter()
+                                    .map(|d| match d {
+                                        Dim::Lit(n) => *n as i64,
+                                        _ => -1,
+                                    })
+                                    .collect(),
+                                _ => Vec::new(),
+                            };
+                            if expected_dims.len() > 2 {
+                                self.parent
+                                    .unsupported(span, "http.get_json() tensor rank > 2");
+                                return (self.alloc_reg(), Type::Void);
+                            }
+                            let method = self.alloc_reg();
+                            self.instrs.push(IrInstr::ConstStr {
+                                dst: method,
+                                val: "GET".to_string(),
+                            });
+                            let (url, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let raw = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpClientRequest {
+                                dst: raw,
+                                method,
+                                url,
+                                headers: None,
+                                body: None,
+                                timeout_ms: None,
+                                check_status: true,
+                                return_response: false,
+                                auto_json_ct: false,
+                                region: ArenaRegion::Frame,
+                            });
+                            let target_ty = self.parent.type_to_ir(&target_sem_ty, args[1].span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::JsonParse {
+                                dst,
+                                raw,
+                                target_ty,
+                                expected_dims,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, target_sem_ty);
+                        }
+                        ("http", "request") => {
+                            let (method, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (url, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                            let hdr_map_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                            let headers = if args.len() >= 3 {
+                                Some(self.lower_expr_expected(&args[2], Some(&hdr_map_ty)).0)
+                            } else {
+                                None
+                            };
+                            let body = if args.len() >= 4 {
+                                Some(self.lower_expr_expected(&args[3], Some(&Type::Str)).0)
+                            } else {
+                                None
+                            };
+                            let timeout_ms = if args.len() == 5 {
+                                Some(self.lower_expr_expected(&args[4], Some(&Type::I64)).0)
+                            } else {
+                                None
+                            };
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpClientRequest {
+                                dst,
+                                method,
+                                url,
+                                headers,
+                                body,
+                                timeout_ms,
+                                check_status: false,
+                                return_response: true,
+                                auto_json_ct: false,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Response);
+                        }
+                        ("chan", "new") => {
+                            let Some(elem_sem) = self.resolve_ir_type_arg(&args[0]) else {
+                                self.parent.unsupported(span, "chan.new()");
+                                return (self.alloc_reg(), Type::Void);
+                            };
+                            let elem_ty = self.parent.type_to_ir(&elem_sem, args[0].span);
+                            let cap = if args.len() == 2 {
+                                Some(self.lower_expr_expected(&args[1], Some(&Type::I64)).0)
+                            } else {
+                                None
+                            };
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::ChanNew { dst, elem_ty, cap });
+                            return (dst, Type::Chan(Box::new(elem_sem)));
+                        }
+                        ("sync", "mutex") => {
+                            let (mut init_r, init_sem) = self.lower_expr(&args[0]);
+                            init_r = self.coerce_shape_to_list(init_r);
+                            let elem_ty = self.parent.type_to_ir(&init_sem, args[0].span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::MutexNew {
+                                dst,
+                                init: init_r,
+                                elem_ty,
+                            });
+                            return (dst, Type::Mutex(Box::new(init_sem)));
+                        }
+                        ("unix", "listen") => {
+                            let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let mode = if args.len() == 2 {
+                                Some(self.lower_expr_expected(&args[1], Some(&Type::I64)).0)
+                            } else {
+                                None
+                            };
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::UnixListen { dst, path, mode });
+                            return (dst, Type::UnixListener);
+                        }
+                        ("unix", "connect") => {
+                            let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::UnixConnect { dst, path });
+                            return (dst, Type::UnixStream);
+                        }
                         ("mcp", "tool") => {
                             let ExprKind::Ident(handler_fn) = &args[2].kind else {
                                 self.parent.unsupported(span, "mcp.tool()");
@@ -865,8 +1038,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 | "io"
                                 | "os"
                                 | "proc"
-                                | "chan"
-                                | "unix"
+                                | "sync"
                         ) =>
                         {
                             self.parent
@@ -961,6 +1133,22 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     | "ok"
                     | "err"
                     | "header"
+                    | "send"
+                    | "try_send"
+                    | "recv"
+                    | "try_recv"
+                    | "close"
+                    | "is_closed"
+                    | "set"
+                    | "swap"
+                    | "lock"
+                    | "unlock"
+                    | "try_lock"
+                    | "accept"
+                    | "path"
+                    | "read_line"
+                    | "write"
+                    | "write_line"
             ) {
                 let (obj_reg, obj_ty) = self.lower_expr(object);
                 if let Type::Schema(ref tname) | Type::Enum(ref tname) = obj_ty {
@@ -997,6 +1185,209 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         let dst = self.alloc_reg();
                         self.instrs.push(IrInstr::MapLen { dst, src: obj_reg });
                         return (dst, Type::I64);
+                    }
+                    ("len", Type::Chan(_)) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::ChanLen { dst, chan: obj_reg });
+                        return (dst, Type::I64);
+                    }
+                    ("send" | "try_send", Type::Chan(elem_sem)) => {
+                        let (mut val_r, _) = self.lower_expr_expected(&args[0], Some(&elem_sem));
+                        val_r = self.coerce_shape_to_list(val_r);
+                        let elem_ty = self.parent.type_to_ir(&elem_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::ChanSend {
+                            dst,
+                            chan: obj_reg,
+                            val: val_r,
+                            elem_ty,
+                            try_only: field == "try_send",
+                        });
+                        return (dst, Type::Bool);
+                    }
+                    ("recv" | "try_recv", Type::Chan(elem_sem)) => {
+                        let timeout_ms = if field == "recv" && args.len() == 1 {
+                            Some(self.lower_expr_expected(&args[0], Some(&Type::I64)).0)
+                        } else {
+                            None
+                        };
+                        let elem_ty = self.parent.type_to_ir(&elem_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::ChanRecv {
+                            dst,
+                            chan: obj_reg,
+                            elem_ty,
+                            timeout_ms,
+                            try_only: field == "try_recv",
+                        });
+                        return (dst, Type::Option(elem_sem));
+                    }
+                    ("close", Type::Chan(_)) => {
+                        self.instrs.push(IrInstr::ChanClose { chan: obj_reg });
+                        return (self.alloc_reg(), Type::Void);
+                    }
+                    ("is_closed", Type::Chan(_)) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::ChanIsClosed { dst, chan: obj_reg });
+                        return (dst, Type::Bool);
+                    }
+                    ("get", Type::Mutex(elem_sem)) => {
+                        let elem_ty = self.parent.type_to_ir(&elem_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::MutexOp {
+                            dst,
+                            mutex: obj_reg,
+                            op: MutexOpKind::Get,
+                            arg: None,
+                            elem_ty,
+                        });
+                        return (dst, *elem_sem);
+                    }
+                    ("set" | "swap", Type::Mutex(elem_sem)) => {
+                        let (mut val_r, _) = self.lower_expr_expected(&args[0], Some(&elem_sem));
+                        val_r = self.coerce_shape_to_list(val_r);
+                        let elem_ty = self.parent.type_to_ir(&elem_sem, span);
+                        let dst = self.alloc_reg();
+                        let op = if field == "set" {
+                            MutexOpKind::Set
+                        } else {
+                            MutexOpKind::Swap
+                        };
+                        self.instrs.push(IrInstr::MutexOp {
+                            dst,
+                            mutex: obj_reg,
+                            op,
+                            arg: Some(val_r),
+                            elem_ty,
+                        });
+                        return (dst, if field == "set" { Type::Void } else { *elem_sem });
+                    }
+                    ("lock" | "unlock" | "try_lock", Type::Mutex(elem_sem)) => {
+                        let elem_ty = self.parent.type_to_ir(&elem_sem, span);
+                        let dst = self.alloc_reg();
+                        let op = match field.as_str() {
+                            "lock" => MutexOpKind::Lock,
+                            "unlock" => MutexOpKind::Unlock,
+                            _ => MutexOpKind::TryLock,
+                        };
+                        self.instrs.push(IrInstr::MutexOp {
+                            dst,
+                            mutex: obj_reg,
+                            op,
+                            arg: None,
+                            elem_ty,
+                        });
+                        return (
+                            dst,
+                            if field == "try_lock" {
+                                Type::Bool
+                            } else {
+                                Type::Void
+                            },
+                        );
+                    }
+                    ("accept", Type::UnixListener) => {
+                        let timeout_ms = if args.len() == 1 {
+                            Some(self.lower_expr_expected(&args[0], Some(&Type::I64)).0)
+                        } else {
+                            None
+                        };
+                        let out_sem = Type::Option(Box::new(Type::UnixStream));
+                        let out_ty = self.parent.type_to_ir(&out_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::UnixOp {
+                            dst,
+                            target: obj_reg,
+                            op: UnixOpKind::Accept,
+                            arg: timeout_ms,
+                            out_ty,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, out_sem);
+                    }
+                    ("close", Type::UnixListener) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::UnixOp {
+                            dst,
+                            target: obj_reg,
+                            op: UnixOpKind::CloseListener,
+                            arg: None,
+                            out_ty: IrType::Void,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Void);
+                    }
+                    ("path", Type::UnixListener) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::UnixOp {
+                            dst,
+                            target: obj_reg,
+                            op: UnixOpKind::PathListener,
+                            arg: None,
+                            out_ty: IrType::Str,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Str);
+                    }
+                    ("read_line", Type::UnixStream) => {
+                        let timeout_ms = if args.len() == 1 {
+                            Some(self.lower_expr_expected(&args[0], Some(&Type::I64)).0)
+                        } else {
+                            None
+                        };
+                        let out_sem = Type::Option(Box::new(Type::Str));
+                        let out_ty = self.parent.type_to_ir(&out_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::UnixOp {
+                            dst,
+                            target: obj_reg,
+                            op: UnixOpKind::ReadLine,
+                            arg: timeout_ms,
+                            out_ty,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, out_sem);
+                    }
+                    ("write" | "write_line", Type::UnixStream) => {
+                        let (data_r, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::UnixOp {
+                            dst,
+                            target: obj_reg,
+                            op: if field == "write_line" {
+                                UnixOpKind::WriteLine
+                            } else {
+                                UnixOpKind::Write
+                            },
+                            arg: Some(data_r),
+                            out_ty: IrType::Void,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Void);
+                    }
+                    ("close", Type::UnixStream) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::UnixOp {
+                            dst,
+                            target: obj_reg,
+                            op: UnixOpKind::CloseStream,
+                            arg: None,
+                            out_ty: IrType::Void,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Void);
+                    }
+                    ("path", Type::UnixStream) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::UnixOp {
+                            dst,
+                            target: obj_reg,
+                            op: UnixOpKind::PathStream,
+                            arg: None,
+                            out_ty: IrType::Str,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Str);
                     }
                     ("header", ref hdr_ty @ (Type::Request | Type::Response)) => {
                         let is_response = matches!(hdr_ty, Type::Response);
@@ -1322,6 +1713,10 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     }
                     Type::Map(_, _) => {
                         self.instrs.push(IrInstr::MapLen { dst, src });
+                        (dst, Type::I64)
+                    }
+                    Type::Chan(_) => {
+                        self.instrs.push(IrInstr::ChanLen { dst, chan: src });
                         (dst, Type::I64)
                     }
                     _ => {
@@ -1689,7 +2084,38 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 });
                 (dst, Type::List(Box::new(Type::I64)))
             }
-            "join" | "assert" | "assert_eq" | "assert_near" => {
+            "join" => {
+                let (task_r, task_ty) = self.lower_expr(&args[0]);
+                let Type::Task(ret_sem) = task_ty else {
+                    self.parent.unsupported(span, "join() non-Task");
+                    return (self.alloc_reg(), Type::Void);
+                };
+                let ret_ty = self.parent.type_to_ir(&ret_sem, span);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::Join {
+                    dst,
+                    task: task_r,
+                    ret_ty,
+                });
+                (dst, *ret_sem)
+            }
+            "chan" => {
+                let Some(Type::Chan(elem_sem)) = expected else {
+                    self.parent
+                        .unsupported(span, "chan() tanpa anotasi tipe chan[T]");
+                    return (self.alloc_reg(), Type::Void);
+                };
+                let cap = if args.len() == 1 {
+                    Some(self.lower_expr_expected(&args[0], Some(&Type::I64)).0)
+                } else {
+                    None
+                };
+                let elem_ty = self.parent.type_to_ir(elem_sem, span);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::ChanNew { dst, elem_ty, cap });
+                (dst, Type::Chan(elem_sem.clone()))
+            }
+            "assert" | "assert_eq" | "assert_near" => {
                 self.parent.unsupported(span, &format!("{}()", fn_name));
                 (self.alloc_reg(), Type::Void)
             }
