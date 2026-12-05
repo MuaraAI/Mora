@@ -1,0 +1,21 @@
+# Mora Programming Language
+
+> Statically typed programming language for native tensor compute, compile-time E0301 shape checking, AI agents, and stdio MCP servers in one standalone binary. Current release: v0.4.0 (Apache-2.0).
+
+## Quick Install
+- Linux & macOS: `curl -fsSL https://mora.muaraai.com/install.sh | sh`
+- Windows PowerShell: `irm https://mora.muaraai.com/install.ps1 | iex`
+- macOS Homebrew: `brew install MuaraAI/tap/mora`
+
+## Canonical Documentation Pages
+- Home & Interactive Workbench: https://mora.muaraai.com/
+- Language Guide (Syntax, impl, Tensors E0301, Agents, MCP, Native AOT): https://mora.muaraai.com/docs
+- Built-In Standard Library Reference (tensor, autograd, gguf, agent, mcp, vec, db, http, json, toml, chan, proc, fs, unix): https://mora.muaraai.com/stdlib
+- Verified v0.4.0 Benchmarks (Suite 1 Agent, Suite 2 Native MLP, Suite 3 MCP Server): https://mora.muaraai.com/benchmarks
+- Downloads, SHA-256 Checksums & Editor LSP Setup: https://mora.muaraai.com/download
+
+## Verified v0.4.0 Highlights
+- Suite 3 MCP Cold-Start (`mora_bundle`): 4.46 ms, 5,116 KiB peak RSS, 92 code LOC, 0 external deps.
+- Suite 2 Native MLP 80 steps (`mora_native` v0.4.0 spot-check): 201.68 ms avg, 26 LOC, 50,600 B ELF (AVX2/FMA + pthreads).
+- Suite 1 AI Agent Offline (delay=0, `mora_bundle`): 179.06 ms avg, 4,152 KiB peak RSS (lowest among 8 targets).
+- Binary Footprint: `mora` 5.26 MiB, `mora-rt` 4.16 MiB, `mora-rt-slim` 1.62 MiB.
