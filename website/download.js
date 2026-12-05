@@ -46,7 +46,7 @@
 
   var OS_CONFIG = {
     linux: {
-      cmd: "curl -fsSL https://raw.githubusercontent.com/MuaraAI/Mora/main/install.sh | sh",
+      cmd: "curl -fsSL https://mora.muaraai.com/install.sh | sh",
       noteEn: "Supports x86_64 and AArch64 Linux. Debian/Ubuntu (.deb) and Arch (.pkg.tar.zst) packages are listed in the table below.",
       noteId: "Mendukung Linux x86_64 dan AArch64. Paket Debian/Ubuntu (.deb) dan Arch (.pkg.tar.zst) tersedia pada tabel di bawah."
     },
@@ -56,9 +56,9 @@
       noteId: "Memasang formula Apple Silicon (arm64) & Intel dari github.com/MuaraAI/homebrew-tap, atau ekstrak arsip .tar.gz di bawah."
     },
     windows: {
-      cmd: "curl -LO https://github.com/MuaraAI/Mora/releases/download/v0.4.0/mora-0.4.0-setup-x86_64.exe",
-      noteEn: "Run mora-0.4.0-setup-x86_64.exe or extract mora-0.4.0-x86_64-pc-windows-msvc.zip and add mora.exe to PATH.",
-      noteId: "Jalankan mora-0.4.0-setup-x86_64.exe atau ekstrak mora-0.4.0-x86_64-pc-windows-msvc.zip lalu tambahkan mora.exe ke PATH."
+      cmd: "irm https://mora.muaraai.com/install.ps1 | iex",
+      noteEn: "Run in PowerShell to install automatically, or download mora-0.4.0-setup-x86_64.exe / mora-0.4.0-x86_64-pc-windows-msvc.zip from the table below.",
+      noteId: "Jalankan di PowerShell untuk pemasangan otomatis, atau unduh mora-0.4.0-setup-x86_64.exe / mora-0.4.0-x86_64-pc-windows-msvc.zip dari tabel di bawah."
     },
     source: {
       cmd: "git clone https://github.com/MuaraAI/Mora.git && cd Mora && cargo build --release",
