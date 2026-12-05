@@ -429,6 +429,12 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                     bump(*r);
                 }
             }
+            IrInstr::FfiOp { arg, .. } => {
+                if let Some(r) = arg {
+                    bump(*r);
+                }
+            }
+            IrInstr::FfiCallback { .. } => {}
             IrInstr::CallMutSelf {
                 target_path, args, ..
             } => {

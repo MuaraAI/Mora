@@ -38,6 +38,7 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "ChildProc" => Some("```mora\nChildProc\n```\nBidirectional subprocess handle returned by `proc.spawn(...)` with `.write_line()`, `.read_line()`, `.read_stderr_line()`, `.try_read_line()`, `.close_stdin()`, `.wait()`, `.kill()`, `.pid()`, `.is_alive()`."),
         "UnixListener" => Some("```mora\nUnixListener\n```\nUnix domain socket listener returned by `unix.listen(path, [mode])` with `.accept([timeout_ms]) -> Option[UnixStream]`, `.close()`, `.path()`."),
         "UnixStream" => Some("```mora\nUnixStream\n```\nConnected Unix domain socket stream with `.read_line([timeout_ms]) -> Option[str]`, `.write(s)`, `.write_line(s)`, `.close()`, `.path()`."),
+        "Ptr" => Some("```mora\nPtr\n```\nOpaque C pointer (`void *`) for `extern fn` FFI handles and `ffi.callback(...)` trampolines."),
         "chan" => Some("```mora\nchan[T]\n```\nTyped FIFO channel created with `chan([cap])` or `chan.new(T, [cap])`. Methods: `.send(v)`, `.try_send(v)`, `.recv([timeout_ms])`, `.try_recv()`, `.close()`, `.is_closed()`, `.len()`."),
         "select" => Some("```mora\nselect { ch.recv() => msg { ... }, proc.read_line() => line { ... }, timeout(ms) => { ... }, default => { ... } }\n```\nFair multiplexed wait over channels, child process stdout/stderr pipes, timeouts, and optional `default`."),
         "llm" => Some("`llm` namespace: `llm.ask`, `llm.stream`, `llm.embed`, `llm.embed_one`, `llm.chat`."),
@@ -60,6 +61,7 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "os" => Some("`os` namespace: `os.args`, `os.exit`, `os.pid`, `os.chmod`, `os.signal_chan`."),
         "proc" => Some("`proc` namespace: `proc.run`, `proc.spawn`."),
         "unix" => Some("`unix` namespace: `unix.listen`, `unix.connect`."),
+        "ffi" => Some("`ffi` namespace: `ffi.null`, `ffi.is_null`, `ffi.to_int`, `ffi.from_int`, `ffi.callback`."),
         _ => None,
     }
 }
@@ -112,6 +114,11 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("crypto", "ct_eq") => Some("```mora\ncrypto.ct_eq(a: str, b: str) -> bool\n```"),
         ("crypto", "random_hex") => Some("```mora\ncrypto.random_hex(n_bytes: i64) -> str  (1..=1024)\n```"),
         ("crypto", "uuid4") => Some("```mora\ncrypto.uuid4() -> str\n```"),
+        ("ffi", "null") => Some("```mora\nffi.null() -> Ptr\n```"),
+        ("ffi", "is_null") => Some("```mora\nffi.is_null(p: Ptr) -> bool\n```"),
+        ("ffi", "to_int") => Some("```mora\nffi.to_int(p: Ptr) -> i64\n```"),
+        ("ffi", "from_int") => Some("```mora\nffi.from_int(addr: i64) -> Ptr\n```"),
+        ("ffi", "callback") => Some("```mora\nffi.callback(handler_fn) -> Ptr  (--native only)\n```"),
         ("io", "eprint") => Some("```mora\nio.eprint(value: any) -> void\n```"),
         ("io", "read_line") => Some("```mora\nio.read_line() -> str\n```"),
         ("db", "exec") => Some("```mora\ndb.exec(path: str, sql: str) -> i64\n```"),
@@ -231,6 +238,13 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
             ("random_hex", "crypto.random_hex(n_bytes) -> str"),
             ("uuid4", "crypto.uuid4() -> str"),
         ],
+        "ffi" => vec![
+            ("null", "ffi.null() -> Ptr"),
+            ("is_null", "ffi.is_null(p) -> bool"),
+            ("to_int", "ffi.to_int(p) -> i64"),
+            ("from_int", "ffi.from_int(addr) -> Ptr"),
+            ("callback", "ffi.callback(handler_fn) -> Ptr"),
+        ],
         "io" => vec![
             ("eprint", "io.eprint(value) -> void"),
             ("read_line", "io.read_line() -> str"),
@@ -340,6 +354,7 @@ pub(super) fn is_keyword_or_primitive(name: &str) -> bool {
             | "ChildProc"
             | "UnixListener"
             | "UnixStream"
+            | "Ptr"
             | "chan"
             | "error"
             | "void"
@@ -368,6 +383,7 @@ pub(super) fn is_builtin_namespace(name: &str) -> bool {
             | "proc"
             | "chan"
             | "unix"
+            | "ffi"
     )
 }
 

@@ -740,6 +740,13 @@ impl fmt::Display for IrInstr {
                 let a: Vec<String> = args.iter().map(|(r, _)| r.to_string()).collect();
                 write!(f, "{} = EXTERN_CALL {}({}) -> {}", dst, func, a.join(", "), ret_ty)
             }
+            IrInstr::FfiOp { dst, op, arg } => match arg {
+                Some(r) => write!(f, "{} = FFI_{}({})", dst, op, r),
+                None => write!(f, "{} = FFI_{}()", dst, op),
+            },
+            IrInstr::FfiCallback { dst, func, ret_ty, .. } => {
+                write!(f, "{} = FFI_CALLBACK({}) -> {}", dst, func, ret_ty)
+            }
             IrInstr::Print { src, ty } => write!(f, "PRINT {} : {}", src, ty),
             IrInstr::LoopStart { id, .. } => write!(f, "LOOP_START #{}", id),
             IrInstr::LoopEnd { id } => write!(f, "LOOP_END #{}", id),

@@ -221,6 +221,7 @@ fn is_builtin_namespace(ns: &str) -> bool {
             | "proc"
             | "chan"
             | "unix"
+            | "ffi"
     )
 }
 

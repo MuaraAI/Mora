@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{abs_norm, escape_toml_str, render_manifest, MoraManifest, PackageMeta};
+use super::{abs_norm, escape_toml_str, render_manifest, MoraManifest, NativeManifestConfig, PackageMeta};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InitTemplate {
@@ -238,6 +238,7 @@ pub fn init_project_with_template(
             description: template.description().to_string(),
         },
         dependencies: BTreeMap::new(),
+        native: NativeManifestConfig::default(),
     };
     fs::write(&manifest_path, render_manifest(&manifest))
         .map_err(|e| format!("gagal menulis '{}': {}", manifest_path.display(), e))?;

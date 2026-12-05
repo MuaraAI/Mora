@@ -218,6 +218,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             TypeAnn::ChildProc(_) => Type::ChildProc,
             TypeAnn::UnixListener(_) => Type::UnixListener,
             TypeAnn::UnixStream(_) => Type::UnixStream,
+            TypeAnn::Ptr(_) => Type::Ptr,
             TypeAnn::List(inner, _) => Type::List(Box::new(self.resolve_type_ann(inner))),
             TypeAnn::Map(k, v, _) => Type::Map(
                 Box::new(self.resolve_type_ann(k)),

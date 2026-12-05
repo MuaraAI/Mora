@@ -763,6 +763,7 @@ impl LspServer {
             ("ChildProc", 25, "bidirectional child process pipe handle"),
             ("UnixListener", 25, "Unix domain socket server listener"),
             ("UnixStream", 25, "Unix domain socket stream connection"),
+            ("Ptr", 25, "Opaque C FFI pointer (void *)"),
             ("chan", 25, "typed FIFO channel chan[T] / chan.new(T, [cap])"),
             ("select", 14, "multiplexed channel / child pipe / timeout wait"),
             ("error", 25, "caught runtime error"),
@@ -811,6 +812,7 @@ impl LspServer {
             ("os", 9, "Process args, exit, pid, chmod & signals namespace"),
             ("proc", 9, "Subprocess execution namespace"),
             ("unix", 9, "Unix domain sockets namespace"),
+            ("ffi", 9, "C-ABI FFI pointer and callback namespace"),
         ] {
             if seen.insert(kw.to_string()) {
                 items.push(json!({ "label": kw, "kind": kind, "detail": detail }));

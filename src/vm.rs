@@ -853,6 +853,7 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::IoReadLine { .. }
                 | IrInstr::TimeOp { .. }
                 | IrInstr::CryptoOp { .. }
+                | IrInstr::FfiOp { .. }
                 | IrInstr::HttpQueryParam { .. }
                 | IrInstr::TensorCosineSim { .. }
                 | IrInstr::TensorL2Norm { .. }
@@ -944,6 +945,15 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                         format!(
                             "fungsi extern '{}' hanya dapat dijalankan lewat `mora build --native` atau `--shared`",
                             callee
+                        ),
+                    ));
+                }
+                IrInstr::FfiCallback { func: cb_fn, .. } => {
+                    return Err(RuntimeError::new(
+                        "native",
+                        format!(
+                            "'ffi.callback({})' hanya dapat dijalankan lewat `mora build --native` atau `--shared`",
+                            cb_fn
                         ),
                     ));
                 }

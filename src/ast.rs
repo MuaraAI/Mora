@@ -129,6 +129,7 @@ pub enum TypeAnn {
     ChildProc(Span),
     UnixListener(Span),
     UnixStream(Span),
+    Ptr(Span),
     List(Box<TypeAnn>, Span),
     Map(Box<TypeAnn>, Box<TypeAnn>, Span),
     Option(Box<TypeAnn>, Span),
@@ -152,6 +153,7 @@ impl TypeAnn {
             | TypeAnn::ChildProc(s)
             | TypeAnn::UnixListener(s)
             | TypeAnn::UnixStream(s)
+            | TypeAnn::Ptr(s)
             | TypeAnn::List(_, s)
             | TypeAnn::Map(_, _, s)
             | TypeAnn::Option(_, s)

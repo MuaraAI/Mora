@@ -430,6 +430,49 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (dst, out_sem);
                         }
+                        ("ffi", "callback") => {
+                            let ExprKind::Ident(fn_name) = &args[0].kind else {
+                                self.parent.unsupported(span, "ffi.callback()");
+                                return (self.alloc_reg(), Type::Void);
+                            };
+                            let Some(sig) = self.parent.checked.functions.get(fn_name).cloned()
+                            else {
+                                self.parent.unsupported(span, "ffi.callback()");
+                                return (self.alloc_reg(), Type::Void);
+                            };
+                            let params = sig
+                                .params
+                                .iter()
+                                .map(|(_, pty)| self.parent.type_to_ir(pty, span))
+                                .collect();
+                            let ret_ty = self.parent.type_to_ir(&sig.return_type, span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::FfiCallback {
+                                dst,
+                                func: fn_name.clone(),
+                                params,
+                                ret_ty,
+                            });
+                            return (dst, Type::Ptr);
+                        }
+                        ("ffi", member) => {
+                            let (op, out_sem, expected): (FfiOpKind, Type, Option<Type>) =
+                                match member {
+                                    "null" => (FfiOpKind::Null, Type::Ptr, None),
+                                    "is_null" => (FfiOpKind::IsNull, Type::Bool, Some(Type::Ptr)),
+                                    "to_int" => (FfiOpKind::ToInt, Type::I64, Some(Type::Ptr)),
+                                    "from_int" => (FfiOpKind::FromInt, Type::Ptr, Some(Type::I64)),
+                                    _ => {
+                                        self.parent
+                                            .unsupported(span, &format!("ffi.{}()", member));
+                                        return (self.alloc_reg(), Type::Void);
+                                    }
+                                };
+                            let arg = expected.map(|exp| self.lower_expr_expected(&args[0], Some(&exp)).0);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::FfiOp { dst, op, arg });
+                            return (dst, out_sem);
+                        }
                         ("http", "query_param") => {
                             let (query, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
                             let (key, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));

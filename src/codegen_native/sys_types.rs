@@ -13,6 +13,7 @@ pub(super) fn c_type_mode(ty: &IrType, uses_autograd: bool) -> String {
         IrType::Bool => "bool".to_string(),
         IrType::Str => "const char *".to_string(),
         IrType::Void => "void".to_string(),
+        IrType::Ptr => "void *".to_string(),
         IrType::Tensor { .. } => {
             if uses_autograd { "MoraAgTensor" } else { "MoraTensor" }.to_string()
         }
@@ -42,6 +43,7 @@ pub(super) fn c_zero_init_mode(ty: &IrType, uses_autograd: bool) -> &'static str
         IrType::Bool => "false",
         IrType::Str => "\"\"",
         IrType::Void => "",
+        IrType::Ptr => "NULL",
         IrType::Tensor { .. } => if uses_autograd { "{{{0}}, -1, 0u}" } else { "{0}" },
         IrType::ShapeList
         | IrType::List(_)
@@ -261,6 +263,16 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             } if *ret_ty != IrType::Void => {
                 types[dst.0] = ret_ty.clone();
             }
+            IrInstr::FfiOp { dst, op, .. } => {
+                types[dst.0] = match op {
+                    crate::ir::FfiOpKind::Null | crate::ir::FfiOpKind::FromInt => IrType::Ptr,
+                    crate::ir::FfiOpKind::IsNull => IrType::Bool,
+                    crate::ir::FfiOpKind::ToInt => IrType::I64,
+                };
+            }
+            IrInstr::FfiCallback { dst, .. } => {
+                types[dst.0] = IrType::Ptr;
+            }
             IrInstr::HttpQueryParam { dst, .. } => {
                 types[dst.0] = IrType::Option(Box::new(IrType::Str));
             }
@@ -288,10 +300,41 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
 }
 
 
-pub(super) fn is_c_abi_type(ty: &IrType, allow_void: bool) -> bool {
+pub(super) fn is_c_abi_type(
+    ty: &IrType,
+    schema_map: &BTreeMap<String, &IrSchema>,
+    allow_void: bool,
+) -> bool {
+    let mut visiting = HashSet::new();
+    is_c_abi_type_rec(ty, schema_map, allow_void, &mut visiting)
+}
+
+fn is_c_abi_type_rec(
+    ty: &IrType,
+    schema_map: &BTreeMap<String, &IrSchema>,
+    allow_void: bool,
+    visiting: &mut HashSet<String>,
+) -> bool {
     match ty {
-        IrType::I64 | IrType::F32 | IrType::Bool | IrType::Str | IrType::Tensor { .. } => true,
+        IrType::I64
+        | IrType::F32
+        | IrType::Bool
+        | IrType::Str
+        | IrType::Ptr
+        | IrType::Tensor { .. } => true,
         IrType::Void => allow_void,
+        IrType::Schema(name) => {
+            if !visiting.insert(name.clone()) {
+                return false;
+            }
+            let ok = schema_map.get(name).is_some_and(|s| {
+                s.fields
+                    .iter()
+                    .all(|(_, ft)| is_c_abi_type_rec(ft, schema_map, false, visiting))
+            });
+            visiting.remove(name);
+            ok
+        }
         _ => false,
     }
 }
@@ -303,6 +346,7 @@ pub(super) fn ir_type_mangle(ty: &IrType) -> String {
         IrType::Bool => "bool".to_string(),
         IrType::Str => "str".to_string(),
         IrType::Void => "void".to_string(),
+        IrType::Ptr => "ptr".to_string(),
         IrType::Tensor { rank } => format!("t{}", rank),
         IrType::ShapeList => "shape".to_string(),
         IrType::List(inner) => format!("L_{}_E", ir_type_mangle(inner)),
@@ -615,6 +659,9 @@ pub(super) fn program_uses_sys(program: &IrProgram) -> bool {
                 {
                     return true;
                 }
+                IrInstr::FfiCallback { ret_ty, .. } if *ret_ty == IrType::Str => {
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -624,6 +671,14 @@ pub(super) fn program_uses_sys(program: &IrProgram) -> bool {
 
 pub(super) fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
     let mut roots = Vec::new();
+    for ef in &program.extern_fns {
+        for pty in &ef.params {
+            roots.push(pty.clone());
+        }
+        if ef.ret_ty != IrType::Void {
+            roots.push(ef.ret_ty.clone());
+        }
+    }
     for s in &program.schemas {
         roots.push(IrType::Schema(s.name.clone()));
     }
@@ -990,6 +1045,8 @@ pub(super) fn emit_composite_typedefs(
         match ty {
             IrType::Schema(name) => {
                 if let Some(s) = schema_map.get(name) {
+                    let _ = writeln!(out, "#ifndef MORA_SCHEMA_{}_DEFINED", s.name);
+                    let _ = writeln!(out, "#define MORA_SCHEMA_{}_DEFINED", s.name);
                     let _ = writeln!(out, "typedef struct MoraSchema_{} {{", s.name);
                     if s.fields.is_empty() {
                         let _ = writeln!(out, "    int _empty;");
@@ -1003,7 +1060,8 @@ pub(super) fn emit_composite_typedefs(
                             );
                         }
                     }
-                    let _ = writeln!(out, "}} MoraSchema_{};\n", s.name);
+                    let _ = writeln!(out, "}} MoraSchema_{};", s.name);
+                    let _ = writeln!(out, "#endif\n");
                 }
             }
             IrType::Enum(name) => {
@@ -1161,5 +1219,71 @@ pub(super) fn lvalue_target_c_expr(
         }
     }
     (expr, cur_ty)
+}
+
+fn collect_c_header_schemas_rec(
+    ty: &IrType,
+    schema_map: &BTreeMap<String, &IrSchema>,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<String>,
+) {
+    if let IrType::Schema(name) = ty {
+        if seen.contains(name) {
+            return;
+        }
+        seen.insert(name.clone());
+        if let Some(s) = schema_map.get(name) {
+            for (_, ft) in &s.fields {
+                collect_c_header_schemas_rec(ft, schema_map, seen, out);
+            }
+            if is_c_abi_type(ty, schema_map, false) {
+                out.push(name.clone());
+            }
+        }
+    }
+}
+
+pub(super) fn emit_c_header_schema_typedefs(
+    out: &mut String,
+    program: &IrProgram,
+    schema_map: &BTreeMap<String, &IrSchema>,
+) {
+    let mut seen = HashSet::new();
+    let mut order = Vec::new();
+    for ef in &program.extern_fns {
+        for pt in &ef.params {
+            collect_c_header_schemas_rec(pt, schema_map, &mut seen, &mut order);
+        }
+        collect_c_header_schemas_rec(&ef.ret_ty, schema_map, &mut seen, &mut order);
+    }
+    for func in &program.functions {
+        if func.name == "main" || func.name.contains("::") {
+            continue;
+        }
+        if func.params.iter().all(|(_, ty)| is_c_abi_type(ty, schema_map, false))
+            && is_c_abi_type(&func.ret_ty, schema_map, true)
+        {
+            for (_, pt) in &func.params {
+                collect_c_header_schemas_rec(pt, schema_map, &mut seen, &mut order);
+            }
+            collect_c_header_schemas_rec(&func.ret_ty, schema_map, &mut seen, &mut order);
+        }
+    }
+    for name in order {
+        if let Some(s) = schema_map.get(&name) {
+            let _ = writeln!(out, "#ifndef MORA_SCHEMA_{}_DEFINED", s.name);
+            let _ = writeln!(out, "#define MORA_SCHEMA_{}_DEFINED", s.name);
+            let _ = writeln!(out, "typedef struct MoraSchema_{} {{", s.name);
+            if s.fields.is_empty() {
+                let _ = writeln!(out, "    int _empty;");
+            } else {
+                for (fname, fty) in &s.fields {
+                    let _ = writeln!(out, "    {} f_{};", c_type(fty), fname);
+                }
+            }
+            let _ = writeln!(out, "}} MoraSchema_{};", s.name);
+            let _ = writeln!(out, "#endif\n");
+        }
+    }
 }
 

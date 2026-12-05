@@ -7,7 +7,7 @@ use crate::ast::BinaryOp;
 use crate::gpu::GpuTarget;
 use crate::ir::{ArenaRegion, FsOpKind, IrInstr, IrType};
 
-use super::sys_types::{c_type_mode, escape_c_str, ir_type_mangle};
+use super::sys_types::{c_type, c_type_mode, escape_c_str, ir_type_mangle};
 
 pub(super) fn arena_expr(region: ArenaRegion) -> &'static str {
     match region {
@@ -613,6 +613,13 @@ pub(super) fn emit_stdlib_and_server_op(
                         ir_type_mangle(ty), src.0
                     );
                 }
+                IrType::Ptr => {
+                    let _ = writeln!(
+                        out,
+                        "    if (!r{}) fprintf(stderr, \"null\\n\"); else fprintf(stderr, \"0x%llx\\n\", (unsigned long long)(uintptr_t)r{});",
+                        src.0, src.0
+                    );
+                }
                 IrType::List(_)
                 | IrType::Map(_, _)
                 | IrType::Schema(_)
@@ -682,6 +689,43 @@ pub(super) fn emit_stdlib_and_server_op(
                     );
                 }
             },
+            IrInstr::FfiOp { dst, op, arg } => match op {
+                crate::ir::FfiOpKind::Null => {
+                    let _ = writeln!(out, "    r{} = NULL;", dst.0);
+                }
+                crate::ir::FfiOpKind::IsNull => {
+                    let r = arg.expect("ffi.is_null arg");
+                    let _ = writeln!(out, "    r{} = (r{} == NULL);", dst.0, r.0);
+                }
+                crate::ir::FfiOpKind::ToInt => {
+                    let r = arg.expect("ffi.to_int arg");
+                    let _ = writeln!(out, "    r{} = (int64_t)(intptr_t)(r{});", dst.0, r.0);
+                }
+                crate::ir::FfiOpKind::FromInt => {
+                    let r = arg.expect("ffi.from_int arg");
+                    let _ = writeln!(out, "    r{} = (void *)(intptr_t)(r{});", dst.0, r.0);
+                }
+            },
+            IrInstr::FfiCallback {
+                dst,
+                func: cb_fn,
+                params,
+                ret_ty,
+            } => {
+                let c_params = if params.is_empty() {
+                    "void".to_string()
+                } else {
+                    params.iter().map(c_type).collect::<Vec<_>>().join(", ")
+                };
+                let _ = writeln!(
+                    out,
+                    "    {{ union {{ {} (*f)({}); void *p; }} _cb; _cb.f = mora_cb_{}; r{} = _cb.p; }}",
+                    c_type(ret_ty),
+                    c_params,
+                    cb_fn,
+                    dst.0
+                );
+            }
             IrInstr::HttpQueryParam { dst, query, key, .. } => {
                 let opt_ct =
                     c_type_mode(&IrType::Option(Box::new(IrType::Str)), uses_autograd);

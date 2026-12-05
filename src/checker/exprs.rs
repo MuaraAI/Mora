@@ -774,6 +774,7 @@ impl<'a> Checker<'a> {
                         | (Type::F32, Type::F32)
                         | (Type::Bool, Type::Bool)
                         | (Type::Str, Type::Str)
+                        | (Type::Ptr, Type::Ptr)
                 ) || (lt == rt
                     && matches!(lt, Type::Option(_) | Type::Result(_, _) | Type::Enum(_)));
                 if valid {

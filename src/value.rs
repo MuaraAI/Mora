@@ -204,6 +204,7 @@ pub enum Value {
     Chan(ChanHandle),
     UnixListener(UnixListenerHandle),
     UnixStream(UnixStreamHandle),
+    Ptr(usize),
     Task(TaskHandle),
     Void,
 }
@@ -244,6 +245,13 @@ impl fmt::Debug for Value {
             ),
             Value::UnixListener(u) => write!(f, "UnixListener({})", u.path),
             Value::UnixStream(u) => write!(f, "UnixStream({})", u.path),
+            Value::Ptr(addr) => {
+                if *addr == 0 {
+                    write!(f, "null")
+                } else {
+                    write!(f, "0x{:x}", addr)
+                }
+            }
             Value::Task(_) => write!(f, "<Task>"),
             Value::Void => write!(f, "Void"),
         }
@@ -362,6 +370,13 @@ impl fmt::Display for Value {
             Value::Chan(_) => write!(f, "<Chan>"),
             Value::UnixListener(u) => write!(f, "UnixListener({})", u.path),
             Value::UnixStream(u) => write!(f, "UnixStream({})", u.path),
+            Value::Ptr(addr) => {
+                if *addr == 0 {
+                    write!(f, "null")
+                } else {
+                    write!(f, "0x{:x}", addr)
+                }
+            }
             Value::Task(_) => write!(f, "<Task>"),
             Value::Void => write!(f, "()"),
         }
@@ -419,6 +434,7 @@ impl PartialEq for Value {
             (Value::Chan(a), Value::Chan(b)) => Rc::ptr_eq(a, b),
             (Value::UnixListener(a), Value::UnixListener(b)) => Rc::ptr_eq(a, b),
             (Value::UnixStream(a), Value::UnixStream(b)) => Rc::ptr_eq(a, b),
+            (Value::Ptr(a), Value::Ptr(b)) => a == b,
             (Value::Void, Value::Void) => true,
             _ => false,
         }

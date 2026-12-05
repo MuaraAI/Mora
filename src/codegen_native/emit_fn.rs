@@ -400,6 +400,13 @@ pub(super) fn emit_fn(
                             dst.0, a, src.0
                         );
                     }
+                    IrType::Ptr => {
+                        let _ = writeln!(
+                            out,
+                            "    if (!r{}) {{ r{} = \"null\"; }} else {{ char *_pb = (char *)mora_arena_alloc({}, 32u); snprintf(_pb, 32u, \"0x%llx\", (unsigned long long)(uintptr_t)r{}); r{} = _pb; }}",
+                            src.0, dst.0, a, src.0, dst.0
+                        );
+                    }
                     IrType::List(_)
                     | IrType::Map(_, _)
                     | IrType::Schema(_)
@@ -1300,6 +1307,13 @@ pub(super) fn emit_fn(
                 }
                 IrType::Tensor { .. } => {
                     let _ = writeln!(out, "    mora_print_tensor({});", t_arg(*src));
+                }
+                IrType::Ptr => {
+                    let _ = writeln!(
+                        out,
+                        "    if (!r{}) puts(\"null\"); else printf(\"0x%llx\\n\", (unsigned long long)(uintptr_t)r{});",
+                        src.0, src.0
+                    );
                 }
                 IrType::List(_)
                 | IrType::Map(_, _)

@@ -667,17 +667,37 @@ fn execute_clap_cli() -> ExitCode {
                         "`--slim` dan `--runtime` hanya berlaku untuk bundle runtime `mora-rt`, bukan mode `--native`/`--shared`".to_string(),
                     ))
                 } else {
-                    let opts = NativeBuildOptions {
-                        emit_c_only: emit_c,
-                        shared,
-                        portable,
-                        fast,
-                        emit_header,
-                        links: link,
-                        gpu: resolved_gpu,
-                        emit_gpu,
-                    };
-                    compile_native(&file, &output, &opts).map(|()| 0)
+                    let search_dir = file
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new("."));
+                    let manifest_links: Result<Vec<String>, BuildError> =
+                        if let Some(mpath) = find_manifest(search_dir) {
+                            match load_manifest(&mpath) {
+                                Ok(m) => {
+                                    let mdir = mpath.parent().unwrap_or_else(|| Path::new("."));
+                                    Ok(m.native
+                                        .resolved_flags_for_target(mdir, std::env::consts::OS))
+                                }
+                                Err(msg) => Err(BuildError::Io(msg)),
+                            }
+                        } else {
+                            Ok(Vec::new())
+                        };
+                    manifest_links.and_then(|mut all_links| {
+                        all_links.extend(link);
+                        let opts = NativeBuildOptions {
+                            emit_c_only: emit_c,
+                            shared,
+                            portable,
+                            fast,
+                            emit_header,
+                            links: all_links,
+                            gpu: resolved_gpu,
+                            emit_gpu,
+                        };
+                        compile_native(&file, &output, &opts).map(|()| 0)
+                    })
                 }
             } else {
                 let b_opts = BundleOptions {

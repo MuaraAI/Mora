@@ -209,6 +209,7 @@ impl<'a> Checker<'a> {
                 | "proc"
                 | "chan"
                 | "unix"
+                | "ffi"
                 | "i64"
                 | "f32"
                 | "bool"
@@ -228,6 +229,7 @@ impl<'a> Checker<'a> {
                 | "ChildProc"
                 | "UnixListener"
                 | "UnixStream"
+                | "Ptr"
                 | "Self"
         )
     }
@@ -530,7 +532,7 @@ impl<'a> Checker<'a> {
                     continue;
                 }
                 if let Some(ty) = self.resolve_sig_param_type(&p.ty, &mut sig_syms) {
-                    if !Self::is_c_ffi_type(&ty, false) {
+                    if !self.is_c_ffi_type(&ty, false) {
                         self.error(
                             codes::E0306_TYPE_MISMATCH,
                             p.ty.span(),
@@ -539,7 +541,7 @@ impl<'a> Checker<'a> {
                                 p.name, ty
                             ),
                             Some(
-                                "extern fn hanya mendukung tipe ABI C: i64, f32, bool, str, void, dan f32[...]"
+                                "extern fn hanya mendukung tipe ABI C: i64, f32, bool, str, Ptr, void, f32[...], dan schema C-ABI datar"
                                     .to_string(),
                             ),
                         );
@@ -554,7 +556,7 @@ impl<'a> Checker<'a> {
                     let t = self
                         .resolve_sig_return_type(rt, &sig_syms)
                         .unwrap_or(Type::Void);
-                    if !Self::is_c_ffi_type(&t, true) {
+                    if !self.is_c_ffi_type(&t, true) {
                         self.error(
                             codes::E0306_TYPE_MISMATCH,
                             rt.span(),
@@ -563,7 +565,7 @@ impl<'a> Checker<'a> {
                                 ef.name, t
                             ),
                             Some(
-                                "extern fn hanya mendukung tipe ABI C: i64, f32, bool, str, void, dan f32[...]"
+                                "extern fn hanya mendukung tipe ABI C: i64, f32, bool, str, Ptr, void, f32[...], dan schema C-ABI datar"
                                     .to_string(),
                             ),
                         );
@@ -717,10 +719,32 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn is_c_ffi_type(ty: &Type, allow_void: bool) -> bool {
+    pub(super) fn is_c_ffi_type(&self, ty: &Type, allow_void: bool) -> bool {
+        let mut visiting = HashSet::new();
+        self.is_c_ffi_type_rec(ty, allow_void, &mut visiting)
+    }
+
+    fn is_c_ffi_type_rec(
+        &self,
+        ty: &Type,
+        allow_void: bool,
+        visiting: &mut HashSet<String>,
+    ) -> bool {
         match ty {
-            Type::I64 | Type::F32 | Type::Bool | Type::Str | Type::Tensor(_) => true,
+            Type::I64 | Type::F32 | Type::Bool | Type::Str | Type::Ptr | Type::Tensor(_) => true,
             Type::Void => allow_void,
+            Type::Schema(name) => {
+                if !visiting.insert(name.clone()) {
+                    return false;
+                }
+                let ok = self.schemas.get(name).is_some_and(|def| {
+                    def.fields
+                        .iter()
+                        .all(|(_, fty)| self.is_c_ffi_type_rec(fty, false, visiting))
+                });
+                visiting.remove(name);
+                ok
+            }
             _ => false,
         }
     }
@@ -838,6 +862,7 @@ impl<'a> Checker<'a> {
             TypeAnn::F32(_) => Some(Type::F32),
             TypeAnn::Bool(_) => Some(Type::Bool),
             TypeAnn::Str(_) => Some(Type::Str),
+            TypeAnn::Ptr(_) => Some(Type::Ptr),
             TypeAnn::Request(sp)
             | TypeAnn::Response(sp)
             | TypeAnn::ProcResult(sp)
@@ -906,6 +931,7 @@ impl<'a> Checker<'a> {
             TypeAnn::ChildProc(_) => Some(Type::ChildProc),
             TypeAnn::UnixListener(_) => Some(Type::UnixListener),
             TypeAnn::UnixStream(_) => Some(Type::UnixStream),
+            TypeAnn::Ptr(_) => Some(Type::Ptr),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_sig_param_type(inner, sig_syms)?,
             ))),
@@ -957,6 +983,7 @@ impl<'a> Checker<'a> {
             TypeAnn::ChildProc(_) => Some(Type::ChildProc),
             TypeAnn::UnixListener(_) => Some(Type::UnixListener),
             TypeAnn::UnixStream(_) => Some(Type::UnixStream),
+            TypeAnn::Ptr(_) => Some(Type::Ptr),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_sig_return_type(inner, sig_syms)?,
             ))),
@@ -1009,6 +1036,7 @@ impl<'a> Checker<'a> {
             TypeAnn::ChildProc(_) => Some(Type::ChildProc),
             TypeAnn::UnixListener(_) => Some(Type::UnixListener),
             TypeAnn::UnixStream(_) => Some(Type::UnixStream),
+            TypeAnn::Ptr(_) => Some(Type::Ptr),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
             ))),
@@ -1289,6 +1317,7 @@ impl<'a> Checker<'a> {
                 "ChildProc" => Type::ChildProc,
                 "UnixListener" => Type::UnixListener,
                 "UnixStream" => Type::UnixStream,
+                "Ptr" => Type::Ptr,
                 other if self.schemas.contains_key(other) => Type::Schema(other.to_string()),
                 other if self.enums.contains_key(other) => Type::Enum(other.to_string()),
                 other => {
