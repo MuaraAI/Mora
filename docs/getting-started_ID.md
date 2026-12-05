@@ -26,7 +26,12 @@ Panduan ini membahas instalasi Mora via 1-perintah/paket OS maupun build dari so
   sudo pacman -U mora-0.4.0-1-x86_64.pkg.tar.zst
   ```
 
-Lihat [`packaging/README_ID.md`](../packaging/README_ID.md) untuk templat Homebrew tap dan AUR `PKGBUILD`.
+- **Homebrew (macOS & Linux):**
+  ```bash
+  brew install muaraai/tap/mora
+  ```
+
+Lihat [`packaging/README_ID.md`](../packaging/README_ID.md) untuk rincian Homebrew tap dan `PKGBUILD` AUR.
 
 ---
 

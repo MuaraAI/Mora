@@ -26,7 +26,12 @@ This guide covers installing Mora via 1-command/OS packages or building from sou
   sudo pacman -U mora-0.4.0-1-x86_64.pkg.tar.zst
   ```
 
-See [`packaging/README.md`](../packaging/README.md) for Homebrew tap and AUR `PKGBUILD` templates.
+- **Homebrew (macOS & Linux):**
+  ```bash
+  brew install muaraai/tap/mora
+  ```
+
+See [`packaging/README.md`](../packaging/README.md) for Homebrew tap and AUR `PKGBUILD` details.
 
 ---
 

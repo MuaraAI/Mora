@@ -1,0 +1,19 @@
+pkgbase = mora-bin
+	pkgdesc = AI-first programming language with compile-time tensor shapes, autograd, C99 auto-SIMD AOT, GGUF, and structured agent primitives
+	pkgver = 0.4.0
+	pkgrel = 1
+	url = https://github.com/MuaraAI/Mora
+	arch = x86_64
+	arch = aarch64
+	license = Apache-2.0
+	depends = glibc
+	optdepends = gcc: C99 native AOT compilation via mora build --native
+	optdepends = python: isolated py.eval/py.call interop bridge
+	provides = mora
+	conflicts = mora
+	source_x86_64 = https://github.com/MuaraAI/Mora/releases/download/v0.4.0/mora-0.4.0-x86_64-unknown-linux-gnu.tar.gz
+	sha256sums_x86_64 = db5f16a34a0a2c10b3c5c56d9ac117c0b6b554dcb81cfca2a17286fc0741fd45
+	source_aarch64 = https://github.com/MuaraAI/Mora/releases/download/v0.4.0/mora-0.4.0-aarch64-unknown-linux-gnu.tar.gz
+	sha256sums_aarch64 = 0f5274d0b12105d3ddd60d404f7ab092fa4b983419a6bc3f295b18df805b9d6e
+
+pkgname = mora-bin
