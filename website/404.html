@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>404 Page Not Found | Mora Programming Language</title>
+  <meta name="description" content="Requested Mora page was not found. Return to the Mora home page, language guide, stdlib reference, benchmarks, or v0.4.0 downloads.">
+  <meta name="robots" content="noindex, follow">
+  <meta name="theme-color" content="#0E1012">
+  <link rel="icon" type="image/svg+xml" href="/assets/mora-mark.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="/" aria-label="Mora home">
+        <img class="wordmark-dark" src="/assets/mora-wordmark-dark.svg" width="108" height="28" alt="Mora" fetchpriority="high">
+        <img class="wordmark-light" src="/assets/mora-wordmark-light.svg" width="108" height="28" alt="Mora" fetchpriority="high">
+      </a>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <a class="nav-link" href="/" data-i18n="nav.home">Home</a>
+        <a class="nav-link" href="/docs" data-i18n="nav.docs">Learn</a>
+        <a class="nav-link" href="/stdlib" data-i18n="nav.stdlib">Stdlib</a>
+        <a class="nav-link" href="/benchmarks" data-i18n="nav.benchmarks">Benchmarks</a>
+        <a class="nav-link" href="/download" data-i18n="nav.download">Download</a>
+        <a class="nav-link nav-link-ext" href="https://github.com/MuaraAI/Mora" target="_blank" rel="noopener noreferrer" data-i18n="nav.github">GitHub</a>
+      </nav>
+
+      <div class="header-actions">
+        <button id="lang-toggle" class="ctrl-btn" type="button">ID</button>
+        <button id="theme-toggle" class="ctrl-btn" type="button">Light</button>
+        <button id="menu-toggle" class="ctrl-btn menu-toggle" type="button" aria-expanded="false" aria-controls="mobile-nav" data-i18n="nav.menu">Menu</button>
+      </div>
+    </div>
+
+    <nav id="mobile-nav" class="mobile-nav" aria-label="Mobile navigation" hidden>
+      <div class="mobile-nav-list">
+        <a class="nav-link" href="/" data-i18n="nav.home">Home</a>
+        <a class="nav-link" href="/docs" data-i18n="nav.docs">Learn</a>
+        <a class="nav-link" href="/stdlib" data-i18n="nav.stdlib">Stdlib</a>
+        <a class="nav-link" href="/benchmarks" data-i18n="nav.benchmarks">Benchmarks</a>
+        <a class="nav-link" href="/download" data-i18n="nav.download">Download</a>
+        <a class="nav-link nav-link-ext" href="https://github.com/MuaraAI/Mora" target="_blank" rel="noopener noreferrer" data-i18n="nav.github">GitHub</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main-content">
+    <section class="page-banner">
+      <div class="container">
+        <span class="eyebrow" data-i18n="notFound.eyebrow">HTTP 404 / NOT_FOUND</span>
+        <h1 data-i18n="notFound.title">Page not found.</h1>
+        <p class="lead" data-i18n="notFound.lead">The requested URL does not match any document or installer route in Mora v0.4.0.</p>
+
+        <div class="workbench" style="margin-top: 24px; max-width: 720px;">
+          <div class="workbench-bar">
+            <span class="mono" style="font-size: 0.78rem; color: var(--mora-text-secondary);">mora router diagnostic</span>
+            <span class="wb-out-badge" data-state="error">NOT_FOUND (404)</span>
+          </div>
+          <div class="workbench-output" style="border-top: 0;">
+            <pre class="wb-out-pre">error[404]: route not found on mora.muaraai.com
+  status: 404 NOT_FOUND
+  note:   check spelling or select a canonical page below</pre>
+          </div>
+        </div>
+
+        <p style="margin-top: 20px; color: var(--mora-text-secondary);" data-i18n="notFound.diagHint">Use one of the canonical routes below to continue:</p>
+        <div class="hero-cta-row" style="margin-top: 14px;">
+          <a class="btn btn-primary" href="/" data-i18n="notFound.ctaHome">Back to Home</a>
+          <a class="btn btn-secondary" href="/docs" data-i18n="notFound.ctaDocs">Open Docs</a>
+          <a class="btn btn-secondary" href="/benchmarks" data-i18n="nav.benchmarks">Benchmarks</a>
+          <a class="btn btn-secondary" href="/download" data-i18n="nav.download">Download</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow" data-i18n="notFound.routesEyebrow">Portal Index</span>
+            <h2 data-i18n="notFound.routesTitle">Canonical routes on mora.muaraai.com</h2>
+          </div>
+        </div>
+
+        <div class="grid-4">
+          <article class="card">
+            <span class="card-index">/</span>
+            <h3 data-i18n="nav.home">Home</h3>
+            <p data-i18n="notFound.r1Desc">Overview, interactive .mr workbench, and release highlights.</p>
+            <a class="card-footer-link" href="/">mora.muaraai.com/</a>
+          </article>
+
+          <article class="card">
+            <span class="card-index">/docs</span>
+            <h3 data-i18n="nav.docs">Learn</h3>
+            <p data-i18n="notFound.r2Desc">Language syntax, impl methods, tensor shapes (E0301), agents, and Native AOT.</p>
+            <a class="card-footer-link" href="/docs">mora.muaraai.com/docs</a>
+          </article>
+
+          <article class="card">
+            <span class="card-index">/stdlib</span>
+            <h3 data-i18n="nav.stdlib">Stdlib</h3>
+            <p data-i18n="notFound.r3Desc">Searchable built-in modules: tensor, autograd, gguf, agent, mcp, sqlite, http.</p>
+            <a class="card-footer-link" href="/stdlib">mora.muaraai.com/stdlib</a>
+          </article>
+
+          <article class="card">
+            <span class="card-index">/download</span>
+            <h3 data-i18n="nav.download">Download</h3>
+            <p data-i18n="notFound.r4Desc">Installers, v0.4.0 binary sizes, SHA-256 checksums, and 8 editor LSP configs.</p>
+            <a class="card-footer-link" href="/download">mora.muaraai.com/download</a>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <img class="wordmark-dark" src="/assets/mora-wordmark-dark.svg" width="96" height="24" alt="Mora">
+          <img class="wordmark-light" src="/assets/mora-wordmark-light.svg" width="96" height="24" alt="Mora">
+          <p style="margin-top: 10px;" data-i18n="footer.tagline">A statically typed programming language for native compute, AI agents, and MCP servers.</p>
+        </div>
+
+        <div>
+          <div class="footer-col-title" data-i18n="footer.colLang">Language</div>
+          <ul class="footer-links">
+            <li><a href="/docs" data-i18n="nav.docs">Learn</a></li>
+            <li><a href="/stdlib" data-i18n="nav.stdlib">Stdlib</a></li>
+            <li><a href="/docs#tensors">Tensor Shapes (E0301)</a></li>
+            <li><a href="/docs#native-aot">Native AOT</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <div class="footer-col-title" data-i18n="footer.colTools">Resources</div>
+          <ul class="footer-links">
+            <li><a href="/download" data-i18n="nav.download">Download</a></li>
+            <li><a href="/benchmarks" data-i18n="nav.benchmarks">Benchmarks</a></li>
+            <li><a href="/download#editors">Editor &amp; LSP Setup</a></li>
+            <li><a href="/download#checksums" data-i18n="footer.checksums">SHA-256 Checksums</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <div class="footer-col-title" data-i18n="footer.colProject">Project</div>
+          <ul class="footer-links">
+            <li><a href="https://github.com/MuaraAI/Mora" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+            <li><a href="https://github.com/MuaraAI/Mora/releases/tag/v0.4.0" target="_blank" rel="noopener noreferrer" data-i18n="footer.release">v0.4.0 Release</a></li>
+            <li><a href="https://github.com/MuaraAI/Mora/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="footer.license">Apache-2.0 License</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span data-i18n="footer.copyright">MuaraAI / Mora contributors. Apache-2.0 open source.</span>
+        <span>mora-lang v0.4.0</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/site.js" defer></script>
+</body>
+</html>
