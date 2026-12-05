@@ -289,6 +289,33 @@ fn read_mcp_stdin_frame<R: BufRead>(reader: &mut R) -> Result<Option<String>, St
     }
 }
 
+pub(crate) async fn dispatch_mcp_jsonrpc(
+    shared: Rc<SharedState>,
+    body: &str,
+    server_name: &str,
+    server_version: &str,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Ok(Value::Str(Rc::new(
+            jsonrpc_error(JsonValue::Null, -32700, "Parse error: empty JSON-RPC body").to_string(),
+        )));
+    }
+    match serde_json::from_str::<JsonValue>(trimmed) {
+        Ok(msg) => {
+            let text = match handle_mcp_jsonrpc(shared, server_name, server_version, &msg, span).await {
+                Some(resp) => resp.to_string(),
+                None => String::new(),
+            };
+            Ok(Value::Str(Rc::new(text)))
+        }
+        Err(err) => Ok(Value::Str(Rc::new(
+            jsonrpc_error(JsonValue::Null, -32700, format!("Parse error: {}", err)).to_string(),
+        ))),
+    }
+}
+
 pub(crate) async fn serve_mcp_stdio(
     shared: Rc<SharedState>,
     server_name: &str,

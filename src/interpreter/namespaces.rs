@@ -256,6 +256,19 @@ pub(super) async fn call_namespace_eval(
                 headers,
             })))
         }
+        ("http", "query_param") => {
+            let (Value::Str(query), Value::Str(key)) = (&args[0], &args[1]) else {
+                return Err(RuntimeError::new(
+                    "http",
+                    "argumen http.query_param harus (str, str)",
+                )
+                .with_span(span));
+            };
+            match extract_query_param(query.as_str(), key.as_str()) {
+                Some(v) => Ok(Value::Option(Some(Box::new(Value::Str(Rc::new(v)))))),
+                None => Ok(Value::Option(None)),
+            }
+        }
         ("http", "request") => {
             let (Value::Str(method), Value::Str(url)) = (&args[0], &args[1]) else {
                 return Err(RuntimeError::new(
@@ -1122,6 +1135,15 @@ pub(super) async fn call_namespace_eval(
                 .unwrap_or(0);
             Ok(Value::Int(ms))
         }
+        ("time", "now_iso") => {
+            let dur = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            Ok(Value::Str(Rc::new(format_unix_iso8601_utc(
+                dur.as_secs(),
+                dur.subsec_millis(),
+            ))))
+        }
         ("time", "sleep_ms") => {
             let Value::Int(ms) = &args[0] else {
                 return Err(RuntimeError::new("runtime", "argumen time.sleep_ms harus i64").with_span(span));
@@ -1258,6 +1280,100 @@ pub(super) async fn call_namespace_eval(
                 .load_vecs(path.as_str(), table.as_str())
                 .map_err(|e| e.with_span(span))?;
             Ok(Value::Tensor(Rc::new(mat)))
+        }
+        ("db", "load_vecs_by_keys") => {
+            let (Value::Str(path), Value::Str(table), Value::List(key_vals)) =
+                (&args[0], &args[1], &args[2])
+            else {
+                return Err(RuntimeError::new(
+                    "db",
+                    "argumen db.load_vecs_by_keys harus (str, str, list[str])",
+                )
+                .with_span(span));
+            };
+            let mut keys = Vec::with_capacity(key_vals.len());
+            for item in key_vals.iter() {
+                let Value::Str(ks) = item else {
+                    return Err(RuntimeError::new(
+                        "db",
+                        "elemen keys 'db.load_vecs_by_keys' harus bertipe str",
+                    )
+                    .with_span(span));
+                };
+                keys.push(ks.as_str().to_string());
+            }
+            let mat = shared
+                .db_pool
+                .borrow_mut()
+                .load_vecs_by_keys(path.as_str(), table.as_str(), &keys)
+                .map_err(|e| e.with_span(span))?;
+            Ok(Value::Tensor(Rc::new(mat)))
+        }
+        ("crypto", "sha256") => {
+            let Value::Str(input) = &args[0] else {
+                return Err(
+                    RuntimeError::new("crypto", "argumen crypto.sha256 harus str")
+                        .with_span(span),
+                );
+            };
+            let hex = crate::manifest::sha256_hex(input.as_str().as_bytes());
+            Ok(Value::Str(Rc::new(hex)))
+        }
+        ("crypto", "ct_eq") => {
+            let (Value::Str(a), Value::Str(b)) = (&args[0], &args[1]) else {
+                return Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.ct_eq harus (str, str)",
+                )
+                .with_span(span));
+            };
+            Ok(Value::Bool(ct_eq_bytes(
+                a.as_str().as_bytes(),
+                b.as_str().as_bytes(),
+            )))
+        }
+        ("crypto", "random_hex") => {
+            let Value::Int(n_bytes) = &args[0] else {
+                return Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.random_hex harus i64",
+                )
+                .with_span(span));
+            };
+            if *n_bytes < 1 || *n_bytes > 1024 {
+                return Err(RuntimeError::new(
+                    "crypto",
+                    format!(
+                        "n_bytes crypto.random_hex harus antara 1 dan 1024, ditemukan {}",
+                        n_bytes
+                    ),
+                )
+                .with_span(span));
+            }
+            let mut buf = vec![0u8; *n_bytes as usize];
+            getrandom::getrandom(&mut buf).map_err(|e| {
+                RuntimeError::new("crypto", format!("gagal mengambil entropy acak: {}", e))
+                    .with_span(span)
+            })?;
+            Ok(Value::Str(Rc::new(encode_hex_lower(&buf))))
+        }
+        ("crypto", "uuid4") => {
+            let mut buf = [0u8; 16];
+            getrandom::getrandom(&mut buf).map_err(|e| {
+                RuntimeError::new("crypto", format!("gagal membuat UUID v4: {}", e))
+                    .with_span(span)
+            })?;
+            buf[6] = (buf[6] & 0x0f) | 0x40;
+            buf[8] = (buf[8] & 0x3f) | 0x80;
+            let uuid = format!(
+                "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+                u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]),
+                u16::from_be_bytes([buf[4], buf[5]]),
+                u16::from_be_bytes([buf[6], buf[7]]),
+                u16::from_be_bytes([buf[8], buf[9]]),
+                u64::from_be_bytes([0, 0, buf[10], buf[11], buf[12], buf[13], buf[14], buf[15]])
+            );
+            Ok(Value::Str(Rc::new(uuid)))
         }
         ("db", "vec_keys") => {
             let (Value::Str(path), Value::Str(table)) = (&args[0], &args[1]) else {
@@ -1611,5 +1727,100 @@ fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
             }
         }
     });
+}
+
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    let mut diff: usize = a.len() ^ b.len();
+    let max_len = a.len().max(b.len());
+    for i in 0..max_len {
+        let ab = *a.get(i).unwrap_or(&0);
+        let bb = *b.get(i).unwrap_or(&0);
+        diff |= (ab ^ bb) as usize;
+    }
+    diff == 0
+}
+
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn decode_url_component(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let h1 = (bytes[i + 1] as char).to_digit(16);
+                let h2 = (bytes[i + 2] as char).to_digit(16);
+                if let (Some(d1), Some(d2)) = (h1, h2) {
+                    out.push(((d1 << 4) | d2) as u8);
+                    i += 3;
+                    continue;
+                }
+                out.push(b'%');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn extract_query_param(query: &str, key: &str) -> Option<String> {
+    let stripped = query.strip_prefix('?').unwrap_or(query);
+    if stripped.is_empty() {
+        return None;
+    }
+    for pair in stripped.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
+        if decode_url_component(raw_k) == key {
+            return Some(decode_url_component(raw_v));
+        }
+    }
+    None
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m as u32, d as u32)
+}
+
+fn format_unix_iso8601_utc(secs: u64, millis: u32) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        year, month, day, hour, minute, second, millis
+    )
 }
 

@@ -9178,3 +9178,366 @@ fn main() {
         "morac_stage2 fmt vs mora fmt parity mismatch on impl block"
     );
 }
+
+#[test]
+fn p33_second_brain_stdlib_primitives() {
+    let dir = TempDirGuard::new("p33_second_brain_stdlib");
+
+    // 1. Unit & E2E check for crypto.*, time.now_iso, http.query_param, db.load_vecs_by_keys, mcp.dispatch_jsonrpc
+    let db_path = dir.file("vecs.db");
+    let prog_mr = dir.file("second_brain_ops.mr");
+    let prog_src = format!(
+        r#"schema EchoIn {{
+    msg: str
+}}
+
+schema EchoOut {{
+    reply: str
+}}
+
+fn echo_tool(input: EchoIn) -> EchoOut {{
+    return EchoOut {{ reply: "echo:" + input.msg }}
+}}
+
+fn unwrap_opt(v: Option[str]) -> str {{
+    return match v {{
+        Some(s) => s
+        None => "<none>"
+    }}
+}}
+
+fn is_hex(s: str) -> bool {{
+    for i in 0..len(s) {{
+        let b = str.byte_at(s, i)
+        let digit = b >= 48 && b <= 57
+        let lower_hex = b >= 97 && b <= 102
+        if !digit && !lower_hex {{
+            return false
+        }}
+    }}
+    return true
+}}
+
+fn main() {{
+    // crypto.sha256
+    assert_eq(crypto.sha256(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assert_eq(crypto.sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+    // crypto.ct_eq
+    assert_eq(crypto.ct_eq("secret-token-1", "secret-token-1"), true)
+    assert_eq(crypto.ct_eq("secret-token-1", "secret-token-2"), false)
+    assert_eq(crypto.ct_eq("short", "longer-key"), false)
+
+    // crypto.random_hex
+    let r1 = crypto.random_hex(16)
+    let r2 = crypto.random_hex(16)
+    assert_eq(len(r1), 32)
+    assert_eq(len(r2), 32)
+    assert_eq(is_hex(r1), true)
+    assert_eq(r1 != r2, true)
+
+    var err0 = ""
+    try {{
+        let _bad = crypto.random_hex(0)
+    }} catch e {{
+        err0 = e.kind
+    }}
+    assert_eq(err0, "crypto")
+
+    var err_big = ""
+    try {{
+        let _bad2 = crypto.random_hex(1025)
+    }} catch e {{
+        err_big = e.kind
+    }}
+    assert_eq(err_big, "crypto")
+
+    // crypto.uuid4
+    let u1 = crypto.uuid4()
+    let u2 = crypto.uuid4()
+    assert_eq(len(u1), 36)
+    assert_eq(u1 != u2, true)
+    assert_eq(str.slice(u1, 8, 9), "-")
+    assert_eq(str.slice(u1, 13, 14), "-")
+    assert_eq(str.slice(u1, 14, 15), "4")
+    assert_eq(str.slice(u1, 18, 19), "-")
+    let variant_ch = str.slice(u1, 19, 20)
+    assert_eq(str.contains("89ab", variant_ch), true)
+    assert_eq(str.slice(u1, 23, 24), "-")
+
+    // time.now_iso()
+    let iso = time.now_iso()
+    assert_eq(len(iso), 24)
+    assert_eq(str.slice(iso, 0, 2), "20")
+    assert_eq(str.slice(iso, 10, 11), "T")
+    assert_eq(str.slice(iso, 19, 20), ".")
+    assert_eq(str.slice(iso, 23, 24), "Z")
+
+    // http.query_param()
+    let q1 = "user_id=yuken&q=hello%20world+ok&empty="
+    assert_eq(unwrap_opt(http.query_param(q1, "user_id")), "yuken")
+    assert_eq(unwrap_opt(http.query_param(q1, "q")), "hello world ok")
+    assert_eq(unwrap_opt(http.query_param(q1, "empty")), "")
+    assert_eq(unwrap_opt(http.query_param(q1, "missing")), "<none>")
+    assert_eq(unwrap_opt(http.query_param("?token=a%3Db%26c&x=1", "token")), "a=b&c")
+
+    // db.load_vecs_by_keys()
+    let v1: f32[3] = json.parse("[1.0, 0.0, 0.0]", f32[3])
+    let v2: f32[3] = json.parse("[0.0, 1.0, 0.0]", f32[3])
+    let v3: f32[3] = json.parse("[0.0, 0.0, 1.0]", f32[3])
+    let v4: f32[3] = json.parse("[0.6, 0.8, 0.0]", f32[3])
+    db.put_vec("{db}", "emb", "k1", v1)
+    db.put_vec("{db}", "emb", "k2", v2)
+    db.put_vec("{db}", "emb", "k3", v3)
+    db.put_vec("{db}", "emb", "k4", v4)
+
+    let sub: f32[?N, 3] = db.load_vecs_by_keys("{db}", "emb", ["k4", "k2"])
+    let qvec: f32[3] = json.parse("[0.0, 1.0, 0.0]", f32[3])
+    let sims = cosine_sim(sub, qvec)
+    assert_eq(sims[0] > 0.79 && sims[0] < 0.81, true)
+    assert_eq(sims[1] > 0.99 && sims[1] < 1.01, true)
+
+    var db_err = ""
+    try {{
+        let _miss: f32[?N, 3] = db.load_vecs_by_keys("{db}", "emb", ["k4", "missing_key"])
+    }} catch e {{
+        db_err = e.kind
+    }}
+    assert_eq(db_err, "db")
+
+    // mcp.dispatch_jsonrpc()
+    mcp.tool("echo", "Echo payload", echo_tool)
+    let r_init = mcp.dispatch_jsonrpc("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{}}}}", "brain", "0.1.0")
+    assert_eq(str.contains(r_init, "\"protocolVersion\""), true)
+    let r_list = mcp.dispatch_jsonrpc("{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}}", "brain", "0.1.0")
+    assert_eq(str.contains(r_list, "\"echo\""), true)
+    let r_call = mcp.dispatch_jsonrpc("{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"echo\",\"arguments\":{{\"msg\":\"mora\"}}}}}}", "brain", "0.1.0")
+    assert_eq(str.contains(r_call, "echo:mora"), true)
+    let r_notif = mcp.dispatch_jsonrpc("{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}", "brain", "0.1.0")
+    assert_eq(r_notif, "")
+    let r_bad = mcp.dispatch_jsonrpc("{{not-json", "brain", "0.1.0")
+    assert_eq(str.contains(r_bad, "-32700"), true)
+
+    print("P33_OPS_OK")
+}}
+"#,
+        db = db_path.display()
+    );
+    fs::write(&prog_mr, prog_src).unwrap();
+
+    let run_ops = Command::new(mora_bin())
+        .arg("run")
+        .arg(&prog_mr)
+        .output()
+        .unwrap();
+    assert!(
+        run_ops.status.success(),
+        "second_brain_ops.mr failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run_ops.stdout),
+        String::from_utf8_lossy(&run_ops.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_ops.stdout).trim(), "P33_OPS_OK");
+
+    // 2. Unannotated db.load_vecs_by_keys must trigger E0304
+    let unannot_mr = dir.file("unannotated_load_vecs_by_keys.mr");
+    fs::write(
+        &unannot_mr,
+        format!(
+            "fn main() {{\n    let _m = db.load_vecs_by_keys(\"{}\", \"emb\", [\"k1\"])\n}}\n",
+            db_path.display()
+        ),
+    )
+    .unwrap();
+    let chk_unannot = Command::new(mora_bin())
+        .args(["check", "--json"])
+        .arg(&unannot_mr)
+        .output()
+        .unwrap();
+    assert!(!chk_unannot.status.success());
+    let unannot_out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&chk_unannot.stdout),
+        String::from_utf8_lossy(&chk_unannot.stderr)
+    );
+    assert!(
+        unannot_out.contains("E0304"),
+        "expected E0304 for unannotated db.load_vecs_by_keys, got: {}",
+        unannot_out
+    );
+
+    // 3. E0501 gate on --vm and --native for crypto.sha256
+    let vm_mr = dir.file("crypto_vm_gate.mr");
+    fs::write(
+        &vm_mr,
+        "fn main() {\n    print(crypto.sha256(\"abc\"))\n}\n",
+    )
+    .unwrap();
+    let out_vm = Command::new(mora_bin())
+        .args(["run", "--vm"])
+        .arg(&vm_mr)
+        .output()
+        .unwrap();
+    assert!(!out_vm.status.success(), "expected failure for run --vm");
+    let msg_vm = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out_vm.stdout),
+        String::from_utf8_lossy(&out_vm.stderr)
+    );
+    assert!(
+        msg_vm.contains("E0501"),
+        "expected E0501 under run --vm for crypto.sha256, got: {}",
+        msg_vm
+    );
+
+    let out_nat = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&vm_mr)
+        .arg("-o")
+        .arg(dir.file("crypto_nat_bin"))
+        .output()
+        .unwrap();
+    assert!(!out_nat.status.success(), "expected failure for build --native");
+    let msg_nat = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out_nat.stdout),
+        String::from_utf8_lossy(&out_nat.stderr)
+    );
+    assert!(
+        msg_nat.contains("E0501"),
+        "expected E0501 under build --native for crypto.sha256, got: {}",
+        msg_nat
+    );
+
+    // 4. Unified http.serve (REST + X-API-Key via crypto.ct_eq + /mcp via mcp.dispatch_jsonrpc)
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let ready_file = dir.file("unified_ready");
+    let srv_mr = dir.file("unified_server.mr");
+    fs::write(
+        &srv_mr,
+        format!(
+            r#"schema PingIn {{
+    tag: str
+}}
+
+fn ping_tool(input: PingIn) -> str {{
+    return "pong:" + input.tag
+}}
+
+fn unwrap_or(v: Option[str], fallback: str) -> str {{
+    return match v {{
+        Some(s) => s
+        None => fallback
+    }}
+}}
+
+fn handle(req: Request) -> Response {{
+    if req.path == "/health" {{
+        return http.text(200, "ok")
+    }}
+    let key = req.header("x-api-key")
+    if !crypto.ct_eq(key, "top-secret-key") {{
+        return http.text(401, "unauthorized")
+    }}
+    if req.path == "/memories" && req.method == "GET" {{
+        let uid = unwrap_or(http.query_param(req.query, "user_id"), "anon")
+        return http.text(200, "mem:" + uid)
+    }}
+    if req.path == "/mcp" && req.method == "POST" {{
+        let rpc = mcp.dispatch_jsonrpc(req.body, "curzy-brain", "0.1.0")
+        if rpc == "" {{
+            return http.text(202, "")
+        }}
+        return http.response(200, "application/json", rpc)
+    }}
+    return http.text(404, "not found")
+}}
+
+fn main() {{
+    mcp.tool("ping", "Ping server", ping_tool)
+    fs.write("{ready}", "READY")
+    http.serve("{addr}", handle)
+}}
+"#,
+            ready = ready_file.display(),
+            addr = addr
+        ),
+    )
+    .unwrap();
+
+    let _srv_child = ChildGuard(
+        Command::new(mora_bin())
+            .arg("run")
+            .arg(&srv_mr)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn unified server"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready_file.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    wait_for_port(port);
+
+    let req_with_key = |method: &str, path: &str, api_key: Option<&str>, body: Option<&str>| -> (u16, String) {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let payload = body.unwrap_or("");
+        let key_hdr = api_key
+            .map(|k| format!("X-API-Key: {}\r\n", k))
+            .unwrap_or_default();
+        let raw = if body.is_some() {
+            format!(
+                "{} {} HTTP/1.1\r\nHost: {}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                method, path, addr, key_hdr, payload.len(), payload
+            )
+        } else {
+            format!(
+                "{} {} HTTP/1.1\r\nHost: {}\r\n{}Connection: close\r\n\r\n",
+                method, path, addr, key_hdr
+            )
+        };
+        s.write_all(raw.as_bytes()).unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        let (head, body_part) = resp.split_once("\r\n\r\n").unwrap();
+        let status: u16 = head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        (status, body_part.to_string())
+    };
+
+    let (st_h, body_h) = req_with_key("GET", "/health", None, None);
+    assert_eq!(st_h, 200);
+    assert_eq!(body_h, "ok");
+
+    let (st_unauth, _) = req_with_key("GET", "/memories?user_id=yuken", None, None);
+    assert_eq!(st_unauth, 401);
+
+    let (st_mem, body_mem) = req_with_key(
+        "GET",
+        "/memories?user_id=yuken%20dev",
+        Some("top-secret-key"),
+        None,
+    );
+    assert_eq!(st_mem, 200);
+    assert_eq!(body_mem, "mem:yuken dev");
+
+    let (st_mcp, body_mcp) = req_with_key(
+        "POST",
+        "/mcp",
+        Some("top-secret-key"),
+        Some(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ping","arguments":{"tag":"v5"}}}"#),
+    );
+    assert_eq!(st_mcp, 200);
+    let mcp_json: Value = serde_json::from_str(&body_mcp).unwrap();
+    assert_eq!(mcp_json["id"], json!(7));
+    assert_eq!(mcp_json["result"]["content"][0]["text"], json!("pong:v5"));
+}

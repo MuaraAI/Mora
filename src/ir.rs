@@ -3469,6 +3469,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 | "io"
                                 | "db"
                                 | "time"
+                                | "crypto"
                                 | "os"
                                 | "proc"
                                 | "chan"

@@ -705,6 +705,20 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Void)
             }
+            ("http", "query_param") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.query_param' membutuhkan 2 argumen (query: str, key: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "query 'http.query_param'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "key 'http.query_param'", ctx);
+                Some(Type::Option(Box::new(Type::Str)))
+            }
             ("env", "get") => {
                 if args.len() != 1 {
                     self.error(
@@ -1301,6 +1315,18 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::I64)
             }
+            ("time", "now_iso") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'time.now_iso' tidak menerima argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Str)
+            }
             ("time", "sleep_ms") => {
                 if args.len() != 1 {
                     self.error(
@@ -1462,6 +1488,29 @@ impl<'a> Checker<'a> {
                     source: "db.load_vecs".to_string(),
                 })
             }
+            ("db", "load_vecs_by_keys") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.load_vecs_by_keys' membutuhkan 3 argumen (path, table, keys: list[str]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'db.load_vecs_by_keys'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "table 'db.load_vecs_by_keys'", ctx);
+                self.expect_arg_type(
+                    &args[2],
+                    &Type::List(Box::new(Type::Str)),
+                    "keys 'db.load_vecs_by_keys'",
+                    ctx,
+                );
+                Some(Type::UncheckedTensor {
+                    rank: Some(2),
+                    source: "db.load_vecs_by_keys".to_string(),
+                })
+            }
             ("db", "vec_keys") => {
                 if args.len() != 2 {
                     self.error(
@@ -1580,6 +1629,73 @@ impl<'a> Checker<'a> {
                     self.expect_arg_type(&args[3], &Type::I64, "workers 'mcp.serve_http'", ctx);
                 }
                 Some(Type::Void)
+            }
+            ("mcp", "dispatch_jsonrpc") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'mcp.dispatch_jsonrpc' membutuhkan 3 argumen (body, server_name, version), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "body 'mcp.dispatch_jsonrpc'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "server_name 'mcp.dispatch_jsonrpc'", ctx);
+                self.expect_arg_type(&args[2], &Type::Str, "version 'mcp.dispatch_jsonrpc'", ctx);
+                Some(Type::Str)
+            }
+            ("crypto", "sha256") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.sha256' membutuhkan 1 argumen (str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "input 'crypto.sha256'", ctx);
+                Some(Type::Str)
+            }
+            ("crypto", "ct_eq") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.ct_eq' membutuhkan 2 argumen (a: str, b: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "arg1 'crypto.ct_eq'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "arg2 'crypto.ct_eq'", ctx);
+                Some(Type::Bool)
+            }
+            ("crypto", "random_hex") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.random_hex' membutuhkan 1 argumen (n_bytes: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "n_bytes 'crypto.random_hex'", ctx);
+                Some(Type::Str)
+            }
+            ("crypto", "uuid4") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.uuid4' tidak menerima argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Str)
             }
             ("autograd", "reset") => {
                 if !args.is_empty() {

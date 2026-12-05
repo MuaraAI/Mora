@@ -241,7 +241,7 @@ pub(super) fn infer_e0304_shape(value: &Expr) -> String {
                     match (ns.as_str(), field.as_str()) {
                         ("llm", "embed") => return "f32[?N, 1536]".to_string(),
                         ("llm", "embed_one") => return "f32[1536]".to_string(),
-                        ("db", "load_vecs") => return "f32[?N, ?D]".to_string(),
+                        ("db", "load_vecs") | ("db", "load_vecs_by_keys") => return "f32[?N, ?D]".to_string(),
                         ("db", "get_vec") => return "f32[?D]".to_string(),
                         ("gguf", "load") => return "f32[?N, ?D]".to_string(),
                         _ => {}

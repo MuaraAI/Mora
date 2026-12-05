@@ -204,6 +204,7 @@ impl<'a> Checker<'a> {
                 | "io"
                 | "db"
                 | "time"
+                | "crypto"
                 | "os"
                 | "proc"
                 | "chan"
