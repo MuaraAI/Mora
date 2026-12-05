@@ -51,22 +51,28 @@ static char *mora_db_strdup(const char *s) {
 
 static void mora_db_ensure_parent_dir(const char *path) {
     if (!path || strcmp(path, ":memory:") == 0) return;
-    const char *slash = strrchr(path, '/');
+    const char *slash = NULL;
+    for (const char *s = path; *s; s++) {
+        if (*s == '/' || *s == '\\') slash = s;
+    }
     if (!slash || slash == path) return;
     size_t dir_len = (size_t)(slash - path);
+    if (dir_len == 2u && path[1] == ':') return;
     char *dir = (char *)malloc(dir_len + 1u);
     if (!dir) { fprintf(stderr, "mora native OOM (db dir)\n"); exit(1); }
     memcpy(dir, path, dir_len);
     dir[dir_len] = '\0';
     for (char *p = dir + 1; *p; p++) {
-        if (*p == '/') {
+        if (*p == '/' || *p == '\\') {
+            if ((size_t)(p - dir) == 2u && dir[1] == ':') continue;
+            char saved = *p;
             *p = '\0';
 #if defined(_WIN32)
             _mkdir(dir);
 #else
             mkdir(dir, 0755);
 #endif
-            *p = '/';
+            *p = saved;
         }
     }
 #if defined(_WIN32)

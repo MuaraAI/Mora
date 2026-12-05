@@ -119,22 +119,40 @@ pub fn compile_native(
     }
 
     let needs_sqlite = super::sys_types::program_uses_db(&ir);
-    let mut effective_links = opts.links.clone();
-    if needs_sqlite
-        && !effective_links.iter().any(|l| {
-            let low = l.to_ascii_lowercase();
-            low == "-lsqlite3" || low == "sqlite3" || low.ends_with("sqlite3.lib")
-        })
-    {
-        effective_links.push("-lsqlite3".to_string());
-    }
-
+    let needs_prod = super::sys_types::program_uses_prod(&ir);
+    let needs_http = super::sys_types::program_uses_http(&ir);
     let is_windows = cfg!(target_os = "windows");
     let env_cc = std::env::var("MORA_CC").ok();
     let (cc_bin, is_msvc) = select_c_compiler(env_cc.as_deref(), is_windows);
 
-    if !opts.gpu.is_enabled() && !is_msvc {
-        let rt_obj = ensure_cached_runtime_obj(&cc_bin, is_windows, opts.shared, opts.portable)?;
+    let mut effective_links = opts.links.clone();
+    if is_windows {
+        if needs_prod && !has_link_named(&effective_links, "bcrypt") {
+            effective_links.push("bcrypt".to_string());
+        }
+        if needs_http && !has_link_named(&effective_links, "ws2_32") {
+            effective_links.push("ws2_32".to_string());
+        }
+    }
+    if needs_sqlite {
+        if let Some(sqlite_dir) = resolve_bundled_sqlite_dir() {
+            let inc_flag = format!(
+                "{}{}",
+                if is_msvc { "/I" } else { "-I" },
+                sqlite_dir.display()
+            );
+            effective_links.push(inc_flag);
+            let sqlite_obj =
+                ensure_cached_sqlite_obj(&cc_bin, is_msvc, is_windows, opts.shared, opts.portable, &sqlite_dir)?;
+            effective_links.push(sqlite_obj.to_string_lossy().into_owned());
+        } else if !has_link_named(&effective_links, "sqlite3") {
+            effective_links.push("-lsqlite3".to_string());
+        }
+    }
+
+    if !opts.gpu.is_enabled() {
+        let rt_obj =
+            ensure_cached_runtime_obj(&cc_bin, is_msvc, is_windows, opts.shared, opts.portable)?;
         let c_code = emit_c99_split_user(&ir, opts.shared, opts.gpu);
         let mut links_with_rt = Vec::with_capacity(1 + effective_links.len());
         links_with_rt.push(rt_obj.to_string_lossy().into_owned());
@@ -228,7 +246,9 @@ pub(crate) fn configure_c_compiler_args(
         cmd.arg(format!("/Fe:{}", output_path.display()));
         cmd.arg(tmp_c);
         for link in links {
-            if link.starts_with('/')
+            if let Some(rest) = link.strip_prefix("/I").or_else(|| link.strip_prefix("-I")) {
+                cmd.arg(format!("/I{}", rest));
+            } else if link.starts_with('/')
                 || link.ends_with(".lib")
                 || link.ends_with(".obj")
                 || link.ends_with(".c")
@@ -259,9 +279,12 @@ pub(crate) fn configure_c_compiler_args(
     }
     cmd.arg("-o").arg(output_path).arg(tmp_c);
     for link in links {
-        if link.starts_with('-')
+        if let Some(rest) = link.strip_prefix("/I") {
+            cmd.arg(format!("-I{}", rest));
+        } else if link.starts_with('-')
             || link.ends_with(".c")
             || link.ends_with(".o")
+            || link.ends_with(".obj")
             || link.ends_with(".a")
             || link.ends_with(".so")
             || link.ends_with(".lib")
@@ -276,6 +299,16 @@ pub(crate) fn configure_c_compiler_args(
     if !is_windows && matches!(gpu, GpuTarget::Auto | GpuTarget::Vulkan) {
         cmd.arg("-ldl");
     }
+}
+
+fn has_link_named(links: &[String], base: &str) -> bool {
+    let base_low = base.to_ascii_lowercase();
+    let l_flag = format!("-l{}", base_low);
+    let lib_suffix = format!("{}.lib", base_low);
+    links.iter().any(|l| {
+        let low = l.to_ascii_lowercase();
+        low == l_flag || low == base_low || low.ends_with(&lib_suffix)
+    })
 }
 
 fn fnv1a_64_runtime_key(cc_bin: &str, shared: bool, portable: bool) -> String {
@@ -295,6 +328,12 @@ fn fnv1a_64_runtime_key(cc_bin: &str, shared: bool, portable: bool) -> String {
 
 fn resolve_runtime_cache_dir() -> std::path::PathBuf {
     let mut candidates = Vec::new();
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let trimmed = local_app.trim();
+        if !trimmed.is_empty() {
+            candidates.push(Path::new(trimmed).join("mora").join("native-rt"));
+        }
+    }
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
         let trimmed = xdg.trim();
         if !trimmed.is_empty() {
@@ -303,6 +342,12 @@ fn resolve_runtime_cache_dir() -> std::path::PathBuf {
     }
     if let Ok(home) = std::env::var("HOME") {
         let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            candidates.push(Path::new(trimmed).join(".cache").join("mora").join("native-rt"));
+        }
+    }
+    if let Ok(user_profile) = std::env::var("USERPROFILE") {
+        let trimmed = user_profile.trim();
         if !trimmed.is_empty() {
             candidates.push(Path::new(trimmed).join(".cache").join("mora").join("native-rt"));
         }
@@ -321,60 +366,181 @@ fn resolve_runtime_cache_dir() -> std::path::PathBuf {
     std::env::temp_dir()
 }
 
+fn resolve_bundled_sqlite_dir() -> Option<std::path::PathBuf> {
+    let env_dir = std::env::var("MORA_SQLITE_DIR").ok();
+    let candidates = [
+        env_dir.as_deref(),
+        option_env!("MORA_SQLITE_INCLUDE_DIR"),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        let trimmed = cand.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let p = Path::new(trimmed);
+        if p.join("sqlite3.h").is_file() && p.join("sqlite3.c").is_file() {
+            return Some(p.to_path_buf());
+        }
+    }
+    None
+}
+
+fn finalize_cached_obj(tmp_obj: &Path, obj_path: &Path) -> Result<std::path::PathBuf, BuildError> {
+    if let Err(err) = fs::rename(tmp_obj, obj_path) {
+        let _ = fs::remove_file(tmp_obj);
+        if !obj_path.is_file() {
+            return Err(BuildError::Io(format!(
+                "gagal menyimpan cache object '{}': {}",
+                obj_path.display(),
+                err
+            )));
+        }
+    }
+    Ok(obj_path.to_path_buf())
+}
+
+fn ensure_cached_sqlite_obj(
+    cc_bin: &str,
+    is_msvc: bool,
+    is_windows: bool,
+    shared: bool,
+    portable: bool,
+    sqlite_dir: &Path,
+) -> Result<std::path::PathBuf, BuildError> {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in cc_bin
+        .as_bytes()
+        .iter()
+        .chain(sqlite_dir.to_string_lossy().as_bytes().iter())
+    {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash ^= (u64::from(shared) << 1) | u64::from(portable);
+    let cache_dir = resolve_runtime_cache_dir();
+    let obj_ext = if is_msvc { "obj" } else { "o" };
+    let obj_path = cache_dir.join(format!("mora_sqlite3_{:016x}.{}", hash, obj_ext));
+    if obj_path.is_file() {
+        return Ok(obj_path);
+    }
+
+    let seq = TMP_C_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_obj = cache_dir.join(format!(
+        "mora_sqlite3_tmp_{}_{}.{}",
+        std::process::id(),
+        seq,
+        obj_ext
+    ));
+    let sqlite_c = sqlite_dir.join("sqlite3.c");
+
+    let mut cmd = Command::new(cc_bin);
+    if is_msvc {
+        cmd.arg("/nologo")
+            .arg("/O2")
+            .arg("/w")
+            .arg("/DSQLITE_THREADSAFE=1")
+            .arg("/DSQLITE_OMIT_LOAD_EXTENSION")
+            .arg(format!("/I{}", sqlite_dir.display()))
+            .arg("/c")
+            .arg(&sqlite_c)
+            .arg(format!("/Fo:{}", tmp_obj.display()));
+    } else {
+        cmd.arg("-O2")
+            .arg("-w")
+            .arg("-DSQLITE_THREADSAFE=1")
+            .arg("-DSQLITE_OMIT_LOAD_EXTENSION")
+            .arg(format!("-I{}", sqlite_dir.display()));
+        if !is_windows {
+            cmd.arg("-pthread");
+        }
+        if !portable {
+            cmd.arg("-march=native");
+        }
+        if shared && !is_windows {
+            cmd.arg("-fPIC");
+        }
+        cmd.arg("-c").arg(&sqlite_c).arg("-o").arg(&tmp_obj);
+    }
+
+    match cmd.output() {
+        Ok(out) if out.status.success() => finalize_cached_obj(&tmp_obj, &obj_path),
+        Ok(out) => {
+            let _ = fs::remove_file(&tmp_obj);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let detail = if stderr.trim().is_empty() { stdout } else { stderr };
+            Err(BuildError::Io(format!(
+                "kompilasi cache bundled SQLite gagal (exit {:?}): {}",
+                out.status.code(),
+                detail
+            )))
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_obj);
+            Err(BuildError::Io(format!(
+                "gagal menjalankan compiler C (`{}`; dapat diubah lewat `MORA_CC`): {}",
+                cc_bin, e
+            )))
+        }
+    }
+}
+
 fn ensure_cached_runtime_obj(
     cc_bin: &str,
+    is_msvc: bool,
     is_windows: bool,
     shared: bool,
     portable: bool,
 ) -> Result<std::path::PathBuf, BuildError> {
     let key = fnv1a_64_runtime_key(cc_bin, shared, portable);
     let cache_dir = resolve_runtime_cache_dir();
-    let obj_path = cache_dir.join(format!("mora_rt_{}.o", key));
+    let obj_ext = if is_msvc { "obj" } else { "o" };
+    let obj_path = cache_dir.join(format!("mora_rt_{}.{}", key, obj_ext));
     if obj_path.is_file() {
         return Ok(obj_path);
     }
 
     let seq = TMP_C_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp_rt = cache_dir.join(format!("mora_rt_src_{}_{}.c", std::process::id(), seq));
-    let tmp_obj = cache_dir.join(format!("mora_rt_tmp_{}_{}.o", std::process::id(), seq));
+    let tmp_obj = cache_dir.join(format!("mora_rt_tmp_{}_{}.{}", std::process::id(), seq, obj_ext));
     fs::write(&tmp_rt, emit_c99_runtime_unit())
         .map_err(|e| BuildError::Io(format!("gagal menulis runtime C sementara: {}", e)))?;
 
     let mut cmd = Command::new(cc_bin);
-    cmd.arg("-std=c99").arg("-O3");
-    if !is_windows {
-        cmd.arg("-pthread");
+    if is_msvc {
+        cmd.arg("/nologo")
+            .arg("/O2")
+            .arg("/std:c11")
+            .arg("/c")
+            .arg(&tmp_rt)
+            .arg(format!("/Fo:{}", tmp_obj.display()));
+    } else {
+        cmd.arg("-std=c99").arg("-O3");
+        if !is_windows {
+            cmd.arg("-pthread");
+        }
+        if !portable {
+            cmd.arg("-march=native");
+        }
+        if shared && !is_windows {
+            cmd.arg("-fPIC");
+        }
+        cmd.arg("-c").arg(&tmp_rt).arg("-o").arg(&tmp_obj);
     }
-    if !portable {
-        cmd.arg("-march=native");
-    }
-    if shared && !is_windows {
-        cmd.arg("-fPIC");
-    }
-    cmd.arg("-c").arg(&tmp_rt).arg("-o").arg(&tmp_obj);
     let output = cmd.output();
     let _ = fs::remove_file(&tmp_rt);
 
     match output {
-        Ok(out) if out.status.success() => {
-            if let Err(err) = fs::rename(&tmp_obj, &obj_path) {
-                let _ = fs::remove_file(&tmp_obj);
-                if !obj_path.is_file() {
-                    return Err(BuildError::Io(format!(
-                        "gagal menyimpan cache object runtime '{}': {}",
-                        obj_path.display(),
-                        err
-                    )));
-                }
-            }
-            Ok(obj_path)
-        }
+        Ok(out) if out.status.success() => finalize_cached_obj(&tmp_obj, &obj_path),
         Ok(out) => {
             let _ = fs::remove_file(&tmp_obj);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let detail = if stderr.trim().is_empty() { stdout } else { stderr };
             Err(BuildError::Io(format!(
                 "kompilasi cache runtime C99 gagal (exit {:?}): {}",
                 out.status.code(),
-                String::from_utf8_lossy(&out.stderr)
+                detail
             )))
         }
         Err(e) => {
@@ -410,6 +576,15 @@ pub(super) fn invoke_c_compiler_with(
         std::env::temp_dir().join(format!("mora_aot_{}_{}.{}", std::process::id(), seq, ext));
     fs::write(&tmp_c, c_code)
         .map_err(|e| BuildError::Io(format!("gagal menulis file C sementara: {}", e)))?;
+
+    let msvc_obj_dir = if is_msvc && !matches!(gpu, GpuTarget::Cuda | GpuTarget::Metal) {
+        let dir =
+            std::env::temp_dir().join(format!("mora_aot_obj_{}_{}", std::process::id(), seq));
+        let _ = fs::create_dir_all(&dir);
+        Some(dir)
+    } else {
+        None
+    };
 
     let mut cmd = match gpu {
         GpuTarget::Cuda => {
@@ -463,27 +638,38 @@ pub(super) fn invoke_c_compiler_with(
                 links,
                 gpu,
             );
+            if let Some(dir) = &msvc_obj_dir {
+                c.arg(format!("/Fo:{}/", dir.display()));
+            }
             c
         }
     };
     let status = cmd.output();
 
     let _ = fs::remove_file(&tmp_c);
+    if let Some(dir) = msvc_obj_dir {
+        let _ = fs::remove_dir_all(dir);
+    }
 
     match status {
         Ok(out) if out.status.success() => Ok(()),
-        Ok(out) => Err(BuildError::Io(format!(
-            "kompilasi {} gagal (exit {:?}): {}",
-            if matches!(gpu, GpuTarget::Cuda) {
-                "CUDA"
-            } else if matches!(gpu, GpuTarget::Metal) {
-                "Metal"
-            } else {
-                "C99"
-            },
-            out.status.code(),
-            String::from_utf8_lossy(&out.stderr)
-        ))),
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let detail = if stderr.trim().is_empty() { stdout } else { stderr };
+            Err(BuildError::Io(format!(
+                "kompilasi {} gagal (exit {:?}): {}",
+                if matches!(gpu, GpuTarget::Cuda) {
+                    "CUDA"
+                } else if matches!(gpu, GpuTarget::Metal) {
+                    "Metal"
+                } else {
+                    "C99"
+                },
+                out.status.code(),
+                detail
+            )))
+        }
         Err(e) => {
             let hint = match gpu {
                 GpuTarget::Cuda => {

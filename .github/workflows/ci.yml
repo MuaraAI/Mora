@@ -69,11 +69,18 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Configure MSVC developer environment (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
       - name: Check all targets
         run: cargo check --locked --all-targets
 
       - name: Run library unit tests
         run: cargo test --locked --lib
+
+      - name: Run Native AOT integration tests
+        run: cargo test --locked --test native_aot -- --test-threads=4
 
       - name: Build slim and full release binaries
         run: |

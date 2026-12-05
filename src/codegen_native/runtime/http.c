@@ -1,4 +1,7 @@
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#define MORA_SOCK_WIN 1
+#else
+#define MORA_SOCK_WIN 0
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -96,23 +99,67 @@ static const char *mora_http_status_reason(int64_t status) {
     }
 }
 
-#if !defined(_WIN32)
-
 #define MORA_HTTP_MAX_CLIENTS 256
 #define MORA_HTTP_MAX_HEADER_BYTES (64u * 1024u)
 #define MORA_HTTP_MAX_BODY_BYTES (10u * 1024u * 1024u)
 
+#if defined(_WIN32)
+typedef SOCKET mora_sock_t;
+typedef WSAPOLLFD MoraPollFd;
+typedef ULONG MoraNfds;
+typedef int mora_sock_io_t;
+#define MORA_INVALID_SOCK INVALID_SOCKET
+#define mora_sock_valid(s) ((s) != INVALID_SOCKET)
+#define mora_sock_close(s) closesocket(s)
+#define mora_sock_poll(p, n, t) WSAPoll((p), (ULONG)(n), (t))
+static bool mora_sock_eintr(void) { return WSAGetLastError() == WSAEINTR; }
+static bool mora_sock_would_block(void) { return WSAGetLastError() == WSAEWOULDBLOCK; }
+static void mora_sock_set_nonblock(mora_sock_t s) {
+    u_long nb = 1u;
+    (void)ioctlsocket(s, FIONBIO, &nb);
+}
+static void mora_sock_init_once(void) {
+    static bool initialized = false;
+    if (!initialized) {
+        WSADATA wsa;
+        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+            fprintf(stderr, "error[E0401]: WSAStartup gagal: %d\n", WSAGetLastError());
+            exit(1);
+        }
+        initialized = true;
+    }
+}
+#else
+typedef int mora_sock_t;
+typedef struct pollfd MoraPollFd;
+typedef nfds_t MoraNfds;
+typedef ssize_t mora_sock_io_t;
+#define MORA_INVALID_SOCK (-1)
+#define mora_sock_valid(s) ((s) >= 0)
+#define mora_sock_close(s) close(s)
+#define mora_sock_poll(p, n, t) poll((p), (n), (t))
+static bool mora_sock_eintr(void) { return errno == EINTR; }
+static bool mora_sock_would_block(void) { return errno == EAGAIN || errno == EWOULDBLOCK; }
+static void mora_sock_set_nonblock(mora_sock_t s) {
+    int fl = fcntl(s, F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(s, F_SETFL, fl | O_NONBLOCK);
+}
+static void mora_sock_init_once(void) {
+    signal(SIGPIPE, SIG_IGN);
+}
+#endif
+
 typedef struct {
-    int fd;
+    mora_sock_t fd;
     char *rbuf;
     size_t rlen;
     size_t rcap;
 } MoraHttpClient;
 
 static void mora_http_client_close(MoraHttpClient *c) {
-    if (c->fd >= 0) {
-        close(c->fd);
-        c->fd = -1;
+    if (mora_sock_valid(c->fd)) {
+        mora_sock_close(c->fd);
+        c->fd = MORA_INVALID_SOCK;
     }
     free(c->rbuf);
     c->rbuf = NULL;
@@ -120,21 +167,27 @@ static void mora_http_client_close(MoraHttpClient *c) {
     c->rcap = 0;
 }
 
-static bool mora_http_write_all(int fd, const char *data, size_t len) {
+static bool mora_http_write_all(mora_sock_t fd, const char *data, size_t len) {
     size_t sent = 0;
     while (sent < len) {
-        ssize_t n = send(fd, data + sent, len - sent, 0);
+        size_t rem = len - sent;
+        if (rem > 65536u) rem = 65536u;
+#if defined(_WIN32)
+        mora_sock_io_t n = send(fd, data + sent, (int)rem, 0);
+#else
+        mora_sock_io_t n = send(fd, data + sent, rem, 0);
+#endif
         if (n > 0) {
             sent += (size_t)n;
             continue;
         }
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            struct pollfd pfd;
+        if (n < 0 && mora_sock_eintr()) continue;
+        if (n < 0 && mora_sock_would_block()) {
+            MoraPollFd pfd;
             pfd.fd = fd;
             pfd.events = POLLOUT;
             pfd.revents = 0;
-            if (poll(&pfd, 1, 5000) <= 0) return false;
+            if (mora_sock_poll(&pfd, 1, 5000) <= 0) return false;
             continue;
         }
         return false;
@@ -142,7 +195,7 @@ static bool mora_http_write_all(int fd, const char *data, size_t len) {
     return true;
 }
 
-static void mora_http_send_simple(int fd, int64_t status, const char *body, bool keep_alive) {
+static void mora_http_send_simple(mora_sock_t fd, int64_t status, const char *body, bool keep_alive) {
     const char *b = body ? body : "";
     size_t blen = strlen(b);
     MoraStrBuf sb;
@@ -381,7 +434,8 @@ static int mora_http_try_dispatch_client(
     return ok ? 1 : -1;
 }
 
-static int mora_http_listen_tcp(const char *addr) {
+static mora_sock_t mora_http_listen_tcp(const char *addr) {
+    mora_sock_init_once();
     const char *raw = addr ? addr : "127.0.0.1:8080";
     char host[256];
     char port[32];
@@ -421,29 +475,41 @@ static int mora_http_listen_tcp(const char *addr) {
     struct addrinfo *res = NULL;
     int gai = getaddrinfo(host, port, &hints, &res);
     if (gai != 0 || !res) {
+#if defined(_WIN32)
+        fprintf(stderr, "error[E0401]: gagal resolve alamat '%s': %s\n", raw, gai_strerrorA(gai));
+#else
         fprintf(stderr, "error[E0401]: gagal resolve alamat '%s': %s\n", raw, gai_strerror(gai));
+#endif
         exit(1);
     }
 
-    int listen_fd = -1;
+    mora_sock_t listen_fd = MORA_INVALID_SOCK;
     for (struct addrinfo *rp = res; rp != NULL; rp = rp->ai_next) {
-        int fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
-        if (fd < 0) continue;
+        mora_sock_t fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+        if (!mora_sock_valid(fd)) continue;
         int opt = 1;
-        (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-        if (bind(fd, rp->ai_addr, rp->ai_addrlen) == 0 && listen(fd, 1024) == 0) {
+        (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+#if defined(_WIN32)
+        int alen = (int)rp->ai_addrlen;
+#else
+        socklen_t alen = rp->ai_addrlen;
+#endif
+        if (bind(fd, rp->ai_addr, alen) == 0 && listen(fd, 1024) == 0) {
             listen_fd = fd;
             break;
         }
-        close(fd);
+        mora_sock_close(fd);
     }
     freeaddrinfo(res);
-    if (listen_fd < 0) {
+    if (!mora_sock_valid(listen_fd)) {
+#if defined(_WIN32)
+        fprintf(stderr, "error[E0401]: gagal bind TCP di '%s': Win32 socket error %d\n", raw, WSAGetLastError());
+#else
         fprintf(stderr, "error[E0401]: gagal bind TCP di '%s': %s\n", raw, strerror(errno));
+#endif
         exit(1);
     }
-    int flags = fcntl(listen_fd, F_GETFL, 0);
-    if (flags >= 0) (void)fcntl(listen_fd, F_SETFL, flags | O_NONBLOCK);
+    mora_sock_set_nonblock(listen_fd);
     return listen_fd;
 }
 
@@ -454,22 +520,21 @@ static void mora_http_serve_raw(
     int64_t workers
 ) {
     (void)workers;
-    signal(SIGPIPE, SIG_IGN);
-    int listen_fd = mora_http_listen_tcp(addr);
+    mora_sock_t listen_fd = mora_http_listen_tcp(addr);
 
     MoraHttpClient clients[MORA_HTTP_MAX_CLIENTS];
     for (int i = 0; i < MORA_HTTP_MAX_CLIENTS; i++) {
-        clients[i].fd = -1;
+        clients[i].fd = MORA_INVALID_SOCK;
         clients[i].rbuf = NULL;
         clients[i].rlen = 0;
         clients[i].rcap = 0;
     }
 
-    struct pollfd pfds[MORA_HTTP_MAX_CLIENTS + 1];
+    MoraPollFd pfds[MORA_HTTP_MAX_CLIENTS + 1];
     int slot_idx[MORA_HTTP_MAX_CLIENTS + 1];
 
     for (;;) {
-        nfds_t nfds = 0;
+        MoraNfds nfds = 0;
         pfds[nfds].fd = listen_fd;
         pfds[nfds].events = POLLIN;
         pfds[nfds].revents = 0;
@@ -477,7 +542,7 @@ static void mora_http_serve_raw(
         nfds++;
 
         for (int i = 0; i < MORA_HTTP_MAX_CLIENTS; i++) {
-            if (clients[i].fd >= 0) {
+            if (mora_sock_valid(clients[i].fd)) {
                 pfds[nfds].fd = clients[i].fd;
                 pfds[nfds].events = POLLIN;
                 pfds[nfds].revents = 0;
@@ -486,39 +551,38 @@ static void mora_http_serve_raw(
             }
         }
 
-        int prc = poll(pfds, nfds, -1);
+        int prc = mora_sock_poll(pfds, nfds, -1);
         if (prc < 0) {
-            if (errno == EINTR) continue;
+            if (mora_sock_eintr()) continue;
             break;
         }
 
         if (pfds[0].revents & POLLIN) {
             for (;;) {
-                int cfd = accept(listen_fd, NULL, NULL);
-                if (cfd < 0) {
-                    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
+                mora_sock_t cfd = accept(listen_fd, NULL, NULL);
+                if (!mora_sock_valid(cfd)) {
+                    if (mora_sock_would_block() || mora_sock_eintr()) break;
                     break;
                 }
                 int slot = -1;
                 for (int i = 0; i < MORA_HTTP_MAX_CLIENTS; i++) {
-                    if (clients[i].fd < 0) { slot = i; break; }
+                    if (!mora_sock_valid(clients[i].fd)) { slot = i; break; }
                 }
                 if (slot < 0) {
-                    close(cfd);
+                    mora_sock_close(cfd);
                     continue;
                 }
-                int fl = fcntl(cfd, F_GETFL, 0);
-                if (fl >= 0) (void)fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+                mora_sock_set_nonblock(cfd);
                 int nodelay = 1;
-                (void)setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+                (void)setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
                 clients[slot].fd = cfd;
                 clients[slot].rlen = 0;
             }
         }
 
-        for (nfds_t k = 1; k < nfds; k++) {
+        for (MoraNfds k = 1; k < nfds; k++) {
             int i = slot_idx[k];
-            if (i < 0 || clients[i].fd < 0) continue;
+            if (i < 0 || !mora_sock_valid(clients[i].fd)) continue;
             short rev = pfds[k].revents;
             if (rev & (POLLERR | POLLNVAL)) {
                 mora_http_client_close(&clients[i]);
@@ -528,7 +592,11 @@ static void mora_http_serve_raw(
                 bool closed = false;
                 char tmp[4096];
                 for (;;) {
-                    ssize_t n = recv(clients[i].fd, tmp, sizeof(tmp), 0);
+#if defined(_WIN32)
+                    mora_sock_io_t n = recv(clients[i].fd, tmp, (int)sizeof(tmp), 0);
+#else
+                    mora_sock_io_t n = recv(clients[i].fd, tmp, sizeof(tmp), 0);
+#endif
                     if (n > 0) {
                         size_t need = clients[i].rlen + (size_t)n;
                         if (need > clients[i].rcap) {
@@ -549,13 +617,13 @@ static void mora_http_serve_raw(
                         closed = true;
                         break;
                     } else {
-                        if (errno == EINTR) continue;
-                        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                        if (mora_sock_eintr()) continue;
+                        if (mora_sock_would_block()) break;
                         closed = true;
                         break;
                     }
                 }
-                if (clients[i].fd >= 0 && clients[i].rlen > 0) {
+                if (mora_sock_valid(clients[i].fd) && clients[i].rlen > 0) {
                     for (;;) {
                         bool ka = false;
                         int drc = mora_http_try_dispatch_client(pool, &clients[i], handler, &ka);
@@ -573,7 +641,7 @@ static void mora_http_serve_raw(
                         if (clients[i].rlen == 0) break;
                     }
                 }
-                if (closed && clients[i].fd >= 0) {
+                if (closed && mora_sock_valid(clients[i].fd)) {
                     mora_http_client_close(&clients[i]);
                 }
             }
@@ -583,20 +651,5 @@ static void mora_http_serve_raw(
     for (int i = 0; i < MORA_HTTP_MAX_CLIENTS; i++) {
         mora_http_client_close(&clients[i]);
     }
-    close(listen_fd);
+    mora_sock_close(listen_fd);
 }
-
-#else
-
-static void mora_http_serve_raw(
-    MoraArenaPool *pool,
-    const char *addr,
-    MoraHttpHandlerFn handler,
-    int64_t workers
-) {
-    (void)pool; (void)addr; (void)handler; (void)workers;
-    fprintf(stderr, "error[E0401]: http.serve native belum didukung di Windows\n");
-    exit(1);
-}
-
-#endif

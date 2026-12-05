@@ -525,3 +525,58 @@ fn main() {
         assert!(!user_unit.contains("mora_arena_add_slab"));
         assert!(user_unit.contains("mora_fn_main("));
     }
+
+    #[test]
+    fn emit_windows_native_runtime_guards_and_driver_links() {
+        let code = r#"
+fn handle(req: Request) -> Response {
+    return http.text(200, "ok")
+}
+
+fn main() {
+    let entries = fs.list_dir(".")
+    let p = proc.run("echo", ["hi"])
+    print(len(entries))
+    print(p.status)
+    http.serve("127.0.0.1:0", handle, 1)
+}
+"#;
+        let src = SourceFile::new("win_parity.mr", code);
+        let checked = check_source("win_parity.mr", code).unwrap();
+        let mut ir = lower_program(&src, &checked).unwrap();
+        let _ = plan_arenas(&mut ir);
+        let c = emit_c99(&ir);
+
+        assert!(c.contains("_O_BINARY"));
+        assert!(c.contains("CreateProcessA"));
+        assert!(c.contains("FindFirstFileA"));
+        assert!(c.contains("WSAStartup"));
+        assert!(c.contains("WSAPoll"));
+
+        let mut msvc_cmd = std::process::Command::new("cl.exe");
+        super::driver::configure_c_compiler_args(
+            &mut msvc_cmd,
+            true,
+            true,
+            std::path::Path::new("tmp.c"),
+            std::path::Path::new("out.exe"),
+            false,
+            false,
+            false,
+            &[
+                "/I/inc/sqlite".to_string(),
+                "rt.obj".to_string(),
+                "ws2_32".to_string(),
+                "bcrypt".to_string(),
+            ],
+            crate::gpu::GpuTarget::None,
+        );
+        let msvc_args: Vec<String> = msvc_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(msvc_args.contains(&"/I/inc/sqlite".to_string()));
+        assert!(msvc_args.contains(&"rt.obj".to_string()));
+        assert!(msvc_args.contains(&"ws2_32.lib".to_string()));
+        assert!(msvc_args.contains(&"bcrypt.lib".to_string()));
+    }

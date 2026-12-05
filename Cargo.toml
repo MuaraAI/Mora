@@ -23,7 +23,7 @@ path = "src/bin/mora_rt.rs"
 default = ["cli", "tls", "sqlite"]
 cli = ["dep:clap"]
 tls = ["dep:reqwest"]
-sqlite = ["dep:rusqlite"]
+sqlite = ["dep:rusqlite", "dep:libsqlite3-sys"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"], optional = true }
@@ -33,6 +33,7 @@ getrandom = "0.2"
 tokio = { version = "1", features = ["rt", "macros", "time", "net", "io-util", "sync", "signal"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 rusqlite = { version = "0.33.0", features = ["bundled"], optional = true }
+libsqlite3-sys = { version = "0.31.0", features = ["bundled"], optional = true }
 
 [profile.release]
 opt-level = "z"
