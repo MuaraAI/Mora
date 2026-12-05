@@ -1,14 +1,14 @@
-/* Mora Download Page - OS Installer Tabs, Verified v0.4.0 Release Matrix & Editor LSP Guides */
+/* Mora Download Page - OS Installer Tabs, Verified v0.4.1 Release Matrix & Editor LSP Guides */
 
 (function () {
   "use strict";
 
-  var RELEASE_BASE = "https://github.com/MuaraAI/Mora/releases/download/v0.4.0/";
+  var RELEASE_BASE = "https://github.com/MuaraAI/Mora/releases/download/v0.4.1/";
 
   var DL_I18N = {
     en: {
-      "dl.eyebrow": "Download / v0.4.0",
-      "dl.title": "Install Mora v0.4.0",
+      "dl.eyebrow": "Download / v0.4.1",
+      "dl.title": "Install Mora v0.4.1",
       "dl.lead": "Prebuilt static archives, Debian & Arch packages, Windows installer, Homebrew tap, full SHA-256 checksums, and LSP setup across 8 editors.",
       "dl.pickEyebrow": "Quick Install",
       "dl.pickTitle": "Select your operating system",
@@ -17,7 +17,7 @@
       "dl.szRt": "Standalone bytecode bundle host with SQLite, HTTP keep-alive + TLS, MCP, and vector math.",
       "dl.szSlim": "Built with --no-default-features for compact CLI distribution (69.2% smaller than full CLI).",
       "dl.matEyebrow": "Release Artifacts",
-      "dl.matTitle": "v0.4.0 Release Matrix & SHA-256 Checksums",
+      "dl.matTitle": "v0.4.1 Release Matrix & SHA-256 Checksums",
       "dl.colAsset": "Asset",
       "dl.colTarget": "Target / Format",
       "dl.colSize": "Size",
@@ -25,8 +25,8 @@
       "dl.edTitle": "Configure mora lsp across 8 editors"
     },
     id: {
-      "dl.eyebrow": "Unduh / v0.4.0",
-      "dl.title": "Pasang Mora v0.4.0",
+      "dl.eyebrow": "Unduh / v0.4.1",
+      "dl.title": "Pasang Mora v0.4.1",
       "dl.lead": "Arsip statis siap pakai, paket Debian & Arch, installer Windows, Homebrew tap, checksum SHA-256 penuh, dan panduan LSP untuk 8 editor.",
       "dl.pickEyebrow": "Pasang Cepat",
       "dl.pickTitle": "Pilih sistem operasi Anda",
@@ -35,7 +35,7 @@
       "dl.szRt": "Host bundel bytecode mandiri dengan SQLite, HTTP keep-alive + TLS, MCP, dan operasi vektor.",
       "dl.szSlim": "Dikompilasi dengan --no-default-features untuk distribusi CLI ringkas (69.2% lebih kecil).",
       "dl.matEyebrow": "Artefak Rilis",
-      "dl.matTitle": "Matriks Rilis v0.4.0 & Checksum SHA-256",
+      "dl.matTitle": "Matriks Rilis v0.4.1 & Checksum SHA-256",
       "dl.colAsset": "Aset",
       "dl.colTarget": "Target / Format",
       "dl.colSize": "Ukuran",
@@ -57,8 +57,8 @@
     },
     windows: {
       cmd: "irm https://mora.muaraai.com/install.ps1 | iex",
-      noteEn: "Run in PowerShell to install automatically, or download mora-0.4.0-setup-x86_64.exe / mora-0.4.0-x86_64-pc-windows-msvc.zip from the table below.",
-      noteId: "Jalankan di PowerShell untuk pemasangan otomatis, atau unduh mora-0.4.0-setup-x86_64.exe / mora-0.4.0-x86_64-pc-windows-msvc.zip dari tabel di bawah."
+      noteEn: "Run in PowerShell to install automatically, or download mora-0.4.1-setup-x86_64.exe / mora-0.4.1-x86_64-pc-windows-msvc.zip from the table below.",
+      noteId: "Jalankan di PowerShell untuk pemasangan otomatis, atau unduh mora-0.4.1-setup-x86_64.exe / mora-0.4.1-x86_64-pc-windows-msvc.zip dari tabel di bawah."
     },
     source: {
       cmd: "git clone https://github.com/MuaraAI/Mora.git && cd Mora && cargo build --release",
@@ -68,23 +68,23 @@
   };
 
   var ASSETS = [
-    ["mora-0.4.0-x86_64-unknown-linux-gnu.tar.gz", "Linux x86_64 (tar.gz)", "5.35 MiB", "db5f16a34a0a2c10b3c5c56d9ac117c0b6b554dcb81cfca2a17286fc0741fd45"],
-    ["mora-0.4.0-aarch64-unknown-linux-gnu.tar.gz", "Linux AArch64 (tar.gz)", "5.19 MiB", "0f5274d0b12105d3ddd60d404f7ab092fa4b983419a6bc3f295b18df805b9d6e"],
-    ["mora-0.4.0-aarch64-apple-darwin.tar.gz", "macOS Apple Silicon (tar.gz)", "4.76 MiB", "28c75765f76bdee127aa8d997059fbb258b4e419915436d1974ae4bd9d105c84"],
-    ["mora-0.4.0-x86_64-apple-darwin.tar.gz", "macOS Intel x86_64 (tar.gz)", "5.03 MiB", "0e85a99dc66e73c89cd5921d197818483255cf5240e3ac959cae41c063642499"],
-    ["mora-0.4.0-setup-x86_64.exe", "Windows x86_64 Installer", "3.84 MiB", "429d2f684ba8fce6e1ede250e44979fa217a98ab42cc52d5dbe8176c347efb54"],
-    ["mora-0.4.0-x86_64-pc-windows-msvc.zip", "Windows x86_64 Portable (zip)", "5.04 MiB", "57df05791e4c927a47804b6e80f989ef6124fbbcdd389209201d90c879b28de6"],
-    ["mora_0.4.0_amd64.deb", "Debian / Ubuntu amd64 (.deb)", "2.20 MiB", "28c9f19e0ece0204ed64a6bc1682d677b2e517de80c3c04fef12dded1c3878aa"],
-    ["mora_0.4.0_arm64.deb", "Debian / Ubuntu arm64 (.deb)", "2.17 MiB", "c30676b645d20f36c0bd13932b044cd2dd71695ebb0ddfd553e494e0ed3209e8"],
-    ["mora-0.4.0-1-x86_64.pkg.tar.zst", "Arch Linux x86_64 (.pkg.tar.zst)", "2.18 MiB", "c253df4d3b4bb0a38760d4ab86048fff204251eb6b0c59c1d9375e44e80e954e"],
-    ["mora-0.4.0-1-aarch64.pkg.tar.zst", "Arch Linux AArch64 (.pkg.tar.zst)", "2.16 MiB", "923f75e1d42f8057ac30b8c258fe54ef4bcf11b210eb1643e2168e6c3c2b3ad6"],
-    ["mora-lang-0.4.0.vsix", "VS Code / Cursor Extension (.vsix)", "20.16 KiB", "3e1316cfd51d44ee95e076d19f87271149c3ccff707b2176138a329441d2b960"]
+    ["mora-0.4.1-x86_64-unknown-linux-gnu.tar.gz", "Linux x86_64 (tar.gz)", "5.38 MiB", "4449e040c19793a1fe7e23ace35d67e8b1fdb19929cc54a029629e79d038660e"],
+    ["mora-0.4.1-aarch64-unknown-linux-gnu.tar.gz", "Linux AArch64 (tar.gz)", "5.22 MiB", "6320e84c5cbc32d6431e99afdd207b7565439ee2648ea2f3cdeca9ca3b96ab76"],
+    ["mora-0.4.1-aarch64-apple-darwin.tar.gz", "macOS Apple Silicon (tar.gz)", "4.78 MiB", "ec2230c3885e3a62303ace26366f448b7e3247b5999dbe5990a5e43c43e8e2a2"],
+    ["mora-0.4.1-x86_64-apple-darwin.tar.gz", "macOS Intel x86_64 (tar.gz)", "5.06 MiB", "172da5ad623106b50a29999725275b8d5f601632ea28ba844ad2cc86035a3169"],
+    ["mora-0.4.1-setup-x86_64.exe", "Windows x86_64 Installer", "3.85 MiB", "fb068c4e8a5e3395b35158fbba4c8fa281536adda466f3a3b60d0153dc31c372"],
+    ["mora-0.4.1-x86_64-pc-windows-msvc.zip", "Windows x86_64 Portable (zip)", "5.07 MiB", "5981da000dd3bbae43dc05d6d326b68e2745bcec43cc1e69031745a6ff2e4f01"],
+    ["mora_0.4.1_amd64.deb", "Debian / Ubuntu amd64 (.deb)", "2.21 MiB", "ba5fc031709a99532a1bf145d527dbeaa2eaa7fc3628d040c61c140850579617"],
+    ["mora_0.4.1_arm64.deb", "Debian / Ubuntu arm64 (.deb)", "2.18 MiB", "6d767529450713433509f01170d214cfb97657e9fcccf262685b39ce586edaa5"],
+    ["mora-0.4.1-1-x86_64.pkg.tar.zst", "Arch Linux x86_64 (.pkg.tar.zst)", "2.19 MiB", "e95e445bff2f46d01e9c9f678ccb476c7b2f2c5b93f626dadadee015868689dd"],
+    ["mora-0.4.1-1-aarch64.pkg.tar.zst", "Arch Linux AArch64 (.pkg.tar.zst)", "2.17 MiB", "d663f545de7ad83c9212b7983af80e5e351826145766c4e2174c7162a6034185"],
+    ["mora-lang-0.4.1.vsix", "VS Code / Cursor Extension (.vsix)", "20.16 KiB", "c473d2828c1b9f7dba62a0173bdf37fb648654fda194489445c9cf7f2c8a0e7d"]
   ];
 
   var EDITORS = {
     vscode: {
-      title: "VS Code / Cursor (mora-lang-0.4.0.vsix)",
-      code: "code --install-extension mora-lang-0.4.0.vsix\n# Includes .mr TextMate grammar, snippets, and auto-launches `mora lsp`"
+      title: "VS Code / Cursor (mora-lang-0.4.1.vsix)",
+      code: "code --install-extension mora-lang-0.4.1.vsix\n# Includes .mr TextMate grammar, snippets, and auto-launches `mora lsp`"
     },
     neovim: {
       title: "Neovim (nvim-lspconfig)",
