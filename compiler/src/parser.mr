@@ -204,6 +204,9 @@ fn p_parse_type_ann(filename: str, tokens: list[Token], start: i64) -> Result[Pa
     if name == "ProcResult" {
         return Ok(ParseTypeRes { ty: TypeAnn::TProcResult, pos: pos })
     }
+    if name == "Bytes" {
+        return Ok(ParseTypeRes { ty: TypeAnn::TBytes, pos: pos })
+    }
     if name == "list" {
         pos = p_expect_kind(filename, tokens, pos, TokKind::LBracket, false)?
         let inner = p_parse_type_ann(filename, tokens, pos)?

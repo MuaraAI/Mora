@@ -8,6 +8,7 @@ enum MType {
     TStr
     TVoid
     TProcResult
+    TBytes
     TList(list[MType])
     TMap(list[MType])
     TOption(list[MType])
@@ -86,6 +87,7 @@ fn c_mtype_str(t: MType) -> str {
         MType::TStr => "str"
         MType::TVoid => "void"
         MType::TProcResult => "ProcResult"
+        MType::TBytes => "Bytes"
         MType::TList(xs) => "list[" + c_mtype_str(xs[0]) + "]"
         MType::TMap(xs) => "map[" + c_mtype_str(xs[0]) + ", " + c_mtype_str(xs[1]) + "]"
         MType::TOption(xs) => "Option[" + c_mtype_str(xs[0]) + "]"
@@ -119,6 +121,7 @@ fn c_resolve_type_ctx(ann: TypeAnn, ctx_kind: str, schemas: map[str, SchemaInfo]
         TypeAnn::TStr => Ok(TypeResolveRes { ty: MType::TStr, sig_syms: sig_syms, runtime_syms: runtime_syms })
         TypeAnn::TVoid => Ok(TypeResolveRes { ty: MType::TVoid, sig_syms: sig_syms, runtime_syms: runtime_syms })
         TypeAnn::TProcResult => Ok(TypeResolveRes { ty: MType::TProcResult, sig_syms: sig_syms, runtime_syms: runtime_syms })
+        TypeAnn::TBytes => Ok(TypeResolveRes { ty: MType::TBytes, sig_syms: sig_syms, runtime_syms: runtime_syms })
         TypeAnn::TList(xs) => {
             let inner = c_resolve_type_ctx(xs[0], ctx_kind, schemas, enums, sig_syms, runtime_syms)?
             let pair: list[MType] = [inner.ty]
@@ -667,6 +670,40 @@ fn c_check_dim_eq(ctx_name: str, d1: Dim, d2: Dim) -> Result[bool, str] {
 }
 
 fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Result[MType, str] {
+    if ns == "bytes" {
+        if method == "alloc" {
+            if args.len() != 1 {
+                return Err("bytes.alloc expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+            if a0 != MType::TI64 {
+                return Err("bytes.alloc expects i64 size")
+            }
+            return Ok(MType::TBytes)
+        }
+        if method == "from_str" || method == "from_hex" {
+            if args.len() != 1 {
+                return Err("bytes." + method + " expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("bytes." + method + " expects str")
+            }
+            return Ok(MType::TBytes)
+        }
+        if method == "from_list" {
+            if args.len() != 1 {
+                return Err("bytes.from_list expects 1 argument")
+            }
+            let li: list[MType] = [MType::TI64]
+            let exp_l = MType::TList(li)
+            let a0 = c_check_expr(ctx, args[0], Some(exp_l))?
+            if a0 != exp_l {
+                return Err("bytes.from_list expects list[i64]")
+            }
+            return Ok(MType::TBytes)
+        }
+    }
     if ns == "str" {
         if method == "split" {
             if args.len() != 2 {
@@ -762,6 +799,27 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
     }
 
     if ns == "fs" {
+        if method == "read_bytes" {
+            if args.len() != 1 {
+                return Err("fs.read_bytes expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("fs.read_bytes expects str path")
+            }
+            return Ok(MType::TBytes)
+        }
+        if method == "write_bytes" {
+            if args.len() != 2 {
+                return Err("fs.write_bytes expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TBytes))?
+            if a0 != MType::TStr || a1 != MType::TBytes {
+                return Err("fs.write_bytes expects (str, Bytes)")
+            }
+            return Ok(MType::TVoid)
+        }
         if method == "read" {
             if args.len() != 1 {
                 return Err("fs.read expects 1 argument")
@@ -1152,6 +1210,66 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
                     }
                     return Err("unknown method ." + method + "() on str")
                 }
+                MType::TBytes => {
+                    if method == "len" && args.len() == 0 {
+                        return Ok(MType::TI64)
+                    }
+                    if method == "get" {
+                        if args.len() != 1 {
+                            return Err(".get() expects 1 argument")
+                        }
+                        let ai = c_check_expr(ctx, args[0], Some(MType::TI64))?
+                        if ai != MType::TI64 {
+                            return Err("Bytes.get() index must be i64")
+                        }
+                        return Ok(MType::TI64)
+                    }
+                    if method == "set" {
+                        let _ = c_check_root_mut(ctx, obj_expr)?
+                        if args.len() != 2 {
+                            return Err(".set() expects 2 arguments")
+                        }
+                        let ai = c_check_expr(ctx, args[0], Some(MType::TI64))?
+                        let av = c_check_expr(ctx, args[1], Some(MType::TI64))?
+                        if ai != MType::TI64 || av != MType::TI64 {
+                            return Err("Bytes.set() expects (i64, i64)")
+                        }
+                        return Ok(MType::TVoid)
+                    }
+                    if method == "push" {
+                        let _ = c_check_root_mut(ctx, obj_expr)?
+                        if args.len() != 1 {
+                            return Err(".push() expects 1 argument")
+                        }
+                        let av = c_check_expr(ctx, args[0], Some(MType::TI64))?
+                        if av != MType::TI64 {
+                            return Err("Bytes.push() expects i64")
+                        }
+                        return Ok(MType::TVoid)
+                    }
+                    if method == "slice" {
+                        if args.len() != 2 {
+                            return Err(".slice() expects 2 arguments")
+                        }
+                        let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+                        let a1 = c_check_expr(ctx, args[1], Some(MType::TI64))?
+                        if a0 != MType::TI64 || a1 != MType::TI64 {
+                            return Err("Bytes.slice() expects (i64, i64)")
+                        }
+                        return Ok(MType::TBytes)
+                    }
+                    if method == "to_str" && args.len() == 0 {
+                        return Ok(MType::TStr)
+                    }
+                    if method == "to_hex" && args.len() == 0 {
+                        return Ok(MType::TStr)
+                    }
+                    if method == "to_list" && args.len() == 0 {
+                        let li: list[MType] = [MType::TI64]
+                        return Ok(MType::TList(li))
+                    }
+                    return Err("unknown method ." + method + "() on Bytes")
+                }
                 MType::TMap(kv) => {
                     let k_ty = kv[0]
                     let v_ty = kv[1]
@@ -1305,7 +1423,8 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
                     MType::TList(_) => Ok(MType::TI64)
                     MType::TMap(_) => Ok(MType::TI64)
                     MType::TStr => Ok(MType::TI64)
-                    _ => Err("len() expects list, map, or str")
+                    MType::TBytes => Ok(MType::TI64)
+                    _ => Err("len() expects list, map, str, or Bytes")
                 }
             }
             if fn_name == "str" {
@@ -2300,8 +2419,8 @@ fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Resul
                 if (lt == MType::TI64 && rt == MType::TI64) || (lt == MType::TF32 && rt == MType::TF32) {
                     return Ok(lt)
                 }
-                if op == "+" && lt == MType::TStr && rt == MType::TStr {
-                    return Ok(MType::TStr)
+                if op == "+" && ((lt == MType::TStr && rt == MType::TStr) || (lt == MType::TBytes && rt == MType::TBytes)) {
+                    return Ok(lt)
                 }
                 match lt {
                     MType::TTensor(ldims) => {
@@ -2391,6 +2510,13 @@ fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Resul
                         return Err("list index must be i64")
                     }
                     return Ok(elems[0])
+                }
+                MType::TBytes => {
+                    let it = c_check_expr(ctx, idxs[0], Some(MType::TI64))?
+                    if it != MType::TI64 {
+                        return Err("Bytes index must be i64")
+                    }
+                    return Ok(MType::TI64)
                 }
                 MType::TMap(kv) => {
                     let kt = c_check_expr(ctx, idxs[0], Some(kv[0]))?
@@ -2591,6 +2717,13 @@ fn c_lvalue_ty(ctx: CheckCtx, target: Expr) -> Result[MType, str] {
                         return Err("list index must be i64")
                     }
                     return Ok(elems[0])
+                }
+                MType::TBytes => {
+                    let it = c_check_expr(ctx, idxs[0], Some(MType::TI64))?
+                    if it != MType::TI64 {
+                        return Err("Bytes index must be i64")
+                    }
+                    return Ok(MType::TI64)
                 }
                 MType::TMap(kv) => {
                     let kt = c_check_expr(ctx, idxs[0], Some(kv[0]))?
