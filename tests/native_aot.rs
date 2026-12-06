@@ -3482,3 +3482,147 @@ fn p47_native_aot_http_download_range_bytes_and_multipart_parity() {
         "16|16|0123456789ABCDEF|12|hello|world|12|true\n"
     );
 }
+
+#[test]
+fn p48_native_aot_http_sse_streaming_parity() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind sse test server");
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let srv_handle = std::thread::spawn(move || {
+        let send_chunk = |stream: &mut std::net::TcpStream, data: &[u8]| {
+            let hdr = format!("{:x}\r\n", data.len());
+            let _ = stream.write_all(hdr.as_bytes());
+            let _ = stream.write_all(data);
+            let _ = stream.write_all(b"\r\n");
+            let _ = stream.flush();
+        };
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream
+                        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                        .ok();
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 2048];
+                    while let Ok(n) = stream.read(&mut tmp) {
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let resp_hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp_hdr.as_bytes());
+                    let _ = stream.flush();
+
+                    send_chunk(
+                        &mut stream,
+                        b"\xEF\xBB\xBF: comment ignored\r\nid: 42\r\nretry: 1500\r\nevent: token\r\ndata: hello\r\ndata: world\r\n\r\n",
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    send_chunk(&mut stream, b"data: second\n\n");
+                    let _ = stream.write_all(b"0\r\n\r\n");
+                    let _ = stream.flush();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let dir = TempDirGuard::new("p48_http_sse");
+    let src_path = dir.file("http_sse_parity.mr");
+    let bin_path = exe_file(&dir, "http_sse_parity_bin");
+
+    let src = format!(
+        r#"fn main() {{
+    let ch = http.sse("http://{addr}/stream", {{"Authorization": "Bearer test"}}, "{{\"q\":1}}", "POST")
+    var out = ""
+    var count = 0
+    while count < 3 {{
+        select {{
+            ch.recv() => ev {{
+                match ev {{
+                    Some(m) => {{
+                        var r = "-"
+                        if m.has("retry") {{ r = m["retry"] }}
+                        out = out + m["event"] + ":" + m["data"] + ":" + m["id"] + ":" + r + ";"
+                        count = count + 1
+                    }},
+                    None => {{
+                        out = out + "EOF"
+                        count = 3
+                    }}
+                }}
+            }}
+        }}
+    }}
+    ch.close()
+    print(out)
+}}"#,
+        addr = addr
+    );
+    fs::write(&src_path, &src).expect("write http_sse_parity.mr");
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&interp.stdout),
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    stop.store(true, Ordering::Relaxed);
+    let _ = srv_handle.join();
+
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "token:hello\nworld:42:1500;message:second:42:-;EOF\n"
+    );
+}

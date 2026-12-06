@@ -184,17 +184,6 @@ pub(super) fn emit_c99_definitions_mode(
         out.push_str(C99_DB_RUNTIME);
         out.push('\n');
     }
-    if uses_http {
-        out.push_str(C99_HTTP_RUNTIME);
-        out.push('\n');
-    }
-    if uses_mcp {
-        if uses_http {
-            out.push_str("#define MORA_HAS_HTTP\n");
-        }
-        out.push_str(C99_MCP_RUNTIME);
-        out.push('\n');
-    }
     if uses_unix {
         out.push_str(C99_UNIX_RUNTIME);
         out.push('\n');
@@ -204,6 +193,20 @@ pub(super) fn emit_c99_definitions_mode(
             out.push_str("#define MORA_HAS_UNIX 1\n");
         }
         out.push_str(C99_CONC_RUNTIME);
+        out.push('\n');
+    }
+    if uses_http {
+        if uses_conc {
+            out.push_str("#define MORA_HAS_CONC 1\n");
+        }
+        out.push_str(C99_HTTP_RUNTIME);
+        out.push('\n');
+    }
+    if uses_mcp {
+        if uses_http {
+            out.push_str("#define MORA_HAS_HTTP\n");
+        }
+        out.push_str(C99_MCP_RUNTIME);
         out.push('\n');
     }
 

@@ -501,6 +501,7 @@ pub enum HttpBinaryOpKind {
     PostBytes,
     MultipartEncode,
     MultipartParse,
+    Sse,
 }
 
 impl fmt::Display for HttpBinaryOpKind {
@@ -511,6 +512,7 @@ impl fmt::Display for HttpBinaryOpKind {
             HttpBinaryOpKind::PostBytes => write!(f, "POST_BYTES"),
             HttpBinaryOpKind::MultipartEncode => write!(f, "MULTIPART_ENCODE"),
             HttpBinaryOpKind::MultipartParse => write!(f, "MULTIPART_PARSE"),
+            HttpBinaryOpKind::Sse => write!(f, "SSE"),
         }
     }
 }
