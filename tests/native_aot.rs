@@ -4783,20 +4783,24 @@ int main(void) {{
     // 2. ffi.dlopen / dlsym / dlclose + ffi.bytes_ptr / bytes_from_ptr parity
     let dl_mr = dir.file("p58_dl.mr");
     let dl_bin = exe_file(&dir, "p58_dl_native");
+    let dl_lib = if cfg!(windows) { "ucrtbase.dll" } else { "" };
     fs::write(
         &dl_mr,
-        r#"
-fn main() {
+        format!(
+            r#"
+fn main() {{
     let b = bytes.from_str("mora-ffi")
     let p = ffi.bytes_ptr(b)
     let b2 = ffi.bytes_from_ptr(p, len(b))
-    let h = ffi.dlopen("")
+    let h = ffi.dlopen("{}")
     let sym = ffi.dlsym(h, "strlen")
     let ok_sym = !ffi.is_null(sym)
     ffi.dlclose(h)
     print(str(!ffi.is_null(p)) + "|" + b2.to_str() + "|" + str(ok_sym))
-}
+}}
 "#,
+            dl_lib
+        ),
     )
     .unwrap();
 

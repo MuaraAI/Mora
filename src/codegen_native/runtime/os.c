@@ -16,6 +16,13 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
+#include <signal.h>
+#ifndef SIGWINCH
+#define SIGWINCH 28
+#endif
 #endif
 
 typedef struct {
