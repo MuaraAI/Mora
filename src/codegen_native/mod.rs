@@ -30,7 +30,7 @@ use serde_helpers::{emit_server_adapters, emit_sys_type_helpers};
 use sys_types::{
     c_type, c_type_mode, emit_c_header_schema_typedefs, emit_composite_typedefs, ir_type_mangle,
     is_c_abi_type, program_uses_conc, program_uses_db, program_uses_http, program_uses_mcp,
-    program_uses_os, program_uses_prod, program_uses_sys, program_uses_unix, type_contains_cow,
+    program_uses_os, program_uses_prod, program_uses_sys, program_uses_unix, program_uses_net, type_contains_cow,
 };
 
 pub(super) static TMP_C_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -46,6 +46,7 @@ const C99_DB_RUNTIME: &str = include_str!("runtime/db.c");
 const C99_HTTP_RUNTIME: &str = include_str!("runtime/http.c");
 const C99_MCP_RUNTIME: &str = include_str!("runtime/mcp.c");
 const C99_UNIX_RUNTIME: &str = include_str!("runtime/unix.c");
+const C99_NET_RUNTIME: &str = include_str!("runtime/net.c");
 const C99_CONC_RUNTIME: &str = include_str!("runtime/conc.c");
 
 #[derive(Debug, Clone, Default)]
@@ -166,6 +167,7 @@ pub(super) fn emit_c99_definitions_mode(
     let uses_http = program_uses_http(program);
     let uses_mcp = program_uses_mcp(program);
     let uses_unix = program_uses_unix(program);
+    let uses_net = program_uses_net(program);
     let uses_conc = program_uses_conc(program);
     let uses_sys = program_uses_sys(program);
     if uses_sys {
@@ -188,9 +190,16 @@ pub(super) fn emit_c99_definitions_mode(
         out.push_str(C99_UNIX_RUNTIME);
         out.push('\n');
     }
+    if uses_net {
+        out.push_str(C99_NET_RUNTIME);
+        out.push('\n');
+    }
     if uses_conc {
         if uses_unix {
             out.push_str("#define MORA_HAS_UNIX 1\n");
+        }
+        if uses_net {
+            out.push_str("#define MORA_HAS_NET 1\n");
         }
         out.push_str(C99_CONC_RUNTIME);
         out.push('\n');

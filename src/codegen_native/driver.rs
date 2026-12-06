@@ -20,7 +20,7 @@ use crate::store::{self, StoreHit};
 use super::{
     emit_c99_runtime_unit, emit_c99_split_user, emit_c99_with_options, emit_c_header,
     NativeBuildOptions, C99_AUTOGRAD_RUNTIME, C99_CONC_RUNTIME, C99_DB_RUNTIME, C99_GGUF_RUNTIME,
-    C99_HTTP_RUNTIME, C99_MCP_RUNTIME, C99_OS_RUNTIME, C99_PROD_RUNTIME, C99_RUNTIME_PREAMBLE,
+    C99_HTTP_RUNTIME, C99_MCP_RUNTIME, C99_NET_RUNTIME, C99_OS_RUNTIME, C99_PROD_RUNTIME, C99_RUNTIME_PREAMBLE,
     C99_RUNTIME_PREAMBLE_DECL, C99_SYS_RUNTIME, C99_UNIX_RUNTIME, TMP_C_COUNTER,
 };
 
@@ -246,6 +246,7 @@ pub fn compile_native_with_report(
     let needs_prod = super::sys_types::program_uses_prod(&ir);
     let needs_http = super::sys_types::program_uses_http(&ir);
     let needs_unix = super::sys_types::program_uses_unix(&ir);
+    let needs_net = super::sys_types::program_uses_net(&ir);
     let needs_conc = super::sys_types::program_uses_conc(&ir);
 
     let mut effective_links = opts.links.clone();
@@ -253,7 +254,7 @@ pub fn compile_native_with_report(
         if needs_prod && !has_link_named(&effective_links, "bcrypt") {
             effective_links.push("bcrypt".to_string());
         }
-        if (needs_http || needs_unix || needs_conc) && !has_link_named(&effective_links, "ws2_32") {
+        if (needs_http || needs_unix || needs_net || needs_conc) && !has_link_named(&effective_links, "ws2_32") {
             effective_links.push("ws2_32".to_string());
         }
         if needs_http && !has_link_named(&effective_links, "winhttp") {
@@ -546,6 +547,7 @@ fn fnv1a_64_runtime_key(cc_bin: &str, shared: bool, portable: bool) -> String {
     feed(&mut hash, C99_HTTP_RUNTIME.as_bytes());
     feed(&mut hash, C99_MCP_RUNTIME.as_bytes());
     feed(&mut hash, C99_UNIX_RUNTIME.as_bytes());
+    feed(&mut hash, C99_NET_RUNTIME.as_bytes());
     feed(&mut hash, C99_CONC_RUNTIME.as_bytes());
     format!("{:016x}", hash)
 }

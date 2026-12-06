@@ -13,9 +13,15 @@ use crate::runtime::enforce_tensor_dims;
 use crate::span::Span;
 use crate::tensor::{ElementwiseOp, MatmulOut};
 use crate::types::Dim;
-use crate::value::{ChanHandle, ChildProcHandle, MapKey, UnixListenerHandle, UnixStreamHandle, Value};
+use crate::value::{
+    ChanHandle, ChildProcHandle, MapKey, TcpListenerHandle, TcpStreamHandle, UnixListenerHandle,
+    UnixStreamHandle, Value,
+};
 
-use super::calls::{chan_recv_wait, eval_call, eval_spawn_call, unix_accept_wait, unix_read_line_wait};
+use super::calls::{
+    chan_recv_wait, eval_call, eval_spawn_call, tcp_accept_wait, tcp_read_line_wait,
+    unix_accept_wait, unix_read_line_wait,
+};
 use super::{call_user_fn, BoxFut, Env, Flow, SharedState};
 
 pub(super) fn eval_block<'a>(
@@ -1416,8 +1422,10 @@ enum PreparedSelectSource {
     ChanRecv(ChanHandle),
     ChildStdout(ChildProcHandle),
     UnixReadLine(UnixStreamHandle),
+    TcpReadLine(TcpStreamHandle),
     ChildStderr(ChildProcHandle),
     UnixAccept(UnixListenerHandle),
+    TcpAccept(TcpListenerHandle),
     Timeout(u64),
     Default,
 }
@@ -1452,10 +1460,11 @@ fn eval_select_outcome<'a>(
                     match eval_expr(shared.clone(), src_expr, env).await? {
                         Value::ChildProc(cp) => PreparedSelectSource::ChildStdout(cp),
                         Value::UnixStream(us) => PreparedSelectSource::UnixReadLine(us),
+                        Value::TcpStream(ts) => PreparedSelectSource::TcpReadLine(ts),
                         _ => {
                             return Err(RuntimeError::new(
                                 "runtime",
-                                "sumber '.read_line()' di select harus ChildProc atau UnixStream",
+                                "sumber '.read_line()' di select harus ChildProc, UnixStream, atau TcpStream",
                             )
                             .with_span(src_expr.span));
                         }
@@ -1473,15 +1482,17 @@ fn eval_select_outcome<'a>(
                     PreparedSelectSource::ChildStderr(cp)
                 }
                 SelectSource::UnixAccept(srv_expr) => {
-                    let Value::UnixListener(ul) = eval_expr(shared.clone(), srv_expr, env).await?
-                    else {
-                        return Err(RuntimeError::new(
-                            "unix",
-                            "sumber '.accept()' di select harus UnixListener",
-                        )
-                        .with_span(srv_expr.span));
-                    };
-                    PreparedSelectSource::UnixAccept(ul)
+                    match eval_expr(shared.clone(), srv_expr, env).await? {
+                        Value::UnixListener(ul) => PreparedSelectSource::UnixAccept(ul),
+                        Value::TcpListener(tl) => PreparedSelectSource::TcpAccept(tl),
+                        _ => {
+                            return Err(RuntimeError::new(
+                                "net",
+                                "sumber '.accept()' di select harus UnixListener atau TcpListener",
+                            )
+                            .with_span(srv_expr.span));
+                        }
+                    }
                 }
                 SelectSource::Timeout(ms_expr) => {
                     let Value::Int(ms) = eval_expr(shared.clone(), ms_expr, env).await? else {
@@ -1531,6 +1542,11 @@ fn eval_select_outcome<'a>(
                             unix_read_line_wait(us, arm_span).await?.map(Box::new),
                         )))
                     }),
+                    PreparedSelectSource::TcpReadLine(ts) => Box::pin(async move {
+                        Ok(Some(Value::Option(
+                            tcp_read_line_wait(ts, arm_span).await?.map(Box::new),
+                        )))
+                    }),
                     PreparedSelectSource::ChildStderr(cp) => Box::pin(async move {
                         let mut rx = cp.stderr_rx.lock().await;
                         Ok(Some(Value::Option(
@@ -1540,6 +1556,11 @@ fn eval_select_outcome<'a>(
                     PreparedSelectSource::UnixAccept(ul) => Box::pin(async move {
                         Ok(Some(Value::Option(
                             unix_accept_wait(ul, arm_span).await?.map(Box::new),
+                        )))
+                    }),
+                    PreparedSelectSource::TcpAccept(tl) => Box::pin(async move {
+                        Ok(Some(Value::Option(
+                            tcp_accept_wait(tl, arm_span).await?.map(Box::new),
                         )))
                     }),
                     PreparedSelectSource::Timeout(ms) => Box::pin(async move {

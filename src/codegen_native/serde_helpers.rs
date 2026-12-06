@@ -169,6 +169,9 @@ pub(super) fn emit_sys_type_helpers(
             | IrType::Mutex(_)
             | IrType::UnixListener
             | IrType::UnixStream
+            | IrType::TcpListener
+            | IrType::TcpStream
+            | IrType::UdpSocket
             | IrType::ChildProc => {
                 let _ = writeln!(out, "    return a == b;");
             }
@@ -357,6 +360,24 @@ pub(super) fn emit_sys_type_helpers(
                 let _ = writeln!(
                     out,
                     "    mora_sb_push_str(sb, \"UnixStream(\"); mora_sb_push_str(sb, (v && v->path) ? v->path : \"\"); mora_sb_push_bytes(sb, \")\", 1);"
+                );
+            }
+            IrType::TcpListener => {
+                let _ = writeln!(
+                    out,
+                    "    mora_sb_push_str(sb, \"TcpListener(\"); mora_sb_push_str(sb, (v && v->local_addr) ? v->local_addr : \"\"); mora_sb_push_bytes(sb, \")\", 1);"
+                );
+            }
+            IrType::TcpStream => {
+                let _ = writeln!(
+                    out,
+                    "    mora_sb_push_str(sb, \"TcpStream(\"); mora_sb_push_str(sb, (v && v->peer_addr) ? v->peer_addr : \"\"); mora_sb_push_bytes(sb, \")\", 1);"
+                );
+            }
+            IrType::UdpSocket => {
+                let _ = writeln!(
+                    out,
+                    "    mora_sb_push_str(sb, \"UdpSocket(\"); mora_sb_push_str(sb, (v && v->local_addr) ? v->local_addr : \"\"); mora_sb_push_bytes(sb, \")\", 1);"
                 );
             }
             IrType::ChildProc => {
@@ -688,6 +709,9 @@ fn emit_json_and_db_helpers(
                 | IrType::Mutex(_)
                 | IrType::UnixListener
                 | IrType::UnixStream
+                | IrType::TcpListener
+                | IrType::TcpStream
+                | IrType::UdpSocket
                 | IrType::ChildProc => {
                     let _ = writeln!(
                         out,

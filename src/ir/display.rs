@@ -863,6 +863,16 @@ impl fmt::Display for IrInstr {
                 Some(a) => write!(f, "{} = UNIX_{}({}, {}) [{}]", dst, op, target, a, region),
                 None => write!(f, "{} = UNIX_{}({}) [{}]", dst, op, target, region),
             },
+            IrInstr::NetOp {
+                dst,
+                op,
+                args,
+                region,
+                ..
+            } => {
+                let a: Vec<String> = args.iter().map(|r| r.to_string()).collect();
+                write!(f, "{} = NET_{}({}) [{}]", dst, op, a.join(", "), region)
+            }
             IrInstr::OsSignalChan { dst, signals, region } => {
                 write!(f, "{} = OS_SIGNAL_CHAN({}) [{}]", dst, signals, region)
             }

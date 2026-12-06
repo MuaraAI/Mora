@@ -260,6 +260,9 @@ impl<'a> Checker<'a> {
                 | "ChildProc"
                 | "UnixListener"
                 | "UnixStream"
+                | "TcpListener"
+                | "TcpStream"
+                | "UdpSocket"
                 | "Ptr"
                 | "Self"
         )
@@ -904,11 +907,14 @@ impl<'a> Checker<'a> {
             | TypeAnn::ProcResult(sp)
             | TypeAnn::ChildProc(sp)
             | TypeAnn::UnixListener(sp)
-            | TypeAnn::UnixStream(sp) => {
+            | TypeAnn::UnixStream(sp)
+            | TypeAnn::TcpListener(sp)
+            | TypeAnn::TcpStream(sp)
+            | TypeAnn::UdpSocket(sp) => {
                 self.error(
                     codes::E0306_TYPE_MISMATCH,
                     *sp,
-                    "field schema tidak boleh bertipe Request, Response, ProcResult, ChildProc, UnixListener, atau UnixStream",
+                    "field schema tidak boleh bertipe Request, Response, ProcResult, ChildProc, UnixListener, UnixStream, TcpListener, TcpStream, atau UdpSocket",
                     None,
                 );
                 None
@@ -970,6 +976,9 @@ impl<'a> Checker<'a> {
             TypeAnn::ChildProc(_) => Some(Type::ChildProc),
             TypeAnn::UnixListener(_) => Some(Type::UnixListener),
             TypeAnn::UnixStream(_) => Some(Type::UnixStream),
+            TypeAnn::TcpListener(_) => Some(Type::TcpListener),
+            TypeAnn::TcpStream(_) => Some(Type::TcpStream),
+            TypeAnn::UdpSocket(_) => Some(Type::UdpSocket),
             TypeAnn::Ptr(_) => Some(Type::Ptr),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_sig_param_type(inner, sig_syms)?,
@@ -1026,6 +1035,9 @@ impl<'a> Checker<'a> {
             TypeAnn::ChildProc(_) => Some(Type::ChildProc),
             TypeAnn::UnixListener(_) => Some(Type::UnixListener),
             TypeAnn::UnixStream(_) => Some(Type::UnixStream),
+            TypeAnn::TcpListener(_) => Some(Type::TcpListener),
+            TypeAnn::TcpStream(_) => Some(Type::TcpStream),
+            TypeAnn::UdpSocket(_) => Some(Type::UdpSocket),
             TypeAnn::Ptr(_) => Some(Type::Ptr),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_sig_return_type(inner, sig_syms)?,
@@ -1083,6 +1095,9 @@ impl<'a> Checker<'a> {
             TypeAnn::ChildProc(_) => Some(Type::ChildProc),
             TypeAnn::UnixListener(_) => Some(Type::UnixListener),
             TypeAnn::UnixStream(_) => Some(Type::UnixStream),
+            TypeAnn::TcpListener(_) => Some(Type::TcpListener),
+            TypeAnn::TcpStream(_) => Some(Type::TcpStream),
+            TypeAnn::UdpSocket(_) => Some(Type::UdpSocket),
             TypeAnn::Ptr(_) => Some(Type::Ptr),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
@@ -1368,6 +1383,9 @@ impl<'a> Checker<'a> {
                 "ChildProc" => Type::ChildProc,
                 "UnixListener" => Type::UnixListener,
                 "UnixStream" => Type::UnixStream,
+                "TcpListener" => Type::TcpListener,
+                "TcpStream" => Type::TcpStream,
+                "UdpSocket" => Type::UdpSocket,
                 "Ptr" => Type::Ptr,
                 other if self.schemas.contains_key(other) => Type::Schema(other.to_string()),
                 other if self.enums.contains_key(other) => Type::Enum(other.to_string()),

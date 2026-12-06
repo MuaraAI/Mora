@@ -2000,3 +2000,55 @@ fn main() {
             codes::E0306_TYPE_MISMATCH
         );
     }
+
+    #[test]
+    fn net_tcp_and_udp_typecheck() {
+        let src = r#"
+fn main() {
+    let srv: TcpListener = net.tcp_listen("127.0.0.1:0")
+    let cli: TcpStream = net.tcp_connect(srv.local_addr())
+    let _nw: i64 = cli.write("ping\n")
+    let _nb: i64 = cli.write_bytes(bytes.from_str("raw"))
+    let _r1: Option[Bytes] = cli.read(16)
+    let _r2: Option[Bytes] = cli.read_exact(4)
+    let _la: str = cli.local_addr()
+    let _pa: str = cli.peer_addr()
+    select {
+        srv.accept() => c {
+            match c {
+                Some(conn) => {
+                    select {
+                        conn.read_line() => ln {
+                            print(ln.unwrap_or("eof"))
+                        }
+                    }
+                    conn.close()
+                },
+                None => {},
+            }
+        }
+    }
+    cli.close()
+    srv.close()
+
+    let u: UdpSocket = net.udp_bind("127.0.0.1:0")
+    let _sn: i64 = u.send_to(bytes.from_str("hi"), u.local_addr())
+    let _rv: Option[Bytes] = u.recv(64)
+    let _lp: str = u.last_peer()
+    u.close()
+}
+"#;
+        assert!(check_code(src).is_ok(), "unexpected errors: {:?}", check_code(src));
+
+        let bad_arity = "fn main() { let _x = net.tcp_listen() }\n";
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_type = "fn main() { let _x = net.udp_bind(123) }\n";
+        assert_eq!(
+            check_code(bad_type).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }

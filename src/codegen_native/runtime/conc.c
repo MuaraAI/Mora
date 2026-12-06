@@ -79,7 +79,9 @@ typedef enum {
     MORA_SEL_TIMEOUT = 3,
     MORA_SEL_DEFAULT = 4,
     MORA_SEL_CHILD_READ_STDOUT = 5,
-    MORA_SEL_CHILD_READ_STDERR = 6
+    MORA_SEL_CHILD_READ_STDERR = 6,
+    MORA_SEL_TCP_ACCEPT = 7,
+    MORA_SEL_TCP_READ_LINE = 8
 } MoraSelectKind;
 
 typedef struct {
@@ -678,6 +680,36 @@ static int64_t mora_select_try_poll_once(
             }
 #endif
             break;
+            case MORA_SEL_TCP_ACCEPT:
+#if defined(MORA_HAS_NET)
+            {
+                bool is_some = false;
+                if (mora_tcp_try_accept_nonblock(
+                        (MoraTcpListener *)c->handle,
+                        (MoraTcpStream **)c->val_out,
+                        &is_some
+                    )) {
+                    *c->tag_out = is_some ? 1u : 0u;
+                    return (int64_t)i;
+                }
+            }
+#endif
+            break;
+            case MORA_SEL_TCP_READ_LINE:
+#if defined(MORA_HAS_NET)
+            {
+                bool is_some = false;
+                if (mora_tcp_try_read_line_nonblock(
+                        (MoraTcpStream *)c->handle,
+                        (const char **)c->val_out,
+                        &is_some
+                    )) {
+                    *c->tag_out = is_some ? 1u : 0u;
+                    return (int64_t)i;
+                }
+            }
+#endif
+            break;
             case MORA_SEL_CHILD_READ_STDOUT:
             case MORA_SEL_CHILD_READ_STDERR:
 #if defined(MORA_OS_RUNTIME_INCLUDED) && !defined(_WIN32)
@@ -735,6 +767,7 @@ static int64_t mora_select_wait(MoraSelectCase *cases, size_t n) {
         } else if (cases[i].kind == MORA_SEL_DEFAULT) {
             default_idx = (int64_t)i;
         } else if (cases[i].kind == MORA_SEL_UNIX_ACCEPT || cases[i].kind == MORA_SEL_UNIX_READ_LINE
+                   || cases[i].kind == MORA_SEL_TCP_ACCEPT || cases[i].kind == MORA_SEL_TCP_READ_LINE
                    || cases[i].kind == MORA_SEL_CHILD_READ_STDOUT || cases[i].kind == MORA_SEL_CHILD_READ_STDERR) {
             has_unix = true;
         } else if (cases[i].kind == MORA_SEL_CHAN_RECV) {
@@ -826,6 +859,17 @@ static int64_t mora_select_wait(MoraSelectCase *cases, size_t n) {
                 }
             }
 #endif
+#if defined(MORA_HAS_NET)
+            for (size_t i = 0u; i < n; i++) {
+                if (cases[i].kind == MORA_SEL_TCP_ACCEPT) {
+                    MoraTcpListener *tl = (MoraTcpListener *)cases[i].handle;
+                    if (tl && mora_net_fd_valid(tl->fd)) { FD_SET(tl->fd, &rfds); any_fd = true; }
+                } else if (cases[i].kind == MORA_SEL_TCP_READ_LINE) {
+                    MoraTcpStream *ts = (MoraTcpStream *)cases[i].handle;
+                    if (ts && mora_net_fd_valid(ts->fd)) { FD_SET(ts->fd, &rfds); any_fd = true; }
+                }
+            }
+#endif
             if (any_fd) {
                 struct timeval tv;
                 tv.tv_sec = slice_ms / 1000;
@@ -888,6 +932,45 @@ static int64_t mora_select_wait(MoraSelectCase *cases, size_t n) {
                             }
                             if (us->close_pipe[0] >= 0) {
                                 pfds[nfds].fd = us->close_pipe[0];
+                                pfds[nfds].events = POLLIN;
+                                pfds[nfds].revents = 0;
+                                nfds++;
+                            }
+                        }
+                    }
+                }
+#endif
+#if defined(MORA_HAS_NET)
+                for (size_t i = 0u; i < n; i++) {
+                    if (cases[i].kind == MORA_SEL_TCP_ACCEPT) {
+                        MoraTcpListener *tl = (MoraTcpListener *)cases[i].handle;
+                        if (tl) {
+                            mora_rt_mutex_lock(&tl->lock);
+                            if (tl->fd >= 0) {
+                                pfds[nfds].fd = tl->fd;
+                                pfds[nfds].events = POLLIN;
+                                pfds[nfds].revents = 0;
+                                nfds++;
+                            }
+                            if (tl->close_pipe[0] >= 0) {
+                                pfds[nfds].fd = tl->close_pipe[0];
+                                pfds[nfds].events = POLLIN;
+                                pfds[nfds].revents = 0;
+                                nfds++;
+                            }
+                            mora_rt_mutex_unlock(&tl->lock);
+                        }
+                    } else if (cases[i].kind == MORA_SEL_TCP_READ_LINE) {
+                        MoraTcpStream *ts = (MoraTcpStream *)cases[i].handle;
+                        if (ts) {
+                            if (ts->fd >= 0) {
+                                pfds[nfds].fd = ts->fd;
+                                pfds[nfds].events = POLLIN;
+                                pfds[nfds].revents = 0;
+                                nfds++;
+                            }
+                            if (ts->close_pipe[0] >= 0) {
+                                pfds[nfds].fd = ts->close_pipe[0];
                                 pfds[nfds].events = POLLIN;
                                 pfds[nfds].revents = 0;
                                 nfds++;

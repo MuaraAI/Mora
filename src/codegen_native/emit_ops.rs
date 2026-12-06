@@ -723,6 +723,9 @@ pub(super) fn emit_stdlib_and_server_op(
                 | IrType::Mutex(_)
                 | IrType::UnixListener
                 | IrType::UnixStream
+                | IrType::TcpListener
+                | IrType::TcpStream
+                | IrType::UdpSocket
                 | IrType::ChildProc => {
                     let m = ir_type_mangle(ty);
                     let _ = writeln!(

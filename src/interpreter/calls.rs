@@ -10,7 +10,10 @@ use crate::diagnostic::RuntimeError;
 use crate::span::Span;
 use crate::tensor::{MatmulOut, Tensor};
 use crate::types::Type;
-use crate::value::{ChanHandle, ChanInner, MutexHandle, UnixListenerHandle, UnixStreamHandle, Value};
+use crate::value::{
+    ChanHandle, ChanInner, MutexHandle, TcpListenerHandle, TcpStreamHandle, UnixListenerHandle,
+    UnixStreamHandle, Value,
+};
 
 use super::eval::{collect_lvalue_path, eval_expr, map_key_to_value, navigate_mut, value_to_map_key};
 use super::namespaces::{call_namespace_eval, eval_llm_stream_args, run_llm_stream};
@@ -643,15 +646,95 @@ pub(super) async fn eval_call(
                         write_unix_stream(&us, data.as_str(), field == "write_line", span).await?;
                         return Ok(Value::Void);
                     }
+                    Value::TcpStream(ts) => {
+                        let written = write_tcp_stream(&ts, data.as_bytes(), span).await?;
+                        return Ok(Value::Int(written as i64));
+                    }
                     _ => {
                         return Err(RuntimeError::new(
                             "runtime",
-                            format!("method '.{}()' hanya untuk ChildProc atau UnixStream", field),
+                            format!("method '.{}()' hanya untuk ChildProc, UnixStream, atau TcpStream", field),
                         )
                         .with_span(span));
                     }
                 }
             }
+            "write_bytes" => {
+                let val = eval_expr(shared, &args[0], env).await?;
+                let Value::Bytes(data) = val else {
+                    return Err(RuntimeError::new("net", "argumen '.write_bytes()' harus Bytes").with_span(span));
+                };
+                let Value::TcpStream(ts) = obj_val else {
+                    return Err(RuntimeError::new("net", "method '.write_bytes()' hanya untuk TcpStream").with_span(span));
+                };
+                let written = write_tcp_stream(&ts, data.as_slice(), span).await?;
+                return Ok(Value::Int(written as i64));
+            }
+            "read" => {
+                let val = eval_expr(shared, &args[0], env).await?;
+                let Value::Int(max_bytes) = val else {
+                    return Err(RuntimeError::new("net", "argumen '.read()' harus i64").with_span(span));
+                };
+                if max_bytes < 0 {
+                    return Err(RuntimeError::new("net", "max_bytes '.read()' harus >= 0").with_span(span));
+                }
+                let Value::TcpStream(ts) = obj_val else {
+                    return Err(RuntimeError::new("net", "method '.read()' hanya untuk TcpStream").with_span(span));
+                };
+                let out = tcp_read_some(&ts, max_bytes as usize, span).await?;
+                return Ok(Value::Option(out.map(|b| Box::new(Value::Bytes(Rc::new(b))))));
+            }
+            "read_exact" => {
+                let val = eval_expr(shared, &args[0], env).await?;
+                let Value::Int(n) = val else {
+                    return Err(RuntimeError::new("net", "argumen '.read_exact()' harus i64").with_span(span));
+                };
+                if n < 0 {
+                    return Err(RuntimeError::new("net", "n '.read_exact()' harus >= 0").with_span(span));
+                }
+                let Value::TcpStream(ts) = obj_val else {
+                    return Err(RuntimeError::new("net", "method '.read_exact()' hanya untuk TcpStream").with_span(span));
+                };
+                let out = tcp_read_exact(&ts, n as usize, span).await?;
+                return Ok(Value::Option(out.map(|b| Box::new(Value::Bytes(Rc::new(b))))));
+            }
+            "send_to" => {
+                let data_v = eval_expr(shared.clone(), &args[0], env).await?;
+                let addr_v = eval_expr(shared, &args[1], env).await?;
+                let (Value::Bytes(data), Value::Str(addr)) = (data_v, addr_v) else {
+                    return Err(RuntimeError::new("net", "argumen '.send_to()' harus (Bytes, str)").with_span(span));
+                };
+                let Value::UdpSocket(us) = obj_val else {
+                    return Err(RuntimeError::new("net", "method '.send_to()' hanya untuk UdpSocket").with_span(span));
+                };
+                let sock = us.socket.borrow().clone().ok_or_else(|| {
+                    RuntimeError::new("net", "UdpSocket sudah ditutup").with_span(span)
+                })?;
+                let sent = sock.send_to(data.as_slice(), addr.as_str()).await.map_err(|e| {
+                    RuntimeError::new("net", format!("gagal send_to '{}': {}", addr, e)).with_span(span)
+                })?;
+                return Ok(Value::Int(sent as i64));
+            }
+            "local_addr" => match obj_val {
+                Value::TcpListener(tl) => return Ok(Value::Str(Rc::new(tl.local_addr.clone()))),
+                Value::TcpStream(ts) => return Ok(Value::Str(Rc::new(ts.local_addr.clone()))),
+                Value::UdpSocket(us) => return Ok(Value::Str(Rc::new(us.local_addr.clone()))),
+                _ => {
+                    return Err(RuntimeError::new("net", "method '.local_addr()' tidak didukung untuk tipe ini").with_span(span));
+                }
+            },
+            "peer_addr" => match obj_val {
+                Value::TcpStream(ts) => return Ok(Value::Str(Rc::new(ts.peer_addr.clone()))),
+                _ => {
+                    return Err(RuntimeError::new("net", "method '.peer_addr()' hanya untuk TcpStream").with_span(span));
+                }
+            },
+            "last_peer" => match obj_val {
+                Value::UdpSocket(us) => return Ok(Value::Str(Rc::new(us.last_peer.borrow().clone()))),
+                _ => {
+                    return Err(RuntimeError::new("net", "method '.last_peer()' hanya untuk UdpSocket").with_span(span));
+                }
+            },
             "read_line" => {
                 match obj_val {
                     Value::ChildProc(cp) => {
@@ -682,10 +765,31 @@ pub(super) async fn eval_call(
                             None => Ok(Value::Option(unix_read_line_wait(&us, span).await?.map(Box::new))),
                         };
                     }
+                    Value::TcpStream(ts) => {
+                        let timeout_ms =
+                            eval_optional_timeout_ms(shared, args, "read_line", "net", span, env)
+                                .await?;
+                        return match timeout_ms {
+                            Some(ms) => match tokio::time::timeout(
+                                std::time::Duration::from_millis(ms as u64),
+                                tcp_read_line_wait(&ts, span),
+                            )
+                            .await
+                            {
+                                Ok(res) => Ok(Value::Option(res?.map(Box::new))),
+                                Err(_) => Err(RuntimeError::new(
+                                    "net",
+                                    format!("timeout pada '.read_line()' setelah {} ms", ms),
+                                )
+                                .with_span(span)),
+                            },
+                            None => Ok(Value::Option(tcp_read_line_wait(&ts, span).await?.map(Box::new))),
+                        };
+                    }
                     _ => {
                         return Err(RuntimeError::new(
                             "runtime",
-                            "method '.read_line()' hanya untuk ChildProc atau UnixStream",
+                            "method '.read_line()' hanya untuk ChildProc, UnixStream, atau TcpStream",
                         )
                         .with_span(span));
                     }
@@ -699,34 +803,60 @@ pub(super) async fn eval_call(
                 };
                 return read_child_pipe_line(&cp.stderr_rx, timeout_ms, field, span).await;
             }
-            "accept" => {
-                let Value::UnixListener(ul) = obj_val else {
-                    return Err(
-                        RuntimeError::new("unix", "method '.accept()' hanya untuk UnixListener")
-                            .with_span(span),
-                    );
-                };
-                let timeout_ms =
-                    eval_optional_timeout_ms(shared, args, "accept", "unix", span, env).await?;
-                let acc_opt = match timeout_ms {
-                    Some(ms) => match tokio::time::timeout(
-                        std::time::Duration::from_millis(ms as u64),
-                        unix_accept_wait(&ul, span),
+            "accept" => match obj_val {
+                Value::UnixListener(ul) => {
+                    let timeout_ms =
+                        eval_optional_timeout_ms(shared, args, "accept", "unix", span, env).await?;
+                    let acc_opt = match timeout_ms {
+                        Some(ms) => match tokio::time::timeout(
+                            std::time::Duration::from_millis(ms as u64),
+                            unix_accept_wait(&ul, span),
+                        )
+                        .await
+                        {
+                            Ok(res) => res?,
+                            Err(_) => {
+                                return Err(RuntimeError::new(
+                                    "unix",
+                                    format!("timeout pada '.accept()' setelah {} ms", ms),
+                                )
+                                .with_span(span));
+                            }
+                        },
+                        None => unix_accept_wait(&ul, span).await?,
+                    };
+                    return Ok(Value::Option(acc_opt.map(Box::new)));
+                }
+                Value::TcpListener(tl) => {
+                    let timeout_ms =
+                        eval_optional_timeout_ms(shared, args, "accept", "net", span, env).await?;
+                    let acc_opt = match timeout_ms {
+                        Some(ms) => match tokio::time::timeout(
+                            std::time::Duration::from_millis(ms as u64),
+                            tcp_accept_wait(&tl, span),
+                        )
+                        .await
+                        {
+                            Ok(res) => res?,
+                            Err(_) => {
+                                return Err(RuntimeError::new(
+                                    "net",
+                                    format!("timeout pada '.accept()' setelah {} ms", ms),
+                                )
+                                .with_span(span));
+                            }
+                        },
+                        None => tcp_accept_wait(&tl, span).await?,
+                    };
+                    return Ok(Value::Option(acc_opt.map(Box::new)));
+                }
+                _ => {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "method '.accept()' hanya untuk UnixListener atau TcpListener",
                     )
-                    .await
-                    {
-                        Ok(res) => res?,
-                        Err(_) => {
-                            return Err(RuntimeError::new(
-                                "unix",
-                                format!("timeout pada '.accept()' setelah {} ms", ms),
-                            )
-                            .with_span(span));
-                        }
-                    },
-                    None => unix_accept_wait(&ul, span).await?,
-                };
-                return Ok(Value::Option(acc_opt.map(Box::new)));
+                    .with_span(span));
+                }
             }
             "try_send" => {
                 let val = eval_expr(shared, &args[0], env).await?;
@@ -748,10 +878,30 @@ pub(super) async fn eval_call(
                 return Ok(Value::Bool(chan_send_wait(&ch, val).await));
             }
             "recv" => {
+                if let Value::UdpSocket(us) = obj_val {
+                    let val = eval_expr(shared, &args[0], env).await?;
+                    let Value::Int(max_bytes) = val else {
+                        return Err(RuntimeError::new("net", "argumen '.recv()' harus i64").with_span(span));
+                    };
+                    if max_bytes < 0 {
+                        return Err(RuntimeError::new("net", "max_bytes '.recv()' harus >= 0").with_span(span));
+                    }
+                    let sock_opt = us.socket.borrow().clone();
+                    let Some(sock) = sock_opt else {
+                        return Ok(Value::Option(None));
+                    };
+                    let mut buf = vec![0u8; max_bytes as usize];
+                    let (n, peer) = sock.recv_from(&mut buf).await.map_err(|e| {
+                        RuntimeError::new("net", format!("gagal recv UDP: {}", e)).with_span(span)
+                    })?;
+                    buf.truncate(n);
+                    *us.last_peer.borrow_mut() = peer.to_string();
+                    return Ok(Value::Option(Some(Box::new(Value::Bytes(Rc::new(buf))))));
+                }
                 let timeout_ms =
                     eval_optional_timeout_ms(shared, args, "recv", "chan", span, env).await?;
                 let Value::Chan(ch) = obj_val else {
-                    return Err(RuntimeError::new("chan", "method '.recv()' hanya untuk chan[T]").with_span(span));
+                    return Err(RuntimeError::new("chan", "method '.recv()' hanya untuk chan[T] atau UdpSocket").with_span(span));
                 };
                 let recv_opt = match timeout_ms {
                     Some(ms) => match tokio::time::timeout(
@@ -795,10 +945,23 @@ pub(super) async fn eval_call(
                         let _ = us;
                         return Ok(Value::Void);
                     }
+                    Value::TcpListener(tl) => {
+                        tl.close();
+                        return Ok(Value::Void);
+                    }
+                    Value::TcpStream(ts) => {
+                        *ts.reader.lock().await = None;
+                        *ts.writer.lock().await = None;
+                        return Ok(Value::Void);
+                    }
+                    Value::UdpSocket(us) => {
+                        let _ = us.socket.borrow_mut().take();
+                        return Ok(Value::Void);
+                    }
                     _ => {
                         return Err(RuntimeError::new(
                             "runtime",
-                            "method '.close()' hanya untuk chan[T], UnixListener, atau UnixStream",
+                            "method '.close()' hanya untuk chan[T], UnixListener, UnixStream, TcpListener, TcpStream, atau UdpSocket",
                         )
                         .with_span(span));
                     }
@@ -2256,4 +2419,137 @@ fn kill_child_proc(cp: &crate::value::ChildProcHandle, span: Span) -> Result<(),
         )
         .with_span(span)),
     }
+}
+
+pub(super) async fn tcp_accept_wait(
+    tl: &TcpListenerHandle,
+    span: Span,
+) -> Result<Option<Value>, RuntimeError> {
+    let notified = tl.closed_notify.notified();
+    let mut notified = std::pin::pin!(notified);
+    notified.as_mut().enable();
+    if tl.closed.get() {
+        return Ok(None);
+    }
+    let listener_opt = tl.listener.borrow().clone();
+    let Some(listener) = listener_opt else {
+        return Ok(None);
+    };
+    tokio::select! {
+        biased;
+        _ = &mut notified => Ok(None),
+        res = listener.accept() => match res {
+            Ok((stream, peer)) => {
+                let local_addr = stream.local_addr().map(|a| a.to_string()).unwrap_or_else(|_| tl.local_addr.clone());
+                let (rd, wr) = stream.into_split();
+                Ok(Some(Value::TcpStream(Rc::new(crate::value::TcpStreamInner {
+                    local_addr,
+                    peer_addr: peer.to_string(),
+                    reader: tokio::sync::Mutex::new(Some(crate::value::TcpReaderState {
+                        reader: tokio::io::BufReader::new(rd),
+                        buf: String::new(),
+                    })),
+                    writer: tokio::sync::Mutex::new(Some(wr)),
+                }))))
+            }
+            Err(e) => Err(RuntimeError::new(
+                "net",
+                format!("gagal menerima koneksi TCP pada '{}': {}", tl.local_addr, e),
+            )
+            .with_span(span)),
+        }
+    }
+}
+
+pub(super) async fn tcp_read_line_wait(
+    ts: &TcpStreamHandle,
+    span: Span,
+) -> Result<Option<Value>, RuntimeError> {
+    use tokio::io::AsyncBufReadExt;
+    let mut guard = ts.reader.lock().await;
+    let Some(st) = guard.as_mut() else {
+        return Ok(None);
+    };
+    let n = st.reader.read_line(&mut st.buf).await.map_err(|e| {
+        RuntimeError::new("net", format!("gagal membaca TCP '{}': {}", ts.peer_addr, e))
+            .with_span(span)
+    })?;
+    if n == 0 && st.buf.is_empty() {
+        return Ok(None);
+    }
+    let mut line = std::mem::take(&mut st.buf);
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    Ok(Some(Value::Str(Rc::new(line))))
+}
+
+async fn tcp_read_some(
+    ts: &TcpStreamHandle,
+    max_bytes: usize,
+    span: Span,
+) -> Result<Option<Vec<u8>>, RuntimeError> {
+    use tokio::io::AsyncReadExt;
+    let mut guard = ts.reader.lock().await;
+    let Some(st) = guard.as_mut() else {
+        return Ok(None);
+    };
+    if max_bytes == 0 {
+        return Ok(Some(Vec::new()));
+    }
+    let mut buf = vec![0u8; max_bytes];
+    let n = st.reader.read(&mut buf).await.map_err(|e| {
+        RuntimeError::new("net", format!("gagal membaca TCP '{}': {}", ts.peer_addr, e))
+            .with_span(span)
+    })?;
+    if n == 0 {
+        return Ok(None);
+    }
+    buf.truncate(n);
+    Ok(Some(buf))
+}
+
+async fn tcp_read_exact(
+    ts: &TcpStreamHandle,
+    n: usize,
+    span: Span,
+) -> Result<Option<Vec<u8>>, RuntimeError> {
+    use tokio::io::AsyncReadExt;
+    let mut guard = ts.reader.lock().await;
+    let Some(st) = guard.as_mut() else {
+        return Ok(None);
+    };
+    if n == 0 {
+        return Ok(Some(Vec::new()));
+    }
+    let mut buf = vec![0u8; n];
+    match st.reader.read_exact(&mut buf).await {
+        Ok(_) => Ok(Some(buf)),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(e) => Err(RuntimeError::new("net", format!("gagal read_exact TCP '{}': {}", ts.peer_addr, e)).with_span(span)),
+    }
+}
+
+async fn write_tcp_stream(
+    ts: &TcpStreamHandle,
+    data: &[u8],
+    span: Span,
+) -> Result<usize, RuntimeError> {
+    use tokio::io::AsyncWriteExt;
+    let mut guard = ts.writer.lock().await;
+    let Some(wr) = guard.as_mut() else {
+        return Err(RuntimeError::new("net", "TcpStream sudah ditutup").with_span(span));
+    };
+    wr.write_all(data).await.map_err(|e| {
+        RuntimeError::new("net", format!("gagal menulis TCP '{}': {}", ts.peer_addr, e))
+            .with_span(span)
+    })?;
+    wr.flush().await.map_err(|e| {
+        RuntimeError::new("net", format!("gagal flush TCP '{}': {}", ts.peer_addr, e))
+            .with_span(span)
+    })?;
+    Ok(data.len())
 }

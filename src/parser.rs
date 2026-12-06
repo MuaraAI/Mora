@@ -689,6 +689,9 @@ impl<'a> Parser<'a> {
             "ChildProc" => Some(TypeAnn::ChildProc(span)),
             "UnixListener" => Some(TypeAnn::UnixListener(span)),
             "UnixStream" => Some(TypeAnn::UnixStream(span)),
+            "TcpListener" => Some(TypeAnn::TcpListener(span)),
+            "TcpStream" => Some(TypeAnn::TcpStream(span)),
+            "UdpSocket" => Some(TypeAnn::UdpSocket(span)),
             "Ptr" => Some(TypeAnn::Ptr(span)),
             "f32" => {
                 if self.current().kind == TokenKind::LBracket {
