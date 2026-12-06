@@ -4514,7 +4514,7 @@ fn p56_native_aot_pty_and_select_parity() {
 fn main() {
     let p = pty.spawn("sh", ["-c", "echo pty_ready; read line; echo got:$line; exit 0"], 80, 24)
     let pid_ok = pty.pid(p) > 0
-    let res_ok = pty.resize(p, 100, 30)
+    var res_ok = false
     let out = pty.output(p)
 
     var saw_ready = false
@@ -4531,6 +4531,7 @@ fn main() {
                         if str.contains(s, "pty_ready") {
                             saw_ready = true
                             if !sent {
+                                res_ok = pty.resize(p, 100, 30)
                                 let _ = pty.write_str(p, "mora\n")
                                 sent = true
                             }
