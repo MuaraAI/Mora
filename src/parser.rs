@@ -35,19 +35,22 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn current(&self) -> &Token {
+    #[inline(always)]
+    fn current(&self) -> &'a Token {
         self.tokens
             .get(self.pos)
             .unwrap_or_else(|| self.tokens.last().expect("tokens always ends with Eof"))
     }
 
-    fn peek_raw(&self, offset: usize) -> &Token {
+    #[inline(always)]
+    fn peek_raw(&self, offset: usize) -> &'a Token {
         self.tokens
             .get(self.pos + offset)
             .unwrap_or_else(|| self.tokens.last().expect("tokens always ends with Eof"))
     }
 
-    fn peek_skip_nl(&self) -> &Token {
+    #[inline(always)]
+    fn peek_skip_nl(&self) -> &'a Token {
         let mut idx = self.pos;
         while let Some(tok) = self.tokens.get(idx) {
             if tok.kind == TokenKind::Newline {
@@ -59,12 +62,14 @@ impl<'a> Parser<'a> {
         self.tokens.last().expect("tokens always ends with Eof")
     }
 
+    #[inline(always)]
     fn skip_newlines(&mut self) {
         while matches!(self.current().kind, TokenKind::Newline) {
             self.pos += 1;
         }
     }
 
+    #[inline(always)]
     fn skip_separators(&mut self) {
         while matches!(
             self.current().kind,
@@ -74,12 +79,15 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[inline(always)]
     fn at_eof(&self) -> bool {
         self.current().kind == TokenKind::Eof
     }
 
-    fn advance(&mut self) -> Token {
-        let tok = self.current().clone();
+    /// Zero-clone cursor advance returning &'a Token (decoupled from &mut self via lifetime 'a).
+    #[inline(always)]
+    fn bump(&mut self) -> &'a Token {
+        let tok = self.current();
         if tok.kind != TokenKind::Eof {
             self.pos += 1;
         }
@@ -111,7 +119,7 @@ impl<'a> Parser<'a> {
             {
                 return;
             }
-            self.advance();
+            self.bump();
         }
     }
 
@@ -119,12 +127,12 @@ impl<'a> Parser<'a> {
         while !self.at_eof() {
             match self.current().kind {
                 TokenKind::Newline | TokenKind::Semicolon => {
-                    self.advance();
+                    self.bump();
                     return;
                 }
                 TokenKind::RBrace => return,
                 _ => {
-                    self.advance();
+                    self.bump();
                 }
             }
         }
@@ -132,11 +140,12 @@ impl<'a> Parser<'a> {
 
     fn expect_ident(&mut self, what: &str) -> Option<(String, Span)> {
         self.skip_newlines();
-        let tok = self.current().clone();
-        match tok.kind {
+        let tok = self.current();
+        match &tok.kind {
             TokenKind::Ident(name) => {
-                self.advance();
-                Some((name, tok.span))
+                let res = (name.clone(), tok.span);
+                self.bump();
+                Some(res)
             }
             _ => {
                 self.error(
@@ -156,7 +165,7 @@ impl<'a> Parser<'a> {
         }
         let tok = self.current().clone();
         if std::mem::discriminant(&tok.kind) == std::mem::discriminant(&expected) {
-            self.advance();
+            self.bump();
             Some(tok)
         } else {
             self.error(
@@ -237,7 +246,7 @@ impl<'a> Parser<'a> {
                         ),
                         Some("bungkus kode eksekusi di dalam `fn main() { ... }` atau `test \"nama\" { ... }`"),
                     );
-                    self.advance();
+                    self.bump();
                     self.synchronize_top_level();
                 }
             }
@@ -246,11 +255,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_import(&mut self) -> Option<ImportDecl> {
-        let kw = self.advance(); // 'import'
+        let kw = self.bump(); // 'import'
         let tok = self.current().clone();
         match tok.kind {
             TokenKind::Str(path) => {
-                self.advance();
+                self.bump();
                 Some(ImportDecl {
                     path,
                     span: kw.span.merge(tok.span),
@@ -272,7 +281,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_schema(&mut self) -> Option<SchemaDecl> {
-        let kw = self.advance(); // 'schema'
+        let kw = self.bump(); // 'schema'
         let (name, name_span) = self.expect_ident("nama schema")?;
         self.expect_kind(TokenKind::LBrace, "'{'", true)?;
         let mut fields = Vec::new();
@@ -281,10 +290,10 @@ impl<'a> Parser<'a> {
                 self.current().kind,
                 TokenKind::Newline | TokenKind::Semicolon | TokenKind::Comma
             ) {
-                self.advance();
+                self.bump();
             }
             if self.current().kind == TokenKind::RBrace {
-                let close = self.advance();
+                let close = self.bump();
                 return Some(SchemaDecl {
                     name,
                     name_span,
@@ -332,7 +341,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_enum(&mut self) -> Option<EnumDecl> {
-        let kw = self.advance(); // 'enum'
+        let kw = self.bump(); // 'enum'
         let (name, name_span) = self.expect_ident("nama enum")?;
         self.expect_kind(TokenKind::LBrace, "'{'", true)?;
         let mut variants = Vec::new();
@@ -341,10 +350,10 @@ impl<'a> Parser<'a> {
                 self.current().kind,
                 TokenKind::Newline | TokenKind::Semicolon | TokenKind::Comma
             ) {
-                self.advance();
+                self.bump();
             }
             if self.current().kind == TokenKind::RBrace {
-                let close = self.advance();
+                let close = self.bump();
                 return Some(EnumDecl {
                     name,
                     name_span,
@@ -366,20 +375,20 @@ impl<'a> Parser<'a> {
             let mut fields = Vec::new();
             let mut end_span = vspan;
             if self.current().kind == TokenKind::LParen {
-                self.advance(); // '('
+                self.bump(); // '('
                 loop {
                     self.skip_newlines();
                     if self.current().kind == TokenKind::RParen {
-                        end_span = self.advance().span;
+                        end_span = self.bump().span;
                         break;
                     }
                     fields.push(self.parse_type_ann()?);
                     self.skip_newlines();
                     if self.current().kind == TokenKind::Comma {
-                        self.advance();
+                        self.bump();
                         continue;
                     } else if self.current().kind == TokenKind::RParen {
-                        end_span = self.advance().span;
+                        end_span = self.bump().span;
                         break;
                     } else {
                         let tok = self.current().clone();
@@ -423,7 +432,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_impl(&mut self) -> Option<ImplDecl> {
-        let kw = self.advance(); // 'impl'
+        let kw = self.bump(); // 'impl'
         let (target, target_span) = self.expect_ident("nama schema atau enum target impl")?;
         self.expect_kind(TokenKind::LBrace, "'{'", true)?;
         let mut methods = Vec::new();
@@ -432,10 +441,10 @@ impl<'a> Parser<'a> {
                 self.current().kind,
                 TokenKind::Newline | TokenKind::Semicolon
             ) {
-                self.advance();
+                self.bump();
             }
             if self.current().kind == TokenKind::RBrace {
-                let close = self.advance();
+                let close = self.bump();
                 return Some(ImplDecl {
                     target,
                     target_span,
@@ -472,7 +481,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_impl_method(&mut self, target: &str) -> Option<ImplMethod> {
-        let kw = self.advance(); // 'fn'
+        let kw = self.bump(); // 'fn'
         let ((name, name_span, params, return_type, _), self_kind) =
             self.parse_fn_signature(Some(target))?;
         let body = self.parse_block()?;
@@ -501,10 +510,10 @@ impl<'a> Parser<'a> {
         let rparen_span = loop {
             self.skip_newlines();
             if self.current().kind == TokenKind::RParen {
-                break self.advance().span;
+                break self.bump().span;
             }
             if self.current().kind == TokenKind::Var {
-                let var_tok = self.advance();
+                let var_tok = self.bump();
                 let (pname, pspan) = self.expect_ident("nama parameter setelah 'var'")?;
                 if pname != "self" || impl_target.is_none() || !params.is_empty() {
                     self.error(
@@ -534,7 +543,7 @@ impl<'a> Parser<'a> {
                     span: sp,
                 });
             } else if matches!(&self.current().kind, TokenKind::Ident(s) if s == "self") {
-                let self_tok = self.advance();
+                let self_tok = self.bump();
                 if impl_target.is_none() || !params.is_empty() {
                     self.error(
                         codes::E0201_SYNTAX_ERROR,
@@ -575,10 +584,10 @@ impl<'a> Parser<'a> {
             }
             self.skip_newlines();
             if self.current().kind == TokenKind::Comma {
-                self.advance();
+                self.bump();
                 continue;
             } else if self.current().kind == TokenKind::RParen {
-                break self.advance().span;
+                break self.bump().span;
             } else {
                 let tok = self.current().clone();
                 self.error(
@@ -596,7 +605,7 @@ impl<'a> Parser<'a> {
 
         let return_type = if self.peek_skip_nl().kind == TokenKind::Arrow {
             self.skip_newlines();
-            self.advance(); // '->'
+            self.bump(); // '->'
             Some(self.parse_type_ann()?)
         } else {
             None
@@ -609,7 +618,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_fn(&mut self) -> Option<FnDecl> {
-        let kw = self.advance(); // 'fn'
+        let kw = self.bump(); // 'fn'
         let ((name, name_span, params, return_type, _), _) = self.parse_fn_signature(None)?;
         let body = self.parse_block()?;
         let span = kw.span.merge(body.span);
@@ -624,7 +633,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_extern_fn(&mut self) -> Option<ExternFnDecl> {
-        let kw = self.advance(); // 'extern'
+        let kw = self.bump(); // 'extern'
         self.expect_kind(TokenKind::Fn, "'fn' setelah 'extern'", false)?;
         let ((name, name_span, params, return_type, sig_end), _) =
             self.parse_fn_signature(None)?;
@@ -638,12 +647,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_test_decl(&mut self) -> Option<TestDecl> {
-        let kw = self.advance(); // contextual 'test'
+        let kw = self.bump(); // contextual 'test'
         self.skip_newlines();
         let tok = self.current().clone();
         let (name, name_span) = match tok.kind {
             TokenKind::Str(s) => {
-                self.advance();
+                self.bump();
                 (s, tok.span)
             }
             _ => {
@@ -682,12 +691,12 @@ impl<'a> Parser<'a> {
             "Ptr" => Some(TypeAnn::Ptr(span)),
             "f32" => {
                 if self.current().kind == TokenKind::LBracket {
-                    self.advance();
+                    self.bump();
                     let mut dims = Vec::new();
                     loop {
                         self.skip_newlines();
                         if self.current().kind == TokenKind::RBracket {
-                            let close = self.advance();
+                            let close = self.bump();
                             if dims.is_empty() {
                                 self.error(
                                     codes::E0202_EXPECTED_ELEMENT,
@@ -702,10 +711,10 @@ impl<'a> Parser<'a> {
                         dims.push(self.parse_dim_ann()?);
                         self.skip_newlines();
                         if self.current().kind == TokenKind::Comma {
-                            self.advance();
+                            self.bump();
                             continue;
                         } else if self.current().kind == TokenKind::RBracket {
-                            let close = self.advance();
+                            let close = self.bump();
                             return Some(TypeAnn::Tensor(dims, span.merge(close.span)));
                         } else {
                             let tok = self.current().clone();
@@ -807,7 +816,7 @@ impl<'a> Parser<'a> {
                 TokenKind::Minus => DimOp::Sub,
                 _ => break,
             };
-            self.advance();
+            self.bump();
             let rhs = self.parse_dim_mul()?;
             let span = lhs.span().merge(rhs.span());
             lhs = DimAnn::BinOp {
@@ -829,7 +838,7 @@ impl<'a> Parser<'a> {
                 TokenKind::Slash => DimOp::Div,
                 _ => break,
             };
-            self.advance();
+            self.bump();
             let rhs = self.parse_dim_primary()?;
             let span = lhs.span().merge(rhs.span());
             lhs = DimAnn::BinOp {
@@ -847,7 +856,7 @@ impl<'a> Parser<'a> {
         let tok = self.current().clone();
         match tok.kind {
             TokenKind::Int(n) => {
-                self.advance();
+                self.bump();
                 if n < 0 {
                     self.error(
                         codes::E0202_EXPECTED_ELEMENT,
@@ -860,16 +869,16 @@ impl<'a> Parser<'a> {
                 Some(DimAnn::Lit(n as usize, tok.span))
             }
             TokenKind::Ident(sym) => {
-                self.advance();
+                self.bump();
                 Some(DimAnn::Sym(sym, tok.span))
             }
             TokenKind::Question => {
-                self.advance();
+                self.bump();
                 let (sym, sym_span) = self.expect_ident("nama dimensi runtime setelah '?'")?;
                 Some(DimAnn::Runtime(sym, tok.span.merge(sym_span)))
             }
             TokenKind::LParen => {
-                self.advance();
+                self.bump();
                 let inner = self.parse_dim_ann()?;
                 self.expect_kind(TokenKind::RParen, "')'", true)?;
                 Some(inner)
@@ -895,7 +904,7 @@ impl<'a> Parser<'a> {
         loop {
             self.skip_separators();
             if self.current().kind == TokenKind::RBrace {
-                let close = self.advance();
+                let close = self.bump();
                 return Some(Block {
                     stmts,
                     span: open.span.merge(close.span),
@@ -928,12 +937,12 @@ impl<'a> Parser<'a> {
             TokenKind::While => self.parse_while(),
             TokenKind::Return => self.parse_return(),
             TokenKind::Break => {
-                self.advance();
+                self.bump();
                 self.expect_stmt_end()?;
                 Some(Stmt::Break(tok.span))
             }
             TokenKind::Continue => {
-                self.advance();
+                self.bump();
                 self.expect_stmt_end()?;
                 Some(Stmt::Continue(tok.span))
             }
@@ -964,11 +973,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_let(&mut self) -> Option<Stmt> {
-        let kw = self.advance();
+        let kw = self.bump();
         let mutable = kw.kind == TokenKind::Var;
         let (name, name_span) = self.expect_ident("nama variabel")?;
         let ty = if self.current().kind == TokenKind::Colon {
-            self.advance();
+            self.bump();
             Some(self.parse_type_ann()?)
         } else {
             None
@@ -989,7 +998,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_if(&mut self) -> Option<Stmt> {
-        let kw = self.advance(); // 'if'
+        let kw = self.bump(); // 'if'
         self.skip_newlines();
         let cond = self.parse_expr(false)?;
         let then_block = self.parse_block()?;
@@ -997,7 +1006,7 @@ impl<'a> Parser<'a> {
 
         let else_branch = if self.peek_skip_nl().kind == TokenKind::Else {
             self.skip_newlines();
-            self.advance(); // 'else'
+            self.bump(); // 'else'
             self.skip_newlines();
             if self.current().kind == TokenKind::If {
                 let nested = self.parse_if()?;
@@ -1023,13 +1032,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_for(&mut self) -> Option<Stmt> {
-        let kw = self.advance(); // 'for'
+        let kw = self.bump(); // 'for'
         let (var, var_span) = self.expect_ident("nama variabel loop")?;
         self.expect_kind(TokenKind::In, "'in'", true)?;
         self.skip_newlines();
         let first = self.parse_expr(false)?;
         if self.current().kind == TokenKind::DotDot {
-            self.advance();
+            self.bump();
             self.skip_newlines();
             let end = self.parse_expr(false)?;
             let body = self.parse_block()?;
@@ -1056,7 +1065,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_while(&mut self) -> Option<Stmt> {
-        let kw = self.advance(); // 'while'
+        let kw = self.bump(); // 'while'
         self.skip_newlines();
         let cond = self.parse_expr(false)?;
         let body = self.parse_block()?;
@@ -1065,7 +1074,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_return(&mut self) -> Option<Stmt> {
-        let kw = self.advance();
+        let kw = self.bump();
         if matches!(
             self.current().kind,
             TokenKind::Newline | TokenKind::Semicolon | TokenKind::RBrace | TokenKind::Eof
@@ -1080,7 +1089,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_try_catch(&mut self) -> Option<Stmt> {
-        let kw = self.advance(); // 'try'
+        let kw = self.bump(); // 'try'
         let try_block = self.parse_block()?;
         self.expect_kind(TokenKind::Catch, "'catch'", true)?;
         let (catch_var, catch_var_span) = self.expect_ident("nama variabel error")?;
@@ -1098,7 +1107,7 @@ impl<'a> Parser<'a> {
     fn parse_assign_or_expr_stmt(&mut self) -> Option<Stmt> {
         let expr = self.parse_expr(true)?;
         if self.current().kind == TokenKind::Eq {
-            self.advance();
+            self.bump();
             self.skip_newlines();
             let value = self.parse_expr(true)?;
             let span = expr.span.merge(value.span);
@@ -1190,7 +1199,7 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 TokenKind::Question => {
-                    let q_tok = self.advance();
+                    let q_tok = self.bump();
                     let span = lhs.span.merge(q_tok.span);
                     lhs = Expr::new(ExprKind::TryOp(Box::new(lhs)), span);
                     continue;
@@ -1204,7 +1213,7 @@ impl<'a> Parser<'a> {
                 if l_bp < min_bp {
                     break;
                 }
-                self.advance();
+                self.bump();
                 self.skip_newlines();
                 let rhs = self.parse_expr_bp(r_bp, allow_struct_lit)?;
                 let span = lhs.span.merge(rhs.span);
@@ -1228,27 +1237,27 @@ impl<'a> Parser<'a> {
         let tok = self.current().clone();
         match tok.kind {
             TokenKind::Int(v) => {
-                self.advance();
+                self.bump();
                 Some(Expr::new(ExprKind::IntLit(v), tok.span))
             }
             TokenKind::Float(v) => {
-                self.advance();
+                self.bump();
                 Some(Expr::new(ExprKind::FloatLit(v), tok.span))
             }
             TokenKind::True => {
-                self.advance();
+                self.bump();
                 Some(Expr::new(ExprKind::BoolLit(true), tok.span))
             }
             TokenKind::False => {
-                self.advance();
+                self.bump();
                 Some(Expr::new(ExprKind::BoolLit(false), tok.span))
             }
             TokenKind::Str(s) => {
-                self.advance();
+                self.bump();
                 Some(Expr::new(ExprKind::StrLit(s), tok.span))
             }
             TokenKind::Minus => {
-                self.advance();
+                self.bump();
                 let rhs = self.parse_expr_bp(14, allow_struct_lit)?;
                 let span = tok.span.merge(rhs.span);
                 Some(Expr::new(
@@ -1260,7 +1269,7 @@ impl<'a> Parser<'a> {
                 ))
             }
             TokenKind::Bang => {
-                self.advance();
+                self.bump();
                 let rhs = self.parse_expr_bp(14, allow_struct_lit)?;
                 let span = tok.span.merge(rhs.span);
                 Some(Expr::new(
@@ -1272,7 +1281,7 @@ impl<'a> Parser<'a> {
                 ))
             }
             TokenKind::Spawn => {
-                self.advance();
+                self.bump();
                 self.skip_newlines();
                 let inner = self.parse_expr_bp(13, allow_struct_lit)?;
                 let span = tok.span.merge(inner.span);
@@ -1280,7 +1289,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Match => self.parse_match_expr(),
             TokenKind::LParen => {
-                self.advance();
+                self.bump();
                 self.skip_newlines();
                 let inner = self.parse_expr(true)?;
                 self.skip_newlines();
@@ -1305,29 +1314,29 @@ impl<'a> Parser<'a> {
                     return Some(Expr::new(ExprKind::TypeArg(ty), span));
                 }
 
-                self.advance();
+                self.bump();
                 if self.current().kind == TokenKind::ColonColon {
-                    self.advance(); // '::'
+                    self.bump(); // '::'
                     let (variant, variant_span) = self.expect_ident("nama varian enum")?;
                     let mut args = Vec::new();
                     let mut end_span = variant_span;
                     let mut has_parens = false;
                     if self.current().kind == TokenKind::LParen {
                         has_parens = true;
-                        self.advance(); // '('
+                        self.bump(); // '('
                         loop {
                             self.skip_newlines();
                             if self.current().kind == TokenKind::RParen {
-                                end_span = self.advance().span;
+                                end_span = self.bump().span;
                                 break;
                             }
                             args.push(self.parse_expr(true)?);
                             self.skip_newlines();
                             if self.current().kind == TokenKind::Comma {
-                                self.advance();
+                                self.bump();
                                 continue;
                             } else if self.current().kind == TokenKind::RParen {
-                                end_span = self.advance().span;
+                                end_span = self.bump().span;
                                 break;
                             } else {
                                 let t = self.current().clone();
@@ -1376,12 +1385,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_list_lit(&mut self) -> Option<Expr> {
-        let open = self.advance(); // '['
+        let open = self.bump(); // '['
         let mut items = Vec::new();
         loop {
             self.skip_newlines();
             if self.current().kind == TokenKind::RBracket {
-                let close = self.advance();
+                let close = self.bump();
                 return Some(Expr::new(
                     ExprKind::ListLit(items),
                     open.span.merge(close.span),
@@ -1390,10 +1399,10 @@ impl<'a> Parser<'a> {
             items.push(self.parse_expr(true)?);
             self.skip_newlines();
             if self.current().kind == TokenKind::Comma {
-                self.advance();
+                self.bump();
                 continue;
             } else if self.current().kind == TokenKind::RBracket {
-                let close = self.advance();
+                let close = self.bump();
                 return Some(Expr::new(
                     ExprKind::ListLit(items),
                     open.span.merge(close.span),
@@ -1415,12 +1424,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_map_lit(&mut self) -> Option<Expr> {
-        let open = self.advance(); // '{'
+        let open = self.bump(); // '{'
         let mut entries = Vec::new();
         loop {
             self.skip_newlines();
             if self.current().kind == TokenKind::RBrace {
-                let close = self.advance();
+                let close = self.bump();
                 return Some(Expr::new(
                     ExprKind::MapLit(entries),
                     open.span.merge(close.span),
@@ -1434,10 +1443,10 @@ impl<'a> Parser<'a> {
             entries.push((key, val));
             self.skip_newlines();
             if self.current().kind == TokenKind::Comma {
-                self.advance();
+                self.bump();
                 continue;
             } else if self.current().kind == TokenKind::RBrace {
-                let close = self.advance();
+                let close = self.bump();
                 return Some(Expr::new(
                     ExprKind::MapLit(entries),
                     open.span.merge(close.span),
@@ -1459,12 +1468,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_struct_lit(&mut self, name: String, name_span: Span) -> Option<Expr> {
-        self.advance(); // '{'
+        self.bump(); // '{'
         let mut fields = Vec::new();
         loop {
             self.skip_newlines();
             if self.current().kind == TokenKind::RBrace {
-                let close = self.advance();
+                let close = self.bump();
                 return Some(Expr::new(
                     ExprKind::StructLit {
                         name,
@@ -1481,10 +1490,10 @@ impl<'a> Parser<'a> {
             fields.push((fname, fspan, fval));
             self.skip_newlines();
             if self.current().kind == TokenKind::Comma {
-                self.advance();
+                self.bump();
                 continue;
             } else if self.current().kind == TokenKind::RBrace {
-                let close = self.advance();
+                let close = self.bump();
                 return Some(Expr::new(
                     ExprKind::StructLit {
                         name,
@@ -1510,12 +1519,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_call_postfix(&mut self, callee: Expr) -> Option<Expr> {
-        self.advance(); // '('
+        self.bump(); // '('
         let mut args = Vec::new();
         loop {
             self.skip_newlines();
             if self.current().kind == TokenKind::RParen {
-                let close = self.advance();
+                let close = self.bump();
                 let span = callee.span.merge(close.span);
                 return Some(Expr::new(
                     ExprKind::Call {
@@ -1528,10 +1537,10 @@ impl<'a> Parser<'a> {
             args.push(self.parse_expr(true)?);
             self.skip_newlines();
             if self.current().kind == TokenKind::Comma {
-                self.advance();
+                self.bump();
                 continue;
             } else if self.current().kind == TokenKind::RParen {
-                let close = self.advance();
+                let close = self.bump();
                 let span = callee.span.merge(close.span);
                 return Some(Expr::new(
                     ExprKind::Call {
@@ -1557,7 +1566,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_index_postfix(&mut self, object: Expr) -> Option<Expr> {
-        self.advance(); // '['
+        self.bump(); // '['
         self.skip_newlines();
         let index = self.parse_expr(true)?;
         self.skip_newlines();
@@ -1573,9 +1582,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_field_postfix(&mut self, object: Expr) -> Option<Expr> {
-        self.advance(); // '.'
+        self.bump(); // '.'
         let (field, field_span) = if self.current().kind == TokenKind::Spawn {
-            let tok = self.advance();
+            let tok = self.bump();
             ("spawn".to_string(), tok.span)
         } else {
             self.expect_ident("nama field atau method")?
@@ -1629,7 +1638,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_match_expr(&mut self) -> Option<Expr> {
-        let kw = self.advance(); // 'match'
+        let kw = self.bump(); // 'match'
         self.skip_newlines();
         let scrutinee = self.parse_expr(false)?;
         self.expect_kind(TokenKind::LBrace, "'{'", true)?;
@@ -1639,10 +1648,10 @@ impl<'a> Parser<'a> {
                 self.current().kind,
                 TokenKind::Newline | TokenKind::Comma | TokenKind::Semicolon
             ) {
-                self.advance();
+                self.bump();
             }
             if self.current().kind == TokenKind::RBrace {
-                let close = self.advance();
+                let close = self.bump();
                 return Some(Expr::new(
                     ExprKind::Match {
                         scrutinee: Box::new(scrutinee),
@@ -1700,7 +1709,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_select_expr(&mut self) -> Option<Expr> {
-        let kw = self.advance(); // contextual 'select'
+        let kw = self.bump(); // contextual 'select'
         self.expect_kind(TokenKind::LBrace, "'{' setelah 'select'", true)?;
         let mut arms = Vec::new();
         loop {
@@ -1708,10 +1717,10 @@ impl<'a> Parser<'a> {
                 self.current().kind,
                 TokenKind::Newline | TokenKind::Comma | TokenKind::Semicolon
             ) {
-                self.advance();
+                self.bump();
             }
             if self.current().kind == TokenKind::RBrace {
-                let close = self.advance();
+                let close = self.bump();
                 return Some(Expr::new(
                     ExprKind::Select { arms },
                     kw.span.merge(close.span),
@@ -1729,7 +1738,7 @@ impl<'a> Parser<'a> {
             }
 
             let (arm_start, pre_binding) = if self.current().kind == TokenKind::Let {
-                let let_tok = self.advance();
+                let let_tok = self.bump();
                 let (var_name, var_span) =
                     self.expect_ident("nama variabel setelah 'let' pada select")?;
                 self.expect_kind(TokenKind::Eq, "'=' setelah nama variabel di select", true)?;
@@ -1871,16 +1880,16 @@ impl<'a> Parser<'a> {
             } else {
                 match &self.current().kind {
                     TokenKind::Ident(var) if var == "_" => {
-                        self.advance();
+                        self.bump();
                         self.skip_newlines();
                         None
                     }
                     TokenKind::Ident(_)
                         if allows_value_binding && self.peek_raw(1).kind == TokenKind::LBrace =>
                     {
-                        let tok = self.advance();
-                        if let TokenKind::Ident(var) = tok.kind {
-                            Some((var, tok.span))
+                        let tok = self.bump();
+                        if let TokenKind::Ident(ref var) = tok.kind {
+                            Some((var.clone(), tok.span))
                         } else {
                             None
                         }
@@ -1932,15 +1941,15 @@ impl<'a> Parser<'a> {
         let tok = self.current().clone();
         match tok.kind {
             TokenKind::Int(v) => {
-                self.advance();
+                self.bump();
                 Some((MatchPattern::IntLit(v, tok.span), tok.span))
             }
             TokenKind::Minus => {
-                self.advance();
+                self.bump();
                 let next = self.current().clone();
                 match next.kind {
                     TokenKind::Int(v) => {
-                        self.advance();
+                        self.bump();
                         let sp = tok.span.merge(next.span);
                         Some((MatchPattern::IntLit(-v, sp), sp))
                     }
@@ -1959,19 +1968,19 @@ impl<'a> Parser<'a> {
                 }
             }
             TokenKind::True => {
-                self.advance();
+                self.bump();
                 Some((MatchPattern::BoolLit(true, tok.span), tok.span))
             }
             TokenKind::False => {
-                self.advance();
+                self.bump();
                 Some((MatchPattern::BoolLit(false, tok.span), tok.span))
             }
             TokenKind::Str(s) => {
-                self.advance();
+                self.bump();
                 Some((MatchPattern::StrLit(s, tok.span), tok.span))
             }
             TokenKind::Ident(first) => {
-                self.advance();
+                self.bump();
                 if first == "_"
                     && self.current().kind != TokenKind::ColonColon
                     && self.current().kind != TokenKind::LParen
@@ -1980,7 +1989,7 @@ impl<'a> Parser<'a> {
                 }
                 let (enum_name, variant, variant_span, mut end_span) =
                     if self.current().kind == TokenKind::ColonColon {
-                        self.advance(); // '::'
+                        self.bump(); // '::'
                         let (var, vspan) = self.expect_ident("nama varian enum")?;
                         (Some((first, tok.span)), var, vspan, vspan)
                     } else {
@@ -1988,21 +1997,21 @@ impl<'a> Parser<'a> {
                     };
                 let mut bindings = Vec::new();
                 if self.current().kind == TokenKind::LParen {
-                    self.advance(); // '('
+                    self.bump(); // '('
                     loop {
                         self.skip_newlines();
                         if self.current().kind == TokenKind::RParen {
-                            end_span = self.advance().span;
+                            end_span = self.bump().span;
                             break;
                         }
                         let (bname, bspan) = self.expect_ident("nama binding pola match")?;
                         bindings.push((bname, bspan));
                         self.skip_newlines();
                         if self.current().kind == TokenKind::Comma {
-                            self.advance();
+                            self.bump();
                             continue;
                         } else if self.current().kind == TokenKind::RParen {
-                            end_span = self.advance().span;
+                            end_span = self.bump().span;
                             break;
                         } else {
                             let t = self.current().clone();

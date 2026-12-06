@@ -4,10 +4,11 @@
 mod driver;
 mod emit_fn;
 mod emit_ops;
+#[cfg(not(feature = "pure_std"))]
 mod hybrid;
 mod serde_helpers;
 mod sys_types;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "pure_std")))]
 mod tests;
 
 use std::collections::BTreeMap;
@@ -20,7 +21,8 @@ use crate::gpu::{
 };
 use crate::ir::{IrEnum, IrInstr, IrProgram, IrSchema, IrType};
 
-pub use driver::compile_native;
+pub use driver::{compile_native, compile_native_with_report};
+#[cfg(not(feature = "pure_std"))]
 pub use hybrid::{compile_hybrid_worker, emit_c99_hybrid_worker};
 
 use emit_fn::emit_fn;
@@ -52,6 +54,9 @@ pub struct NativeBuildOptions {
     pub shared: bool,
     pub portable: bool,
     pub fast: bool,
+    pub pure_imports: bool,
+    pub no_cache: bool,
+    pub direct_x64: bool,
     pub emit_header: Option<PathBuf>,
     pub links: Vec<String>,
     pub gpu: GpuTarget,
@@ -291,7 +296,7 @@ pub fn emit_c99_with_options(program: &IrProgram, shared: bool, gpu: GpuTarget) 
     emit_c99_program_with_mode(program, shared, gpu, false)
 }
 
-pub(super) fn emit_c99_split_user(program: &IrProgram, shared: bool, gpu: GpuTarget) -> String {
+pub fn emit_c99_split_user(program: &IrProgram, shared: bool, gpu: GpuTarget) -> String {
     emit_c99_program_with_mode(program, shared, gpu, true)
 }
 

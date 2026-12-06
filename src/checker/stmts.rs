@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::ast::*;
 use crate::diagnostic::codes;
 use crate::span::Span;
 use crate::types::Type;
 
-use super::{Binding, Checker, FnCtx, FnSig};
+use super::{Binding, Checker, FnCtx, FnSig, ScopeStack};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_fn_body(&mut self, f: &FnDecl, sig: &FnSig, sig_syms: &HashSet<String>) {
@@ -26,15 +26,12 @@ impl<'a> Checker<'a> {
             sig: sig.clone(),
             sig_syms: sig_syms.clone(),
             runtime_syms: HashSet::new(),
-            scopes: vec![HashMap::new()],
+            scopes: ScopeStack::new(),
             loop_depth: 0,
         };
         for (idx, ((pname, pty), p_ast)) in sig.params.iter().zip(f.params.iter()).enumerate() {
-            self.ident_types
-                .insert((p_ast.name_span.line, p_ast.name_span.col), pty.clone());
-            self.ident_defs
-                .insert((p_ast.name_span.line, p_ast.name_span.col), p_ast.name_span);
-            ctx.scopes[0].insert(
+            self.record_ident(p_ast.name_span, pty, p_ast.name_span);
+            ctx.scopes.insert(
                 pname.clone(),
                 Binding {
                     ty: pty.clone(),
@@ -166,13 +163,13 @@ impl<'a> Checker<'a> {
 
     pub(super) fn check_block(&mut self, block: &Block, ctx: &mut FnCtx, push_scope: bool) {
         if push_scope {
-            ctx.scopes.push(HashMap::new());
+            ctx.scopes.push_scope();
         }
         for stmt in &block.stmts {
             self.check_stmt(stmt, ctx);
         }
         if push_scope {
-            ctx.scopes.pop();
+            ctx.scopes.pop_scope();
         }
     }
 
@@ -280,20 +277,15 @@ impl<'a> Checker<'a> {
                 };
 
                 if let Some(bound_ty) = final_ty {
-                    self.ident_types
-                        .insert((name_span.line, name_span.col), bound_ty.clone());
-                    self.ident_defs
-                        .insert((name_span.line, name_span.col), *name_span);
-                    if let Some(scope) = ctx.scopes.last_mut() {
-                        scope.insert(
-                            name.clone(),
-                            Binding {
-                                ty: bound_ty,
-                                mutable: *mutable,
-                                def_span: *name_span,
-                            },
-                        );
-                    }
+                    self.record_ident(*name_span, &bound_ty, *name_span);
+                    ctx.scopes.insert(
+                        name.clone(),
+                        Binding {
+                            ty: bound_ty,
+                            mutable: *mutable,
+                            def_span: *name_span,
+                        },
+                    );
                 } else {
                     let _ = name_span;
                 }
@@ -474,27 +466,22 @@ impl<'a> Checker<'a> {
                     }
                     None => None,
                 };
-                ctx.scopes.push(HashMap::new());
+                ctx.scopes.push_scope();
                 if let Some(et) = elem_ty {
-                    self.ident_types
-                        .insert((var_span.line, var_span.col), et.clone());
-                    self.ident_defs
-                        .insert((var_span.line, var_span.col), *var_span);
-                    if let Some(scope) = ctx.scopes.last_mut() {
-                        scope.insert(
-                            var.clone(),
-                            Binding {
-                                ty: et,
-                                mutable: false,
-                                def_span: *var_span,
-                            },
-                        );
-                    }
+                    self.record_ident(*var_span, &et, *var_span);
+                    ctx.scopes.insert(
+                        var.clone(),
+                        Binding {
+                            ty: et,
+                            mutable: false,
+                            def_span: *var_span,
+                        },
+                    );
                 }
                 ctx.loop_depth += 1;
                 self.check_block(body, ctx, false);
                 ctx.loop_depth -= 1;
-                ctx.scopes.pop();
+                ctx.scopes.pop_scope();
             }
             Stmt::ForRange {
                 var,
@@ -524,25 +511,20 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
-                ctx.scopes.push(HashMap::new());
-                self.ident_types
-                    .insert((var_span.line, var_span.col), Type::I64);
-                self.ident_defs
-                    .insert((var_span.line, var_span.col), *var_span);
-                if let Some(scope) = ctx.scopes.last_mut() {
-                    scope.insert(
-                        var.clone(),
-                        Binding {
-                            ty: Type::I64,
-                            mutable: false,
-                            def_span: *var_span,
-                        },
-                    );
-                }
+                ctx.scopes.push_scope();
+                self.record_ident(*var_span, &Type::I64, *var_span);
+                ctx.scopes.insert(
+                    var.clone(),
+                    Binding {
+                        ty: Type::I64,
+                        mutable: false,
+                        def_span: *var_span,
+                    },
+                );
                 ctx.loop_depth += 1;
                 self.check_block(body, ctx, false);
                 ctx.loop_depth -= 1;
-                ctx.scopes.pop();
+                ctx.scopes.pop_scope();
             }
             Stmt::While { cond, body, .. } => {
                 if let Some(ct) = self.check_expr(cond, Some(&Type::Bool), ctx) {
@@ -629,23 +611,18 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 self.check_block(try_block, ctx, true);
-                ctx.scopes.push(HashMap::new());
-                self.ident_types
-                    .insert((catch_var_span.line, catch_var_span.col), Type::Error);
-                self.ident_defs
-                    .insert((catch_var_span.line, catch_var_span.col), *catch_var_span);
-                if let Some(scope) = ctx.scopes.last_mut() {
-                    scope.insert(
-                        catch_var.clone(),
-                        Binding {
-                            ty: Type::Error,
-                            mutable: false,
-                            def_span: *catch_var_span,
-                        },
-                    );
-                }
+                ctx.scopes.push_scope();
+                self.record_ident(*catch_var_span, &Type::Error, *catch_var_span);
+                ctx.scopes.insert(
+                    catch_var.clone(),
+                    Binding {
+                        ty: Type::Error,
+                        mutable: false,
+                        def_span: *catch_var_span,
+                    },
+                );
                 self.check_block(catch_block, ctx, false);
-                ctx.scopes.pop();
+                ctx.scopes.pop_scope();
             }
             Stmt::ExprStmt(expr, _) => {
                 self.check_expr(expr, None, ctx);

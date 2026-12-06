@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::ast::*;
 use crate::diagnostic::codes;
@@ -49,11 +49,10 @@ impl<'a> Checker<'a> {
             ExprKind::StrLit(_) => Some(Type::Str),
             ExprKind::Ident(name) => {
                 if let Some(b) = ctx.lookup(name) {
-                    self.ident_types
-                        .insert((expr.span.line, expr.span.col), b.ty.clone());
-                    self.ident_defs
-                        .insert((expr.span.line, expr.span.col), b.def_span);
-                    Some(b.ty.clone())
+                    let ty = b.ty.clone();
+                    let def_span = b.def_span;
+                    self.record_ident(expr.span, &ty, def_span);
+                    Some(ty)
                 } else if name == "None" {
                     self.resolve_none_ctor(expr.span, expected)
                 } else {
@@ -1349,26 +1348,22 @@ impl<'a> Checker<'a> {
             if !pat_ok {
                 all_patterns_ok = false;
             }
-            ctx.scopes.push(HashMap::new());
-            if let Some(scope) = ctx.scopes.last_mut() {
-                for (bname, bty, bspan) in bound {
-                    if bname != "_" {
-                        self.ident_types
-                            .insert((bspan.line, bspan.col), bty.clone());
-                        self.ident_defs.insert((bspan.line, bspan.col), bspan);
-                        scope.insert(
-                            bname,
-                            Binding {
-                                ty: bty,
-                                mutable: false,
-                                def_span: bspan,
-                            },
-                        );
-                    }
+            ctx.scopes.push_scope();
+            for (bname, bty, bspan) in bound {
+                if bname != "_" {
+                    self.record_ident(bspan, &bty, bspan);
+                    ctx.scopes.insert(
+                        bname,
+                        Binding {
+                            ty: bty,
+                            mutable: false,
+                            def_span: bspan,
+                        },
+                    );
                 }
             }
             self.check_arm_body(&arm.body, arm.span, expected, &mut unified_ty, "match", ctx);
-            ctx.scopes.pop();
+            ctx.scopes.pop_scope();
         }
 
         if all_patterns_ok && !cov.has_wildcard {
@@ -1634,26 +1629,22 @@ impl<'a> Checker<'a> {
                 }
             };
 
-            ctx.scopes.push(HashMap::new());
+            ctx.scopes.push_scope();
             if let (Some((bname, bspan)), Some(bty)) = (&arm.binding, bound_ty) {
                 if bname != "_" {
-                    self.ident_types
-                        .insert((bspan.line, bspan.col), bty.clone());
-                    self.ident_defs.insert((bspan.line, bspan.col), *bspan);
-                    if let Some(scope) = ctx.scopes.last_mut() {
-                        scope.insert(
-                            bname.clone(),
-                            Binding {
-                                ty: bty,
-                                mutable: false,
-                                def_span: *bspan,
-                            },
-                        );
-                    }
+                    self.record_ident(*bspan, &bty, *bspan);
+                    ctx.scopes.insert(
+                        bname.clone(),
+                        Binding {
+                            ty: bty,
+                            mutable: false,
+                            def_span: *bspan,
+                        },
+                    );
                 }
             }
             self.check_arm_body(&arm.body, arm.span, expected, &mut unified_ty, "select", ctx);
-            ctx.scopes.pop();
+            ctx.scopes.pop_scope();
         }
 
         Some(unified_ty.unwrap_or_else(|| expected.cloned().unwrap_or(Type::Void)))

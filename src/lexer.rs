@@ -5,6 +5,38 @@ use crate::diagnostic::{codes, Diagnostic};
 use crate::span::{SourceFile, Span};
 use crate::token::{Token, TokenKind};
 
+// 64-byte cache-line aligned branchless ASCII classification LUT (Models #17, #48)
+const CC_WS: u8 = 1 << 0;
+const CC_IDENT_CONT: u8 = 1 << 1;
+const CC_DIGIT: u8 = 1 << 2;
+
+#[repr(align(64))]
+struct CharClassLut([u8; 256]);
+
+const CHAR_CLASS: CharClassLut = {
+    let mut t = [0u8; 256];
+    t[b' ' as usize] |= CC_WS;
+    t[b'\t' as usize] |= CC_WS;
+    t[b'\r' as usize] |= CC_WS;
+    t[b'_' as usize] |= CC_IDENT_CONT;
+    let mut b = b'0';
+    while b <= b'9' {
+        t[b as usize] |= CC_IDENT_CONT | CC_DIGIT;
+        b += 1;
+    }
+    let mut b = b'A';
+    while b <= b'Z' {
+        t[b as usize] |= CC_IDENT_CONT;
+        b += 1;
+    }
+    let mut b = b'a';
+    while b <= b'z' {
+        t[b as usize] |= CC_IDENT_CONT;
+        b += 1;
+    }
+    CharClassLut(t)
+};
+
 pub fn lex(source: &SourceFile) -> Result<Vec<Token>, Vec<Diagnostic>> {
     let mut lexer = Lexer::new(source);
     lexer.lex_all();
@@ -27,43 +59,73 @@ struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     fn new(source: &'a SourceFile) -> Self {
+        let bytes = source.content.as_bytes();
         Self {
             source,
-            bytes: source.content.as_bytes(),
+            bytes,
             pos: 0,
             line: 1,
             col: 1,
-            tokens: Vec::new(),
+            tokens: Vec::with_capacity(bytes.len() / 4 + 16),
             errors: Vec::new(),
         }
     }
 
+    #[inline(always)]
     fn is_eof(&self) -> bool {
         self.pos >= self.bytes.len()
     }
 
+    #[inline(always)]
     fn peek_byte(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
     }
 
+    #[inline(always)]
     fn peek_byte_at(&self, offset: usize) -> Option<u8> {
         self.bytes.get(self.pos + offset).copied()
     }
 
-    fn peek_char(&self) -> Option<char> {
-        self.source.content[self.pos..].chars().next()
+    #[inline(always)]
+    fn bump_ascii(&mut self) {
+        self.pos += 1;
+        self.col += 1;
     }
 
-    fn advance_char(&mut self) -> Option<char> {
-        let ch = self.peek_char()?;
-        self.pos += ch.len_utf8();
-        if ch == '\n' {
-            self.line += 1;
-            self.col = 1;
+    #[inline(always)]
+    fn bump_ascii_n(&mut self, n: usize) {
+        self.pos += n;
+        self.col += n;
+    }
+
+    #[inline(always)]
+    fn peek_char(&self) -> Option<char> {
+        let b = *self.bytes.get(self.pos)?;
+        if b < 0x80 {
+            Some(b as char)
         } else {
-            self.col += 1;
+            self.source.content[self.pos..].chars().next()
         }
-        Some(ch)
+    }
+
+    #[inline(always)]
+    fn advance_char(&mut self) -> Option<char> {
+        let b = *self.bytes.get(self.pos)?;
+        if b < 0x80 {
+            self.pos += 1;
+            if b == b'\n' {
+                self.line += 1;
+                self.col = 1;
+            } else {
+                self.col += 1;
+            }
+            Some(b as char)
+        } else {
+            let ch = self.source.content[self.pos..].chars().next()?;
+            self.pos += ch.len_utf8();
+            self.col += 1;
+            Some(ch)
+        }
     }
 
     fn error(&mut self, code: &str, span: Span, msg: impl Into<String>, help: Option<&str>) {
@@ -89,36 +151,43 @@ impl<'a> Lexer<'a> {
 
             match b {
                 b' ' | b'\t' | b'\r' => {
-                    self.advance_char();
+                    self.bump_ascii();
+                    while self.pos < self.bytes.len()
+                        && (CHAR_CLASS.0[self.bytes[self.pos] as usize] & CC_WS) != 0
+                    {
+                        self.bump_ascii();
+                    }
                 }
                 b'\n' => {
-                    self.advance_char();
+                    self.pos += 1;
+                    self.line += 1;
+                    self.col = 1;
                     let span = Span::new(start_pos, self.pos, start_line, start_col);
                     self.tokens.push(Token::new(TokenKind::Newline, span));
                 }
                 b'/' => {
                     if self.peek_byte_at(1) == Some(b'/') {
-                        while let Some(c) = self.peek_byte() {
-                            if c == b'\n' {
-                                break;
+                        self.bump_ascii_n(2);
+                        while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
+                            let c = self.bytes[self.pos];
+                            if c < 0x80 {
+                                self.bump_ascii();
+                            } else {
+                                self.advance_char();
                             }
-                            self.advance_char();
                         }
                     } else if self.peek_byte_at(1) == Some(b'*') {
-                        self.advance_char();
-                        self.advance_char();
+                        self.bump_ascii_n(2);
                         let mut depth = 1usize;
                         while !self.is_eof() && depth > 0 {
                             if self.peek_byte() == Some(b'/') && self.peek_byte_at(1) == Some(b'*')
                             {
-                                self.advance_char();
-                                self.advance_char();
+                                self.bump_ascii_n(2);
                                 depth += 1;
                             } else if self.peek_byte() == Some(b'*')
                                 && self.peek_byte_at(1) == Some(b'/')
                             {
-                                self.advance_char();
-                                self.advance_char();
+                                self.bump_ascii_n(2);
                                 depth -= 1;
                             } else {
                                 self.advance_char();
@@ -134,7 +203,7 @@ impl<'a> Lexer<'a> {
                             );
                         }
                     } else {
-                        self.advance_char();
+                        self.bump_ascii();
                         let span = Span::new(start_pos, self.pos, start_line, start_col);
                         self.tokens.push(Token::new(TokenKind::Slash, span));
                     }
@@ -404,13 +473,31 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex_string(&mut self, start_pos: usize, start_line: usize, start_col: usize) {
-        self.advance_char(); // opening '"'
-        let mut buf = String::new();
+        self.bump_ascii(); // opening '"'
+        let content_start = self.pos;
+
+        // Fast path for unescaped ASCII strings (avoids char-by-char push)
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'"' {
+                let s = self.source.content[content_start..self.pos].to_owned();
+                self.bump_ascii();
+                let span = Span::new(start_pos, self.pos, start_line, start_col);
+                self.tokens.push(Token::new(TokenKind::Str(s), span));
+                return;
+            }
+            if b == b'\\' || b == b'\n' || b >= 0x80 {
+                break;
+            }
+            self.bump_ascii();
+        }
+
+        let mut buf = self.source.content[content_start..self.pos].to_owned();
         let mut closed = false;
 
         while let Some(ch) = self.peek_char() {
             if ch == '"' {
-                self.advance_char();
+                self.bump_ascii();
                 closed = true;
                 break;
             }
@@ -428,7 +515,7 @@ impl<'a> Lexer<'a> {
                 let esc_pos = self.pos;
                 let esc_line = self.line;
                 let esc_col = self.col;
-                self.advance_char();
+                self.bump_ascii();
                 match self.advance_char() {
                     Some('"') => buf.push('"'),
                     Some('\\') => buf.push('\\'),
@@ -547,40 +634,72 @@ impl<'a> Lexer<'a> {
             return;
         }
 
-        let mut raw = String::new();
-        let mut is_float = false;
-
-        while let Some(b) = self.peek_byte() {
+        // Allocation-free fast path for plain decimal integers
+        let mut acc: i64 = 0;
+        let mut overflow = false;
+        let mut has_underscore = false;
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
             if b.is_ascii_digit() {
-                raw.push(b as char);
-                self.advance_char();
+                if !overflow {
+                    match acc.checked_mul(10).and_then(|v| v.checked_add((b - b'0') as i64)) {
+                        Some(v) => acc = v,
+                        None => overflow = true,
+                    }
+                }
+                self.bump_ascii();
             } else if b == b'_' {
-                self.advance_char();
+                has_underscore = true;
+                self.bump_ascii();
             } else {
                 break;
             }
         }
 
-        // Only consume '.' as decimal point if followed by an ASCII digit (so 0..50 stays Int(0), DotDot, Int(50))
-        if self.peek_byte() == Some(b'.')
-            && self.peek_byte_at(1).is_some_and(|n| n.is_ascii_digit())
-        {
-            is_float = true;
-            raw.push('.');
-            self.advance_char();
-            while let Some(b) = self.peek_byte() {
+        let has_frac = self.peek_byte() == Some(b'.')
+            && self.peek_byte_at(1).is_some_and(|n| n.is_ascii_digit());
+        let has_exp = matches!(self.peek_byte(), Some(b'e' | b'E'))
+            && match self.peek_byte_at(1) {
+                Some(b'0'..=b'9') => true,
+                Some(b'+' | b'-') => self.peek_byte_at(2).is_some_and(|d| d.is_ascii_digit()),
+                _ => false,
+            };
+
+        if !has_frac && !has_exp {
+            let span = Span::new(start_pos, self.pos, start_line, start_col);
+            if !overflow {
+                self.tokens.push(Token::new(TokenKind::Int(acc), span));
+            } else {
+                let raw = if has_underscore {
+                    self.source.content[start_pos..self.pos].replace('_', "")
+                } else {
+                    self.source.content[start_pos..self.pos].to_string()
+                };
+                self.error(
+                    codes::E0103_INVALID_NUMBER,
+                    span,
+                    format!("literal integer tidak valid atau melebihi i64: '{}'", raw),
+                    None,
+                );
+            }
+            return;
+        }
+
+        if has_frac {
+            self.bump_ascii();
+            while self.pos < self.bytes.len() {
+                let b = self.bytes[self.pos];
                 if b.is_ascii_digit() {
-                    raw.push(b as char);
-                    self.advance_char();
+                    self.bump_ascii();
                 } else if b == b'_' {
-                    self.advance_char();
+                    has_underscore = true;
+                    self.bump_ascii();
                 } else {
                     break;
                 }
             }
         }
 
-        // Optional exponent (e.g. 1e-4, 2.5e3)
         if matches!(self.peek_byte(), Some(b'e' | b'E')) {
             let exp_valid = match self.peek_byte_at(1) {
                 Some(b'0'..=b'9') => true,
@@ -588,21 +707,17 @@ impl<'a> Lexer<'a> {
                 _ => false,
             };
             if exp_valid {
-                is_float = true;
-                if let Some(ch) = self.advance_char() {
-                    raw.push(ch);
-                }
+                self.bump_ascii();
                 if matches!(self.peek_byte(), Some(b'+' | b'-')) {
-                    if let Some(ch) = self.advance_char() {
-                        raw.push(ch);
-                    }
+                    self.bump_ascii();
                 }
-                while let Some(b) = self.peek_byte() {
+                while self.pos < self.bytes.len() {
+                    let b = self.bytes[self.pos];
                     if b.is_ascii_digit() {
-                        raw.push(b as char);
-                        self.advance_char();
+                        self.bump_ascii();
                     } else if b == b'_' {
-                        self.advance_char();
+                        has_underscore = true;
+                        self.bump_ascii();
                     } else {
                         break;
                     }
@@ -611,44 +726,38 @@ impl<'a> Lexer<'a> {
         }
 
         let span = Span::new(start_pos, self.pos, start_line, start_col);
-        if is_float {
-            match raw.parse::<f32>() {
-                Ok(v) if v.is_finite() => {
-                    self.tokens.push(Token::new(TokenKind::Float(v), span));
-                }
-                _ => {
-                    self.error(
-                        codes::E0103_INVALID_NUMBER,
-                        span,
-                        format!("literal float tidak valid: '{}'", raw),
-                        None,
-                    );
-                }
-            }
+        let slice = &self.source.content[start_pos..self.pos];
+        let parsed = if has_underscore {
+            slice.replace('_', "").parse::<f32>()
         } else {
-            match raw.parse::<i64>() {
-                Ok(v) => {
-                    self.tokens.push(Token::new(TokenKind::Int(v), span));
-                }
-                Err(_) => {
-                    self.error(
-                        codes::E0103_INVALID_NUMBER,
-                        span,
-                        format!("literal integer tidak valid atau melebihi i64: '{}'", raw),
-                        None,
-                    );
-                }
+            slice.parse::<f32>()
+        };
+        match parsed {
+            Ok(v) if v.is_finite() => {
+                self.tokens.push(Token::new(TokenKind::Float(v), span));
+            }
+            _ => {
+                let raw = if has_underscore {
+                    slice.replace('_', "")
+                } else {
+                    slice.to_string()
+                };
+                self.error(
+                    codes::E0103_INVALID_NUMBER,
+                    span,
+                    format!("literal float tidak valid: '{}'", raw),
+                    None,
+                );
             }
         }
     }
 
     fn lex_ident(&mut self, start_pos: usize, start_line: usize, start_col: usize) {
-        while let Some(b) = self.peek_byte() {
-            if b.is_ascii_alphanumeric() || b == b'_' {
-                self.advance_char();
-            } else {
-                break;
-            }
+        self.bump_ascii();
+        while self.pos < self.bytes.len()
+            && (CHAR_CLASS.0[self.bytes[self.pos] as usize] & CC_IDENT_CONT) != 0
+        {
+            self.bump_ascii();
         }
         let text = &self.source.content[start_pos..self.pos];
         let span = Span::new(start_pos, self.pos, start_line, start_col);

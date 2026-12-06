@@ -15,7 +15,10 @@ use crate::bundler::{
     BuildError, BundleOptions, EmbeddedBundle,
 };
 use crate::checker::CheckedProgram;
-use crate::codegen_native::{compile_hybrid_worker, compile_native, NativeBuildOptions};
+use crate::codegen_native::{
+    compile_hybrid_worker, compile_native_with_report, NativeBuildOptions,
+};
+use crate::store::{self, StoreHit};
 use crate::diagnostic::{codes, Diagnostic, Severity};
 use crate::fmt::format_source;
 use crate::gpu::{plan_gpu_offload, GpuTarget};
@@ -49,6 +52,9 @@ pub enum Command {
     Check {
         /// Path to the .mr source file (defaults to mora.toml [package] entry)
         file: Option<PathBuf>,
+        /// Pure-include mode: resolve local .mr imports only, skip mora.toml/registry
+        #[arg(long)]
+        pure: bool,
         /// Emit diagnostics as one JSON object per line on stderr
         #[arg(long)]
         json: bool,
@@ -104,6 +110,15 @@ pub enum Command {
         /// Compile native user C99 with -O1 against cached -O3 runtime for Go-like build speed
         #[arg(long)]
         fast: bool,
+        /// Pure-include mode: resolve local .mr imports only, ignore mora.toml/registry
+        #[arg(long)]
+        pure: bool,
+        /// Bypass content-addressed ~/.mora/store build cache and force a fresh compile
+        #[arg(long = "no-cache")]
+        no_cache: bool,
+        /// Emit native Windows x86-64 PE64 executable directly (Zero GCC / Zero LLVM)
+        #[arg(long = "x64")]
+        direct_x64: bool,
         /// Emit C header (.h) declarations for exported Mora functions
         #[arg(long = "emit-header")]
         emit_header: Option<PathBuf>,
@@ -199,6 +214,51 @@ pub enum Command {
     },
     /// Start the Mora Language Server (LSP 3.17 over stdio)
     Lsp,
+    /// Manage the Forge-inspired content-addressed build store (~/.mora/store)
+    Store {
+        #[command(subcommand)]
+        action: StoreCommand,
+    },
+    /// Watch .mr files in-process for sub-millisecond incremental checks and cached builds
+    Watch {
+        /// Entry .mr file to watch (defaults to mora.toml [package] entry)
+        file: Option<PathBuf>,
+        /// Optional native output binary to rebuild on change
+        #[arg(short = 'o', long = "output")]
+        output: Option<PathBuf>,
+        /// Omit -march=native for portable binaries across CPUs
+        #[arg(long)]
+        portable: bool,
+        /// Compile native user C99 with -O1
+        #[arg(long)]
+        fast: bool,
+        /// Pure-include mode: resolve local .mr imports only, ignore mora.toml/registry
+        #[arg(long)]
+        pure: bool,
+        /// Extra C files, objects, or libraries to link
+        #[arg(long = "link")]
+        link: Vec<String>,
+        /// Polling interval in milliseconds
+        #[arg(long = "interval-ms", default_value_t = 50)]
+        interval_ms: u64,
+        /// Emit diagnostics as JSON on stderr
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum StoreCommand {
+    /// Show cached artifacts, objects, and disk usage in ~/.mora/store
+    Status,
+    /// Verify SHA-256 integrity of every cached binary and index entry
+    Verify,
+    /// Remove corrupt/dangling entries (or everything with --all)
+    Gc {
+        /// Remove all cached artifacts, objects, and indexes
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -584,8 +644,65 @@ pub fn execute_cli() -> ExitCode {
     if let Some((file, trace, vm, json)) = try_parse_fast_run_args(std::env::args().skip(1)) {
         return execute_run(file, trace, vm, false, json, Vec::new());
     }
+    if let Some((file, pure, json)) = try_parse_fast_check_args(std::env::args().skip(1)) {
+        let filename = file.to_string_lossy().into_owned();
+        let res = if pure {
+            crate::check_file_pure(&file)
+        } else {
+            crate::check_file(&file)
+        };
+        return match res {
+            Ok(_) => {
+                if !json {
+                    println!("OK: {}", filename);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(diags) => {
+                emit_diagnostics(&diags, json);
+                ExitCode::from(1)
+            }
+        };
+    }
 
     execute_clap_cli()
+}
+
+fn try_parse_fast_check_args<I>(args: I) -> Option<(PathBuf, bool, bool)>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut iter = args.into_iter();
+    if iter.next().as_deref()? != "check" {
+        return None;
+    }
+    let mut file: Option<PathBuf> = None;
+    let mut pure = false;
+    let mut json = false;
+    for arg in iter {
+        match arg.as_str() {
+            "--pure" => {
+                if pure {
+                    return None;
+                }
+                pure = true;
+            }
+            "--json" => {
+                if json {
+                    return None;
+                }
+                json = true;
+            }
+            s if s.starts_with('-') => return None,
+            _ => {
+                if file.is_some() {
+                    return None;
+                }
+                file = Some(PathBuf::from(arg));
+            }
+        }
+    }
+    Some((file?, pure, json))
 }
 
 #[cold]
@@ -593,13 +710,18 @@ pub fn execute_cli() -> ExitCode {
 fn execute_clap_cli() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
-        Command::Check { file, json } => {
+        Command::Check { file, pure, json } => {
             let file = match resolve_entry_file(file, json) {
                 Ok(f) => f,
                 Err(code) => return code,
             };
             let filename = file.to_string_lossy().into_owned();
-            match crate::check_file(&file) {
+            let res = if pure {
+                crate::check_file_pure(&file)
+            } else {
+                crate::check_file(&file)
+            };
+            match res {
                 Ok(_) => {
                     if !json {
                         println!("OK: {}", filename);
@@ -637,6 +759,9 @@ fn execute_clap_cli() -> ExitCode {
             shared,
             portable,
             fast,
+            pure,
+            no_cache,
+            direct_x64,
             emit_header,
             link,
             gpu,
@@ -655,23 +780,27 @@ fn execute_clap_cli() -> ExitCode {
             };
             let use_native = !hybrid
                 && (native
+                    || direct_x64
                     || emit_c
                     || shared
                     || emit_header.is_some()
                     || !link.is_empty()
                     || gpu.is_some()
                     || emit_gpu.is_some());
+            let mut store_hit: Option<StoreHit> = None;
             let res: Result<usize, BuildError> = if use_native {
                 if slim || runtime_bin.is_some() {
                     Err(BuildError::Io(
                         "`--slim` dan `--runtime` hanya berlaku untuk bundle runtime `mora-rt`, bukan mode `--native`/`--shared`".to_string(),
                     ))
                 } else {
-                    let search_dir = file
-                        .parent()
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .unwrap_or_else(|| Path::new("."));
-                    let manifest_links: Result<Vec<String>, BuildError> =
+                    let manifest_links: Result<Vec<String>, BuildError> = if pure {
+                        Ok(Vec::new())
+                    } else {
+                        let search_dir = file
+                            .parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .unwrap_or_else(|| Path::new("."));
                         if let Some(mpath) = find_manifest(search_dir) {
                             match load_manifest(&mpath) {
                                 Ok(m) => {
@@ -683,7 +812,8 @@ fn execute_clap_cli() -> ExitCode {
                             }
                         } else {
                             Ok(Vec::new())
-                        };
+                        }
+                    };
                     manifest_links.and_then(|mut all_links| {
                         all_links.extend(link);
                         let opts = NativeBuildOptions {
@@ -691,12 +821,18 @@ fn execute_clap_cli() -> ExitCode {
                             shared,
                             portable,
                             fast,
+                            pure_imports: pure,
+                            no_cache,
+                            direct_x64,
                             emit_header,
                             links: all_links,
                             gpu: resolved_gpu,
                             emit_gpu,
                         };
-                        compile_native(&file, &output, &opts).map(|()| 0)
+                        compile_native_with_report(&file, &output, &opts).map(|hit| {
+                            store_hit = hit;
+                            0
+                        })
                     })
                 }
             } else {
@@ -717,12 +853,17 @@ fn execute_clap_cli() -> ExitCode {
                         } else {
                             String::new()
                         };
+                        let cache_tag = match store_hit {
+                            Some(StoreHit::UpToDate) => " [store: up-to-date]",
+                            Some(StoreHit::Restored) => " [store: restored]",
+                            None => "",
+                        };
                         if emit_c {
                             println!("Emitted C99{}: {}", gpu_tag, output.display());
                         } else if shared {
-                            println!("Built shared library{}: {}", gpu_tag, output.display());
+                            println!("Built shared library{}{}: {}", gpu_tag, cache_tag, output.display());
                         } else if use_native {
-                            println!("Built native{}: {}", gpu_tag, output.display());
+                            println!("Built native{}{}: {}", gpu_tag, cache_tag, output.display());
                         } else if hybrid {
                             println!(
                                 "Built hybrid bundle ({} native kernel(s)){}: {}",
@@ -1038,6 +1179,189 @@ fn execute_clap_cli() -> ExitCode {
             }
         }
         Command::Lsp => ExitCode::from(crate::lsp::run_lsp_stdio() as u8),
+        Command::Store { action } => {
+            let root = store::resolve_store_dir();
+            match action {
+                StoreCommand::Status => {
+                    let st = store::store_status(&root);
+                    let total = st.bin_bytes + st.obj_bytes + st.idx_bytes;
+                    println!("Store: {}", st.root.display());
+                    println!(
+                        "  bin: {} artifact(s) ({:.2} KiB)",
+                        st.bin_count,
+                        st.bin_bytes as f64 / 1024.0
+                    );
+                    println!(
+                        "  obj: {} object(s)   ({:.2} KiB)",
+                        st.obj_count,
+                        st.obj_bytes as f64 / 1024.0
+                    );
+                    println!(
+                        "  idx: {} index(es)   ({:.2} KiB)",
+                        st.idx_count,
+                        st.idx_bytes as f64 / 1024.0
+                    );
+                    println!("  total: {:.2} KiB", total as f64 / 1024.0);
+                    ExitCode::SUCCESS
+                }
+                StoreCommand::Verify => {
+                    let rep = store::store_verify(&root);
+                    println!(
+                        "Store verify ({}): {} bin(s) ok, {} idx(es) ok, {} obj(s)",
+                        rep.root.display(),
+                        rep.bins_ok,
+                        rep.idx_ok,
+                        rep.objs_found
+                    );
+                    if rep.corrupt.is_empty() {
+                        println!("OK: integrity verified");
+                        ExitCode::SUCCESS
+                    } else {
+                        for c in &rep.corrupt {
+                            eprintln!("CORRUPT: {}", c);
+                        }
+                        ExitCode::from(1)
+                    }
+                }
+                StoreCommand::Gc { all } => {
+                    let (n, freed) = store::store_gc(&root, all);
+                    println!(
+                        "Store gc ({}): removed {} file(s), freed {:.2} KiB",
+                        root.display(),
+                        n,
+                        freed as f64 / 1024.0
+                    );
+                    ExitCode::SUCCESS
+                }
+            }
+        }
+        Command::Watch {
+            file,
+            output,
+            portable,
+            fast,
+            pure,
+            link,
+            interval_ms,
+            json,
+        } => {
+            let file = match resolve_entry_file(file, json) {
+                Ok(f) => f,
+                Err(code) => return code,
+            };
+            let mut all_links = if pure {
+                Vec::new()
+            } else {
+                let search_dir = file
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                find_manifest(search_dir)
+                    .and_then(|mp| {
+                        load_manifest(&mp).ok().map(|m| {
+                            let md = mp.parent().unwrap_or_else(|| Path::new("."));
+                            m.native.resolved_flags_for_target(md, std::env::consts::OS)
+                        })
+                    })
+                    .unwrap_or_default()
+            };
+            all_links.extend(link);
+            let opts = NativeBuildOptions {
+                portable,
+                fast,
+                pure_imports: pure,
+                links: all_links,
+                gpu: GpuTarget::None,
+                ..NativeBuildOptions::default()
+            };
+
+            let snap_of = |paths: &[PathBuf]| -> BTreeMap<PathBuf, (u64, std::time::SystemTime)> {
+                let mut m = BTreeMap::new();
+                for p in paths {
+                    if let Ok(meta) = fs::metadata(p) {
+                        m.insert(
+                            p.clone(),
+                            (
+                                meta.len(),
+                                meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+                            ),
+                        );
+                    }
+                }
+                m
+            };
+
+            let run_once = || -> Vec<PathBuf> {
+                let t0 = std::time::Instant::now();
+                let mut watched = match crate::module_loader::load_source_with_files(&file, pure) {
+                    Ok((src, files)) => {
+                        if let Some(out) = &output {
+                            match compile_native_with_report(&file, out, &opts) {
+                                Ok(hit) => {
+                                    let tag = match hit {
+                                        Some(StoreHit::UpToDate) => "up-to-date [store hit]",
+                                        Some(StoreHit::Restored) => "restored [store hit]",
+                                        None => "built",
+                                    };
+                                    println!(
+                                        "[watch] {}: {} ({:.3} ms)",
+                                        tag,
+                                        out.display(),
+                                        t0.elapsed().as_secs_f64() * 1000.0
+                                    );
+                                }
+                                Err(BuildError::Diagnostics(d)) => emit_diagnostics(&d, json),
+                                Err(BuildError::Io(e)) => eprintln!("[watch] error: {}", e),
+                            }
+                        } else {
+                            match crate::check_loaded_fast(&src) {
+                                Ok(_) => println!(
+                                    "[watch] OK: {} ({:.3} ms)",
+                                    file.display(),
+                                    t0.elapsed().as_secs_f64() * 1000.0
+                                ),
+                                Err(d) => emit_diagnostics(&d, json),
+                            }
+                        }
+                        files
+                    }
+                    Err(d) => {
+                        emit_diagnostics(&d, json);
+                        vec![file.clone()]
+                    }
+                };
+                for l in &opts.links {
+                    let p = Path::new(l);
+                    if l.ends_with(".c") && p.is_file() {
+                        watched.push(p.to_path_buf());
+                    }
+                }
+                watched
+            };
+
+            let base_ms = interval_ms.max(10);
+            let max_ms = base_ms.max(250);
+            let mut cur_ms = base_ms;
+            println!(
+                "[watch] watching {} (backoff={}..{} ms, Ctrl+C to stop)",
+                file.display(),
+                base_ms,
+                max_ms
+            );
+            let mut watched = run_once();
+            let mut snap = snap_of(&watched);
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(cur_ms));
+                let next = snap_of(&watched);
+                if next != snap {
+                    watched = run_once();
+                    snap = snap_of(&watched);
+                    cur_ms = base_ms;
+                } else {
+                    cur_ms = (cur_ms * 2).min(max_ms);
+                }
+            }
+        }
     }
 }
 

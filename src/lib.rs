@@ -11,8 +11,12 @@ pub mod checker;
 pub mod cli;
 #[cfg(feature = "cli")]
 pub mod codegen_native;
+#[cfg(feature = "cli")]
+pub mod codegen_x64;
 pub mod db;
 pub mod diagnostic;
+pub mod fast_hash;
+pub mod fast_lexer;
 #[cfg(feature = "cli")]
 pub mod fmt;
 pub mod gguf;
@@ -31,6 +35,8 @@ pub mod module_loader;
 pub mod parser;
 pub mod py_bridge;
 pub mod runtime;
+#[cfg(feature = "cli")]
+pub mod store;
 pub mod span;
 pub mod tensor;
 pub mod token;
@@ -41,7 +47,7 @@ pub mod vm;
 
 use std::path::Path;
 
-use crate::checker::{check, CheckedProgram};
+use crate::checker::{check, check_fast, CheckedProgram};
 use crate::diagnostic::Diagnostic;
 use crate::lexer::lex;
 use crate::module_loader::load_source_from_path;
@@ -54,6 +60,12 @@ pub fn check_loaded(source: &SourceFile) -> Result<CheckedProgram, Vec<Diagnosti
     check(source, program)
 }
 
+pub fn check_loaded_fast(source: &SourceFile) -> Result<CheckedProgram, Vec<Diagnostic>> {
+    let tokens = lex(source)?;
+    let program = parse(source, &tokens)?;
+    check_fast(source, program)
+}
+
 pub fn check_source(filename: &str, content: &str) -> Result<CheckedProgram, Vec<Diagnostic>> {
     let source = SourceFile::new(filename, content);
     check_loaded(&source)
@@ -62,5 +74,11 @@ pub fn check_source(filename: &str, content: &str) -> Result<CheckedProgram, Vec
 pub fn check_file(path: &Path) -> Result<(SourceFile, CheckedProgram), Vec<Diagnostic>> {
     let source = load_source_from_path(path)?;
     let checked = check_loaded(&source)?;
+    Ok((source, checked))
+}
+
+pub fn check_file_pure(path: &Path) -> Result<(SourceFile, CheckedProgram), Vec<Diagnostic>> {
+    let (source, _) = crate::module_loader::load_source_pure_with_files(path)?;
+    let checked = check_loaded_fast(&source)?;
     Ok((source, checked))
 }
