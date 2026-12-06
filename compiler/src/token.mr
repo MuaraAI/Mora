@@ -21,6 +21,7 @@ enum TokKind {
     KwContinue
     KwReturn
     KwDefer
+    KwExtern
     KwImport
     KwTrue
     KwFalse
@@ -93,6 +94,7 @@ fn tok_kind_name(k: TokKind) -> str {
         TokKind::KwContinue => "'continue'"
         TokKind::KwReturn => "'return'"
         TokKind::KwDefer => "'defer'"
+        TokKind::KwExtern => "'extern'"
         TokKind::KwImport => "'import'"
         TokKind::KwTrue => "'true'"
         TokKind::KwFalse => "'false'"

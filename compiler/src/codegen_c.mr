@@ -268,6 +268,7 @@ fn cg_mangle(t: MType) -> str {
         MType::TVoid => "void"
         MType::TProcResult => "proc_result"
         MType::TBytes => "bytes"
+        MType::TPtr => "ptr"
         MType::TList(xs) => "L_" + cg_mangle(xs[0]) + "_E"
         MType::TMap(kv) => "M_" + cg_mangle(kv[0]) + "_V_" + cg_mangle(kv[1]) + "_E"
         MType::TOption(xs) => "O_" + cg_mangle(xs[0]) + "_E"
@@ -310,6 +311,7 @@ fn cg_c_type(t: MType, use_ag: bool) -> str {
         MType::TVoid => "void"
         MType::TProcResult => "McProcResult"
         MType::TBytes => "McBytes"
+        MType::TPtr => "void *"
         MType::TList(_) => "McList"
         MType::TMap(_) => "McMap"
         MType::TOption(_) => "McOpt_" + cg_mangle(t)
@@ -336,6 +338,7 @@ fn cg_zero_init(t: MType, use_ag: bool) -> str {
         }
         MType::TBool => "false"
         MType::TStr => "\"\""
+        MType::TPtr => "NULL"
         _ => "{0}"
     }
 }
@@ -809,6 +812,34 @@ fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, 
         cur_lp = ar.next_loop
     }
 
+    if ns == "ptr" {
+        if method == "null" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    void *" + dst + " = mc_ptr_null();")
+            return Ok(cg_expr_res(dst, MType::TPtr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "is_null" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    bool " + dst + " = mc_ptr_is_null(" + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TBool, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "addr" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    int64_t " + dst + " = mc_ptr_addr(" + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TI64, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "from_addr" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    void *" + dst + " = mc_ptr_from_addr(" + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TPtr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "offset" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    void *" + dst + " = mc_ptr_offset(" + c_args[0] + ", " + c_args[1] + ");")
+            return Ok(cg_expr_res(dst, MType::TPtr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+    }
+
     if ns == "bytes" {
         if method == "alloc" {
             let dst = "_t" + str(cur_t)
@@ -1050,7 +1081,7 @@ fn cg_emit_call(ctx: CgCtx, callee: Expr, args: list[Expr], expected: Option[MTy
                     if target_tname != "" {
                         let mkey = target_tname + "::" + method
                         if ctx.fns.has(mkey) {
-                            let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+                            let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
                             if sig.mut_self {
                                 let ptr = cg_emit_lvalue_ptr(ctx, obj_expr, nt, nv, nl, nlp)?
                                 var mut_stmts: list[str] = []
@@ -1295,6 +1326,11 @@ fn cg_emit_call(ctx: CgCtx, callee: Expr, args: list[Expr], expected: Option[MTy
                         stmts.push("    McList " + dst + " = mc_bytes_to_list(" + objr.c_expr + ");")
                         return Ok(cg_expr_res(dst, rty, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
                     }
+                    if method == "as_ptr" {
+                        let dst = "_t" + str(cur_t)
+                        stmts.push("    void *" + dst + " = mc_bytes_as_ptr(" + objr.c_expr + ");")
+                        return Ok(cg_expr_res(dst, MType::TPtr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+                    }
                     return Err("codegen unknown method on Bytes")
                 }
                 MType::TMap(kv) => {
@@ -1426,7 +1462,7 @@ fn cg_emit_call(ctx: CgCtx, callee: Expr, args: list[Expr], expected: Option[MTy
                 }
                 MType::TSchema(tname) => {
                     let mkey = tname + "::" + method
-                    let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+                    let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
                     let cres = cg_emit_user_fn_call(ctx, mkey, sig, true, "", objr.c_expr, objr.ty, args, cur_t, cur_v, cur_l, cur_lp)?
                     for s in cres.stmts {
                         stmts.push(s)
@@ -1438,7 +1474,7 @@ fn cg_emit_call(ctx: CgCtx, callee: Expr, args: list[Expr], expected: Option[MTy
                 }
                 MType::TEnum(tname) => {
                     let mkey = tname + "::" + method
-                    let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+                    let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
                     let cres = cg_emit_user_fn_call(ctx, mkey, sig, true, "", objr.c_expr, objr.ty, args, cur_t, cur_v, cur_l, cur_lp)?
                     for s in cres.stmts {
                         stmts.push(s)
@@ -2145,7 +2181,7 @@ fn cg_emit_call(ctx: CgCtx, callee: Expr, args: list[Expr], expected: Option[MTy
             let empty_p: list[str] = []
             let empty_t: list[MType] = []
             let empty_s: map[str, bool] = {}
-            let sig = ctx.fns.get(fn_name, FnSigInfo { name: fn_name, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+            let sig = ctx.fns.get(fn_name, FnSigInfo { name: fn_name, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
             return cg_emit_user_fn_call(ctx, fn_name, sig, false, "", "", MType::TVoid, args, nt, nv, nl, nlp)
         }
         _ => {
@@ -2222,7 +2258,11 @@ fn cg_emit_user_fn_call(ctx: CgCtx, fn_key: str, sig: FnSigInfo, has_recv: bool,
         sym_bindings = c_solve_linear_dim_bindings(sig.param_types[i], actual_tys[i], sym_bindings)
     }
     let actual_ret = c_substitute_type(sig.ret_ty, sym_bindings)
-    let call_str = cg_c_fn_ident(fn_key) + "(" + str.join(c_args, ", ") + ")"
+    var c_callee = cg_c_fn_ident(fn_key)
+    if sig.is_extern {
+        c_callee = fn_key
+    }
+    let call_str = c_callee + "(" + str.join(c_args, ", ") + ")"
     if actual_ret == MType::TVoid {
         stmts.push("    " + call_str + ";")
         if mut_recv_ptr != "" {
@@ -3053,7 +3093,7 @@ fn cg_emit_expr(ctx: CgCtx, expr: Expr, expected: Option[MType], nt: i64, nv: i6
                 let empty_p: list[str] = []
                 let empty_t: list[MType] = []
                 let empty_s: map[str, bool] = {}
-                let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+                let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
                 return cg_emit_user_fn_call(ctx, mkey, sig, false, "", "", MType::TVoid, args, nt, nv, nl, nlp)
             }
             if en == "Option" {
@@ -3864,6 +3904,7 @@ fn cg_is_primitive_builtin(t: MType) -> bool {
         MType::TVoid => true
         MType::TProcResult => true
         MType::TBytes => true
+        MType::TPtr => true
         _ => false
     }
 }
@@ -3911,7 +3952,7 @@ fn cg_emit_c99_core(checked: CheckedProgram, is_test_mode: bool, test_indices: l
         }
     }
     for fkey in all_fn_keys {
-        let sig = checked.fns.get(fkey, FnSigInfo { name: fkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_pt, ret_ty: MType::TVoid, sig_syms: empty_s })
+        let sig = checked.fns.get(fkey, FnSigInfo { name: fkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_pt, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
         for pt in sig.param_types {
             all_types[cg_mangle(pt)] = pt
         }
@@ -3921,8 +3962,11 @@ fn cg_emit_c99_core(checked: CheckedProgram, is_test_mode: bool, test_indices: l
     var fn_lines: list[str] = []
     for fi in 0..all_fn_decls.len() {
         let f = all_fn_decls[fi]
+        if f.is_extern {
+            continue
+        }
         let fkey = all_fn_keys[fi]
-        let sig = checked.fns.get(fkey, FnSigInfo { name: fkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_pt, ret_ty: MType::TVoid, sig_syms: empty_s })
+        let sig = checked.fns.get(fkey, FnSigInfo { name: fkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_pt, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
         var p_strs: list[str] = []
         var sc_t: map[str, MType] = {}
         var sc_c: map[str, str] = {}
@@ -4295,7 +4339,7 @@ fn cg_emit_c99_core(checked: CheckedProgram, is_test_mode: bool, test_indices: l
 
     // 4. Function forward declarations
     for fkey in all_fn_keys {
-        let sig = checked.fns.get(fkey, FnSigInfo { name: fkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_pt, ret_ty: MType::TVoid, sig_syms: empty_s })
+        let sig = checked.fns.get(fkey, FnSigInfo { name: fkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_pt, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
         var p_strs: list[str] = []
         for i in 0..sig.param_types.len() {
             if i == 0 && sig.mut_self {
@@ -4308,7 +4352,11 @@ fn cg_emit_c99_core(checked: CheckedProgram, is_test_mode: bool, test_indices: l
         if p_strs.len() > 0 {
             p_list = str.join(p_strs, ", ")
         }
-        out.push("static " + cg_c_type(sig.ret_ty, use_ag) + " " + cg_c_fn_ident(fkey) + "(" + p_list + ");")
+        if sig.is_extern {
+            out.push("extern " + cg_c_type(sig.ret_ty, use_ag) + " " + fkey + "(" + p_list + ");")
+        } else {
+            out.push("static " + cg_c_type(sig.ret_ty, use_ag) + " " + cg_c_fn_ident(fkey) + "(" + p_list + ");")
+        }
     }
     out.push("")
 

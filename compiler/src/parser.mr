@@ -207,6 +207,9 @@ fn p_parse_type_ann(filename: str, tokens: list[Token], start: i64) -> Result[Pa
     if name == "Bytes" {
         return Ok(ParseTypeRes { ty: TypeAnn::TBytes, pos: pos })
     }
+    if name == "Ptr" {
+        return Ok(ParseTypeRes { ty: TypeAnn::TPtr, pos: pos })
+    }
     if name == "list" {
         pos = p_expect_kind(filename, tokens, pos, TokKind::LBracket, false)?
         let inner = p_parse_type_ann(filename, tokens, pos)?
@@ -968,7 +971,7 @@ fn p_parse_fn_item(filename: str, tokens: list[Token], start: i64, impl_target: 
     if impl_target != "" {
         final_body = p_sub_self_stmts(final_body, impl_target)
     }
-    let decl = FnDecl { name: fname, params: params, ret_ty: ret_ty, body: final_body }
+    let decl = FnDecl { name: fname, params: params, ret_ty: ret_ty, body: final_body, is_extern: false }
     return Ok(ParseImplMethodRes { method: ImplMethod { has_self: has_self, mut_self: mut_self, func: decl }, pos: body_res.pos })
 }
 
@@ -994,6 +997,44 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
             }
             imports.push(str_tok.text)
             pos = p_skip_nl(tokens, pos + 2)
+        } else if tok.kind == TokKind::KwExtern {
+            pos = p_expect_kind(filename, tokens, pos + 1, TokKind::KwFn, false)?
+            let fn_idx = p_expect_ident(filename, tokens, pos, "extern function name", false)?
+            let fname = tokens[fn_idx].text
+            pos = p_expect_kind(filename, tokens, fn_idx + 1, TokKind::LParen, false)?
+            var params: list[ParamDecl] = []
+            while true {
+                pos = p_skip_nl(tokens, pos)
+                if p_tok(tokens, pos).kind == TokKind::RParen {
+                    pos = pos + 1
+                    break
+                }
+                let p_idx = p_expect_ident(filename, tokens, pos, "parameter name", false)?
+                let pname = tokens[p_idx].text
+                pos = p_expect_kind(filename, tokens, p_idx + 1, TokKind::Colon, false)?
+                let pty = p_parse_type_ann(filename, tokens, pos)?
+                params.push(ParamDecl { name: pname, ty: pty.ty })
+                pos = p_skip_nl(tokens, pty.pos)
+                let sep = p_tok(tokens, pos)
+                if sep.kind == TokKind::Comma {
+                    pos = pos + 1
+                } else if sep.kind == TokKind::RParen {
+                    pos = pos + 1
+                    break
+                } else {
+                    return Err(p_err(filename, sep, "expected ',' or ')' in extern function parameters"))
+                }
+            }
+            pos = p_skip_nl(tokens, pos)
+            var ret_ty = TypeAnn::TVoid
+            if p_tok(tokens, pos).kind == TokKind::Arrow {
+                let rt = p_parse_type_ann(filename, tokens, pos + 1)?
+                ret_ty = rt.ty
+                pos = rt.pos
+            }
+            pos = p_expect_stmt_end(filename, tokens, pos)?
+            let empty_body: list[Stmt] = []
+            fns.push(FnDecl { name: fname, params: params, ret_ty: ret_ty, body: empty_body, is_extern: true })
         } else if tok.kind == TokKind::KwSchema {
             let name_idx = p_expect_ident(filename, tokens, pos + 1, "schema name", false)?
             let sname = tokens[name_idx].text

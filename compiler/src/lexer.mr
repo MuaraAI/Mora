@@ -59,6 +59,7 @@ fn keyword_kind(word: str) -> TokKind {
         "continue" => TokKind::KwContinue
         "return" => TokKind::KwReturn
         "defer" => TokKind::KwDefer
+        "extern" => TokKind::KwExtern
         "import" => TokKind::KwImport
         "true" => TokKind::KwTrue
         "false" => TokKind::KwFalse

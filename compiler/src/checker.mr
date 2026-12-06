@@ -9,6 +9,7 @@ enum MType {
     TVoid
     TProcResult
     TBytes
+    TPtr
     TList(list[MType])
     TMap(list[MType])
     TOption(list[MType])
@@ -47,6 +48,7 @@ schema FnSigInfo {
     param_types: list[MType]
     ret_ty: MType
     sig_syms: map[str, bool]
+    is_extern: bool
 }
 
 schema CheckedProgram {
@@ -88,6 +90,7 @@ fn c_mtype_str(t: MType) -> str {
         MType::TVoid => "void"
         MType::TProcResult => "ProcResult"
         MType::TBytes => "Bytes"
+        MType::TPtr => "Ptr"
         MType::TList(xs) => "list[" + c_mtype_str(xs[0]) + "]"
         MType::TMap(xs) => "map[" + c_mtype_str(xs[0]) + ", " + c_mtype_str(xs[1]) + "]"
         MType::TOption(xs) => "Option[" + c_mtype_str(xs[0]) + "]"
@@ -122,6 +125,7 @@ fn c_resolve_type_ctx(ann: TypeAnn, ctx_kind: str, schemas: map[str, SchemaInfo]
         TypeAnn::TVoid => Ok(TypeResolveRes { ty: MType::TVoid, sig_syms: sig_syms, runtime_syms: runtime_syms })
         TypeAnn::TProcResult => Ok(TypeResolveRes { ty: MType::TProcResult, sig_syms: sig_syms, runtime_syms: runtime_syms })
         TypeAnn::TBytes => Ok(TypeResolveRes { ty: MType::TBytes, sig_syms: sig_syms, runtime_syms: runtime_syms })
+        TypeAnn::TPtr => Ok(TypeResolveRes { ty: MType::TPtr, sig_syms: sig_syms, runtime_syms: runtime_syms })
         TypeAnn::TList(xs) => {
             let inner = c_resolve_type_ctx(xs[0], ctx_kind, schemas, enums, sig_syms, runtime_syms)?
             let pair: list[MType] = [inner.ty]
@@ -670,6 +674,55 @@ fn c_check_dim_eq(ctx_name: str, d1: Dim, d2: Dim) -> Result[bool, str] {
 }
 
 fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Result[MType, str] {
+    if ns == "ptr" {
+        if method == "null" {
+            if args.len() != 0 {
+                return Err("ptr.null expects 0 arguments")
+            }
+            return Ok(MType::TPtr)
+        }
+        if method == "is_null" {
+            if args.len() != 1 {
+                return Err("ptr.is_null expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TPtr))?
+            if a0 != MType::TPtr {
+                return Err("ptr.is_null expects Ptr")
+            }
+            return Ok(MType::TBool)
+        }
+        if method == "addr" {
+            if args.len() != 1 {
+                return Err("ptr.addr expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TPtr))?
+            if a0 != MType::TPtr {
+                return Err("ptr.addr expects Ptr")
+            }
+            return Ok(MType::TI64)
+        }
+        if method == "from_addr" {
+            if args.len() != 1 {
+                return Err("ptr.from_addr expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+            if a0 != MType::TI64 {
+                return Err("ptr.from_addr expects i64")
+            }
+            return Ok(MType::TPtr)
+        }
+        if method == "offset" {
+            if args.len() != 2 {
+                return Err("ptr.offset expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TPtr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TI64))?
+            if a0 != MType::TPtr || a1 != MType::TI64 {
+                return Err("ptr.offset expects (Ptr, i64)")
+            }
+            return Ok(MType::TPtr)
+        }
+    }
     if ns == "bytes" {
         if method == "alloc" {
             if args.len() != 1 {
@@ -1158,7 +1211,7 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
                     if !ctx.fns.has(mkey) {
                         return Err("type " + tname + " has no method ." + method + "()")
                     }
-                    let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+                    let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
                     if !sig.has_self {
                         return Err("'" + mkey + "' has no 'self' parameter; call as " + mkey + "()")
                     }
@@ -1172,7 +1225,7 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
                     if !ctx.fns.has(mkey) {
                         return Err("type " + tname + " has no method ." + method + "()")
                     }
-                    let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+                    let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
                     if !sig.has_self {
                         return Err("'" + mkey + "' has no 'self' parameter; call as " + mkey + "()")
                     }
@@ -1267,6 +1320,9 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
                     if method == "to_list" && args.len() == 0 {
                         let li: list[MType] = [MType::TI64]
                         return Ok(MType::TList(li))
+                    }
+                    if method == "as_ptr" && args.len() == 0 {
+                        return Ok(MType::TPtr)
                     }
                     return Err("unknown method ." + method + "() on Bytes")
                 }
@@ -1944,7 +2000,7 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
             let empty_p: list[str] = []
             let empty_t: list[MType] = []
             let empty_s: map[str, bool] = {}
-            let sig = ctx.fns.get(fn_name, FnSigInfo { name: fn_name, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+            let sig = ctx.fns.get(fn_name, FnSigInfo { name: fn_name, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
             return c_check_user_sig_call(ctx, fn_name, sig, false, MType::TVoid, args)
         }
         _ => {
@@ -2547,7 +2603,7 @@ fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Resul
                 let empty_p: list[str] = []
                 let empty_t: list[MType] = []
                 let empty_s: map[str, bool] = {}
-                let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+                let sig = ctx.fns.get(mkey, FnSigInfo { name: mkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
                 if sig.mut_self {
                     return Err("method '" + mkey + "' takes 'var self' and must be called on mutable variable")
                 }
@@ -3017,7 +3073,7 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
             cur_sig = pr.sig_syms
         }
         let rr = c_resolve_type_ctx(f.ret_ty, "sig_return", schemas, enums, cur_sig, empty_rt)?
-        fns[f.name] = FnSigInfo { name: f.name, has_self: false, mut_self: false, param_names: pnames, param_types: ptypes, ret_ty: rr.ty, sig_syms: cur_sig }
+        fns[f.name] = FnSigInfo { name: f.name, has_self: false, mut_self: false, param_names: pnames, param_types: ptypes, ret_ty: rr.ty, sig_syms: cur_sig, is_extern: f.is_extern }
     }
 
     for imp in prog.impls {
@@ -3051,7 +3107,7 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
                 cur_sig = pr.sig_syms
             }
             let rr = c_resolve_type_ctx(m.func.ret_ty, "sig_return", schemas, enums, cur_sig, empty_rt)?
-            fns[mkey] = FnSigInfo { name: mkey, has_self: m.has_self, mut_self: m.mut_self, param_names: pnames, param_types: ptypes, ret_ty: rr.ty, sig_syms: cur_sig }
+            fns[mkey] = FnSigInfo { name: mkey, has_self: m.has_self, mut_self: m.mut_self, param_names: pnames, param_types: ptypes, ret_ty: rr.ty, sig_syms: cur_sig, is_extern: false }
         }
     }
 
@@ -3059,14 +3115,17 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
     let empty_t: list[MType] = []
     let empty_s: map[str, bool] = {}
     if fns.has("main") {
-        let main_sig = fns.get("main", FnSigInfo { name: "main", has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+        let main_sig = fns.get("main", FnSigInfo { name: "main", has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
         if main_sig.param_types.len() != 0 || main_sig.ret_ty != MType::TVoid {
             return Err("'fn main()' must take 0 params and return void")
         }
     }
 
     for f in prog.fns {
-        let sig = fns.get(f.name, FnSigInfo { name: f.name, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+        if f.is_extern {
+            continue
+        }
+        let sig = fns.get(f.name, FnSigInfo { name: f.name, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
         var p_scope: map[str, MType] = {}
         var p_mut: map[str, bool] = {}
         for i in 0..sig.param_names.len() {
@@ -3086,7 +3145,7 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
     for imp in prog.impls {
         for m in imp.methods {
             let mkey = imp.target + "::" + m.func.name
-            let sig = fns.get(mkey, FnSigInfo { name: mkey, has_self: m.has_self, mut_self: m.mut_self, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s })
+            let sig = fns.get(mkey, FnSigInfo { name: mkey, has_self: m.has_self, mut_self: m.mut_self, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
             var p_scope: map[str, MType] = {}
             var p_mut: map[str, bool] = {}
             for i in 0..sig.param_names.len() {

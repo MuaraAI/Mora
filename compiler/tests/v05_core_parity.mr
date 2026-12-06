@@ -82,3 +82,24 @@ test "morac v0.5 CoW Bytes and binary file IO" {
     assert_eq(read_back, joined)
     fs.remove(tmp_path)
 }
+
+extern fn hypotf(a: f32, b: f32) -> f32
+extern fn fabsf(x: f32) -> f32
+
+test "morac v0.5 C-ABI FFI extern fn and Ptr" {
+    let h = hypotf(3.0, 4.0)
+    assert(fabsf(h - 5.0) < 0.001)
+
+    let np = ptr.null()
+    assert(ptr.is_null(np))
+    assert_eq(ptr.addr(np), 0)
+
+    let raw = bytes.from_str("ABCD")
+    let p = raw.as_ptr()
+    assert(!ptr.is_null(p))
+    let addr = ptr.addr(p)
+    assert(addr != 0)
+    assert_eq(ptr.from_addr(addr), p)
+    let p2 = ptr.offset(p, 2)
+    assert_eq(ptr.addr(p2), addr + 2)
+}
