@@ -89,6 +89,7 @@ enum Stmt {
     BreakStmt
     ContinueStmt
     ReturnStmt(Option[Expr])
+    DeferStmt(list[Stmt])
     ExprStmt(Expr)
 }
 

@@ -20,6 +20,7 @@ enum TokKind {
     KwBreak
     KwContinue
     KwReturn
+    KwDefer
     KwImport
     KwTrue
     KwFalse
@@ -39,6 +40,12 @@ enum TokKind {
     AndAnd
     OrOr
     Bang
+    Amp
+    Pipe
+    Caret
+    Shl
+    Shr
+    Tilde
     Arrow
     FatArrow
     Dot
@@ -85,6 +92,7 @@ fn tok_kind_name(k: TokKind) -> str {
         TokKind::KwBreak => "'break'"
         TokKind::KwContinue => "'continue'"
         TokKind::KwReturn => "'return'"
+        TokKind::KwDefer => "'defer'"
         TokKind::KwImport => "'import'"
         TokKind::KwTrue => "'true'"
         TokKind::KwFalse => "'false'"
@@ -104,6 +112,12 @@ fn tok_kind_name(k: TokKind) -> str {
         TokKind::AndAnd => "'&&'"
         TokKind::OrOr => "'||'"
         TokKind::Bang => "'!'"
+        TokKind::Amp => "'&'"
+        TokKind::Pipe => "'|'"
+        TokKind::Caret => "'^'"
+        TokKind::Shl => "'<<'"
+        TokKind::Shr => "'>>'"
+        TokKind::Tilde => "'~'"
         TokKind::Arrow => "'->'"
         TokKind::FatArrow => "'=>'"
         TokKind::Dot => "'.'"

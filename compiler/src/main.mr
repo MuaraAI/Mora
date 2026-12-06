@@ -13,11 +13,12 @@ fn compile_to_c(entry_path: str) -> Result[str, str] {
     return emit_c99(checked)
 }
 
-fn invoke_cc_binary(c_src: str, out_bin: str) -> Result[str, str] {
+fn invoke_cc_binary_opt(c_src: str, out_bin: str, default_opt: str) -> Result[str, str] {
     let c_tmp = out_bin + ".morac.c"
     fs.write(c_tmp, c_src)
-    let cc = env.get_or("CC", "cc")
-    let pr = proc.run(cc, ["-std=c99", "-O2", "-pthread", c_tmp, "-o", out_bin, "-lm"])
+    let cc = env.get_or("MORA_CC", env.get_or("CC", "cc"))
+    let opt = env.get_or("MORA_OPT", default_opt)
+    let pr = proc.run(cc, ["-std=c99", opt, "-pthread", c_tmp, "-o", out_bin, "-lm"])
     if fs.exists(c_tmp) {
         fs.remove(c_tmp)
     }
@@ -25,6 +26,10 @@ fn invoke_cc_binary(c_src: str, out_bin: str) -> Result[str, str] {
         return Err("C compiler failed:\n" + pr.stderr)
     }
     return Ok(out_bin)
+}
+
+fn invoke_cc_binary(c_src: str, out_bin: str) -> Result[str, str] {
+    return invoke_cc_binary_opt(c_src, out_bin, "-O2")
 }
 
 fn print_raw_stdout(s: str) {
@@ -251,7 +256,7 @@ fn cmd_test(args: list[str]) -> i64 {
             }
         }
         let bin_path = mf_path_join_norm(tmp_dir, "morac_test_" + str.slice(mf_sha256_hex(abs_target), 0, 12))
-        match invoke_cc_binary(c_src, bin_path) {
+        match invoke_cc_binary_opt(c_src, bin_path, "-O0") {
             Err(msg) => {
                 io.eprint("error: " + msg)
                 had_error = true
@@ -332,7 +337,7 @@ fn cmd_run(args: list[str]) -> i64 {
     }
     let tmp_dir = env.get_or("TMPDIR", "/tmp")
     let bin_path = mf_path_join_norm(tmp_dir, "morac_run_" + str.slice(mf_sha256_hex(mf_abs_norm(entry_path)), 0, 12))
-    match invoke_cc_binary(c_src, bin_path) {
+    match invoke_cc_binary_opt(c_src, bin_path, "-O0") {
         Err(msg) => {
             io.eprint("error: " + msg)
             return 1

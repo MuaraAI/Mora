@@ -20,6 +20,7 @@ fi
 
 OUT_DIR="${OUT_DIR:-/tmp/morac-bootstrap}"
 mkdir -p "$OUT_DIR"
+export MORA_OPT="${MORA_OPT:--O0}"
 
 now_ms() {
   python3 -c 'import time; print(int(time.time() * 1000))'
@@ -75,6 +76,7 @@ echo "Fixed-point verified: morac_s2.c == morac_s3.c"
 "$OUT_DIR/morac_s3" version
 "$OUT_DIR/morac_s3" check examples/linear_relu.mr
 "$OUT_DIR/morac_s3" fmt --check compiler/src/main.mr
+"$OUT_DIR/morac_s3" test compiler/tests/v05_core_parity.mr
 
 T_ALL_END="$(now_ms)"
 echo "Total bootstrap + smoke time: $((T_ALL_END - T_ALL_START)) ms"

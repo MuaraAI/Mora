@@ -243,18 +243,23 @@ fn p_infix_bp(k: TokKind) -> i64 {
     return match k {
         TokKind::OrOr => 1
         TokKind::AndAnd => 3
-        TokKind::EqEq => 5
-        TokKind::BangEq => 5
-        TokKind::Lt => 7
-        TokKind::LtEq => 7
-        TokKind::Gt => 7
-        TokKind::GtEq => 7
-        TokKind::Plus => 9
-        TokKind::Minus => 9
-        TokKind::Star => 11
-        TokKind::Slash => 11
-        TokKind::Percent => 11
-        TokKind::At => 11
+        TokKind::Pipe => 5
+        TokKind::Caret => 7
+        TokKind::Amp => 9
+        TokKind::EqEq => 11
+        TokKind::BangEq => 11
+        TokKind::Lt => 13
+        TokKind::LtEq => 13
+        TokKind::Gt => 13
+        TokKind::GtEq => 13
+        TokKind::Shl => 15
+        TokKind::Shr => 15
+        TokKind::Plus => 17
+        TokKind::Minus => 17
+        TokKind::Star => 19
+        TokKind::Slash => 19
+        TokKind::Percent => 19
+        TokKind::At => 19
         _ => 0
     }
 }
@@ -425,9 +430,9 @@ fn p_parse_prefix(filename: str, tokens: list[Token], start: i64, allow_struct_l
     if tok.kind == TokKind::StrLit {
         return Ok(ParseExprRes { expr: Expr::StrLit(tok.text), pos: pos + 1 })
     }
-    if tok.kind == TokKind::Minus || tok.kind == TokKind::Bang {
+    if tok.kind == TokKind::Minus || tok.kind == TokKind::Bang || tok.kind == TokKind::Tilde {
         let op = tok.text
-        let rhs_res = p_parse_expr_bp(filename, tokens, pos + 1, 14, allow_struct_lit)?
+        let rhs_res = p_parse_expr_bp(filename, tokens, pos + 1, 20, allow_struct_lit)?
         let boxed: list[Expr] = [rhs_res.expr]
         return Ok(ParseExprRes { expr: Expr::Unary(op, boxed), pos: rhs_res.pos })
     }
@@ -706,6 +711,17 @@ fn p_parse_stmt(filename: str, tokens: list[Token], start: i64) -> Result[ParseS
         return Ok(ParseStmtRes { stmt: Stmt::ContinueStmt, pos: cur })
     }
 
+    if tok.kind == TokKind::KwDefer {
+        let nxt = p_skip_nl(tokens, pos + 1)
+        if p_tok(tokens, nxt).kind == TokKind::LBrace {
+            let blk = p_parse_block(filename, tokens, nxt)?
+            return Ok(ParseStmtRes { stmt: Stmt::DeferStmt(blk.stmts), pos: blk.pos })
+        }
+        let one = p_parse_stmt(filename, tokens, nxt)?
+        let wrapped: list[Stmt] = [one.stmt]
+        return Ok(ParseStmtRes { stmt: Stmt::DeferStmt(wrapped), pos: one.pos })
+    }
+
     if tok.kind == TokKind::KwReturn {
         let after = p_tok(tokens, pos + 1)
         if after.kind == TokKind::Newline || after.kind == TokKind::RBrace || after.kind == TokKind::Eof {
@@ -862,6 +878,7 @@ fn p_sub_self_stmt(s: Stmt, target: str) -> Stmt {
             }
             return Stmt::ReturnStmt(nvo)
         }
+        Stmt::DeferStmt(ds) => Stmt::DeferStmt(p_sub_self_stmts(ds, target))
         Stmt::ExprStmt(e) => Stmt::ExprStmt(p_sub_self_expr(e, target))
         _ => s
     }

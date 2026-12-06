@@ -20,6 +20,12 @@ enum FmtKind {
     AndAnd
     OrOr
     Bang
+    Amp
+    Pipe
+    Caret
+    Shl
+    Shr
+    Tilde
     Arrow
     FatArrow
     ColonColon
@@ -66,6 +72,12 @@ fn fmt_kind_text(k: FmtKind) -> str {
         FmtKind::AndAnd => "&&"
         FmtKind::OrOr => "||"
         FmtKind::Bang => "!"
+        FmtKind::Amp => "&"
+        FmtKind::Pipe => "|"
+        FmtKind::Caret => "^"
+        FmtKind::Shl => "<<"
+        FmtKind::Shr => ">>"
+        FmtKind::Tilde => "~"
         FmtKind::Arrow => "->"
         FmtKind::FatArrow => "=>"
         FmtKind::ColonColon => "::"
@@ -126,6 +138,11 @@ fn fmt_is_binary_op(k: FmtKind) -> bool {
         FmtKind::GtEq => true
         FmtKind::AndAnd => true
         FmtKind::OrOr => true
+        FmtKind::Amp => true
+        FmtKind::Pipe => true
+        FmtKind::Caret => true
+        FmtKind::Shl => true
+        FmtKind::Shr => true
         FmtKind::Arrow => true
         FmtKind::FatArrow => true
         _ => false
@@ -156,6 +173,12 @@ fn fmt_is_unary_prefix_ctx(k: FmtKind) -> bool {
         FmtKind::AndAnd => true
         FmtKind::OrOr => true
         FmtKind::Bang => true
+        FmtKind::Amp => true
+        FmtKind::Pipe => true
+        FmtKind::Caret => true
+        FmtKind::Shl => true
+        FmtKind::Shr => true
+        FmtKind::Tilde => true
         FmtKind::Arrow => true
         FmtKind::FatArrow => true
         FmtKind::Word(w) => w == "return" || w == "if" || w == "while" || w == "in" || w == "match"
@@ -400,7 +423,11 @@ fn fmt_scan_items(content: str) -> list[FmtKind] {
                 items.push(FmtKind::Bang)
             }
         } else if b == 60 {
-            if cpos + 1 < n && str.byte_at(content, bpos + 1) == 61 {
+            if cpos + 1 < n && str.byte_at(content, bpos + 1) == 60 {
+                bpos = bpos + 2
+                cpos = cpos + 2
+                items.push(FmtKind::Shl)
+            } else if cpos + 1 < n && str.byte_at(content, bpos + 1) == 61 {
                 bpos = bpos + 2
                 cpos = cpos + 2
                 items.push(FmtKind::LtEq)
@@ -410,7 +437,11 @@ fn fmt_scan_items(content: str) -> list[FmtKind] {
                 items.push(FmtKind::Lt)
             }
         } else if b == 62 {
-            if cpos + 1 < n && str.byte_at(content, bpos + 1) == 61 {
+            if cpos + 1 < n && str.byte_at(content, bpos + 1) == 62 {
+                bpos = bpos + 2
+                cpos = cpos + 2
+                items.push(FmtKind::Shr)
+            } else if cpos + 1 < n && str.byte_at(content, bpos + 1) == 61 {
                 bpos = bpos + 2
                 cpos = cpos + 2
                 items.push(FmtKind::GtEq)
@@ -419,14 +450,34 @@ fn fmt_scan_items(content: str) -> list[FmtKind] {
                 cpos = cpos + 1
                 items.push(FmtKind::Gt)
             }
-        } else if b == 38 && cpos + 1 < n && str.byte_at(content, bpos + 1) == 38 {
-            bpos = bpos + 2
-            cpos = cpos + 2
-            items.push(FmtKind::AndAnd)
-        } else if b == 124 && cpos + 1 < n && str.byte_at(content, bpos + 1) == 124 {
-            bpos = bpos + 2
-            cpos = cpos + 2
-            items.push(FmtKind::OrOr)
+        } else if b == 38 {
+            if cpos + 1 < n && str.byte_at(content, bpos + 1) == 38 {
+                bpos = bpos + 2
+                cpos = cpos + 2
+                items.push(FmtKind::AndAnd)
+            } else {
+                bpos = bpos + 1
+                cpos = cpos + 1
+                items.push(FmtKind::Amp)
+            }
+        } else if b == 124 {
+            if cpos + 1 < n && str.byte_at(content, bpos + 1) == 124 {
+                bpos = bpos + 2
+                cpos = cpos + 2
+                items.push(FmtKind::OrOr)
+            } else {
+                bpos = bpos + 1
+                cpos = cpos + 1
+                items.push(FmtKind::Pipe)
+            }
+        } else if b == 94 {
+            bpos = bpos + 1
+            cpos = cpos + 1
+            items.push(FmtKind::Caret)
+        } else if b == 126 {
+            bpos = bpos + 1
+            cpos = cpos + 1
+            items.push(FmtKind::Tilde)
         } else if b == 46 {
             if cpos + 1 < n && str.byte_at(content, bpos + 1) == 46 {
                 bpos = bpos + 2
