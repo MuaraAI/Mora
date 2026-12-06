@@ -330,6 +330,7 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
             IrInstr::TimeOp { args, .. }
             | IrInstr::CryptoOp { args, .. }
             | IrInstr::RegexOp { args, .. }
+            | IrInstr::HttpBinaryOp { args, .. }
             | IrInstr::DbOp { args, .. } => {
                 for r in args {
                     bump(*r);

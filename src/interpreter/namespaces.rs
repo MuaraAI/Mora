@@ -24,7 +24,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
         (ns, method),
         ("toml" | "yaml", "parse")
             | ("json", "parse" | "stringify")
-            | ("http", "text" | "json" | "response" | "query_param")
+            | ("http", "text" | "json" | "response" | "query_param" | "multipart_encode" | "multipart_parse")
             | ("env", "get" | "get_or")
             | ("gguf", "meta" | "tensors" | "load" | "set_meta" | "save")
             | (
@@ -265,6 +265,53 @@ pub(super) fn call_namespace_sync(
                 Some(v) => Value::Option(Some(Box::new(Value::Str(Rc::new(v))))),
                 None => Value::Option(None),
             }))
+        }
+        ("http", "multipart_encode") => {
+            let (Value::Str(boundary), Value::Map(fields_m), Value::Map(files_m)) =
+                (&args[0], &args[1], &args[2])
+            else {
+                return Some(Err(RuntimeError::new(
+                    "http",
+                    "argumen http.multipart_encode harus (str, map[str, str], map[str, Bytes])",
+                )
+                .with_span(span)));
+            };
+            let mut fields = Vec::with_capacity(fields_m.len());
+            for (k, v) in fields_m.iter() {
+                let (MapKey::Str(ks), Value::Str(vs)) = (k, v) else {
+                    return Some(Err(RuntimeError::new("http", "fields http.multipart_encode harus map[str, str]").with_span(span)));
+                };
+                fields.push((ks.clone(), vs.as_str().to_string()));
+            }
+            let mut files = Vec::with_capacity(files_m.len());
+            for (k, v) in files_m.iter() {
+                let (MapKey::Str(ks), Value::Bytes(vb)) = (k, v) else {
+                    return Some(Err(RuntimeError::new("http", "files http.multipart_encode harus map[str, Bytes]").with_span(span)));
+                };
+                files.push((ks.clone(), vb.as_ref().clone()));
+            }
+            let encoded = crate::runtime::multipart_encode(boundary.as_str(), &fields, &files);
+            Some(Ok(Value::Bytes(Rc::new(encoded))))
+        }
+        ("http", "multipart_parse") => {
+            let (Value::Str(boundary), Value::Bytes(body)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new(
+                    "http",
+                    "argumen http.multipart_parse harus (str, Bytes)",
+                )
+                .with_span(span)));
+            };
+            Some(
+                crate::runtime::multipart_parse(boundary.as_str(), body.as_slice())
+                    .map(|parts| {
+                        let mut m = BTreeMap::new();
+                        for (k, v) in parts {
+                            m.insert(MapKey::Str(k), Value::Bytes(Rc::new(v)));
+                        }
+                        Value::Map(Rc::new(m))
+                    })
+                    .map_err(|e| RuntimeError::new("http", e).with_span(span)),
+            )
         }
         ("env", "get") => {
             let Value::Str(key) = &args[0] else {
@@ -1883,6 +1930,108 @@ pub(super) async fn call_namespace_eval(
                 .await
                 .map_err(|e| e.with_span(span))?;
             Ok(Value::Response(Rc::new(resp)))
+        }
+        ("http", "download") => {
+            let (Value::Str(url), Value::Str(dest)) = (&args[0], &args[1]) else {
+                return Err(RuntimeError::new("http", "argumen http.download minimal (url: str, dest_path: str)").with_span(span));
+            };
+            let mut headers = if args.len() >= 3 {
+                parse_http_headers_arg(&args[2], "http.download", span)?
+            } else {
+                Vec::new()
+            };
+            let resume = if args.len() == 4 {
+                let Value::Bool(r) = &args[3] else {
+                    return Err(RuntimeError::new("http", "resume 'http.download' harus bool").with_span(span));
+                };
+                *r
+            } else {
+                false
+            };
+            let dest_path = std::path::Path::new(dest.as_str());
+            if let Some(parent) = dest_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+            let existing = if resume && dest_path.exists() {
+                std::fs::metadata(dest_path).map(|m| m.len()).unwrap_or(0)
+            } else {
+                0
+            };
+            if existing > 0 {
+                headers.push(("Range".to_string(), format!("bytes={}-", existing)));
+            }
+            let (status, bytes) = shared
+                .client
+                .http_request_bytes("GET", url.as_str(), &headers, None)
+                .await
+                .map_err(|e| e.with_span(span))?;
+            if status == 416 && existing > 0 {
+                return Ok(Value::Int(existing as i64));
+            }
+            if status == 206 && existing > 0 {
+                use std::io::Write;
+                let mut f = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(dest_path)
+                    .map_err(|e| RuntimeError::new("http", format!("gagal membuka '{}': {}", dest, e)).with_span(span))?;
+                f.write_all(&bytes)
+                    .map_err(|e| RuntimeError::new("http", format!("gagal menulis '{}': {}", dest, e)).with_span(span))?;
+                return Ok(Value::Int((existing + bytes.len() as u64) as i64));
+            }
+            if !(200..300).contains(&status) {
+                return Err(RuntimeError::new("http", format!("http.download {} status {}", url, status)).with_span(span));
+            }
+            std::fs::write(dest_path, &bytes)
+                .map_err(|e| RuntimeError::new("http", format!("gagal menulis '{}': {}", dest, e)).with_span(span))?;
+            Ok(Value::Int(bytes.len() as i64))
+        }
+        ("http", "get_bytes") => {
+            let Value::Str(url) = &args[0] else {
+                return Err(RuntimeError::new("http", "URL 'http.get_bytes' harus str").with_span(span));
+            };
+            let headers = if args.len() == 2 {
+                parse_http_headers_arg(&args[1], "http.get_bytes", span)?
+            } else {
+                Vec::new()
+            };
+            let (status, bytes) = shared
+                .client
+                .http_request_bytes("GET", url.as_str(), &headers, None)
+                .await
+                .map_err(|e| e.with_span(span))?;
+            if !(200..300).contains(&status) {
+                return Err(RuntimeError::new("http", format!("http.get_bytes {} status {}", url, status)).with_span(span));
+            }
+            Ok(Value::Bytes(Rc::new(bytes)))
+        }
+        ("http", "post_bytes") => {
+            let (Value::Str(url), Value::Bytes(body)) = (&args[0], &args[1]) else {
+                return Err(RuntimeError::new("http", "argumen http.post_bytes minimal (url: str, body: Bytes)").with_span(span));
+            };
+            let mut headers = if args.len() == 4 {
+                parse_http_headers_arg(&args[3], "http.post_bytes", span)?
+            } else {
+                Vec::new()
+            };
+            if args.len() >= 3 {
+                let Value::Str(ct) = &args[2] else {
+                    return Err(RuntimeError::new("http", "content_type 'http.post_bytes' harus str").with_span(span));
+                };
+                if !ct.is_empty() && !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
+                    headers.push(("Content-Type".to_string(), ct.as_str().to_string()));
+                }
+            }
+            let (status, bytes) = shared
+                .client
+                .http_request_bytes("POST", url.as_str(), &headers, Some(body.as_slice()))
+                .await
+                .map_err(|e| e.with_span(span))?;
+            if !(200..300).contains(&status) {
+                return Err(RuntimeError::new("http", format!("http.post_bytes {} status {}", url, status)).with_span(span));
+            }
+            Ok(Value::Bytes(Rc::new(bytes)))
         }
         ("http", "sse") => {
             let Value::Str(url) = &args[0] else {

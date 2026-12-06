@@ -13,8 +13,9 @@ use crate::hybrid::HybridNativeArtifact;
 
 pub use client::RuntimeClient;
 pub use http_wire::{
-    http_status_reason, read_http_request, read_http_request_buffered, validate_http_header_pair,
-    validate_http_method, write_http_response, write_http_response_with_keep_alive,
+    http_status_reason, multipart_encode, multipart_parse, read_http_request,
+    read_http_request_buffered, validate_http_header_pair, validate_http_method,
+    write_http_response, write_http_response_with_keep_alive,
 };
 pub use json::{
     enforce_tensor_dims, json_value_to_mora_value, mora_value_to_json_value,

@@ -252,7 +252,23 @@ pub(super) fn build_http1_request_custom(
     headers: &[(String, String)],
     body: Option<&str>,
 ) -> Vec<u8> {
-    let body_bytes = body.map(str::as_bytes).unwrap_or(&[]);
+    build_http1_request_bytes(
+        method,
+        path_and_query,
+        host_header,
+        headers,
+        body.map(str::as_bytes),
+    )
+}
+
+pub(super) fn build_http1_request_bytes(
+    method: &str,
+    path_and_query: &str,
+    host_header: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+) -> Vec<u8> {
+    let body_bytes = body.unwrap_or(&[]);
     let mut req_buf =
         Vec::with_capacity(280 + path_and_query.len() + headers.len() * 32 + body_bytes.len());
     let _ = write!(
@@ -695,4 +711,90 @@ pub async fn write_http_response(
     resp: &HttpResponse,
 ) -> std::io::Result<()> {
     write_http_response_with_keep_alive(stream, resp, false).await
+}
+
+pub fn multipart_encode(
+    boundary: &str,
+    fields: &[(String, String)],
+    files: &[(String, Vec<u8>)],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (k, v) in fields {
+        let _ = write!(
+            &mut out,
+            "--{}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n",
+            boundary, k, v
+        );
+    }
+    for (k, data) in files {
+        let _ = write!(
+            &mut out,
+            "--{}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: application/octet-stream\r\n\r\n",
+            boundary, k, k
+        );
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\r\n");
+    }
+    let _ = write!(&mut out, "--{}--\r\n", boundary);
+    out
+}
+
+pub fn multipart_parse(boundary: &str, body: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    if boundary.is_empty() {
+        return Err("boundary multipart tidak boleh kosong".to_string());
+    }
+    let delim = format!("--{}", boundary);
+    let dbytes = delim.as_bytes();
+    let mut out = Vec::new();
+
+    let mut pos = 0usize;
+    while let Some(rel) = body[pos..].windows(dbytes.len()).position(|w| w == dbytes) {
+        let start = pos + rel + dbytes.len();
+        if start + 2 <= body.len() && &body[start..start + 2] == b"--" {
+            break;
+        }
+        let after_nl = if start + 2 <= body.len() && &body[start..start + 2] == b"\r\n" {
+            start + 2
+        } else if start < body.len() && body[start] == b'\n' {
+            start + 1
+        } else {
+            pos = start;
+            continue;
+        };
+
+        let Some(hdr_end_rel) = body[after_nl..].windows(4).position(|w| w == b"\r\n\r\n") else {
+            return Err("header part multipart tidak lengkap".to_string());
+        };
+        let hdr_str = String::from_utf8_lossy(&body[after_nl..after_nl + hdr_end_rel]);
+        let content_start = after_nl + hdr_end_rel + 4;
+        let Some(next_rel) = body[content_start..]
+            .windows(dbytes.len())
+            .position(|w| w == dbytes)
+        else {
+            return Err("boundary penutup multipart tidak ditemukan".to_string());
+        };
+        let mut content_end = content_start + next_rel;
+        if content_end >= 2 && &body[content_end - 2..content_end] == b"\r\n" {
+            content_end -= 2;
+        } else if content_end >= 1 && body[content_end - 1] == b'\n' {
+            content_end -= 1;
+        }
+
+        let mut field_name = String::new();
+        for line in hdr_str.lines() {
+            if line.to_ascii_lowercase().starts_with("content-disposition:") {
+                if let Some(np) = line.find("name=\"") {
+                    let rest = &line[np + 6..];
+                    if let Some(eq) = rest.find('"') {
+                        field_name = rest[..eq].to_string();
+                    }
+                }
+            }
+        }
+        if !field_name.is_empty() {
+            out.push((field_name, body[content_start..content_end].to_vec()));
+        }
+        pos = content_start + next_rel;
+    }
+    Ok(out)
 }

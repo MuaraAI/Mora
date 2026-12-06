@@ -1939,3 +1939,34 @@ fn main() {
             codes::E0306_TYPE_MISMATCH
         );
     }
+
+    #[test]
+    fn http_download_bytes_and_multipart_typecheck() {
+        let src = r#"
+fn main() {
+    let hdrs: map[str, str] = {"X-Token": "abc"}
+    let n1: i64 = http.download("http://127.0.0.1:9000/f", "/tmp/out.bin")
+    let n2: i64 = http.download("http://127.0.0.1:9000/f", "/tmp/out.bin", hdrs, true)
+    let b1: Bytes = http.get_bytes("http://127.0.0.1:9000/bin", hdrs)
+    let b2: Bytes = http.post_bytes("http://127.0.0.1:9000/up", b1, "application/octet-stream", hdrs)
+    let fields: map[str, str] = {"meta": "ok"}
+    let files: map[str, Bytes] = {"f": b2}
+    let mp: Bytes = http.multipart_encode("b123", fields, files)
+    let parsed: map[str, Bytes] = http.multipart_parse("b123", mp)
+    print(str(n1 + n2) + str(parsed.len()))
+}
+"#;
+        assert!(check_code(src).is_ok(), "unexpected errors: {:?}", check_code(src));
+
+        let bad_arity = "fn main() { let _x = http.download(\"http://127.0.0.1\") }\n";
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_type = "fn main() { let _x = http.post_bytes(\"http://127.0.0.1\", \"not-bytes\") }\n";
+        assert_eq!(
+            check_code(bad_type).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }

@@ -568,6 +568,16 @@ impl fmt::Display for IrInstr {
                 key,
                 region,
             } => write!(f, "{} = HTTP_QUERY_PARAM({}, {}) [{}]", dst, query, key, region),
+            IrInstr::HttpBinaryOp {
+                dst,
+                op,
+                args,
+                region,
+                ..
+            } => {
+                let a: Vec<String> = args.iter().map(|r| r.to_string()).collect();
+                write!(f, "{} = HTTP_{}({}) [{}]", dst, op, a.join(", "), region)
+            }
             IrInstr::TensorCosineSim {
                 dst,
                 a,

@@ -3261,3 +3261,224 @@ fn p46_native_aot_signal_chan_and_proc_spawn_parity() {
         "true|out:hello|err:hello|0|SIGUSR1\n"
     );
 }
+
+#[test]
+fn p47_native_aot_http_download_range_bytes_and_multipart_parity() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind http test server");
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let srv_handle = std::thread::spawn(move || {
+        let payload = b"0123456789ABCDEF";
+        let bin_payload: &[u8] = b"\x00MORA\x00\xff\x7fBIN\x00";
+
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream
+                        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                        .ok();
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let mut hdr_end = None;
+                    while let Ok(n) = stream.read(&mut tmp) {
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            hdr_end = Some(pos + 4);
+                            break;
+                        }
+                    }
+                    let Some(hend) = hdr_end else {
+                        continue;
+                    };
+                    let hdr_str = String::from_utf8_lossy(&buf[..hend]).to_string();
+                    let mut lines = hdr_str.lines();
+                    let req_line = lines.next().unwrap_or("");
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("GET");
+                    let path = parts.next().unwrap_or("/");
+                    let mut cl: usize = 0;
+                    let mut range_start: Option<usize> = None;
+                    for line in lines {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                cl = v.trim().parse().unwrap_or(0);
+                            } else if k.eq_ignore_ascii_case("range") {
+                                if let Some(rest) = v.trim().strip_prefix("bytes=") {
+                                    if let Some(s) = rest.split('-').next() {
+                                        range_start = s.parse().ok();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    while buf.len() - hend < cl {
+                        match stream.read(&mut tmp) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        }
+                    }
+                    let req_body = &buf[hend..hend + cl.min(buf.len() - hend)];
+
+                    match (method, path) {
+                        ("GET", "/file") => {
+                            if let Some(start) = range_start {
+                                if start >= payload.len() {
+                                    let resp = format!(
+                                        "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                        payload.len()
+                                    );
+                                    let _ = stream.write_all(resp.as_bytes());
+                                } else {
+                                    let slice = &payload[start..];
+                                    let resp = format!(
+                                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                        start,
+                                        payload.len() - 1,
+                                        payload.len(),
+                                        slice.len()
+                                    );
+                                    let _ = stream.write_all(resp.as_bytes());
+                                    let _ = stream.write_all(slice);
+                                }
+                            } else {
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    payload.len()
+                                );
+                                let _ = stream.write_all(resp.as_bytes());
+                                let _ = stream.write_all(payload);
+                            }
+                        }
+                        ("GET", "/bin") => {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                bin_payload.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            let _ = stream.write_all(bin_payload);
+                        }
+                        ("POST", "/echo") => {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                req_body.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            let _ = stream.write_all(req_body);
+                        }
+                        _ => {
+                            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let dir = TempDirGuard::new("p47_http_bin");
+    let src_path = dir.file("http_bin_parity.mr");
+    let bin_path = exe_file(&dir, "http_bin_parity_bin");
+    let dl_interp = dir.file("dl_interp.bin");
+    let dl_native = dir.file("dl_native.bin");
+
+    let make_src = |dl_path: &std::path::Path| {
+        format!(
+            r#"fn main() {{
+    let base = "http://{addr}"
+    let dl_path = "{dl}"
+
+    // 1. Seed partial file (6 bytes), then resume -> 206 appends remaining 10 bytes = 16
+    fs.write(dl_path, "012345")
+    let sz1 = http.download(base + "/file", dl_path, {{"X-Test": "1"}}, true)
+    // 2. Resume again at 16 bytes -> 416 returns existing 16
+    let sz2 = http.download(base + "/file", dl_path, {{"X-Test": "1"}}, true)
+    let dl_content = fs.read(dl_path)
+
+    // 3. Binary GET containing NUL bytes
+    let bin = http.get_bytes(base + "/bin")
+
+    // 4. Multipart encode -> POST /echo -> multipart parse
+    let fields: map[str, str] = {{"alpha": "hello", "beta": "world"}}
+    let files: map[str, Bytes] = {{"payload": bin}}
+    let mp = http.multipart_encode("MORA-BOUNDARY", fields, files)
+    let echoed = http.post_bytes(base + "/echo", mp, "multipart/form-data; boundary=MORA-BOUNDARY")
+    let parsed = http.multipart_parse("MORA-BOUNDARY", echoed)
+
+    print(
+        str(sz1) + "|" + str(sz2) + "|" + dl_content + "|" +
+        str(bin.len()) + "|" +
+        parsed["alpha"].to_str() + "|" + parsed["beta"].to_str() + "|" +
+        str(parsed["payload"].len()) + "|" + str(parsed["payload"] == bin)
+    )
+}}"#,
+            addr = addr,
+            dl = dl_path.to_string_lossy().replace('\\', "/")
+        )
+    };
+
+    fs::write(&src_path, make_src(&dl_interp)).expect("write interp src");
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&interp.stdout),
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    fs::write(&src_path, make_src(&dl_native)).expect("write native src");
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    stop.store(true, Ordering::Relaxed);
+    let _ = srv_handle.join();
+
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "16|16|0123456789ABCDEF|12|hello|world|12|true\n"
+    );
+}

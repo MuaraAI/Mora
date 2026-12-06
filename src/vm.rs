@@ -860,6 +860,7 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::ChildProcOp { .. }
                 | IrInstr::FfiOp { .. }
                 | IrInstr::HttpQueryParam { .. }
+                | IrInstr::HttpBinaryOp { .. }
                 | IrInstr::TensorCosineSim { .. }
                 | IrInstr::TensorL2Norm { .. }
                 | IrInstr::TensorTopk { .. }

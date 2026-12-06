@@ -731,6 +731,135 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (dst, Type::Option(Box::new(Type::Str)));
                         }
+                        ("http", "download") => {
+                            let hdr_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                            let (url, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (dest, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                            let headers = if args.len() >= 3 {
+                                self.lower_expr_expected(&args[2], Some(&hdr_ty)).0
+                            } else {
+                                let r = self.alloc_reg();
+                                self.instrs.push(IrInstr::MapNew {
+                                    dst: r,
+                                    key_ty: IrType::Str,
+                                    val_ty: IrType::Str,
+                                    entries: Vec::new(),
+                                });
+                                r
+                            };
+                            let resume = if args.len() >= 4 {
+                                self.lower_expr_expected(&args[3], Some(&Type::Bool)).0
+                            } else {
+                                let r = self.alloc_reg();
+                                self.instrs.push(IrInstr::ConstBool { dst: r, val: false });
+                                r
+                            };
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpBinaryOp {
+                                dst,
+                                op: HttpBinaryOpKind::Download,
+                                args: vec![url, dest, headers, resume],
+                                out_ty: IrType::I64,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::I64);
+                        }
+                        ("http", "get_bytes") => {
+                            let hdr_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                            let (url, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let headers = if args.len() >= 2 {
+                                self.lower_expr_expected(&args[1], Some(&hdr_ty)).0
+                            } else {
+                                let r = self.alloc_reg();
+                                self.instrs.push(IrInstr::MapNew {
+                                    dst: r,
+                                    key_ty: IrType::Str,
+                                    val_ty: IrType::Str,
+                                    entries: Vec::new(),
+                                });
+                                r
+                            };
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpBinaryOp {
+                                dst,
+                                op: HttpBinaryOpKind::GetBytes,
+                                args: vec![url, headers],
+                                out_ty: IrType::Bytes,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Bytes);
+                        }
+                        ("http", "post_bytes") => {
+                            let hdr_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                            let (url, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (body, _) = self.lower_expr_expected(&args[1], Some(&Type::Bytes));
+                            let ct = if args.len() >= 3 {
+                                self.lower_expr_expected(&args[2], Some(&Type::Str)).0
+                            } else {
+                                let r = self.alloc_reg();
+                                self.instrs.push(IrInstr::ConstStr {
+                                    dst: r,
+                                    val: String::new(),
+                                });
+                                r
+                            };
+                            let headers = if args.len() >= 4 {
+                                self.lower_expr_expected(&args[3], Some(&hdr_ty)).0
+                            } else {
+                                let r = self.alloc_reg();
+                                self.instrs.push(IrInstr::MapNew {
+                                    dst: r,
+                                    key_ty: IrType::Str,
+                                    val_ty: IrType::Str,
+                                    entries: Vec::new(),
+                                });
+                                r
+                            };
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpBinaryOp {
+                                dst,
+                                op: HttpBinaryOpKind::PostBytes,
+                                args: vec![url, body, ct, headers],
+                                out_ty: IrType::Bytes,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Bytes);
+                        }
+                        ("http", "multipart_encode") => {
+                            let fields_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                            let files_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Bytes));
+                            let (boundary, _) =
+                                self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (fields, _) =
+                                self.lower_expr_expected(&args[1], Some(&fields_ty));
+                            let (files, _) =
+                                self.lower_expr_expected(&args[2], Some(&files_ty));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpBinaryOp {
+                                dst,
+                                op: HttpBinaryOpKind::MultipartEncode,
+                                args: vec![boundary, fields, files],
+                                out_ty: IrType::Bytes,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Bytes);
+                        }
+                        ("http", "multipart_parse") => {
+                            let out_sem = Type::Map(Box::new(Type::Str), Box::new(Type::Bytes));
+                            let (boundary, _) =
+                                self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (body, _) = self.lower_expr_expected(&args[1], Some(&Type::Bytes));
+                            let dst = self.alloc_reg();
+                            let out_ty = self.parent.type_to_ir(&out_sem, span);
+                            self.instrs.push(IrInstr::HttpBinaryOp {
+                                dst,
+                                op: HttpBinaryOpKind::MultipartParse,
+                                args: vec![boundary, body],
+                                out_ty,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
                         ("http", "text") => {
                             let (status, _) = self.lower_expr_expected(&args[0], Some(&Type::I64));
                             let (body, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));

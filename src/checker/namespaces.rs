@@ -724,6 +724,96 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[1], &Type::Str, "key 'http.query_param'", ctx);
                 Some(Type::Option(Box::new(Type::Str)))
             }
+            ("http", "download") => {
+                if !(2..=4).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.download' membutuhkan 2..4 argumen (url: str, dest_path: str, [headers: map[str, str]], [resume: bool]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "url 'http.download'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "dest_path 'http.download'", ctx);
+                if args.len() >= 3 {
+                    let hty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                    self.expect_arg_type(&args[2], &hty, "headers 'http.download'", ctx);
+                }
+                if args.len() == 4 {
+                    self.expect_arg_type(&args[3], &Type::Bool, "resume 'http.download'", ctx);
+                }
+                Some(Type::I64)
+            }
+            ("http", "get_bytes") => {
+                if !(1..=2).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.get_bytes' membutuhkan 1..2 argumen (url: str, [headers: map[str, str]]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "url 'http.get_bytes'", ctx);
+                if args.len() == 2 {
+                    let hty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                    self.expect_arg_type(&args[1], &hty, "headers 'http.get_bytes'", ctx);
+                }
+                Some(Type::Bytes)
+            }
+            ("http", "post_bytes") => {
+                if !(2..=4).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.post_bytes' membutuhkan 2..4 argumen (url: str, body: Bytes, [content_type: str], [headers: map[str, str]]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "url 'http.post_bytes'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "body 'http.post_bytes'", ctx);
+                if args.len() >= 3 {
+                    self.expect_arg_type(&args[2], &Type::Str, "content_type 'http.post_bytes'", ctx);
+                }
+                if args.len() == 4 {
+                    let hty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                    self.expect_arg_type(&args[3], &hty, "headers 'http.post_bytes'", ctx);
+                }
+                Some(Type::Bytes)
+            }
+            ("http", "multipart_encode") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.multipart_encode' membutuhkan 3 argumen (boundary: str, fields: map[str, str], files: map[str, Bytes]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "boundary 'http.multipart_encode'", ctx);
+                let fty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                self.expect_arg_type(&args[1], &fty, "fields 'http.multipart_encode'", ctx);
+                let bty = Type::Map(Box::new(Type::Str), Box::new(Type::Bytes));
+                self.expect_arg_type(&args[2], &bty, "files 'http.multipart_encode'", ctx);
+                Some(Type::Bytes)
+            }
+            ("http", "multipart_parse") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.multipart_parse' membutuhkan 2 argumen (boundary: str, body: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "boundary 'http.multipart_parse'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "body 'http.multipart_parse'", ctx);
+                Some(Type::Map(Box::new(Type::Str), Box::new(Type::Bytes)))
+            }
             ("env", "get") => {
                 if args.len() != 1 {
                     self.error(

@@ -302,6 +302,9 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::HttpQueryParam { dst, .. } => {
                 types[dst.0] = IrType::Option(Box::new(IrType::Str));
             }
+            IrInstr::HttpBinaryOp { dst, out_ty, .. } => {
+                types[dst.0] = out_ty.clone();
+            }
             IrInstr::TensorTopk { dst, .. } => {
                 types[dst.0] = IrType::List(Box::new(IrType::I64));
             }
@@ -732,6 +735,7 @@ pub(super) fn program_uses_http(program: &IrProgram) -> bool {
                     | IrInstr::HttpMakeResponse { .. }
                     | IrInstr::HttpServe { .. }
                     | IrInstr::HttpClientRequest { .. }
+                    | IrInstr::HttpBinaryOp { .. }
                     | IrInstr::McpServeHttp { .. }
             ) {
                 return true;
@@ -776,6 +780,7 @@ pub(super) fn program_uses_prod(program: &IrProgram) -> bool {
                     | IrInstr::RegexOp { .. }
                     | IrInstr::ArchiveOp { .. }
                     | IrInstr::HttpQueryParam { .. }
+                    | IrInstr::HttpBinaryOp { .. }
                     | IrInstr::HttpMakeResponse {
                         body_json_ty: Some(_),
                         ..
@@ -1027,6 +1032,9 @@ pub(super) fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
                 }
                 IrInstr::HttpQueryParam { .. } => {
                     roots.push(IrType::Option(Box::new(IrType::Str)));
+                }
+                IrInstr::HttpBinaryOp { out_ty, .. } => {
+                    roots.push(out_ty.clone());
                 }
                 IrInstr::HttpMakeResponse { body_json_ty, .. } => {
                     roots.push(IrType::Response);

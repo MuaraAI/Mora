@@ -640,6 +640,98 @@ impl RuntimeClient {
         }
     }
 
+    pub async fn http_request_bytes(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Vec<u8>), RuntimeError> {
+        let norm_method = validate_http_method(method)?;
+        let mut validated_headers = Vec::with_capacity(headers.len());
+        let mut secrets = Vec::new();
+        for (k, v) in headers {
+            let (vk, vv) = validate_http_header_pair(k, v)?;
+            if is_sensitive_header(&vk) && !vv.is_empty() {
+                secrets.push(vv.clone());
+            }
+            validated_headers.push((vk, vv));
+        }
+        let safe_url = redact_secrets(url, &secrets);
+        if let Some((host, port, host_header, path_and_query)) = parse_plain_http_url(url) {
+            let req_buf = super::http_wire::build_http1_request_bytes(
+                &norm_method,
+                &path_and_query,
+                &host_header,
+                &validated_headers,
+                body,
+            );
+            let secret0 = secrets.first().map(String::as_str).unwrap_or("");
+            let (mut stream, reused, mut buf, header_end_pos) = self
+                .send_and_read_head(&host, port, &norm_method, &safe_url, &req_buf, "http", secret0)
+                .await
+                .map_err(|e| RuntimeError::new("http", redact_secrets(&e.message, &secrets)))?;
+            let Some(head) =
+                parse_http1_head(&buf, header_end_pos, "http", &safe_url, secret0, false)?
+            else {
+                return Err(RuntimeError::new(
+                    "http",
+                    format!("header HTTP tidak valid dari {}", safe_url),
+                ));
+            };
+            if reused {
+                self.reused_conns.set(self.reused_conns.get() + 1);
+            }
+            let (body_bytes, clean_boundary) = read_fast_http_body(
+                &mut stream,
+                &mut buf,
+                &head,
+                &norm_method,
+                "http",
+                &safe_url,
+                secret0,
+            )
+            .await
+            .map_err(|e| RuntimeError::new("http", redact_secrets(&e.message, &secrets)))?;
+            if !head.server_wants_close && clean_boundary {
+                self.return_pooled_stream(host, port, stream);
+            }
+            return Ok((head.status, body_bytes));
+        }
+
+        #[cfg(feature = "tls")]
+        {
+            let client = self.reqwest_client()?;
+            let rm = reqwest::Method::from_bytes(norm_method.as_bytes())
+                .map_err(|e| RuntimeError::new("http", format!("method tidak valid: {}", e)))?;
+            let mut req = client.request(rm, url);
+            for (k, v) in &validated_headers {
+                req = req.header(k.as_str(), v.as_str());
+            }
+            if let Some(b) = body {
+                req = req.body(b.to_vec());
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| RuntimeError::new("http", redact_secrets(&e.to_string(), &secrets)))?;
+            let status = resp.status().as_u16();
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| RuntimeError::new("http", redact_secrets(&e.to_string(), &secrets)))?;
+            Ok((status, bytes.to_vec()))
+        }
+        #[cfg(not(feature = "tls"))]
+        Err(RuntimeError::new(
+            "http",
+            format!(
+                "HTTPS/TLS ('{}') tidak tersedia pada runtime slim mora-rt; gunakan http:// atau build ulang tanpa --slim",
+                safe_url
+            ),
+        ))
+    }
+
     pub async fn http_sse_connect(
         &self,
         method: &str,

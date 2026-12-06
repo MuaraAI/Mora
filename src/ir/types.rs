@@ -495,6 +495,27 @@ impl fmt::Display for ChildProcOpKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpBinaryOpKind {
+    Download,
+    GetBytes,
+    PostBytes,
+    MultipartEncode,
+    MultipartParse,
+}
+
+impl fmt::Display for HttpBinaryOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HttpBinaryOpKind::Download => write!(f, "DOWNLOAD"),
+            HttpBinaryOpKind::GetBytes => write!(f, "GET_BYTES"),
+            HttpBinaryOpKind::PostBytes => write!(f, "POST_BYTES"),
+            HttpBinaryOpKind::MultipartEncode => write!(f, "MULTIPART_ENCODE"),
+            HttpBinaryOpKind::MultipartParse => write!(f, "MULTIPART_PARSE"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveOpKind {
     GzipCompress,
     GzipDecompress,
@@ -1146,6 +1167,13 @@ pub enum IrInstr {
         dst: Reg,
         query: Reg,
         key: Reg,
+        region: ArenaRegion,
+    },
+    HttpBinaryOp {
+        dst: Reg,
+        op: HttpBinaryOpKind,
+        args: Vec<Reg>,
+        out_ty: IrType,
         region: ArenaRegion,
     },
     TensorCosineSim {

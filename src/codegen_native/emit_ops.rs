@@ -952,6 +952,43 @@ pub(super) fn emit_stdlib_and_server_op(
                     query.0, key.0, dst.0, opt_ct, opt_ct
                 );
             }
+            IrInstr::HttpBinaryOp { dst, op, args, .. } => match op {
+                crate::ir::HttpBinaryOpKind::Download => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_http_download(&g_mora_sys_arena, r{}, r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0, args[3].0
+                    );
+                }
+                crate::ir::HttpBinaryOpKind::GetBytes => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_http_get_bytes(&g_mora_sys_arena, r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                crate::ir::HttpBinaryOpKind::PostBytes => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_http_post_bytes(&g_mora_sys_arena, r{}, r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0, args[3].0
+                    );
+                }
+                crate::ir::HttpBinaryOpKind::MultipartEncode => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_http_multipart_encode(&g_mora_sys_arena, r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0
+                    );
+                }
+                crate::ir::HttpBinaryOpKind::MultipartParse => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_http_multipart_parse(&g_mora_sys_arena, r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+            },
             IrInstr::JsonStringify {
                 dst, src, src_ty, ..
             } => {

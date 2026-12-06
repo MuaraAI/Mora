@@ -1,5 +1,7 @@
 #if defined(_WIN32)
 #define MORA_SOCK_WIN 1
+#include <direct.h>
+#include <sys/stat.h>
 #include <winhttp.h>
 #else
 #define MORA_SOCK_WIN 0
@@ -13,6 +15,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 #endif
@@ -1056,9 +1059,11 @@ static MoraHttpResponse mora_http_client_exchange_io(
     void *io_ctx,
     int (*io_write)(void *, const char *, size_t),
     int (*io_read)(void *, char *, size_t),
-    const char **out_location
+    const char **out_location,
+    size_t *out_body_len
 ) {
     *out_location = NULL;
+    if (out_body_len) *out_body_len = 0u;
     MoraStrBuf req;
     mora_sb_init(&req);
     mora_sb_push_str(&req, method);
@@ -1234,9 +1239,11 @@ static MoraHttpResponse mora_http_client_exchange_io(
     const char *raw_body = raw.buf + hdr_end;
     size_t raw_body_len = raw.len - hdr_end;
     const char *final_body = "";
+    size_t final_body_len = 0u;
 
     if (mora_ascii_ieq(method, "HEAD") || status == 204 || status == 304) {
         final_body = "";
+        final_body_len = 0u;
     } else if (is_chunked) {
         char *decoded = NULL;
         size_t dec_len = 0u;
@@ -1246,14 +1253,18 @@ static MoraHttpResponse mora_http_client_exchange_io(
             exit(1);
         }
         final_body = decoded ? mora_http_arena_slice(a, decoded, dec_len) : "";
+        final_body_len = decoded ? dec_len : 0u;
         free(decoded);
     } else if (has_cl) {
         size_t take = raw_body_len < cl_val ? raw_body_len : cl_val;
         final_body = mora_http_arena_slice(a, raw_body, take);
+        final_body_len = take;
     } else {
         final_body = mora_http_arena_slice(a, raw_body, raw_body_len);
+        final_body_len = raw_body_len;
     }
 
+    if (out_body_len) *out_body_len = final_body_len;
     free(raw.buf);
     return mora_http_make_response(status, ct_val, final_body, resp_headers, true);
 }
@@ -1284,9 +1295,11 @@ static MoraHttpResponse mora_http_client_winhttp(
     size_t body_len,
     int64_t timeout_ms,
     bool auto_json_ct,
-    const char **out_location
+    const char **out_location,
+    size_t *out_body_len
 ) {
     *out_location = NULL;
+    if (out_body_len) *out_body_len = 0u;
     HINTERNET hSession = WinHttpOpen(
         L"mora-native/0.4",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -1466,6 +1479,7 @@ static MoraHttpResponse mora_http_client_winhttp(
     }
 
     const char *final_body = body_sb.buf ? mora_http_arena_slice(a, body_sb.buf, body_sb.len) : "";
+    if (out_body_len) *out_body_len = body_sb.buf ? body_sb.len : 0u;
     free(body_sb.buf);
     WinHttpCloseHandle(hReq);
     WinHttpCloseHandle(hConnect);
@@ -1607,17 +1621,19 @@ static int mora_ssl_io_read(void *ctx_p, char *buf, size_t cap) {
 }
 #endif
 
-static MoraHttpResponse mora_http_client_request(
+static MoraHttpResponse mora_http_client_request_ex(
     MoraArena *a,
     const char *method,
     const char *url,
     MoraMap headers,
     bool has_headers,
     const char *body,
+    size_t body_len,
     bool has_body,
     bool has_timeout,
     int64_t timeout_ms,
-    bool auto_json_ct
+    bool auto_json_ct,
+    size_t *out_body_len
 ) {
     mora_http_validate_method(method);
     if (has_timeout && timeout_ms < 0) {
@@ -1631,7 +1647,7 @@ static MoraHttpResponse mora_http_client_request(
     const char *cur_method = method;
     const char *cur_url = url ? url : "";
     const char *cur_body = has_body && body ? body : "";
-    size_t cur_body_len = has_body && body ? strlen(body) : 0u;
+    size_t cur_body_len = has_body && body ? body_len : 0u;
 
     for (int hop = 0; hop < 6; hop++) {
         bool is_https = false;
@@ -1671,7 +1687,8 @@ static MoraHttpResponse mora_http_client_request(
                 cur_body_len,
                 eff_timeout,
                 auto_json_ct,
-                &location
+                &location,
+                out_body_len
             );
         } else {
             int64_t deadline = mora_rt_now_ms() + eff_timeout;
@@ -1692,7 +1709,8 @@ static MoraHttpResponse mora_http_client_request(
                 &ctx,
                 mora_plain_io_write,
                 mora_plain_io_read,
-                &location
+                &location,
+                out_body_len
             );
             mora_sock_close(fd);
         }
@@ -1761,7 +1779,8 @@ static MoraHttpResponse mora_http_client_request(
                 &sctx,
                 mora_ssl_io_write,
                 mora_ssl_io_read,
-                &location
+                &location,
+                out_body_len
             );
             if (g_mora_ssl.SSL_shutdown) (void)g_mora_ssl.SSL_shutdown(ssl);
             g_mora_ssl.SSL_free(ssl);
@@ -1784,7 +1803,8 @@ static MoraHttpResponse mora_http_client_request(
                 &ctx,
                 mora_plain_io_write,
                 mora_plain_io_read,
-                &location
+                &location,
+                out_body_len
             );
             mora_sock_close(fd);
         }
@@ -1817,6 +1837,25 @@ static MoraHttpResponse mora_http_client_request(
 
     fprintf(stderr, "error[E0401]: terlalu banyak HTTP redirect untuk '%s'\n", url ? url : "");
     exit(1);
+}
+
+static MoraHttpResponse mora_http_client_request(
+    MoraArena *a,
+    const char *method,
+    const char *url,
+    MoraMap headers,
+    bool has_headers,
+    const char *body,
+    bool has_body,
+    bool has_timeout,
+    int64_t timeout_ms,
+    bool auto_json_ct
+) {
+    size_t blen = (has_body && body) ? strlen(body) : 0u;
+    return mora_http_client_request_ex(
+        a, method, url, headers, has_headers,
+        body, blen, has_body, has_timeout, timeout_ms, auto_json_ct, NULL
+    );
 }
 
 static const char *mora_http_client_text(
@@ -1852,4 +1891,324 @@ static const char *mora_http_client_text(
         exit(1);
     }
     return resp.f_body ? resp.f_body : "";
+}
+
+static void mora_http_mkdir_parent(const char *path) {
+    if (!path || !*path) return;
+    size_t n = strlen(path);
+    char *tmp = (char *)malloc(n + 1u);
+    if (!tmp) return;
+    memcpy(tmp, path, n + 1u);
+    char *last_sep = NULL;
+    for (size_t i = 0; i < n; i++) {
+        if (tmp[i] == '/' || tmp[i] == '\\') last_sep = tmp + i;
+    }
+    if (!last_sep) {
+        free(tmp);
+        return;
+    }
+    *last_sep = '\0';
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/' || *p == '\\') {
+            char saved = *p;
+            *p = '\0';
+#if defined(_WIN32)
+            _mkdir(tmp);
+#else
+            mkdir(tmp, 0755);
+#endif
+            *p = saved;
+        }
+    }
+    if (tmp[0]) {
+#if defined(_WIN32)
+        _mkdir(tmp);
+#else
+        mkdir(tmp, 0755);
+#endif
+    }
+    free(tmp);
+}
+
+static MoraMap mora_http_copy_str_map(MoraMap src) {
+    MoraMap out = mora_map_new(MORA_KEY_STR, sizeof(const char *), sizeof(const char *));
+    if (src.buf) {
+        for (size_t i = 0; i < src.buf->len; i++) {
+            const char *k = *(const char **)(src.buf->keys + i * src.buf->key_size);
+            const char *v = *(const char **)(src.buf->vals + i * src.buf->val_size);
+            mora_map_set_raw(&out, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &k, &v, NULL);
+        }
+    }
+    return out;
+}
+
+static int64_t mora_http_download(
+    MoraArena *a,
+    const char *url,
+    const char *dest_path,
+    MoraMap headers,
+    bool resume
+) {
+    if (!dest_path || !dest_path[0]) {
+        fprintf(stderr, "error[E0401]: dest_path http.download kosong\n");
+        exit(1);
+    }
+    mora_http_mkdir_parent(dest_path);
+
+    size_t existing = 0u;
+    if (resume) {
+        struct stat st;
+        if (stat(dest_path, &st) == 0 && st.st_size > 0) {
+            existing = (size_t)st.st_size;
+        }
+    }
+
+    MoraMap hdrs = mora_http_copy_str_map(headers);
+    if (existing > 0u) {
+        char rng_buf[64];
+        snprintf(rng_buf, sizeof(rng_buf), "bytes=%llu-", (unsigned long long)existing);
+        const char *rk = "Range";
+        const char *rv = mora_http_arena_slice(a, rng_buf, strlen(rng_buf));
+        mora_map_set_raw(&hdrs, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &rk, &rv, NULL);
+    }
+
+    size_t resp_len = 0u;
+    MoraHttpResponse resp = mora_http_client_request_ex(
+        a, "GET", url, hdrs, true, NULL, 0u, false, false, 0, false, &resp_len
+    );
+    if (resp.f_status == 416 && existing > 0u) {
+        return (int64_t)existing;
+    }
+    if (resp.f_status == 206 && existing > 0u) {
+        FILE *f = fopen(dest_path, "ab");
+        if (!f) {
+            fprintf(stderr, "error[E0401]: gagal membuka '%s' untuk append\n", dest_path);
+            exit(1);
+        }
+        if (resp_len > 0u && resp.f_body) {
+            if (fwrite(resp.f_body, 1u, resp_len, f) != resp_len) {
+                fclose(f);
+                fprintf(stderr, "error[E0401]: gagal menulis '%s'\n", dest_path);
+                exit(1);
+            }
+        }
+        fclose(f);
+        return (int64_t)(existing + resp_len);
+    }
+    if (resp.f_status < 200 || resp.f_status >= 300) {
+        fprintf(stderr, "error[E0401]: http.download %s status %lld\n", url ? url : "", (long long)resp.f_status);
+        exit(1);
+    }
+    FILE *f = fopen(dest_path, "wb");
+    if (!f) {
+        fprintf(stderr, "error[E0401]: gagal menulis '%s'\n", dest_path);
+        exit(1);
+    }
+    if (resp_len > 0u && resp.f_body) {
+        if (fwrite(resp.f_body, 1u, resp_len, f) != resp_len) {
+            fclose(f);
+            fprintf(stderr, "error[E0401]: gagal menulis '%s'\n", dest_path);
+            exit(1);
+        }
+    }
+    fclose(f);
+    return (int64_t)resp_len;
+}
+
+static MoraBytes mora_http_get_bytes(MoraArena *a, const char *url, MoraMap headers) {
+    size_t resp_len = 0u;
+    bool has_hdrs = headers.buf != NULL && headers.buf->len > 0u;
+    MoraHttpResponse resp = mora_http_client_request_ex(
+        a, "GET", url, headers, has_hdrs, NULL, 0u, false, false, 0, false, &resp_len
+    );
+    if (resp.f_status < 200 || resp.f_status >= 300) {
+        fprintf(stderr, "error[E0401]: http.get_bytes %s status %lld\n", url ? url : "", (long long)resp.f_status);
+        exit(1);
+    }
+    return mora_bytes_from_raw((const uint8_t *)resp.f_body, resp_len);
+}
+
+static MoraBytes mora_http_post_bytes(
+    MoraArena *a,
+    const char *url,
+    MoraBytes body,
+    const char *content_type,
+    MoraMap headers
+) {
+    MoraMap hdrs = mora_http_copy_str_map(headers);
+    if (content_type && content_type[0] != '\0') {
+        bool has_ct = false;
+        if (hdrs.buf) {
+            for (size_t i = 0; i < hdrs.buf->len; i++) {
+                const char *k = *(const char **)(hdrs.buf->keys + i * hdrs.buf->key_size);
+                if (mora_ascii_ieq(k, "content-type")) {
+                    has_ct = true;
+                    break;
+                }
+            }
+        }
+        if (!has_ct) {
+            const char *ck = "Content-Type";
+            mora_map_set_raw(&hdrs, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &ck, &content_type, NULL);
+        }
+    }
+    const char *bptr = (body.buf && body.buf->data) ? (const char *)(body.buf->data + body.off) : "";
+    size_t resp_len = 0u;
+    MoraHttpResponse resp = mora_http_client_request_ex(
+        a, "POST", url, hdrs, true, bptr, body.len, true, false, 0, false, &resp_len
+    );
+    if (resp.f_status < 200 || resp.f_status >= 300) {
+        fprintf(stderr, "error[E0401]: http.post_bytes %s status %lld\n", url ? url : "", (long long)resp.f_status);
+        exit(1);
+    }
+    return mora_bytes_from_raw((const uint8_t *)resp.f_body, resp_len);
+}
+
+static MoraBytes mora_http_multipart_encode(
+    MoraArena *a,
+    const char *boundary,
+    MoraMap fields,
+    MoraMap files
+) {
+    (void)a;
+    const char *b = boundary ? boundary : "";
+    MoraStrBuf sb;
+    mora_sb_init(&sb);
+
+    if (fields.buf) {
+        for (size_t i = 0; i < fields.buf->len; i++) {
+            const char *k = *(const char **)(fields.buf->keys + i * fields.buf->key_size);
+            const char *v = *(const char **)(fields.buf->vals + i * fields.buf->val_size);
+            mora_sb_push_str(&sb, "--");
+            mora_sb_push_str(&sb, b);
+            mora_sb_push_str(&sb, "\r\nContent-Disposition: form-data; name=\"");
+            mora_sb_push_str(&sb, k ? k : "");
+            mora_sb_push_str(&sb, "\"\r\n\r\n");
+            mora_sb_push_str(&sb, v ? v : "");
+            mora_sb_push_str(&sb, "\r\n");
+        }
+    }
+    if (files.buf) {
+        for (size_t i = 0; i < files.buf->len; i++) {
+            const char *k = *(const char **)(files.buf->keys + i * files.buf->key_size);
+            MoraBytes fb = *(MoraBytes *)(files.buf->vals + i * files.buf->val_size);
+            mora_sb_push_str(&sb, "--");
+            mora_sb_push_str(&sb, b);
+            mora_sb_push_str(&sb, "\r\nContent-Disposition: form-data; name=\"");
+            mora_sb_push_str(&sb, k ? k : "");
+            mora_sb_push_str(&sb, "\"; filename=\"");
+            mora_sb_push_str(&sb, k ? k : "");
+            mora_sb_push_str(&sb, "\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+            if (fb.buf && fb.buf->data && fb.len > 0u) {
+                mora_sb_push_bytes(&sb, (const char *)(fb.buf->data + fb.off), fb.len);
+            }
+            mora_sb_push_str(&sb, "\r\n");
+        }
+    }
+    mora_sb_push_str(&sb, "--");
+    mora_sb_push_str(&sb, b);
+    mora_sb_push_str(&sb, "--\r\n");
+
+    MoraBytes out = mora_bytes_from_raw((const uint8_t *)sb.buf, sb.len);
+    free(sb.buf);
+    return out;
+}
+
+static size_t mora_http_find_bytes(const uint8_t *hay, size_t hay_len, const uint8_t *needle, size_t needle_len) {
+    if (needle_len == 0u || hay_len < needle_len) return (size_t)-1;
+    for (size_t i = 0; i + needle_len <= hay_len; i++) {
+        if (memcmp(hay + i, needle, needle_len) == 0) return i;
+    }
+    return (size_t)-1;
+}
+
+static MoraMap mora_http_multipart_parse(MoraArena *a, const char *boundary, MoraBytes body) {
+    MoraMap out = mora_map_new(MORA_KEY_STR, sizeof(const char *), sizeof(MoraBytes));
+    if (!boundary || !boundary[0] || !body.buf || !body.buf->data || body.len == 0u) {
+        return out;
+    }
+    size_t blen = strlen(boundary);
+    char *marker = (char *)malloc(blen + 3u);
+    if (!marker) { fprintf(stderr, "mora native OOM (multipart)\n"); exit(1); }
+    marker[0] = '-';
+    marker[1] = '-';
+    memcpy(marker + 2, boundary, blen);
+    marker[blen + 2] = '\0';
+    size_t mlen = blen + 2u;
+
+    const uint8_t *data = body.buf->data + body.off;
+    size_t total = body.len;
+    size_t pos = mora_http_find_bytes(data, total, (const uint8_t *)marker, mlen);
+    if (pos == (size_t)-1) {
+        free(marker);
+        return out;
+    }
+    pos += mlen;
+    while (pos < total) {
+        size_t next = mora_http_find_bytes(data + pos, total - pos, (const uint8_t *)marker, mlen);
+        size_t part_end = (next == (size_t)-1) ? total : (pos + next);
+        const uint8_t *part = data + pos;
+        size_t plen = part_end - pos;
+
+        if (plen >= 2u && part[0] == '-' && part[1] == '-') {
+            break;
+        }
+        if (plen >= 2u && part[0] == '\r' && part[1] == '\n') {
+            part += 2u;
+            plen -= 2u;
+        } else if (plen >= 1u && part[0] == '\n') {
+            part += 1u;
+            plen -= 1u;
+        }
+
+        const uint8_t crlfcrlf[4] = {'\r', '\n', '\r', '\n'};
+        const uint8_t lflf[2] = {'\n', '\n'};
+        size_t sep = mora_http_find_bytes(part, plen, crlfcrlf, 4u);
+        size_t sep_len = 4u;
+        if (sep == (size_t)-1) {
+            sep = mora_http_find_bytes(part, plen, lflf, 2u);
+            sep_len = 2u;
+        }
+        if (sep != (size_t)-1) {
+            const char *hdrs = (const char *)part;
+            const uint8_t *val = part + sep + sep_len;
+            size_t vlen = plen - sep - sep_len;
+            if (vlen >= 2u && val[vlen - 2u] == '\r' && val[vlen - 1u] == '\n') {
+                vlen -= 2u;
+            } else if (vlen >= 1u && val[vlen - 1u] == '\n') {
+                vlen -= 1u;
+            }
+
+            /* Extract name="..." from headers */
+            const char *name_found = NULL;
+            size_t hpos = 0u;
+            while (hpos < sep) {
+                const char *nl = (const char *)memchr(hdrs + hpos, '\n', sep - hpos);
+                size_t line_len = nl ? (size_t)(nl - (hdrs + hpos)) : (sep - hpos);
+                if (line_len >= 19u && mora_http_starts_with_ci(hdrs + hpos, "content-disposition")) {
+                    const char *line = hdrs + hpos;
+                    for (size_t j = 0; j + 6u <= line_len; j++) {
+                        if (memcmp(line + j, "name=\"", 6u) == 0) {
+                            size_t ns = j + 6u;
+                            size_t ne = ns;
+                            while (ne < line_len && line[ne] != '"') ne++;
+                            name_found = mora_http_arena_slice(a, line + ns, ne - ns);
+                            break;
+                        }
+                    }
+                    if (name_found) break;
+                }
+                hpos += nl ? (line_len + 1u) : line_len;
+            }
+            if (name_found) {
+                MoraBytes vb = mora_bytes_from_raw(val, vlen);
+                mora_map_set_raw(&out, MORA_KEY_STR, sizeof(const char *), sizeof(MoraBytes), &name_found, &vb, NULL);
+            }
+        }
+        if (next == (size_t)-1) break;
+        pos = part_end + mlen;
+    }
+
+    free(marker);
+    return out;
 }
