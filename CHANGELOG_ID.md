@@ -10,6 +10,18 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ---
 
+## [0.5.0] - 2026-12-06
+
+### Ditambahkan
+- **Paritas Native AOT & Cross-OS (PR #41-#45):** Menambahkan paritas Windows Native AOT penuh (MSVC `/Fo` multi-source C build, `InitializeSRWLock`, cakupan CI `windows-latest`), C-ABI FFI (`Ptr`, `extern fn`, skema C-ABI, callback, konfigurasi `[native]`, `dlopen`/`staticlib`), konkurensi AOT (`spawn`/`join`, `chan[T]`, `select`, `Mutex[T]`), Unix domain socket (`unix.*`), serta HTTP client/server Native AOT.
+- **`mora-fast` & Content-Addressed Store (PR #46):** Menambahkan `mora-fast` tanpa dependensi eksternal, store CoW reflink `~/.mora/store`, backend PE64 x64 langsung (`--x64`), `mora size`, `mora doctor`, `mora self-update`, `install.sh --dev`, `--gui`, dan `--timings`.
+- **Ekspansi Bahasa Inti & Stdlib (PR #47-#53):** Menambahkan operator bitwise, CoW `Bytes`, LIFO `defer`, `regex.*` (Thompson NFA), `toml.parse`/`yaml.parse`, `gzip.*`/`zip.*`, `os.signal_chan`, `proc.spawn`/`ChildProc`, `http.download` (resume `Range`)/`get_bytes`/`post_bytes`/`multipart`/`http.sse`/`http.request_ex`/cookies, `crypto` (SHA-1, HMAC-SHA256, JWT, AES-128/256-GCM, AES-CBC PKCS#7, HKDF-SHA256, PBKDF2-SHA256, scrypt, Argon2id, P-256 ECDH/ECDSA), `io.read_exact`/`write_bytes`, `net.*` TCP/UDP dengan `select`, `ws.*` WebSocket client/server RFC 6455, `http.sse_writer`, proxy SOCKS5, `term.*`/`pty.*`/`fs.watch`/`fs.walk_parallel`, `sys.*`/`mmap`/`safetensors`/`bpe`, serta Generics + Traits (`trait` / `impl Trait for Type`).
+
+### Keamanan & Tooling
+- **Penguatan Keamanan, Dokumentasi, Evals, Skills & CI (PR #54):** Memperbaiki 9 temuan audit keamanan (penjaga overflow `SIZE_MAX`/`MORA_HTTP_MAX_BODY_BYTES` & chunked framing di runtime C99, SHA-256 + direktori privat `0700` + `O_CREAT|O_EXCL` di `hybrid.rs`, batas kedalaman/alokasi GGUF, batas dekompresi arsip 64 MiB, upgrade `rusqlite` `0.43.0` untuk `RUSTSEC-2026-0459`, validasi CRLF/request-smuggling HTTP, bind default `127.0.0.1` + `MORA_MCP_TOKEN` constant-time, serta fix blocking mode `accept()` WebSocket/TCP), pembaruan positioning AI-First General-Purpose Systems / CLI / Daemon / Production Backend, perluasan `evals/tasks*.md` menjadi 12 tugas, sinkronisasi `SKILL.md`/`skills/`/`AGENT.md`, dan optimasi CI PR.
+
+---
+
 ## [0.4.1] - 2026-12-05
 
 ### Ditambahkan
