@@ -2073,6 +2073,240 @@ static MoraBytes mora_crypto_aes_gcm_decrypt_raw(MoraBytes key, MoraBytes nonce,
     return res;
 }
 
+/* ==== RFC 5869 HKDF-SHA256, RFC 8018 PBKDF2-HMAC-SHA256, RFC 7914 scrypt ==== */
+
+static MoraBytes mora_crypto_hkdf_sha256(
+    MoraBytes ikm,
+    MoraBytes salt,
+    MoraBytes info,
+    int64_t out_len_i
+) {
+    if (out_len_i < 0 || out_len_i > 8160) {
+        fprintf(stderr, "error[E0401]: panjang output 'crypto.hkdf_sha256' harus 0..=8160, ditemukan %lld\n", (long long)out_len_i);
+        exit(1);
+    }
+    size_t out_len = (size_t)out_len_i;
+    uint8_t zero_salt[32];
+    memset(zero_salt, 0, sizeof(zero_salt));
+    const uint8_t *sptr = (salt.len > 0u && salt.buf && salt.buf->data) ? (salt.buf->data + salt.off) : zero_salt;
+    size_t slen = salt.len > 0u ? salt.len : 32u;
+    const uint8_t *ikm_ptr = (ikm.len > 0u && ikm.buf && ikm.buf->data) ? (ikm.buf->data + ikm.off) : (const uint8_t *)"";
+    const uint8_t *info_ptr = (info.len > 0u && info.buf && info.buf->data) ? (info.buf->data + info.off) : (const uint8_t *)"";
+
+    uint8_t prk[32];
+    mora_hmac_sha256_raw(sptr, slen, ikm_ptr, ikm.len, prk);
+    if (out_len == 0u) {
+        return mora_bytes_from_raw(NULL, 0u);
+    }
+    uint8_t *okm = (uint8_t *)malloc(out_len);
+    uint8_t *msg = (uint8_t *)malloc(32u + info.len + 1u);
+    if (!okm || !msg) { fprintf(stderr, "mora native OOM (hkdf)\n"); exit(1); }
+
+    uint8_t t[32];
+    size_t t_len = 0u;
+    size_t pos = 0u;
+    uint8_t counter = 1u;
+    while (pos < out_len) {
+        if (t_len > 0u) memcpy(msg, t, t_len);
+        if (info.len > 0u) memcpy(msg + t_len, info_ptr, info.len);
+        msg[t_len + info.len] = counter++;
+        mora_hmac_sha256_raw(prk, 32u, msg, t_len + info.len + 1u, t);
+        t_len = 32u;
+        size_t take = (out_len - pos < 32u) ? (out_len - pos) : 32u;
+        memcpy(okm + pos, t, take);
+        pos += take;
+    }
+    MoraBytes res = mora_bytes_from_raw(okm, out_len);
+    free(msg);
+    free(okm);
+    return res;
+}
+
+static void mora_pbkdf2_sha256_raw(
+    const uint8_t *pw,
+    size_t pw_len,
+    const uint8_t *salt,
+    size_t salt_len,
+    uint32_t iters,
+    uint8_t *out,
+    size_t out_len
+) {
+    if (out_len == 0u) return;
+    size_t blocks = (out_len + 31u) / 32u;
+    uint8_t *sb = (uint8_t *)malloc(salt_len + 4u);
+    if (!sb) { fprintf(stderr, "mora native OOM (pbkdf2)\n"); exit(1); }
+    if (salt_len > 0u && salt) memcpy(sb, salt, salt_len);
+
+    size_t pos = 0u;
+    for (size_t blk = 1u; blk <= blocks; blk++) {
+        uint32_t be = (uint32_t)blk;
+        sb[salt_len] = (uint8_t)(be >> 24);
+        sb[salt_len + 1u] = (uint8_t)(be >> 16);
+        sb[salt_len + 2u] = (uint8_t)(be >> 8);
+        sb[salt_len + 3u] = (uint8_t)be;
+
+        uint8_t u[32];
+        uint8_t t[32];
+        mora_hmac_sha256_raw(pw, pw_len, sb, salt_len + 4u, u);
+        memcpy(t, u, 32u);
+        for (uint32_t it = 1u; it < iters; it++) {
+            mora_hmac_sha256_raw(pw, pw_len, u, 32u, u);
+            for (size_t k = 0u; k < 32u; k++) t[k] ^= u[k];
+        }
+        size_t take = (out_len - pos < 32u) ? (out_len - pos) : 32u;
+        memcpy(out + pos, t, take);
+        pos += take;
+    }
+    free(sb);
+}
+
+static MoraBytes mora_crypto_pbkdf2_sha256(
+    MoraBytes password,
+    MoraBytes salt,
+    int64_t iterations,
+    int64_t out_len_i
+) {
+    if (iterations <= 0 || iterations > 0xFFFFFFFFLL || out_len_i < 0) {
+        fprintf(stderr, "error[E0401]: parameter 'crypto.pbkdf2_sha256' tidak valid\n");
+        exit(1);
+    }
+    size_t out_len = (size_t)out_len_i;
+    if (out_len == 0u) return mora_bytes_from_raw(NULL, 0u);
+    const uint8_t *pw = (password.len > 0u && password.buf && password.buf->data) ? (password.buf->data + password.off) : (const uint8_t *)"";
+    const uint8_t *sl = (salt.len > 0u && salt.buf && salt.buf->data) ? (salt.buf->data + salt.off) : (const uint8_t *)"";
+    uint8_t *dk = (uint8_t *)malloc(out_len);
+    if (!dk) { fprintf(stderr, "mora native OOM (pbkdf2 out)\n"); exit(1); }
+    mora_pbkdf2_sha256_raw(pw, password.len, sl, salt.len, (uint32_t)iterations, dk, out_len);
+    MoraBytes res = mora_bytes_from_raw(dk, out_len);
+    free(dk);
+    return res;
+}
+
+static uint32_t mora_salsa_rotl32(uint32_t v, int s) {
+    return (v << s) | (v >> (32 - s));
+}
+
+static void mora_salsa20_8_core(uint32_t b[16]) {
+    uint32_t x[16];
+    memcpy(x, b, sizeof(x));
+    for (int i = 0; i < 4; i++) {
+        #define MORA_SQR(a, b2, c, d) \
+            x[b2] ^= mora_salsa_rotl32(x[a] + x[d], 7); \
+            x[c]  ^= mora_salsa_rotl32(x[b2] + x[a], 9); \
+            x[d]  ^= mora_salsa_rotl32(x[c] + x[b2], 13); \
+            x[a]  ^= mora_salsa_rotl32(x[d] + x[c], 18);
+        MORA_SQR(0, 4, 8, 12);
+        MORA_SQR(5, 9, 13, 1);
+        MORA_SQR(10, 14, 2, 6);
+        MORA_SQR(15, 3, 7, 11);
+        MORA_SQR(0, 1, 2, 3);
+        MORA_SQR(5, 6, 7, 4);
+        MORA_SQR(10, 11, 8, 9);
+        MORA_SQR(15, 12, 13, 14);
+        #undef MORA_SQR
+    }
+    for (int i = 0; i < 16; i++) b[i] += x[i];
+}
+
+static void mora_scrypt_block_mix(const uint32_t *b, uint32_t *y, size_t r) {
+    uint32_t x[16];
+    memcpy(x, b + (2u * r - 1u) * 16u, sizeof(x));
+    for (size_t i = 0u; i < 2u * r; i++) {
+        const uint32_t *src = b + i * 16u;
+        for (size_t k = 0u; k < 16u; k++) x[k] ^= src[k];
+        mora_salsa20_8_core(x);
+        size_t dst_idx = (i % 2u == 0u) ? ((i / 2u) * 16u) : ((r + i / 2u) * 16u);
+        memcpy(y + dst_idx, x, sizeof(x));
+    }
+}
+
+static void mora_scrypt_ro_mix(uint32_t *b, size_t n, size_t r) {
+    size_t words = 32u * r;
+    uint32_t *v = (uint32_t *)malloc(n * words * sizeof(uint32_t));
+    uint32_t *x = (uint32_t *)malloc(words * sizeof(uint32_t));
+    uint32_t *y = (uint32_t *)malloc(words * sizeof(uint32_t));
+    if (!v || !x || !y) { fprintf(stderr, "mora native OOM (scrypt romix)\n"); exit(1); }
+    memcpy(x, b, words * sizeof(uint32_t));
+    for (size_t i = 0u; i < n; i++) {
+        memcpy(v + i * words, x, words * sizeof(uint32_t));
+        mora_scrypt_block_mix(x, y, r);
+        memcpy(x, y, words * sizeof(uint32_t));
+    }
+    size_t mask = n - 1u;
+    size_t int_word = (2u * r - 1u) * 16u;
+    for (size_t i = 0u; i < n; i++) {
+        size_t j = (size_t)x[int_word] & mask;
+        const uint32_t *vj = v + j * words;
+        for (size_t k = 0u; k < words; k++) x[k] ^= vj[k];
+        mora_scrypt_block_mix(x, y, r);
+        memcpy(x, y, words * sizeof(uint32_t));
+    }
+    memcpy(b, x, words * sizeof(uint32_t));
+    free(y);
+    free(x);
+    free(v);
+}
+
+static MoraBytes mora_crypto_scrypt(
+    MoraBytes password,
+    MoraBytes salt,
+    int64_t n_i,
+    int64_t r_i,
+    int64_t p_i,
+    int64_t out_len_i
+) {
+    if (n_i < 2 || (n_i & (n_i - 1)) != 0 || r_i <= 0 || p_i <= 0 || out_len_i < 0) {
+        fprintf(stderr, "error[E0401]: parameter 'crypto.scrypt' tidak valid\n");
+        exit(1);
+    }
+    size_t n = (size_t)n_i;
+    size_t r = (size_t)r_i;
+    size_t p = (size_t)p_i;
+    size_t out_len = (size_t)out_len_i;
+    if ((uint64_t)128u * (uint64_t)r * (uint64_t)n > 256ULL * 1024ULL * 1024ULL) {
+        fprintf(stderr, "error[E0401]: kebutuhan memori 'crypto.scrypt' melebihi 256 MiB\n");
+        exit(1);
+    }
+    const uint8_t *pw = (password.len > 0u && password.buf && password.buf->data) ? (password.buf->data + password.off) : (const uint8_t *)"";
+    const uint8_t *sl = (salt.len > 0u && salt.buf && salt.buf->data) ? (salt.buf->data + salt.off) : (const uint8_t *)"";
+    size_t b_len = p * 128u * r;
+    uint8_t *raw_b = (uint8_t *)malloc(b_len);
+    uint32_t *words = (uint32_t *)malloc((b_len / 4u) * sizeof(uint32_t));
+    if (!raw_b || !words) { fprintf(stderr, "mora native OOM (scrypt b)\n"); exit(1); }
+
+    mora_pbkdf2_sha256_raw(pw, password.len, sl, salt.len, 1u, raw_b, b_len);
+    for (size_t i = 0u; i < b_len / 4u; i++) {
+        size_t o = i * 4u;
+        words[i] = (uint32_t)raw_b[o] | ((uint32_t)raw_b[o + 1u] << 8) |
+                   ((uint32_t)raw_b[o + 2u] << 16) | ((uint32_t)raw_b[o + 3u] << 24);
+    }
+    size_t block_words = 32u * r;
+    for (size_t i = 0u; i < p; i++) {
+        mora_scrypt_ro_mix(words + i * block_words, n, r);
+    }
+    for (size_t i = 0u; i < b_len / 4u; i++) {
+        size_t o = i * 4u;
+        uint32_t w = words[i];
+        raw_b[o] = (uint8_t)(w & 0xFFu);
+        raw_b[o + 1u] = (uint8_t)((w >> 8) & 0xFFu);
+        raw_b[o + 2u] = (uint8_t)((w >> 16) & 0xFFu);
+        raw_b[o + 3u] = (uint8_t)((w >> 24) & 0xFFu);
+    }
+    free(words);
+
+    if (out_len == 0u) {
+        free(raw_b);
+        return mora_bytes_from_raw(NULL, 0u);
+    }
+    uint8_t *dk = (uint8_t *)malloc(out_len);
+    if (!dk) { fprintf(stderr, "mora native OOM (scrypt out)\n"); exit(1); }
+    mora_pbkdf2_sha256_raw(pw, password.len, raw_b, b_len, 1u, dk, out_len);
+    free(raw_b);
+    MoraBytes res = mora_bytes_from_raw(dk, out_len);
+    free(dk);
+    return res;
+}
+
 /* ==== Pure-C99 TOML 1.0 & YAML 1.2 Parsers (to JSON for mora_json_parse) ==== */
 
 typedef enum {

@@ -65,7 +65,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
             | ("sync", "mutex")
             | ("proc", "run")
             | ("time", "now_ms" | "now_iso")
-            | ("io", "eprint" | "read_line")
+            | ("io", "eprint" | "read_line" | "read_exact" | "write_bytes")
             | (
                 "db",
                 "exec"
@@ -79,7 +79,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "vec_keys"
                     | "delete_vec"
             )
-            | ("crypto", "sha256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "ct_eq" | "random_hex" | "uuid4")
+            | ("crypto", "sha256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "hkdf_sha256" | "pbkdf2_sha256" | "scrypt" | "ct_eq" | "random_hex" | "uuid4")
             | ("regex", "is_match" | "match" | "find" | "find_all" | "replace" | "captures")
             | ("gzip", "compress" | "decompress")
             | ("zip", "create" | "extract" | "list")
@@ -1055,6 +1055,46 @@ pub(super) fn call_namespace_sync(
             }
             Some(Ok(Value::Str(Rc::new(line))))
         }
+        ("io", "read_exact") => {
+            let Value::Int(n) = &args[0] else {
+                return Some(Err(RuntimeError::new("io", "argumen io.read_exact harus i64").with_span(span)));
+            };
+            if *n < 0 {
+                return Some(Err(RuntimeError::new("io", format!("io.read_exact: n harus >= 0, ditemukan {}", n)).with_span(span)));
+            }
+            let len = *n as usize;
+            let mut buf = vec![0u8; len];
+            let stdin = std::io::stdin();
+            let mut lock = stdin.lock();
+            match std::io::Read::read_exact(&mut lock, &mut buf) {
+                Ok(()) => Some(Ok(Value::Option(Some(Box::new(Value::Bytes(Rc::new(buf))))))),
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    Some(Ok(Value::Option(None)))
+                }
+                Err(e) => Some(Err(RuntimeError::new(
+                    "io",
+                    format!("gagal membaca stdin io.read_exact: {}", e),
+                )
+                .with_span(span))),
+            }
+        }
+        ("io", "write_bytes") => {
+            let Value::Bytes(b) = &args[0] else {
+                return Some(Err(RuntimeError::new("io", "argumen io.write_bytes harus Bytes").with_span(span)));
+            };
+            let stdout = std::io::stdout();
+            let mut lock = stdout.lock();
+            if let Err(e) = std::io::Write::write_all(&mut lock, b.as_slice())
+                .and_then(|()| std::io::Write::flush(&mut lock))
+            {
+                return Some(Err(RuntimeError::new(
+                    "io",
+                    format!("gagal menulis stdout io.write_bytes: {}", e),
+                )
+                .with_span(span)));
+            }
+            Some(Ok(Value::Int(b.len() as i64)))
+        }
         ("db", "exec") => {
             let (Value::Str(path), Value::Str(sql)) = (&args[0], &args[1]) else {
                 return Some(Err(
@@ -1422,6 +1462,63 @@ pub(super) fn call_namespace_sync(
                 None => Value::Option(None),
             };
             Some(Ok(res))
+        }
+        ("crypto", "hkdf_sha256") => {
+            let (Value::Bytes(ikm), Value::Bytes(salt), Value::Bytes(info), Value::Int(out_len)) =
+                (&args[0], &args[1], &args[2], &args[3])
+            else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.hkdf_sha256 harus (Bytes, Bytes, Bytes, i64)",
+                )
+                .with_span(span)));
+            };
+            if *out_len < 0 {
+                return Some(Err(RuntimeError::new("crypto", "length crypto.hkdf_sha256 harus >= 0").with_span(span)));
+            }
+            Some(
+                crate::kdf::hkdf_sha256(ikm, salt, info, *out_len as usize)
+                    .map(|out| Value::Bytes(Rc::new(out)))
+                    .map_err(|msg| RuntimeError::new("crypto", msg).with_span(span)),
+            )
+        }
+        ("crypto", "pbkdf2_sha256") => {
+            let (Value::Bytes(pw), Value::Bytes(salt), Value::Int(iters), Value::Int(out_len)) =
+                (&args[0], &args[1], &args[2], &args[3])
+            else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.pbkdf2_sha256 harus (Bytes, Bytes, i64, i64)",
+                )
+                .with_span(span)));
+            };
+            if *iters <= 0 || *iters > u32::MAX as i64 || *out_len < 0 {
+                return Some(Err(RuntimeError::new("crypto", "parameter crypto.pbkdf2_sha256 tidak valid").with_span(span)));
+            }
+            Some(
+                crate::kdf::pbkdf2_sha256(pw, salt, *iters as u32, *out_len as usize)
+                    .map(|out| Value::Bytes(Rc::new(out)))
+                    .map_err(|msg| RuntimeError::new("crypto", msg).with_span(span)),
+            )
+        }
+        ("crypto", "scrypt") => {
+            let (Value::Bytes(pw), Value::Bytes(salt), Value::Int(n), Value::Int(r), Value::Int(p), Value::Int(out_len)) =
+                (&args[0], &args[1], &args[2], &args[3], &args[4], &args[5])
+            else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.scrypt harus (Bytes, Bytes, i64, i64, i64, i64)",
+                )
+                .with_span(span)));
+            };
+            if *n <= 0 || *r <= 0 || *p <= 0 || *out_len < 0 {
+                return Some(Err(RuntimeError::new("crypto", "parameter crypto.scrypt tidak valid").with_span(span)));
+            }
+            Some(
+                crate::kdf::scrypt(pw, salt, *n as usize, *r as usize, *p as usize, *out_len as usize)
+                    .map(|out| Value::Bytes(Rc::new(out)))
+                    .map_err(|msg| RuntimeError::new("crypto", msg).with_span(span)),
+            )
         }
         ("regex", "is_match" | "match") => {
             let (Value::Str(pat), Value::Str(text)) = (&args[0], &args[1]) else {

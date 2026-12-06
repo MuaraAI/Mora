@@ -1970,3 +1970,33 @@ fn main() {
             codes::E0306_TYPE_MISMATCH
         );
     }
+
+    #[test]
+    fn kdf_and_binary_stdio_typecheck() {
+        let src = r#"
+fn main() {
+    let ikm = bytes.from_str("secret")
+    let salt = bytes.from_str("salt")
+    let info = bytes.from_str("info")
+    let k1: Bytes = crypto.hkdf_sha256(ikm, salt, info, 32)
+    let k2: Bytes = crypto.pbkdf2_sha256(ikm, salt, 1000, 32)
+    let k3: Bytes = crypto.scrypt(ikm, salt, 16, 1, 1, 32)
+    let pkt: Option[Bytes] = io.read_exact(5)
+    let _nw: i64 = io.write_bytes(k1)
+    print(str(k2.len() + k3.len()) + str(pkt.is_some()))
+}
+"#;
+        assert!(check_code(src).is_ok(), "unexpected errors: {:?}", check_code(src));
+
+        let bad_arity = "fn main() { let _x = crypto.scrypt(bytes.alloc(1), bytes.alloc(1), 16, 1, 1) }\n";
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_type = "fn main() { let _x = io.write_bytes(\"not-bytes\") }\n";
+        assert_eq!(
+            check_code(bad_type).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }

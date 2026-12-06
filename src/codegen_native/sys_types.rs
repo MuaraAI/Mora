@@ -211,6 +211,12 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::IoReadLine { dst, .. } => {
                 types[dst.0] = IrType::Str;
             }
+            IrInstr::IoReadExact { dst, .. } => {
+                types[dst.0] = IrType::Option(Box::new(IrType::Bytes));
+            }
+            IrInstr::IoWriteBytes { dst, .. } => {
+                types[dst.0] = IrType::I64;
+            }
             IrInstr::OptionSome { dst, inner_ty, .. } | IrInstr::OptionNone { dst, inner_ty } => {
                 types[dst.0] = IrType::Option(Box::new(inner_ty.clone()));
             }
@@ -591,7 +597,9 @@ pub(super) fn program_uses_os(program: &IrProgram) -> bool {
                 | IrInstr::ProcSpawn { .. }
                 | IrInstr::ChildProcOp { .. }
                 | IrInstr::Eprint { .. }
-                | IrInstr::IoReadLine { .. } => return true,
+                | IrInstr::IoReadLine { .. }
+                | IrInstr::IoReadExact { .. }
+                | IrInstr::IoWriteBytes { .. } => return true,
                 IrInstr::FieldGet { schema, .. } if schema == "ProcResult" => return true,
                 _ => {}
             }
@@ -990,6 +998,9 @@ pub(super) fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
                     for (_, ft) in fields {
                         roots.push(ft.clone());
                     }
+                }
+                IrInstr::IoReadExact { .. } => {
+                    roots.push(IrType::Option(Box::new(IrType::Bytes)));
                 }
                 IrInstr::SumTag { sum_ty, .. } => {
                     roots.push(sum_ty.clone());

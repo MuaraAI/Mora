@@ -28,6 +28,7 @@ pub mod hybrid;
 pub mod interpreter;
 #[cfg(feature = "cli")]
 pub mod ir;
+pub mod kdf;
 pub mod lexer;
 #[cfg(feature = "cli")]
 pub mod lsp;

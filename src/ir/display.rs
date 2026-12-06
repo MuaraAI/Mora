@@ -525,6 +525,12 @@ impl fmt::Display for IrInstr {
             IrInstr::IoReadLine { dst, region } => {
                 write!(f, "{} = IO_READ_LINE() [{}]", dst, region)
             }
+            IrInstr::IoReadExact { dst, len, region } => {
+                write!(f, "{} = IO_READ_EXACT({}) [{}]", dst, len, region)
+            }
+            IrInstr::IoWriteBytes { dst, data } => {
+                write!(f, "{} = IO_WRITE_BYTES({})", dst, data)
+            }
             IrInstr::TimeOp {
                 dst,
                 op,

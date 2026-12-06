@@ -739,6 +739,24 @@ pub(super) fn emit_stdlib_and_server_op(
                     dst.0
                 );
             }
+            IrInstr::IoReadExact { dst, len, .. } => {
+                let opt_ct = crate::codegen_native::sys_types::c_type_mode(
+                    &crate::ir::IrType::Option(Box::new(crate::ir::IrType::Bytes)),
+                    uses_autograd,
+                );
+                let _ = writeln!(
+                    out,
+                    "    {{ {} _iopt = {{0}}; bool _iok = false; MoraBytes _iv = mora_io_read_exact(r{}, &_iok); if (_iok) {{ _iopt.tag = 1u; _iopt.val = _iv; }} r{} = _iopt; }}",
+                    opt_ct, len.0, dst.0
+                );
+            }
+            IrInstr::IoWriteBytes { dst, data } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_io_write_bytes(r{});",
+                    dst.0, data.0
+                );
+            }
             IrInstr::TimeOp { dst, op, args, .. } => match op {
                 crate::ir::TimeOpKind::NowMs => {
                     let _ = writeln!(out, "    r{} = mora_time_now_ms();", dst.0);
@@ -810,6 +828,27 @@ pub(super) fn emit_stdlib_and_server_op(
                         out,
                         "    {{ {} _aopt = {{0}}; bool _aok = false; MoraBytes _av = mora_crypto_aes_gcm_decrypt_raw(r{}, r{}, r{}, r{}, &_aok); if (_aok) {{ _aopt.tag = 1u; _aopt.val = _av; }} r{} = _aopt; }}",
                         opt_ct, args[0].0, args[1].0, args[2].0, args[3].0, dst.0
+                    );
+                }
+                crate::ir::CryptoOpKind::HkdfSha256 => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_hkdf_sha256(r{}, r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0, args[3].0
+                    );
+                }
+                crate::ir::CryptoOpKind::Pbkdf2Sha256 => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_pbkdf2_sha256(r{}, r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0, args[3].0
+                    );
+                }
+                crate::ir::CryptoOpKind::Scrypt => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_scrypt(r{}, r{}, r{}, r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0, args[3].0, args[4].0, args[5].0
                     );
                 }
                 crate::ir::CryptoOpKind::CtEq => {

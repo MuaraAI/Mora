@@ -27,6 +27,8 @@ fn instr_is_hybrid_pure(instr: &IrInstr) -> bool {
         IrInstr::Print { .. }
             | IrInstr::Eprint { .. }
             | IrInstr::IoReadLine { .. }
+            | IrInstr::IoReadExact { .. }
+            | IrInstr::IoWriteBytes { .. }
             | IrInstr::FsOp { .. }
             | IrInstr::OsArgs { .. }
             | IrInstr::OsExit { .. }
