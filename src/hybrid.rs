@@ -2,7 +2,7 @@
 // Copyright 2026 MuaraAI
 
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -78,15 +78,6 @@ pub struct HybridWorkerClient {
     process: Option<HybridProcess>,
 }
 
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
-}
-
 fn io_err(ctx: &str, err: impl std::fmt::Display) -> RuntimeError {
     RuntimeError::new("runtime", format!("kesalahan IPC native hybrid ({}): {}", ctx, err))
 }
@@ -132,54 +123,60 @@ impl HybridWorkerClient {
     }
 
     fn materialize_worker(&mut self) -> Result<PathBuf, RuntimeError> {
+        let expected_sha = crate::kdf::sha256_raw(&self.artifact.worker_bytes);
         if let Some(ref existing) = self.worker_path {
-            if existing.is_file() {
-                return Ok(existing.clone());
+            if let Ok(bytes) = fs::read(existing) {
+                if bytes.len() == self.artifact.worker_bytes.len()
+                    && crate::kdf::sha256_raw(&bytes) == expected_sha
+                {
+                    return Ok(existing.clone());
+                }
             }
         }
-        let hash = fnv1a_64(&self.artifact.worker_bytes);
+
         let ext = if cfg!(windows) { ".exe" } else { "" };
-        let target = std::env::temp_dir().join(format!("mora-hybrid-{:016x}{}", hash, ext));
-
-        if let Ok(existing_bytes) = fs::read(&target) {
-            if existing_bytes.len() == self.artifact.worker_bytes.len()
-                && fnv1a_64(&existing_bytes) == hash
-            {
-                self.worker_path = Some(target.clone());
-                return Ok(target);
+        let pid = std::process::id();
+        let mut private_dir = None;
+        for _ in 0..16 {
+            let seq = HYBRID_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let candidate = std::env::temp_dir().join(format!("mora-hybrid-dir-{}-{}", pid, seq));
+            if fs::create_dir(&candidate).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&candidate, fs::Permissions::from_mode(0o700));
+                }
+                private_dir = Some(candidate);
+                break;
             }
         }
-
-        let seq = HYBRID_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = std::env::temp_dir().join(format!(
-            "mora-hybrid-{:016x}.tmp.{}.{}{}",
-            hash,
-            std::process::id(),
-            seq,
-            ext
-        ));
+        let dir = private_dir.ok_or_else(|| {
+            RuntimeError::new("runtime", "gagal membuat direktori privat worker hybrid")
+        })?;
+        let target = dir.join(format!("worker{}", ext));
         {
-            let mut f =
-                File::create(&tmp_path).map_err(|e| io_err("buat worker sementara", e))?;
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o700);
+            }
+            let mut f = opts
+                .open(&target)
+                .map_err(|e| io_err("buat worker sementara", e))?;
             f.write_all(&self.artifact.worker_bytes)
                 .map_err(|e| io_err("tulis worker sementara", e))?;
             f.flush().map_err(|e| io_err("flush worker sementara", e))?;
         }
-        #[cfg(unix)]
+        let written = fs::read(&target).map_err(|e| io_err("verifikasi worker hybrid", e))?;
+        if written.len() != self.artifact.worker_bytes.len()
+            || crate::kdf::sha256_raw(&written) != expected_sha
         {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o700))
-                .map_err(|e| io_err("chmod worker sementara", e))?;
-        }
-
-        if let Err(rename_err) = fs::rename(&tmp_path, &target) {
-            let _ = fs::remove_file(&tmp_path);
-            let raced_ok = fs::read(&target)
-                .map(|b| b.len() == self.artifact.worker_bytes.len() && fnv1a_64(&b) == hash)
-                .unwrap_or(false);
-            if !raced_ok {
-                return Err(io_err("pindah binary worker", rename_err));
-            }
+            return Err(RuntimeError::new(
+                "runtime",
+                "verifikasi SHA-256 worker hybrid gagal",
+            ));
         }
 
         self.worker_path = Some(target.clone());

@@ -160,7 +160,6 @@ impl DbPool {
 
         let col_names: Vec<String> = stmt
             .column_names()
-            .into_iter()
             .map(|c| c.to_string())
             .collect();
         let col_index: HashMap<String, usize> = col_names

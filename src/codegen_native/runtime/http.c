@@ -495,6 +495,7 @@ static int mora_http_try_dispatch_client(
     bool is_http_10 = (pr_len == 8 && memcmp(pr_start, "HTTP/1.0", 8) == 0);
     bool has_close = false;
     bool has_keep_alive = false;
+    bool has_cl = false;
     size_t content_len = 0;
 
     MoraMap headers_map = mora_map_new(MORA_KEY_STR, sizeof(const char *), sizeof(const char *));
@@ -512,7 +513,15 @@ static int mora_http_try_dispatch_client(
             if (colon) {
                 const char *k = mora_http_arena_lower_trim(&g_mora_sys_arena, cur, (size_t)(colon - cur));
                 const char *v = mora_http_arena_trim(&g_mora_sys_arena, colon + 1, (size_t)((cur + llen) - (colon + 1)));
-                if (strcmp(k, "content-length") == 0) {
+                if (strcmp(k, "transfer-encoding") == 0) {
+                    mora_http_send_simple(c->fd, 501, "Not Implemented: Transfer-Encoding not supported", false);
+                    return -1;
+                } else if (strcmp(k, "content-length") == 0) {
+                    if (has_cl) {
+                        mora_http_send_simple(c->fd, 400, "Bad Request: duplicate Content-Length", false);
+                        return -1;
+                    }
+                    has_cl = true;
                     char *endp = NULL;
                     unsigned long long cl = strtoull(v, &endp, 10);
                     if (endp == v || *endp != '\0' || cl > (unsigned long long)MORA_HTTP_MAX_BODY_BYTES) {
@@ -656,9 +665,12 @@ static int mora_http_try_dispatch_client(
 
     const char *resp_body = resp.f_body ? resp.f_body : "";
     size_t body_len = strlen(resp_body);
-    const char *ct = (resp.f_content_type && resp.f_content_type[0])
+    const char *raw_ct = (resp.f_content_type && resp.f_content_type[0])
         ? resp.f_content_type
         : "text/plain; charset=utf-8";
+    const char *ct = (strchr(raw_ct, '\r') || strchr(raw_ct, '\n'))
+        ? "text/plain; charset=utf-8"
+        : raw_ct;
 
     MoraStrBuf sb;
     mora_sb_init(&sb);
@@ -1290,7 +1302,7 @@ static bool mora_http_decode_chunked(
         if (chunk_len == 0ULL) {
             break;
         }
-        if (pos + (size_t)chunk_len + 2u > src_len) {
+        if (pos > src_len || chunk_len > (unsigned long long)(src_len - pos) || (src_len - pos - (size_t)chunk_len) < 2u || chunk_len > (unsigned long long)MORA_HTTP_MAX_BODY_BYTES) {
             free(sb.buf);
             return false;
         }

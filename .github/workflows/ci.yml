@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -33,21 +37,34 @@ jobs:
       - name: Run Rust unit and integration tests
         run: cargo test --locked
 
+      - name: Build debug mora binary (PR)
+        if: github.event_name != 'push'
+        run: cargo build --locked --bin mora
+
       - name: Build slim and full release binaries
+        if: github.event_name == 'push'
         run: |
           cargo build --release --locked --no-default-features --bin mora-rt
           cargo build --release --locked --bin mora --bin mora-rt
 
       - name: Verify canonical formatting of example and registry .mr programs
-        run: ./target/release/mora fmt --check examples/*.mr examples/tiny_llm/*.mr registry/src/*.mr registry/tests/*.mr
+        run: |
+          MORA_BIN="./target/debug/mora"
+          if [ "${{ github.event_name }}" = "push" ]; then MORA_BIN="./target/release/mora"; fi
+          "$MORA_BIN" fmt --check examples/*.mr examples/tiny_llm/*.mr registry/src/*.mr registry/tests/*.mr
 
       - name: Run built-in Mora test suites
         run: |
-          ./target/release/mora test examples/tests_demo.mr
-          ./target/release/mora test registry/tests/registry_test.mr
+          MORA_BIN="./target/debug/mora"
+          if [ "${{ github.event_name }}" = "push" ]; then MORA_BIN="./target/release/mora"; fi
+          "$MORA_BIN" test examples/tests_demo.mr
+          "$MORA_BIN" test registry/tests/registry_test.mr
 
       - name: Run static shape check on sample program
-        run: ./target/release/mora check examples/linear_relu.mr
+        run: |
+          MORA_BIN="./target/debug/mora"
+          if [ "${{ github.event_name }}" = "push" ]; then MORA_BIN="./target/release/mora"; fi
+          "$MORA_BIN" check examples/linear_relu.mr
 
       - name: Verify SKILL.md stays within 400-line AI agent limit
         run: test "$(wc -l < SKILL.md)" -le 400
@@ -83,6 +100,7 @@ jobs:
         run: cargo test --locked --test native_aot -- --test-threads=4
 
       - name: Build slim and full release binaries
+        if: github.event_name == 'push'
         run: |
           cargo build --release --locked --no-default-features --bin mora-rt
           cargo build --release --locked --bin mora --bin mora-rt

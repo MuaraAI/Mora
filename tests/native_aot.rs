@@ -3284,6 +3284,7 @@ fn p47_native_aot_http_download_range_bytes_and_multipart_parity() {
         while !stop_srv.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
                     stream
                         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
                         .ok();
@@ -3509,6 +3510,7 @@ fn p48_native_aot_http_sse_streaming_parity() {
         while !stop_srv.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
                     stream
                         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
                         .ok();

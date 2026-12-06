@@ -77,7 +77,7 @@ Building on completed Phase 1-4 core capabilities to improve everyday ergonomics
 
 ---
 
-### Phase 6: AI + General-Purpose Systems, CLI & Daemon Language (`v0.5` In Progress - Priority-Ordered)
+### Phase 6: AI + General-Purpose Systems, CLI & Daemon Language (`v0.5` Complete)
 Unifying Mora into a fast-starting, memory-safe AI-native and general-purpose systems language capable of building CLI tools, background daemons, multiplexers, gateways, proxies, and RAG/agent orchestrators end-to-end:
 
 1. **Priority 1 (Complete - PR #41, #42, #43): Native AOT Stdlib, Adaptive Arena & Windows Parity:** Added Native AOT C99 implementations for `time.*`, `crypto.*`, `json.*`, `db.*`, `mcp.*`, and multi-worker `http.serve` (`p34`-`p36`), modularized core compiler modules with cached native runtime object builds and adaptive arena sizing (`#41`, `#42`), and delivered first-class Windows Native AOT parity + Cross-OS GitHub CI (`#43`).
@@ -104,14 +104,25 @@ Unifying Mora into a fast-starting, memory-safe AI-native and general-purpose sy
     - **Advanced C-ABI FFI & Static Library Export:** `mora build --staticlib` (`.a` + `.h` export for embedding Mora in-process inside Rust/C hosts), `ffi.dlopen` / `ffi.dlsym` / `ffi.dlclose`, and zero-copy `ffi.bytes_ptr` / `ffi.bytes_from_ptr` marshaling.
     - **AI/Systems Bridge:** `sys.hardware()` telemetry (CPU cores, RAM, VRAM, CUDA/Metal/Vulkan availability), `fs.mmap` + standard `safetensors` checkpoint I/O (`safetensors.{read_header, load_bytes, save}`), and fast BPE tokenization (`tok.{encode, decode}`).
     - **Official C-FFI & Wire-Protocol Starter Packages:** Reference packages in `examples/packages/` for `redis`, `postgres`, `treesitter` (`libtree-sitter`), `ghostty_vt` (`libghostty-vt`), `whisper` (`whisper.cpp`), and `ffmpeg`.
+11. **Security Hardening (`v0.5.0` Pre-Release, Complete):**
+    - Checked arithmetic overflow guards in C99 `mora_tensor_alloc` (`preamble.c`), `mora_gguf_load` (`gguf.c`), `mora_sb_reserve` (`sys.c`), and HTTP chunked decoder (`http.c`).
+    - Private `0700` per-invocation worker directories with `O_CREAT|O_EXCL` and SHA-256 verification in `src/hybrid.rs`.
+    - GGUF Rust metadata recursion depth cap (`<= 8`) and bounded pre-allocations (`src/gguf.rs`), plus 64 MiB decompression output cap for `gzip`/`zip` (`src/archive.rs`).
+    - Upgraded bundled SQLite (`rusqlite 0.43.0` / `libsqlite3-sys 0.40.0`, fixing `RUSTSEC-2026-0459` / `CVE-2026-119375`), `Content-Type` CRLF validation, HTTP server `Transfer-Encoding` & duplicate `Content-Length` rejection, safe `127.0.0.1:port` default bind for `:port`, generic 500 error body, and optional `MORA_MCP_TOKEN` bearer auth.
 
 ---
 
-### Phase 7 (`v0.6`): Dedicated ML/GPU Training & Web/Desktop Tracks
-Once the v0.5 general-purpose systems and streaming networking core is stable, expand along two specialized tracks:
-- **ML/Training Track:** Native low-precision and quantized dtypes (`f16`, `bf16`, `int8`, `int4`), fused CUDA/Metal/Vulkan kernels (GEMM, FlashAttention, RMSNorm, SwiGLU, RoPE, plus Diffusion `Conv2D` and `GroupNorm`), AdamW with cosine LR scheduling, automatic mixed precision (AMP), and gradient clipping.
+### Phase 7 (`v0.6`): Production Backend/Systems Core, Self-Hosting Cutover, ML/GPU & Web/Desktop Tracks
+Once the v0.5 general-purpose systems and streaming networking core is stable, expand along five tracks (incorporating Mira, BLA, REA, and FastSD CPU gap analyses):
+- **Self-Hosting Cutover (`morac` Stage 3 - Building Mora in Pure Mora):** Sync the 13-module pure-Mora compiler in `compiler/src/*.mr` to `v0.5` parity (`Bytes`/bitwise/`defer`, Generics & Traits, `v0.5` stdlib/C99 runtime linking, `~/.mora/store` caching) so daily Mora compiler/stdlib development compiles natively in `.mr` without slow `cargo` rebuilds, while authoring new ecosystem packages (`redis`, `postgres`, `http.router`, `cli`, `html`, inference adapters) 100% in `.mr`.
+- **Production Backend, Binary & Agent-Tooling Core (Track 1):**
+  - **Binary I/O & Crypto Completeness:** Endian-aware `bytes.{read_u8, read_u16_le/be, read_u32_le/be, read_u64_le/be, read_f32_le, read_leb128, write_u16/u32/u64_le/be, patch}` and `crypto.{sha512, blake2b, ed25519_keypair, ed25519_sign, ed25519_verify, random_bytes}`.
+  - **Safe Filesystem, `path.*` & Process Tree Control:** `path.{join, dirname, basename, extension, normalize, relative, canonicalize}`, `fs.{glob, stat, lstat, copy, temp_dir, atomic_write}`, and `proc.spawn_ex` (`cwd`, binary stdout/stderr `chan[Bytes]`, `kill_tree`).
+  - **MCP Client & Protocol Completeness:** `mcp.client_stdio` & `mcp.client_http` (`initialize`, `list_tools`, `call_tool`, `cancel`, `close`) plus server `resources`, `prompts`, and progress reporting.
+  - **Production Backend Ergonomics & Packages:** Stateful HTTP `CookieJar` + retry/backoff helper, HTTP Router + Middleware + OpenAPI export, and production-grade `.mr`/C-FFI packages for `redis` (pool, TTL, atomic lock, pub/sub), `postgres` (wire v3, pool, transactions, typed row mapping), `html` (`lexbor`/CSS selectors), and `cli` (typed subcommands/flags).
+- **ML/Training & Inference Track:** Native low-precision and quantized dtypes (`f16`, `bf16`, `int8`, `int4`), fused CUDA/Metal/Vulkan kernels (GEMM, FlashAttention, RMSNorm, SwiGLU, RoPE, plus Diffusion `Conv2D`, `ConvTranspose2D`, `GroupNorm`, `Upsample`/`Interpolate`, `Reshape`/`Permute`/`Concat`/`Split`), AdamW with cosine LR scheduling, AMP, gradient clipping, and official C-FFI inference runtime adapter packages (`stable-diffusion.cpp`, `openvino`, `onnxruntime`) over `ffi.*` + `trait`.
 - **Direct Multi-Arch Native Backend & Packaging Track:** Expand Mora's zero-GCC/zero-LLVM direct backend (building on `codegen_x64` PE64) with SSA optimizer passes (`mora-opt`), Linux ELF (`x86-64`/`AArch64`), macOS Mach-O (`arm64`), and `Wasm` object emitters, alongside `mora test --fast` (isolated parallel test runner), `mora dist`, and `mora docker` multi-stage cache generation.
-- **Web & Desktop Track:** Secondary `Mora -> WASM` compilation target (for browser extensions and interactive web dashboards), `PNG`/`WebP` image codecs, Win32/COM FFI ergonomics (`UTF-16` string helpers and `out-ptr` marshaling), alongside official C-FFI packages for lightweight WebView shells, Audio I/O & DSP (PCM/WAV, mic capture, speaker playback), and OS screen capture/input automation.
+- **Web & Desktop Track:** Secondary `Mora -> WASM` compilation target (for browser extensions and interactive web dashboards), `PNG`/`JPEG`/`WebP` image decode/encode + resize/crop + image <-> `f32[...]` tensor conversion, Win32/COM FFI ergonomics (`UTF-16` string helpers and `out-ptr` marshaling), alongside official C-FFI packages for lightweight WebView shells, Audio I/O & DSP (PCM/WAV, mic capture, speaker playback), and OS screen capture/input automation.
 
 #### Core Compiler Scope Boundaries
 - Mora solves C/C++ ecosystem integrations via first-class C-ABI FFI (`[native]`, `extern fn`, `Ptr`, callbacks) and WASM/WebView targets rather than absorbing massive third-party engines into the compiler core.

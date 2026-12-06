@@ -18,13 +18,18 @@ mora run app.mr --vm                                  # Run via register Bytecod
 mora run app.mr --hybrid                              # Offload pure tensor fns in agent apps to C99 IPC worker
 mora build app.mr -o app [--slim] [--hybrid]          # Standalone binary AST bundle (MORA_BUNDLE_V02!)
 mora build app.mr -o app --native                     # Native C99 binary (-O3 -march=native -pthread -lm)
+mora build lib.mr -o libmora.a --staticlib --emit-header mora.h  # Static library (.a + .h) for C/Rust hosts
+mora build app.mr -o app --native --gui               # Windows GUI subsystem (-mwindows / /SUBSYSTEM:WINDOWS)
+mora build app.mr -o app --x64                        # Direct zero-C PE64 x86-64 backend (auto-fallbacks cleanly)
+mora build app.mr -o app --native --timings           # Per-phase compiler & ~/.mora/store hit breakdown
 mora build app.mr -o app --native --gpu=vulkan        # Native + live zero-header Vulkan 1.0 SPIR-V GPU offload
 mora build app.mr -o app.cu --emit-c --gpu=cuda --emit-gpu k.cu     # CUDA C++ runtime & kernel emitter
 mora build app.mr -o app.mm --emit-c --gpu=metal --emit-gpu k.metal # Metal Shading Language runtime & kernel
 mora build app.mr -o app --native --portable          # Omit -march=native for cross-CPU distribution
 mora build app.mr -o app.c --emit-c                   # Emit standalone C99 source only
 mora build lib.mr -o libmora.so --shared --emit-header mora.h
-mora build app.mr -o app --native --link helper.c     # Link external C / .o / .a / .so / -l libraries
+mora build app.mr -o app --native --link helper.c     # Link external C / .o / .a / .so / -l libraries (or [native] in mora.toml)
+mora-fast run app.mr                                  # Zero-dependency fast compiler with ~/.mora/store caching
 ```
 
 Note: The self-hosting 13-module `morac` compiler (`compiler/`) compiles pure `.mr` systems, tensor, autograd, and GGUF programs via `--native` (`mora.toml`/`mora.lock`, `fmt`, `test`, `run`) and passes 3-stage fixed-point bootstrap (`stage2.c == stage3.c`).
@@ -40,15 +45,14 @@ Note: The self-hosting 13-module `morac` compiler (`compiler/`) compiles pure `.
 
 | Mora Feature | Interpreter | `--vm` | `--native` / `--shared` |
 | --- | --- | --- | --- |
-| Numeric/Tensor control flow (`if`, `while`, `for 0..n`), functions, `schema`, `impl` (`Type::fn`, `self`, `var self`), `import` | Yes | Yes | Yes |
-| `list[T]`, `map[K, V]`, `for-in`, full `schema`, `enum` (incl. recursive `list[Self]`/`map[K, Self]`), `Option[T]`, `Result[T, E]`, `match`, postfix `?`, `str.*`, `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`/`ProcResult`, `io.{eprint, read_line}` | Yes | `E0501` | Yes (conditional `C99_SYS_RUNTIME` / `C99_OS_RUNTIME`, 0 overhead if unused) |
+| Numeric/Tensor control flow, `trait`, `impl Trait for Type`, generics `[T: Trait]`, `schema`, `impl`, `import` | Yes | Yes | Yes |
+| `list[T]`, `map[K, V]`, `Bytes`, bitwise, `defer`, `enum`, `Option`/`Result`/`match`/`?`, `str.*`, `fs.*`, `io.*`, `os.*`, `proc.*`, `chan[T]`/`Mutex[T]`/`select`, `http.*`, `net.*`, `ws.*`, `term.*`, `pty.*`, `crypto.*`, `regex.*`, `yaml.parse`, `gzip`/`zip`, `sys.hardware`, `safetensors.*`, `tok.*`, `time.*`, `db.*`, `mcp.*`, `toml.parse`, `json.*` | Yes | `E0501` (subset) | Yes (modular C99 runtime, 0 overhead if unused) |
 | Tensors `@`, broadcasting, symbolic dim arithmetic, activations, losses, 7 Transformer primitives | Yes | Yes | Yes (SIMD AVX2/NEON + `pthread`) |
 | `env.get`, `env.get_or`, `env(key)` | Yes | Yes | Yes |
 | `gguf.meta`, `gguf.load` + runtime shape check (`E0402`) | Yes | Yes | Yes (conditional pure-C99) |
 | `autograd.*` + constant `json.parse("<lit>", f32[...])` | Yes | Yes | Yes (conditional C99 tape) |
-| `extern fn` + `--link` & `--shared` C ABI exports | No | No | Yes |
-| `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `time.*`, `db.*`, `mcp.*` | Yes | `E0501` | `E0501` |
-| `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `llm.*`, `http.*`, `toml.parse`, non-literal `json.*`, `py.*`, `spawn`/`join`, `try`/`catch` | Yes | `E0501` | `E0501` |
+| `extern fn`, `Ptr`, `ffi.*` (`dlopen`/`dlsym`/`dlclose`/`bytes_ptr`/`bytes_from_ptr`/`callback`), `--shared`, `--staticlib` | Yes (`ffi.dlopen`/`bytes_ptr`) | No | Yes |
+| `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `llm.*`, `py.*` | Yes | `E0501` | `E0501` |
 
 ## Multi-Core Threading (`pthread` / Win32) & Arena Memory Model
 
@@ -56,10 +60,11 @@ Note: The self-hosting 13-module `morac` compiler (`compiler/`) compiles pure `.
 - Tune worker threads with **`MORA_NUM_THREADS`** (`1..=32`; defaults to `_SC_NPROCESSORS_ONLN`, fallback `1`).
 - **O(1) Arena Lifetime:** `arena_planner` inserts `ARENA_MARK`/`ARENA_RESET` per loop iteration whenever no arena variable escapes the loop or comes from parameters, and promotes returned values via `PROMOTE_TO_CALLER`.
 
-## C ABI FFI (`extern fn` & `--shared`)
+## C ABI FFI (`extern fn`, `ffi.*`, `--shared`, `--staticlib`)
 
-- Allowed C ABI types in `extern fn` and exported non-`main` functions under `--shared`: `i64` (`int64_t`), `f32` (`float`), `bool`, `str` (`const char *`), `void`, and `f32[...]` (`MoraTensor`). `list[T]` / `schema` across `extern fn` fail `mora check` statically (`E0306`).
-- `--shared` exports runtime helpers `mora_tensor_view(...)` and `mora_free_tensor(...)` alongside user `mora_<fn_name>(...)` functions (full prototypes generated via `--emit-header`).
+- Allowed C ABI types in `extern fn` and exported non-`main` functions under `--shared` / `--staticlib`: `i64` (`int64_t`), `f32` (`float`), `bool`, `str` (`const char *`), `Ptr` (`void *`), `void`, `f32[...]` (`MoraTensor`), and flat C-ABI `schema`s.
+- `--shared` and `--staticlib` export runtime helpers `mora_tensor_view(...)` and `mora_free_tensor(...)` alongside user `mora_<fn_name>(...)` functions (full prototypes generated via `--emit-header`).
+- Dynamic loading & zero-copy `Bytes`: `ffi.dlopen(path)`, `ffi.dlsym(h, sym)`, `ffi.dlclose(h)`, `ffi.bytes_ptr(b)`, `ffi.bytes_from_ptr(p, len)`. Official starter packages live in `examples/packages/` (`redis`, `postgres`, `treesitter`, `ghostty_vt`, `whisper`, `ffmpeg`).
 
 ## Local GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`)
 

@@ -16,7 +16,12 @@ Guide for writing valid **Mora** code that passes `mora check` on the first run 
 ```bash
 mora check [file.mr] [--json]               # Parse, resolve imports + mora.toml, verify types + shapes
 mora run [file.mr] [--trace] [--vm] [--hybrid] [-- <args...>] # Run via Interpreter, Bytecode VM, or Hybrid offload
-mora build [file.mr] -o app [--slim] [--hybrid]               # Bundle project + runtime (MORA_BUNDLE_V02!)
+mora build [file.mr] -o app [--slim] [--hybrid] [--native] [--staticlib] [--gui] [--x64] [--timings]
+mora watch [file.mr] [--native]             # Non-polling OS file watcher (inotify on Linux)
+mora doctor                                 # Toolchain & environment health check
+mora size <bin>                             # ELF64 / PE / Mach-O 64 / Wasm section size breakdown
+mora store <verify|gc>                      # Content-addressed ~/.mora/store integrity & GC
+mora self-update [--dev|--nightly|--check]  # SHA-256 verified CLI update
 mora init [dir] [--name pkg] [--template T] # Scaffold mora.toml + src/main.mr (default|agent|mcp|daemon|tensor)
 mora pkg <list|check|add|lock|publish> ...  # Manage path/git/registry dependencies + SHA-256 mora.lock
 mora publish [--registry url] [--dry-run]   # Publish mora-pkg-v1 package bundle to registry
@@ -27,12 +32,15 @@ mora lsp                                    # LSP 3.17 server over stdio (used b
 
 ## Syntax, Modules & Value Semantics (Copy-on-Write)
 
-- Use `{ }` **without semicolons (`;`)**. Top-level items may ONLY be: `import "..."`, `schema`, `enum`, `impl`, `fn`, `extern fn`, or `test "name" { ... }` (`fn main()` is required for `run`/`build`, optional for `mora test`).
+- Use `{ }` **without semicolons (`;`)**. Top-level items may ONLY be: `import "..."`, `schema`, `enum`, `trait`, `impl`, `fn`, `extern fn`, or `test "name" { ... }` (`fn main()` is required for `run`/`build`, optional for `mora test`).
 - **Test assertions:** `assert(cond[, msg])`, `assert_eq(left, right)` (matching type), and `assert_near(a: f32, b: f32, tol: f32)` (failures raise `E0408` / `e.kind == "assertion"`).
-- **Multi-file & package `import`:** `import "./rel/path.mr"` resolves relative to the importing file; `import "pkg"` / `import "pkg/sub"` resolves `[dependencies]` (`path`, `git`, or registry `version`) from the nearest `mora.toml`. Diamond imports are deduplicated automatically; missing paths, undeclared packages, or import cycles fail with `E0204`. Errors map cleanly back to the original `file:line`.
+- **Multi-file & package `import`:** `import "./rel/path.mr"` resolves relative to the importing file; `import "pkg"` / `import "pkg/sub"` resolves `[dependencies]` (`path`, `git`, or registry `version`) from the nearest `mora.toml` (`[native]` links C libs/headers). Diamond imports are deduplicated automatically; missing paths, undeclared packages, or import cycles fail with `E0204`.
 - **Functions:** MUST declare `-> ReturnType` when returning a value (omitting `->` means `void`).
-- **Literals & primitive types:** `i64` (decimal, `0o` octal, `0x` hex integer literals supported), `f32` (incl. scientific notation `1e-5`), `bool`, `str`, `error` (`.kind`, `.message`), `Request`, `Response`, `ProcResult`, `ChildProc`, `UnixListener`, `UnixStream`.
-- **Compound & algebraic sum types:** `list[T]`, `map[K, V]` (`K` in `str`, `i64`, `bool`), `Option[T]` (`Some`/`None`), `Result[T, E]` (`Ok`/`Err`), `Task[T]`, `chan[T]`, `schema`, `enum`, `f32[d1, d2, ...]`.
+- **Literals & primitive types:** `i64` (decimal, `0o` octal, `0x` hex; bitwise `& | ^ ~ << >>`), `f32` (`1e-5`), `bool`, `str`, `Bytes`, `Ptr`, `error` (`.kind`, `.message`), `Request`, `Response`, `ProcResult`, `ChildProc`, `UnixListener`, `UnixStream`, `TcpListener`, `TcpStream`, `UdpSocket`, `WsListener`, `WsConn`.
+- **Compound, generic & algebraic sum types:** `list[T]`, `map[K, V]` (`K` in `str`, `i64`, `bool`), `Option[T]` (`Some`/`None`), `Result[T, E]` (`Ok`/`Err`), `Task[T]`, `chan[T]`, `Mutex[T]`, `schema`, `enum`, generic `Type[T]`, `f32[d1, d2, ...]`.
+- **Generics & Traits (`trait`, `impl Trait for Type`, `[T: Trait]`):**
+  - `trait Printable { fn render(self) -> str }` and `impl Printable for User { fn render(self) -> str { ... } }` (statically verifies all trait methods, `self`/`var self`, param types, and return types).
+  - Generic `schema Box[T] { value: T }`, `impl[T] Box[T] { ... }`, conditional `impl[T: Printable] Printable for Box[T] { ... }`, and generic `fn id[T](x: T) -> T` / bounded `fn show[T: Printable](x: T) -> str` (monomorphized at compile time across Interpreter and `--native`).
 - **Sum types, exhaustive `match` & postfix `?`:**
   - `enum Action { Reply(str), Empty }` (recursive AST enums supported via `list[Self]` / `map[K, Self]`; direct by-value cycles fail `E0306`/`E0501`).
   - `match val { Action::Reply(s) => s, Action::Empty => "none" }` verifies exhaustiveness statically (`E0310`).
@@ -45,7 +53,8 @@ mora lsp                                    # LSP 3.17 server over stdio (used b
   - `let x = 1` is immutable; `var x = 1` is mutable (`x = 2`, `xs.push(v)`, `xs[0] = v`, `m["k"] = 1`, `m.remove("k")`, `s.field = v`).
   - Empty lists and empty maps MUST declare an explicit type: `var items: list[str] = []`, `var counts: map[str, i64] = {}`.
   - Function parameters are always immutable; copy to `var tmp = param` if local mutation is needed.
-- **Control flow:** `if / else if / else`, `while cond { ... }`, `for x in xs { ... }`, `for i in 0..n { ... }`, `break`, `continue`, `return`, `try { ... } catch e { ... }` (no parens around `e`; `e.kind` includes `"llm"`, `"http"`, `"json"`, `"toml"`, `"shape"`, `"python"`, `"autograd"`, `"assertion"`, `"db"`, `"mcp"`, `"proc"`, `"chan"`, `"os"`, `"unix"`, `"runtime"`).
+- **Control flow & `defer`:** `if / else if / else`, `while cond { ... }`, `for x in xs { ... }`, `for i in 0..n { ... }`, `break`, `continue`, `return`, `defer expr` / `defer { ... }` (LIFO on scope exit/`return`/`break`/`continue`/`?`), `try { ... } catch e { ... }` (`e.kind` includes `"llm"`, `"http"`, `"json"`, `"toml"`, `"yaml"`, `"shape"`, `"python"`, `"autograd"`, `"assertion"`, `"db"`, `"mcp"`, `"proc"`, `"chan"`, `"os"`, `"unix"`, `"net"`, `"ws"`, `"term"`, `"pty"`, `"crypto"`, `"regex"`, `"zip"`, `"ffi"`, `"runtime"`).
+- **Binary, Regex, YAML & Archives:** `bytes.{from_str, from_list, len, slice, concat, to_str, to_list, hex, from_hex, base64, from_base64, base64url, from_base64url}`, `regex.{is_match, match, find, find_all, replace, captures}`, `yaml.parse(raw, TargetType)`, `gzip.{compress, decompress}`, `zip.{create, list, extract}`.
 
 ## Tensor Shape & Dimension Rules (Mandatory)
 

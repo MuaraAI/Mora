@@ -396,6 +396,8 @@ fn dynamic_tables(br: &mut BitReader<'_>) -> Result<(HuffTable, HuffTable), Stri
     ))
 }
 
+const MAX_DECOMPRESS_BYTES: usize = 64 * 1024 * 1024;
+
 pub fn deflate_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
     let mut br = BitReader::new(data);
     let mut out = Vec::new();
@@ -414,6 +416,9 @@ pub fn deflate_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
                 if br.byte_pos + n > br.data.len() {
                     return Err("deflate: stored block melebihi ukuran input".to_string());
                 }
+                if out.len().saturating_add(n) > MAX_DECOMPRESS_BYTES {
+                    return Err("deflate: output melebihi batas 64 MiB".to_string());
+                }
                 out.extend_from_slice(&br.data[br.byte_pos..br.byte_pos + n]);
                 br.byte_pos += n;
             }
@@ -426,6 +431,9 @@ pub fn deflate_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
                 loop {
                     let sym = lit_tbl.decode(&mut br)? as usize;
                     if sym < 256 {
+                        if out.len() >= MAX_DECOMPRESS_BYTES {
+                            return Err("deflate: output melebihi batas 64 MiB".to_string());
+                        }
                         out.push(sym as u8);
                     } else if sym == 256 {
                         break;
@@ -444,6 +452,9 @@ pub fn deflate_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
                             + br.read_bits(DIST_EXTRA[didx] as u32)? as usize;
                         if distance == 0 || distance > out.len() {
                             return Err("deflate: jarak LZ77 keluar batas".to_string());
+                        }
+                        if out.len().saturating_add(length) > MAX_DECOMPRESS_BYTES {
+                            return Err("deflate: output melebihi batas 64 MiB".to_string());
                         }
                         for _ in 0..length {
                             let b = out[out.len() - distance];
@@ -516,7 +527,7 @@ pub fn gzip_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
     if crc32(&out) != exp_crc {
         return Err("gzip: CRC32 tidak cocok".to_string());
     }
-    if (out.len() as u32) != exp_isize {
+    if ((out.len() as u64) & 0xFFFF_FFFF) != (exp_isize as u64) {
         return Err("gzip: ISIZE tidak cocok".to_string());
     }
     Ok(out)
@@ -693,8 +704,12 @@ pub fn zip_list(archive: &[u8]) -> Result<Vec<String>, String> {
 
 pub fn zip_extract(archive: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let cd = parse_zip_cd(archive)?;
-    let mut out = Vec::with_capacity(cd.len());
+    let mut out = Vec::with_capacity(cd.len().min(1024));
+    let mut total_extracted: usize = 0;
     for e in cd {
+        if e.uncomp_size > MAX_DECOMPRESS_BYTES {
+            return Err(format!("zip: entri '{}' melebihi batas 64 MiB", e.name));
+        }
         let lo = e.local_offset;
         if lo + 30 > archive.len() || rd_u32(archive, lo) != 0x0403_4B50 {
             return Err(format!("zip: Local File Header tidak valid untuk {}", e.name));
@@ -707,12 +722,21 @@ pub fn zip_extract(archive: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         }
         let comp = &archive[data_off..data_off + e.comp_size];
         let raw = match e.method {
-            0 => comp.to_vec(),
+            0 => {
+                if comp.len() > MAX_DECOMPRESS_BYTES {
+                    return Err(format!("zip: entri '{}' melebihi batas 64 MiB", e.name));
+                }
+                comp.to_vec()
+            }
             8 => deflate_decompress(comp)?,
             m => return Err(format!("zip: metode kompresi {} tidak didukung", m)),
         };
         if raw.len() != e.uncomp_size || crc32(&raw) != e.crc {
             return Err(format!("zip: CRC32/ukuran tidak cocok untuk {}", e.name));
+        }
+        total_extracted = total_extracted.saturating_add(raw.len());
+        if total_extracted > MAX_DECOMPRESS_BYTES {
+            return Err("zip: total ukuran ekstraksi melebihi batas 64 MiB".to_string());
         }
         out.push((e.name, raw));
     }
@@ -749,5 +773,17 @@ mod tests {
         let extracted = zip_extract(&z).unwrap();
         assert_eq!(extracted, entries);
         assert!(zip_extract(&z[..10]).is_err());
+    }
+
+    #[test]
+    fn zip_rejects_oversized_uncomp_size_header() {
+        let mut z = zip_create(&[("a.txt".to_string(), b"hello".to_vec())]);
+        // Patch Central Directory uncomp_size (offset 24 into CD entry) to > 64 MiB
+        if let Some(cd_pos) = z.windows(4).position(|w| w == [0x50, 0x4B, 0x01, 0x02]) {
+            let huge = (MAX_DECOMPRESS_BYTES as u32) + 1;
+            z[cd_pos + 24..cd_pos + 28].copy_from_slice(&huge.to_le_bytes());
+        }
+        let err = zip_extract(&z).unwrap_err();
+        assert!(err.contains("64 MiB"), "got: {}", err);
     }
 }

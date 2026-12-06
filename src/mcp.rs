@@ -408,6 +408,37 @@ async fn serve_mcp_http_connection(
                         headers: std::collections::BTreeMap::new(),
                     },
                     ("POST", "/mcp") | ("POST", "/") => {
+                        let required_tok = std::env::var("MORA_MCP_TOKEN").unwrap_or_default();
+                        if !required_tok.is_empty() {
+                            let expected_auth = format!("Bearer {}", required_tok);
+                            let got_auth = req
+                                .headers
+                                .get("authorization")
+                                .map(String::as_str)
+                                .unwrap_or("");
+                            let ok = got_auth.len() == expected_auth.len()
+                                && got_auth
+                                    .as_bytes()
+                                    .iter()
+                                    .zip(expected_auth.as_bytes().iter())
+                                    .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                                    == 0;
+                            if !ok {
+                                let resp = HttpResponse {
+                                    status: 401,
+                                    content_type: "application/json".to_string(),
+                                    body: r#"{"error":"unauthorized"}"#.to_string(),
+                                    headers: std::collections::BTreeMap::new(),
+                                };
+                                if write_http_response_with_keep_alive(&mut stream, &resp, false)
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                                break;
+                            }
+                        }
                         if shared.client.trace {
                             eprintln!("[mcp-http] <== {} {}", req.method, req.path);
                         }
@@ -495,7 +526,7 @@ pub(crate) async fn serve_mcp_http(
 ) -> Result<Value, RuntimeError> {
     let worker_count = resolve_http_workers(workers, "mcp", span)?;
     let bind_addr = if addr.starts_with(':') {
-        format!("0.0.0.0{}", addr)
+        format!("127.0.0.1{}", addr)
     } else {
         addr.to_string()
     };

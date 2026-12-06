@@ -77,7 +77,7 @@ Melanjutkan kapabilitas inti Fase 1-4 untuk mempercepat pembuatan proyek nyata, 
 
 ---
 
-### Fase 6: Bahasa AI + General-Purpose Systems, CLI & Daemon (`v0.5` Berjalan - Berurutan Prioritas)
+### Fase 6: Bahasa AI + Sistem General-Purpose, CLI & Daemon (`v0.5` Selesai)
 Menyatukan Mora menjadi bahasa AI-native sekaligus general-purpose systems yang cepat start-nya dan aman memorinya untuk membangun CLI tool, background daemon, terminal multiplexer, gateway, proxy, hingga orkestrator RAG/agent secara utuh:
 
 1. **Prioritas 1 (Selesai - PR #41, #42, #43): Stdlib AOT Native, Adaptive Arena & Paritas Windows:** Menambahkan implementasi C99 AOT Native untuk `time.*`, `crypto.*`, `json.*`, `db.*`, `mcp.*`, dan `http.serve` multi-worker (`p34`-`p36`), memodularisasi modul inti kompiler dengan cache runtime object dan ukuran arena adaptif (`#41`, `#42`), serta menghadirkan paritas Windows Native AOT kelas satu + Cross-OS GitHub CI (`#43`).
@@ -104,14 +104,25 @@ Menyatukan Mora menjadi bahasa AI-native sekaligus general-purpose systems yang 
     - **FFI C-ABI Lanjutan & Ekspor Static Library:** `mora build --staticlib` (ekspor `.a` + `.h` untuk embedding Mora in-process ke host Rust/C), `ffi.dlopen` / `ffi.dlsym` / `ffi.dlclose`, dan marshaling pointer `Bytes` zero-copy (`ffi.bytes_ptr` / `ffi.bytes_from_ptr`).
     - **Jembatan AI/Sistem:** Telemetri `sys.hardware()` (CPU, RAM, VRAM, CUDA/Metal/Vulkan), `fs.mmap` + I/O checkpoint `safetensors` (`safetensors.{read_header, load_bytes, save}`), dan tokenizer BPE cepat (`tok.{encode, decode}`).
     - **Paket Starter C-FFI & Wire-Protocol Resmi:** Paket referensi di `examples/packages/` untuk `redis`, `postgres`, `treesitter` (`libtree-sitter`), `ghostty_vt` (`libghostty-vt`), `whisper` (`whisper.cpp`), dan `ffmpeg`.
+11. **Hardening Keamanan (`v0.5.0` Pra-Rilis, Selesai):**
+    - Pengecekan overflow aritmetika di C99 `mora_tensor_alloc` (`preamble.c`), `mora_gguf_load` (`gguf.c`), `mora_sb_reserve` (`sys.c`), dan decoder HTTP chunked (`http.c`).
+    - Direktori privat `0700` per-invokasi dengan `O_CREAT|O_EXCL` dan verifikasi SHA-256 pada worker hybrid (`src/hybrid.rs`).
+    - Batas kedalaman rekursi metadata GGUF Rust (`<= 8`) dan batas pre-alokasi (`src/gguf.rs`), serta batas output dekompresi 64 MiB untuk `gzip`/`zip` (`src/archive.rs`).
+    - Upgrade SQLite bundled (`rusqlite 0.43.0` / `libsqlite3-sys 0.40.0`, menutup `RUSTSEC-2026-0459` / `CVE-2026-119375`), validasi CRLF `Content-Type`, penolakan `Transfer-Encoding` & duplikat `Content-Length` pada HTTP server, default bind aman `127.0.0.1:port` untuk `:port`, body error 500 generik, serta bearer auth opsional `MORA_MCP_TOKEN`.
 
 ---
 
-### Fase 7 (`v0.6`): Jalur Khusus Training ML/GPU & Web/Desktop
-Setelah fondasi sistem dan jaringan streaming v0.5 stabil, ekspansi berlanjut ke dua jalur khusus:
-- **Jalur Training ML/GPU:** Dtype presisi rendah & terkuantisasi (`f16`, `bf16`, `int8`, `int4`), kernel terfusi CUDA/Metal/Vulkan (GEMM, FlashAttention, RMSNorm, SwiGLU, RoPE, plus kernel Diffusion `Conv2D` dan `GroupNorm`), AdamW dengan cosine LR schedule, automatic mixed precision (AMP), dan gradient clipping.
+### Fase 7 (`v0.6`): Inti Backend/Sistem Produksi, Cutover Self-Hosting, ML/GPU & Web/Desktop
+Setelah fondasi sistem dan jaringan streaming v0.5 stabil, ekspansi berlanjut ke lima jalur (mengintegrasikan analisis gap Mira, BLA, REA, dan FastSD CPU):
+- **Cutover Self-Hosting (`morac` Tahap 3 - Membangun Mora dengan Mora Murni):** Sinkronkan kompiler 13-modul Mora murni di `compiler/src/*.mr` ke paritas `v0.5` (`Bytes`/bitwise/`defer`, Generics & Traits, linking runtime C99/stdlib `v0.5`, cache `~/.mora/store`) agar pengembangan kompiler/stdlib harian berjalan native dalam `.mr` tanpa siklus rebuild `cargo` yang lambat, sembari menulis paket ekosistem baru (`redis`, `postgres`, `http.router`, `cli`, `html`, adapter inferensi) 100% dalam `.mr`.
+- **Inti Backend Produksi, Biner & Tooling Agent (Jalur 1):**
+  - **Binary I/O & Kelengkapan Kripto:** `bytes.{read_u8, read_u16_le/be, read_u32_le/be, read_u64_le/be, read_f32_le, read_leb128, write_u16/u32/u64_le/be, patch}` dan `crypto.{sha512, blake2b, ed25519_keypair, ed25519_sign, ed25519_verify, random_bytes}`.
+  - **Filesystem Aman, `path.*` & Kontrol Process Tree:** `path.{join, dirname, basename, extension, normalize, relative, canonicalize}`, `fs.{glob, stat, lstat, copy, temp_dir, atomic_write}`, dan `proc.spawn_ex` (`cwd`, stream biner `chan[Bytes]`, `kill_tree`).
+  - **Klien MCP & Kelengkapan Protokol:** `mcp.client_stdio` & `mcp.client_http` (`initialize`, `list_tools`, `call_tool`, `cancel`, `close`) serta server `resources`, `prompts`, dan progress.
+  - **Ergonomi Backend Produksi & Paket:** `CookieJar` HTTP stateful + retry/backoff, HTTP Router + Middleware + ekspor OpenAPI, dan paket `.mr`/C-FFI siap-produksi untuk `redis` (pool, TTL, atomic lock, pub/sub), `postgres` (wire v3, pool, transaksi, typed row mapping), `html` (`lexbor`/CSS selector), dan `cli` (subcommand/flag bertipe).
+- **Jalur Training ML/GPU & Inferensi:** Dtype presisi rendah & terkuantisasi (`f16`, `bf16`, `int8`, `int4`), kernel terfusi CUDA/Metal/Vulkan (GEMM, FlashAttention, RMSNorm, SwiGLU, RoPE, plus kernel Diffusion `Conv2D`, `ConvTranspose2D`, `GroupNorm`, `Upsample`/`Interpolate`, `Reshape`/`Permute`/`Concat`/`Split`), AdamW dengan cosine LR schedule, AMP, gradient clipping, serta paket adapter runtime inferensi C-FFI resmi (`stable-diffusion.cpp`, `openvino`, `onnxruntime`) di atas `ffi.*` + `trait`.
 - **Jalur Backend Native Multi-Arsitektur & Packaging:** Memperluas backend langsung zero-GCC/zero-LLVM Mora (melanjutkan `codegen_x64` PE64) dengan pass optimizer SSA (`mora-opt`), emitter Linux ELF (`x86-64`/`AArch64`), macOS Mach-O (`arm64`), dan `Wasm`, plus `mora test --fast` (test runner paralel terisolasi), `mora dist`, dan generator multi-stage `mora docker`.
-- **Jalur Web & Desktop:** Target kompilasi sekunder `Mora -> WASM` (ekstensi browser dan dashboard web interaktif), codec gambar `PNG`/`WebP`, ergonomi FFI Win32/COM (helper string `UTF-16` dan marshaling `out-ptr`), serta paket C-FFI resmi untuk WebView ringan, Audio I/O & DSP (PCM/WAV, mikrofon, speaker), dan otomasi screen capture/input OS.
+- **Jalur Web & Desktop:** Target kompilasi sekunder `Mora -> WASM` (ekstensi browser dan dashboard web interaktif), decode/encode gambar `PNG`/`JPEG`/`WebP` + resize/crop + konversi gambar <-> tensor `f32[...]`, ergonomi FFI Win32/COM (helper string `UTF-16` dan marshaling `out-ptr`), serta paket C-FFI resmi untuk WebView ringan, Audio I/O & DSP (PCM/WAV, mikrofon, speaker), dan otomasi screen capture/input OS.
 
 #### Batas Cakupan Kompiler Inti
 - Mora menyelesaikan integrasi ekosistem C/C++ melalui C-ABI FFI kelas satu (`[native]`, `extern fn`, `Ptr`, callback) dan target WASM/WebView daripada menanamkan engine pihak ketiga raksasa ke dalam kompiler inti.

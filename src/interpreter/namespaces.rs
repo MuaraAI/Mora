@@ -275,9 +275,16 @@ pub(super) fn call_namespace_sync(
                         .or_insert(v);
                 }
             }
+            let safe_ct = match crate::runtime::validate_http_header_pair(
+                "content-type",
+                content_type.as_str(),
+            ) {
+                Ok((_, v)) => v,
+                Err(e) => return Some(Err(e.with_span(span))),
+            };
             Some(Ok(Value::Response(Rc::new(HttpResponse {
                 status: *status,
-                content_type: content_type.as_str().to_string(),
+                content_type: safe_ct,
                 body: body.as_str().to_string(),
                 headers,
             }))))
