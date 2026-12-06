@@ -855,6 +855,9 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::CryptoOp { .. }
                 | IrInstr::RegexOp { .. }
                 | IrInstr::ArchiveOp { .. }
+                | IrInstr::OsSignalChan { .. }
+                | IrInstr::ProcSpawn { .. }
+                | IrInstr::ChildProcOp { .. }
                 | IrInstr::FfiOp { .. }
                 | IrInstr::HttpQueryParam { .. }
                 | IrInstr::TensorCosineSim { .. }

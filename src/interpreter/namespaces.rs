@@ -2015,11 +2015,13 @@ pub(super) async fn call_namespace_eval(
                         "SIGHUP" => SignalKind::hangup(),
                         "SIGUSR1" => SignalKind::user_defined1(),
                         "SIGUSR2" => SignalKind::user_defined2(),
+                        "SIGWINCH" => SignalKind::window_change(),
+                        "SIGCHLD" => SignalKind::child(),
                         other => {
                             return Err(RuntimeError::new(
                                 "os",
                                 format!(
-                                    "sinyal '{}' tidak dikenal (dukung SIGINT, SIGTERM, SIGHUP, SIGUSR1, SIGUSR2)",
+                                    "sinyal '{}' tidak dikenal (dukung SIGINT, SIGTERM, SIGHUP, SIGUSR1, SIGUSR2, SIGWINCH, SIGCHLD)",
                                     other
                                 ),
                             )

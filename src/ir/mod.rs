@@ -163,6 +163,7 @@ impl<'a> Lowerer<'a> {
             Type::Mutex(inner) => IrType::Mutex(Box::new(self.type_to_ir(inner, span))),
             Type::UnixListener => IrType::UnixListener,
             Type::UnixStream => IrType::UnixStream,
+            Type::ChildProc => IrType::ChildProc,
             other => {
                 self.unsupported(span, &format!("tipe {}", other));
                 IrType::Void
@@ -183,7 +184,8 @@ impl<'a> Lowerer<'a> {
             | Type::Request
             | Type::Response
             | Type::UnixListener
-            | Type::UnixStream => {
+            | Type::UnixStream
+            | Type::ChildProc => {
                 true
             }
             Type::List(inner)

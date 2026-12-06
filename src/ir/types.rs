@@ -105,6 +105,7 @@ pub enum IrType {
     Mutex(Box<IrType>),
     UnixListener,
     UnixStream,
+    ChildProc,
 }
 
 impl fmt::Display for IrType {
@@ -133,6 +134,7 @@ impl fmt::Display for IrType {
             IrType::Mutex(inner) => write!(f, "mutex<{}>", inner),
             IrType::UnixListener => write!(f, "unix_listener"),
             IrType::UnixStream => write!(f, "unix_stream"),
+            IrType::ChildProc => write!(f, "child_proc"),
         }
     }
 }
@@ -200,6 +202,11 @@ pub enum IrSelectArm {
     },
     UnixReadLine {
         stream: Reg,
+        out_dst: Reg,
+    },
+    ChildReadLine {
+        proc: Reg,
+        is_stderr: bool,
         out_dst: Reg,
     },
     Timeout {
@@ -452,6 +459,37 @@ impl fmt::Display for RegexOpKind {
             RegexOpKind::FindAll => write!(f, "FIND_ALL"),
             RegexOpKind::Replace => write!(f, "REPLACE"),
             RegexOpKind::Captures => write!(f, "CAPTURES"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildProcOpKind {
+    Pid,
+    IsAlive,
+    Write,
+    WriteLine,
+    CloseStdin,
+    ReadLine,
+    ReadStderrLine,
+    TryReadLine,
+    Wait,
+    Kill,
+}
+
+impl fmt::Display for ChildProcOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ChildProcOpKind::Pid => write!(f, "PID"),
+            ChildProcOpKind::IsAlive => write!(f, "IS_ALIVE"),
+            ChildProcOpKind::Write => write!(f, "WRITE"),
+            ChildProcOpKind::WriteLine => write!(f, "WRITE_LINE"),
+            ChildProcOpKind::CloseStdin => write!(f, "CLOSE_STDIN"),
+            ChildProcOpKind::ReadLine => write!(f, "READ_LINE"),
+            ChildProcOpKind::ReadStderrLine => write!(f, "READ_STDERR_LINE"),
+            ChildProcOpKind::TryReadLine => write!(f, "TRY_READ_LINE"),
+            ChildProcOpKind::Wait => write!(f, "WAIT"),
+            ChildProcOpKind::Kill => write!(f, "KILL"),
         }
     }
 }
@@ -967,11 +1005,31 @@ pub enum IrInstr {
         path: Reg,
         mode: Reg,
     },
+    OsSignalChan {
+        dst: Reg,
+        signals: Reg,
+        region: ArenaRegion,
+    },
     ProcRun {
         dst: Reg,
         cmd: Reg,
         args: Reg,
         env: Option<Reg>,
+        region: ArenaRegion,
+    },
+    ProcSpawn {
+        dst: Reg,
+        cmd: Reg,
+        args: Reg,
+        env: Option<Reg>,
+        region: ArenaRegion,
+    },
+    ChildProcOp {
+        dst: Reg,
+        proc: Reg,
+        op: ChildProcOpKind,
+        arg: Option<Reg>,
+        out_ty: IrType,
         region: ArenaRegion,
     },
     Eprint {

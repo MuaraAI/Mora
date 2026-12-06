@@ -1331,22 +1331,34 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 }
                 SelectSource::ReadLine(src_expr) => {
                     let (src_r, src_ty) = self.lower_expr(src_expr);
-                    if src_ty != Type::UnixStream {
+                    let out_dst = self.alloc_reg();
+                    if src_ty == Type::ChildProc {
+                        ir_arms.push(IrSelectArm::ChildReadLine {
+                            proc: src_r,
+                            is_stderr: false,
+                            out_dst,
+                        });
+                    } else if src_ty == Type::UnixStream {
+                        ir_arms.push(IrSelectArm::UnixReadLine {
+                            stream: src_r,
+                            out_dst,
+                        });
+                    } else {
                         self.parent
-                            .unsupported(src_expr.span, "select ChildProc.read_line()");
+                            .unsupported(src_expr.span, "select .read_line()");
                         return (self.alloc_reg(), Type::Void);
                     }
-                    let out_dst = self.alloc_reg();
-                    ir_arms.push(IrSelectArm::UnixReadLine {
-                        stream: src_r,
-                        out_dst,
-                    });
                     bound_regs.push(Some((out_dst, Type::Option(Box::new(Type::Str)))));
                 }
                 SelectSource::ChildStderr(proc_expr) => {
-                    self.parent
-                        .unsupported(proc_expr.span, "select ChildProc.read_stderr_line()");
-                    return (self.alloc_reg(), Type::Void);
+                    let (proc_r, _) = self.lower_expr(proc_expr);
+                    let out_dst = self.alloc_reg();
+                    ir_arms.push(IrSelectArm::ChildReadLine {
+                        proc: proc_r,
+                        is_stderr: true,
+                        out_dst,
+                    });
+                    bound_regs.push(Some((out_dst, Type::Option(Box::new(Type::Str)))));
                 }
                 SelectSource::Timeout(ms_expr) => {
                     let (ms_r, _) = self.lower_expr_expected(ms_expr, Some(&Type::I64));

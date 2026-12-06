@@ -77,7 +77,9 @@ typedef enum {
     MORA_SEL_UNIX_ACCEPT = 1,
     MORA_SEL_UNIX_READ_LINE = 2,
     MORA_SEL_TIMEOUT = 3,
-    MORA_SEL_DEFAULT = 4
+    MORA_SEL_DEFAULT = 4,
+    MORA_SEL_CHILD_READ_STDOUT = 5,
+    MORA_SEL_CHILD_READ_STDERR = 6
 } MoraSelectKind;
 
 typedef struct {
@@ -676,6 +678,25 @@ static int64_t mora_select_try_poll_once(
             }
 #endif
             break;
+            case MORA_SEL_CHILD_READ_STDOUT:
+            case MORA_SEL_CHILD_READ_STDERR:
+#if defined(MORA_OS_RUNTIME_INCLUDED) && !defined(_WIN32)
+            {
+                bool is_some = false;
+                bool is_err = (c->kind == MORA_SEL_CHILD_READ_STDERR);
+                if (mora_child_try_read_line_nonblock(
+                        &g_mora_sys_arena,
+                        (MoraChildProc *)c->handle,
+                        is_err,
+                        (const char **)c->val_out,
+                        &is_some
+                    )) {
+                    *c->tag_out = is_some ? 1u : 0u;
+                    return (int64_t)i;
+                }
+            }
+#endif
+            break;
             case MORA_SEL_TIMEOUT:
                 if (now_ms >= deadlines[i]) {
                     return (int64_t)i;
@@ -713,7 +734,8 @@ static int64_t mora_select_wait(MoraSelectCase *cases, size_t n) {
             deadlines[i] = now_init + cases[i].timeout_ms;
         } else if (cases[i].kind == MORA_SEL_DEFAULT) {
             default_idx = (int64_t)i;
-        } else if (cases[i].kind == MORA_SEL_UNIX_ACCEPT || cases[i].kind == MORA_SEL_UNIX_READ_LINE) {
+        } else if (cases[i].kind == MORA_SEL_UNIX_ACCEPT || cases[i].kind == MORA_SEL_UNIX_READ_LINE
+                   || cases[i].kind == MORA_SEL_CHILD_READ_STDOUT || cases[i].kind == MORA_SEL_CHILD_READ_STDERR) {
             has_unix = true;
         } else if (cases[i].kind == MORA_SEL_CHAN_RECV) {
             has_chan = true;
@@ -874,6 +896,22 @@ static int64_t mora_select_wait(MoraSelectCase *cases, size_t n) {
                     }
                 }
 #endif
+#if defined(MORA_OS_RUNTIME_INCLUDED) && !defined(_WIN32)
+                for (size_t i = 0u; i < n; i++) {
+                    if (cases[i].kind == MORA_SEL_CHILD_READ_STDOUT || cases[i].kind == MORA_SEL_CHILD_READ_STDERR) {
+                        MoraChildProc *cp = (MoraChildProc *)cases[i].handle;
+                        if (cp) {
+                            int cfd = (cases[i].kind == MORA_SEL_CHILD_READ_STDERR) ? cp->stderr_fd : cp->stdout_fd;
+                            if (cfd >= 0) {
+                                pfds[nfds].fd = cfd;
+                                pfds[nfds].events = POLLIN;
+                                pfds[nfds].revents = 0;
+                                nfds++;
+                            }
+                        }
+                    }
+                }
+#endif
                 int pwait = (rem_ms < 0) ? -1 : (rem_ms > 60000LL ? 60000 : (int)rem_ms);
                 if (nfds > 0) {
                     (void)poll(pfds, nfds, pwait);
@@ -954,3 +992,145 @@ static void mora_conc_free(void) {
         mcur = nxt;
     }
 }
+
+/* ==== Native AOT os.signal_chan (Self-Pipe + Detached Dispatcher) ==== */
+
+#ifdef _WIN32
+
+static MoraChan *mora_os_signal_chan(MoraList signals) {
+    (void)signals;
+    return mora_chan_new(sizeof(const char *), true, 64LL);
+}
+
+#else
+
+#include <signal.h>
+
+typedef struct MoraSigSub {
+    MoraChan *ch;
+    uint32_t mask;
+    struct MoraSigSub *next;
+} MoraSigSub;
+
+static int g_mora_sig_pipe[2] = { -1, -1 };
+static MoraRtMutex g_mora_sig_lock = MORA_RT_MUTEX_INIT;
+static MoraSigSub *g_mora_sig_subs = NULL;
+static bool g_mora_sig_started = false;
+
+static int mora_sig_num_by_name(const char *name, size_t *out_idx, const char **out_canon) {
+    if (!name) return -1;
+    if (strcasecmp(name, "SIGINT") == 0) { *out_idx = 0u; *out_canon = "SIGINT"; return SIGINT; }
+    if (strcasecmp(name, "SIGTERM") == 0) { *out_idx = 1u; *out_canon = "SIGTERM"; return SIGTERM; }
+    if (strcasecmp(name, "SIGHUP") == 0) { *out_idx = 2u; *out_canon = "SIGHUP"; return SIGHUP; }
+    if (strcasecmp(name, "SIGUSR1") == 0) { *out_idx = 3u; *out_canon = "SIGUSR1"; return SIGUSR1; }
+    if (strcasecmp(name, "SIGUSR2") == 0) { *out_idx = 4u; *out_canon = "SIGUSR2"; return SIGUSR2; }
+#ifdef SIGWINCH
+    if (strcasecmp(name, "SIGWINCH") == 0) { *out_idx = 5u; *out_canon = "SIGWINCH"; return SIGWINCH; }
+#endif
+#ifdef SIGCHLD
+    if (strcasecmp(name, "SIGCHLD") == 0) { *out_idx = 6u; *out_canon = "SIGCHLD"; return SIGCHLD; }
+#endif
+    return -1;
+}
+
+static void mora_sig_async_handler(int sig) {
+    uint8_t code = 255u;
+    if (sig == SIGINT) code = 0u;
+    else if (sig == SIGTERM) code = 1u;
+    else if (sig == SIGHUP) code = 2u;
+    else if (sig == SIGUSR1) code = 3u;
+    else if (sig == SIGUSR2) code = 4u;
+#ifdef SIGWINCH
+    else if (sig == SIGWINCH) code = 5u;
+#endif
+#ifdef SIGCHLD
+    else if (sig == SIGCHLD) code = 6u;
+#endif
+    if (code < 7u && g_mora_sig_pipe[1] >= 0) {
+        ssize_t unused = write(g_mora_sig_pipe[1], &code, 1u);
+        (void)unused;
+    }
+}
+
+static void *mora_sig_dispatcher_thread(void *arg) {
+    (void)arg;
+    static const char *NAMES[7] = { "SIGINT", "SIGTERM", "SIGHUP", "SIGUSR1", "SIGUSR2", "SIGWINCH", "SIGCHLD" };
+    uint8_t buf[64];
+    for (;;) {
+        ssize_t n = read(g_mora_sig_pipe[0], buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        for (ssize_t i = 0; i < n; i++) {
+            uint8_t code = buf[i];
+            if (code >= 7u) continue;
+            const char *sname = NAMES[code];
+            mora_rt_mutex_lock(&g_mora_sig_lock);
+            for (MoraSigSub *sub = g_mora_sig_subs; sub; sub = sub->next) {
+                if ((sub->mask & (1u << code)) != 0u && !sub->ch->closed) {
+                    (void)mora_chan_send(sub->ch, &sname, true);
+                }
+            }
+            mora_rt_mutex_unlock(&g_mora_sig_lock);
+        }
+    }
+    return NULL;
+}
+
+static MoraChan *mora_os_signal_chan(MoraList signals) {
+    size_t n = signals.buf ? signals.buf->len : 0u;
+    if (n == 0u) {
+        fprintf(stderr, "error[E0401]: daftar sinyal 'os.signal_chan' tidak boleh kosong\n");
+        exit(1);
+    }
+    const char **items = (const char **)signals.buf->data;
+    MoraChan *ch = mora_chan_new(sizeof(const char *), true, 64LL);
+    uint32_t mask = 0u;
+
+    mora_rt_mutex_lock(&g_mora_sig_lock);
+    if (!g_mora_sig_started) {
+        if (pipe(g_mora_sig_pipe) != 0) {
+            mora_rt_mutex_unlock(&g_mora_sig_lock);
+            fprintf(stderr, "error[E0401]: os.signal_chan pipe gagal\n");
+            exit(1);
+        }
+        int wf = fcntl(g_mora_sig_pipe[1], F_GETFL, 0);
+        if (wf >= 0) (void)fcntl(g_mora_sig_pipe[1], F_SETFL, wf | O_NONBLOCK);
+        pthread_t th;
+        if (pthread_create(&th, NULL, mora_sig_dispatcher_thread, NULL) == 0) {
+            pthread_detach(th);
+        }
+        g_mora_sig_started = true;
+    }
+
+    for (size_t i = 0u; i < n; i++) {
+        size_t idx = 0u;
+        const char *canon = NULL;
+        int signum = mora_sig_num_by_name(items[i], &idx, &canon);
+        if (signum < 0) {
+            mora_rt_mutex_unlock(&g_mora_sig_lock);
+            fprintf(stderr, "error[E0401]: sinyal '%s' tidak dikenal\n", items[i] ? items[i] : "");
+            exit(1);
+        }
+        mask |= (1u << idx);
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = mora_sig_async_handler;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESTART;
+        (void)sigaction(signum, &sa, NULL);
+    }
+
+    MoraSigSub *sub = (MoraSigSub *)malloc(sizeof(MoraSigSub));
+    if (!sub) { fprintf(stderr, "mora native OOM (SigSub)\n"); exit(1); }
+    sub->ch = ch;
+    sub->mask = mask;
+    sub->next = g_mora_sig_subs;
+    g_mora_sig_subs = sub;
+    mora_rt_mutex_unlock(&g_mora_sig_lock);
+    return ch;
+}
+
+#endif

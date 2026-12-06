@@ -425,7 +425,8 @@ pub(super) fn emit_fn(
                     | IrType::Chan(_)
                     | IrType::Mutex(_)
                     | IrType::UnixListener
-                    | IrType::UnixStream => {
+                    | IrType::UnixStream
+                    | IrType::ChildProc => {
                         let m = ir_type_mangle(src_ty);
                         let _ = writeln!(
                             out,
@@ -1339,7 +1340,8 @@ pub(super) fn emit_fn(
                 | IrType::Chan(_)
                 | IrType::Mutex(_)
                 | IrType::UnixListener
-                | IrType::UnixStream => {
+                | IrType::UnixStream
+                | IrType::ChildProc => {
                     let m = ir_type_mangle(ty);
                     let _ = writeln!(
                         out,
@@ -1644,6 +1646,14 @@ pub(super) fn emit_fn(
                                 out,
                                 "      memset(&r{}, 0, sizeof(r{})); _sc[{}].kind = MORA_SEL_UNIX_READ_LINE; _sc[{}].handle = r{}; _sc[{}].timeout_ms = 0LL; _sc[{}].tag_out = &r{}.tag; _sc[{}].val_out = &r{}.val;",
                                 out_dst.0, out_dst.0, i, i, stream.0, i, i, out_dst.0, i, out_dst.0
+                            );
+                        }
+                        crate::ir::IrSelectArm::ChildReadLine { proc, is_stderr, out_dst } => {
+                            let kind = if *is_stderr { "MORA_SEL_CHILD_READ_STDERR" } else { "MORA_SEL_CHILD_READ_STDOUT" };
+                            let _ = writeln!(
+                                out,
+                                "      memset(&r{}, 0, sizeof(r{})); _sc[{}].kind = {}; _sc[{}].handle = r{}; _sc[{}].timeout_ms = 0LL; _sc[{}].tag_out = &r{}.tag; _sc[{}].val_out = &r{}.val;",
+                                out_dst.0, out_dst.0, i, kind, i, proc.0, i, i, out_dst.0, i, out_dst.0
                             );
                         }
                         crate::ir::IrSelectArm::Timeout { ms } => {

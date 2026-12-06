@@ -933,3 +933,339 @@ static MoraProcResult mora_proc_run(MoraArena *a, const char *cmd, MoraList args
     return res;
 #endif
 }
+
+#define MORA_OS_RUNTIME_INCLUDED 1
+
+typedef struct MoraChildProc {
+    int64_t pid;
+    int stdin_fd;
+    int stdout_fd;
+    int stderr_fd;
+    bool exited;
+    int exit_code;
+    char *out_buf;
+    size_t out_len;
+    size_t out_cap;
+    bool out_eof;
+    char *err_buf;
+    size_t err_len;
+    size_t err_cap;
+    bool err_eof;
+} MoraChildProc;
+
+#ifdef _WIN32
+
+static MoraChildProc *mora_proc_spawn(const char *cmd, MoraList args, bool has_env, MoraMap env) {
+    (void)cmd; (void)args; (void)has_env; (void)env;
+    fprintf(stderr, "error[E0501]: proc.spawn belum didukung pada target Win32 native\n");
+    exit(1);
+    return NULL;
+}
+static int64_t mora_child_pid(MoraChildProc *cp) { return cp ? cp->pid : -1; }
+static bool mora_child_is_alive(MoraChildProc *cp) { (void)cp; return false; }
+static void mora_child_write(MoraChildProc *cp, const char *s, bool add_nl) { (void)cp; (void)s; (void)add_nl; }
+static void mora_child_close_stdin(MoraChildProc *cp) { (void)cp; }
+static const char *mora_child_read_line_raw(MoraArena *a, MoraChildProc *cp, bool is_stderr, bool has_t, int64_t t_ms, bool try_only, bool *out_ok) {
+    (void)a; (void)cp; (void)is_stderr; (void)has_t; (void)t_ms; (void)try_only;
+    *out_ok = false;
+    return "";
+}
+static bool mora_child_try_read_line_nonblock(MoraArena *a, MoraChildProc *cp, bool is_stderr, const char **out_line, bool *out_is_some) {
+    (void)a; (void)cp; (void)is_stderr; (void)out_line; (void)out_is_some;
+    return false;
+}
+static int64_t mora_child_wait(MoraChildProc *cp, bool has_t, int64_t t_ms) {
+    (void)cp; (void)has_t; (void)t_ms;
+    return -1;
+}
+static void mora_child_kill(MoraChildProc *cp) { (void)cp; }
+
+#else
+
+static void mora_child_set_nonblock(int fd) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+static MoraChildProc *mora_proc_spawn(const char *cmd, MoraList args, bool has_env, MoraMap env) {
+    const char *c = cmd ? cmd : "";
+    int in_p[2], out_p[2], err_p[2];
+    if (pipe(in_p) != 0 || pipe(out_p) != 0 || pipe(err_p) != 0) {
+        fprintf(stderr, "error[E0401]: proc.spawn pipe gagal: %s\n", strerror(errno));
+        exit(1);
+    }
+
+    size_t argc = args.buf ? args.buf->len : 0u;
+    const char **argv_items = args.buf ? (const char **)args.buf->data : NULL;
+    char **c_argv = (char **)malloc((argc + 2u) * sizeof(char *));
+    if (!c_argv) { fprintf(stderr, "mora native OOM (proc.spawn argv)\n"); exit(1); }
+    c_argv[0] = (char *)c;
+    for (size_t i = 0u; i < argc; i++) {
+        c_argv[i + 1u] = (char *)(argv_items[i] ? argv_items[i] : "");
+    }
+    c_argv[argc + 1u] = NULL;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        int saved = errno;
+        free(c_argv);
+        close(in_p[0]); close(in_p[1]);
+        close(out_p[0]); close(out_p[1]);
+        close(err_p[0]); close(err_p[1]);
+        fprintf(stderr, "error[E0401]: proc.spawn fork gagal: %s\n", strerror(saved));
+        exit(1);
+    }
+    if (pid == 0) {
+        (void)setpgid(0, 0);
+        dup2(in_p[0], STDIN_FILENO);
+        dup2(out_p[1], STDOUT_FILENO);
+        dup2(err_p[1], STDERR_FILENO);
+        close(in_p[0]); close(in_p[1]);
+        close(out_p[0]); close(out_p[1]);
+        close(err_p[0]); close(err_p[1]);
+        if (has_env && env.buf) {
+            for (size_t i = 0u; i < env.buf->len; i++) {
+                const char *k = ((const char **)env.buf->keys)[i];
+                const char *v = ((const char **)env.buf->vals)[i];
+                if (k) setenv(k, v ? v : "", 1);
+            }
+        }
+        execvp(c, c_argv);
+        _exit(127);
+    }
+
+    free(c_argv);
+    close(in_p[0]);
+    close(out_p[1]);
+    close(err_p[1]);
+    mora_child_set_nonblock(out_p[0]);
+    mora_child_set_nonblock(err_p[0]);
+
+    MoraChildProc *cp = (MoraChildProc *)calloc(1u, sizeof(MoraChildProc));
+    if (!cp) { fprintf(stderr, "mora native OOM (ChildProc)\n"); exit(1); }
+    cp->pid = (int64_t)pid;
+    cp->stdin_fd = in_p[1];
+    cp->stdout_fd = out_p[0];
+    cp->stderr_fd = err_p[0];
+    return cp;
+}
+
+static int64_t mora_child_pid(MoraChildProc *cp) {
+    return cp ? cp->pid : -1;
+}
+
+static void mora_child_poll_exit(MoraChildProc *cp) {
+    if (!cp || cp->exited || cp->pid <= 0) return;
+    int st = 0;
+    pid_t r = waitpid((pid_t)cp->pid, &st, WNOHANG);
+    if (r == (pid_t)cp->pid) {
+        cp->exited = true;
+        cp->exit_code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    }
+}
+
+static bool mora_child_is_alive(MoraChildProc *cp) {
+    if (!cp) return false;
+    mora_child_poll_exit(cp);
+    return !cp->exited;
+}
+
+static void mora_child_write(MoraChildProc *cp, const char *s, bool add_nl) {
+    if (!cp || cp->stdin_fd < 0) return;
+    const char *p = s ? s : "";
+    size_t len = strlen(p);
+    size_t off = 0u;
+    while (off < len) {
+        ssize_t w = write(cp->stdin_fd, p + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        off += (size_t)w;
+    }
+    if (add_nl) {
+        const char nl = '\n';
+        for (;;) {
+            ssize_t w = write(cp->stdin_fd, &nl, 1u);
+            if (w < 0 && errno == EINTR) continue;
+            break;
+        }
+    }
+}
+
+static void mora_child_close_stdin(MoraChildProc *cp) {
+    if (!cp || cp->stdin_fd < 0) return;
+    close(cp->stdin_fd);
+    cp->stdin_fd = -1;
+}
+
+static void mora_child_buf_append(char **buf, size_t *len, size_t *cap, const char *src, size_t n) {
+    if (n == 0u) return;
+    if (*len + n > *cap) {
+        size_t nc = *cap ? *cap : 256u;
+        while (nc < *len + n) nc *= 2u;
+        char *nb = (char *)realloc(*buf, nc);
+        if (!nb) { fprintf(stderr, "mora native OOM (child buf)\n"); exit(1); }
+        *buf = nb;
+        *cap = nc;
+    }
+    memcpy(*buf + *len, src, n);
+    *len += n;
+}
+
+static bool mora_child_pop_line(MoraArena *a, char **buf, size_t *len, bool eof, const char **out_line) {
+    if (!*buf || *len == 0u) return false;
+    char *nl = (char *)memchr(*buf, '\n', *len);
+    if (nl) {
+        size_t idx = (size_t)(nl - *buf);
+        size_t slen = idx;
+        if (slen > 0u && (*buf)[slen - 1u] == '\r') slen--;
+        char *s = (char *)mora_arena_alloc(a, slen + 1u);
+        if (slen > 0u) memcpy(s, *buf, slen);
+        s[slen] = '\0';
+        size_t rem = *len - (idx + 1u);
+        if (rem > 0u) memmove(*buf, *buf + idx + 1u, rem);
+        *len = rem;
+        *out_line = s;
+        return true;
+    }
+    if (eof) {
+        size_t slen = *len;
+        if (slen > 0u && (*buf)[slen - 1u] == '\r') slen--;
+        char *s = (char *)mora_arena_alloc(a, slen + 1u);
+        if (slen > 0u) memcpy(s, *buf, slen);
+        s[slen] = '\0';
+        *len = 0u;
+        *out_line = s;
+        return true;
+    }
+    return false;
+}
+
+static void mora_child_drain_fd_nonblock(int *fd, char **buf, size_t *len, size_t *cap, bool *eof) {
+    if (*fd < 0 || *eof) return;
+    char tmp[4096];
+    for (;;) {
+        ssize_t n = read(*fd, tmp, sizeof(tmp));
+        if (n > 0) {
+            mora_child_buf_append(buf, len, cap, tmp, (size_t)n);
+        } else if (n == 0) {
+            *eof = true;
+            close(*fd);
+            *fd = -1;
+            break;
+        } else {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            *eof = true;
+            close(*fd);
+            *fd = -1;
+            break;
+        }
+    }
+}
+
+static bool mora_child_try_read_line_nonblock(MoraArena *a, MoraChildProc *cp, bool is_stderr, const char **out_line, bool *out_is_some) {
+    if (!cp) { *out_is_some = false; return true; }
+    int *fd = is_stderr ? &cp->stderr_fd : &cp->stdout_fd;
+    char **buf = is_stderr ? &cp->err_buf : &cp->out_buf;
+    size_t *len = is_stderr ? &cp->err_len : &cp->out_len;
+    size_t *cap = is_stderr ? &cp->err_cap : &cp->out_cap;
+    bool *eof = is_stderr ? &cp->err_eof : &cp->out_eof;
+
+    mora_child_drain_fd_nonblock(fd, buf, len, cap, eof);
+    const char *line = NULL;
+    if (mora_child_pop_line(a, buf, len, *eof, &line)) {
+        *out_line = line;
+        *out_is_some = true;
+        return true;
+    }
+    if (*eof) {
+        *out_line = NULL;
+        *out_is_some = false;
+        return true;
+    }
+    return false;
+}
+
+static int64_t mora_os_now_ms_mono(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
+static const char *mora_child_read_line_raw(
+    MoraArena *a, MoraChildProc *cp, bool is_stderr,
+    bool has_timeout, int64_t timeout_ms, bool try_only, bool *out_ok
+) {
+    *out_ok = false;
+    if (!cp) return "";
+    int *fd = is_stderr ? &cp->stderr_fd : &cp->stdout_fd;
+    char **buf = is_stderr ? &cp->err_buf : &cp->out_buf;
+    size_t *len = is_stderr ? &cp->err_len : &cp->out_len;
+    size_t *cap = is_stderr ? &cp->err_cap : &cp->out_cap;
+    bool *eof = is_stderr ? &cp->err_eof : &cp->out_eof;
+
+    mora_child_drain_fd_nonblock(fd, buf, len, cap, eof);
+    const char *line = NULL;
+    if (mora_child_pop_line(a, buf, len, *eof, &line)) {
+        *out_ok = true;
+        return line;
+    }
+    if (*eof || try_only) return "";
+
+    int64_t deadline = has_timeout ? (mora_os_now_ms_mono() + (timeout_ms < 0 ? 0 : timeout_ms)) : 0;
+    for (;;) {
+        int wait_ms = -1;
+        if (has_timeout) {
+            int64_t rem = deadline - mora_os_now_ms_mono();
+            if (rem <= 0) return "";
+            wait_ms = (rem > 2000000000LL) ? 2000000000 : (int)rem;
+        }
+        struct pollfd pfd;
+        pfd.fd = *fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, wait_ms);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return "";
+        }
+        if (pr == 0) return "";
+        mora_child_drain_fd_nonblock(fd, buf, len, cap, eof);
+        if (mora_child_pop_line(a, buf, len, *eof, &line)) {
+            *out_ok = true;
+            return line;
+        }
+        if (*eof) return "";
+    }
+}
+
+static void mora_child_kill(MoraChildProc *cp) {
+    if (!cp) return;
+    mora_child_close_stdin(cp);
+    if (!cp->exited && cp->pid > 0) {
+        (void)kill(-(pid_t)cp->pid, SIGKILL);
+        int st = 0;
+        while (waitpid((pid_t)cp->pid, &st, 0) < 0 && errno == EINTR) {}
+        cp->exited = true;
+        cp->exit_code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    }
+    if (cp->stdout_fd >= 0) { close(cp->stdout_fd); cp->stdout_fd = -1; cp->out_eof = true; }
+    if (cp->stderr_fd >= 0) { close(cp->stderr_fd); cp->stderr_fd = -1; cp->err_eof = true; }
+}
+
+static int64_t mora_child_wait(MoraChildProc *cp, bool has_timeout, int64_t timeout_ms) {
+    if (!cp) return -1;
+    int64_t deadline = has_timeout ? (mora_os_now_ms_mono() + (timeout_ms < 0 ? 0 : timeout_ms)) : 0;
+    for (;;) {
+        mora_child_poll_exit(cp);
+        if (cp->exited) return (int64_t)cp->exit_code;
+        if (has_timeout && mora_os_now_ms_mono() >= deadline) {
+            return -1;
+        }
+        usleep(2000);
+    }
+}
+
+#endif

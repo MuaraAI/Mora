@@ -249,7 +249,7 @@ fn main() {
     }
 
     #[test]
-    fn proc_spawn_and_child_proc_rejected_with_e0501() {
+    fn proc_spawn_and_child_proc_lower_cleanly() {
         let code = r#"
 fn main() {
     let p: ChildProc = proc.spawn("echo", ["hi"])
@@ -258,11 +258,16 @@ fn main() {
 "#;
         let src = SourceFile::new("ir_child.mr", code);
         let checked = check_source("ir_child.mr", code).unwrap();
-        let err = lower_program(&src, &checked).unwrap_err();
+        let prog = lower_program(&src, &checked).expect("proc.spawn / ChildProc should lower");
+        let main_fn = prog.functions.iter().find(|f| f.name == "main").unwrap();
+        let rendered = format!("{}", prog);
+        assert!(rendered.contains("PROC_SPAWN("), "missing PROC_SPAWN: {}", rendered);
         assert!(
-            err.iter().any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
-            "expected E0501 for proc.spawn / ChildProc, got {:?}",
-            err
+            main_fn
+                .instrs
+                .iter()
+                .any(|i| matches!(i, IrInstr::ChildProcOp { op: ChildProcOpKind::Pid, .. })),
+            "missing ChildProcOp::Pid"
         );
     }
 
@@ -364,13 +369,12 @@ fn main() {
 "#;
         let sig_src = SourceFile::new("ir_sig.mr", sig_code);
         let sig_checked = check_source("ir_sig.mr", sig_code).unwrap();
-        let sig_err = lower_program(&sig_src, &sig_checked).unwrap_err();
+        let sig_prog = lower_program(&sig_src, &sig_checked).expect("os.signal_chan should lower");
+        let sig_rendered = format!("{}", sig_prog);
         assert!(
-            sig_err
-                .iter()
-                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
-            "expected E0501 for os.signal_chan, got {:?}",
-            sig_err
+            sig_rendered.contains("OS_SIGNAL_CHAN("),
+            "missing OS_SIGNAL_CHAN: {}",
+            sig_rendered
         );
     }
 

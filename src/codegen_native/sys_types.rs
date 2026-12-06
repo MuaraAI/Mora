@@ -34,6 +34,7 @@ pub(super) fn c_type_mode(ty: &IrType, uses_autograd: bool) -> String {
         IrType::Mutex(_) => "MoraMutex *".to_string(),
         IrType::UnixListener => "MoraUnixListener *".to_string(),
         IrType::UnixStream => "MoraUnixStream *".to_string(),
+        IrType::ChildProc => "MoraChildProc *".to_string(),
         IrType::Bytes => "MoraBytes".to_string(),
     }
 }
@@ -54,7 +55,8 @@ pub(super) fn c_zero_init_mode(ty: &IrType, uses_autograd: bool) -> &'static str
         | IrType::Chan(_)
         | IrType::Mutex(_)
         | IrType::UnixListener
-        | IrType::UnixStream => "NULL",
+        | IrType::UnixStream
+        | IrType::ChildProc => "NULL",
         IrType::Tensor { .. } => if uses_autograd { "{{{0}}, -1, 0u}" } else { "{0}" },
         IrType::ShapeList
         | IrType::List(_)
@@ -364,7 +366,8 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
                         crate::ir::IrSelectArm::UnixAccept { out_dst, .. } => {
                             types[out_dst.0] = IrType::Option(Box::new(IrType::UnixStream));
                         }
-                        crate::ir::IrSelectArm::UnixReadLine { out_dst, .. } => {
+                        crate::ir::IrSelectArm::UnixReadLine { out_dst, .. }
+                        | crate::ir::IrSelectArm::ChildReadLine { out_dst, .. } => {
                             types[out_dst.0] = IrType::Option(Box::new(IrType::Str));
                         }
                         crate::ir::IrSelectArm::Timeout { .. }
@@ -379,6 +382,15 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
                 types[dst.0] = IrType::UnixStream;
             }
             IrInstr::UnixOp { dst, out_ty, .. } if *out_ty != IrType::Void => {
+                types[dst.0] = out_ty.clone();
+            }
+            IrInstr::OsSignalChan { dst, .. } => {
+                types[dst.0] = IrType::Chan(Box::new(IrType::Str));
+            }
+            IrInstr::ProcSpawn { dst, .. } => {
+                types[dst.0] = IrType::ChildProc;
+            }
+            IrInstr::ChildProcOp { dst, out_ty, .. } if *out_ty != IrType::Void => {
                 types[dst.0] = out_ty.clone();
             }
             IrInstr::HttpClientRequest {
@@ -464,6 +476,7 @@ pub(super) fn ir_type_mangle(ty: &IrType) -> String {
         IrType::Mutex(inner) => format!("X_{}_E", ir_type_mangle(inner)),
         IrType::UnixListener => "unix_listener".to_string(),
         IrType::UnixStream => "unix_stream".to_string(),
+        IrType::ChildProc => "child_proc".to_string(),
         IrType::Bytes => "bytes".to_string(),
     }
 }
@@ -572,6 +585,8 @@ pub(super) fn program_uses_os(program: &IrProgram) -> bool {
                 | IrInstr::OsPid { .. }
                 | IrInstr::OsChmod { .. }
                 | IrInstr::ProcRun { .. }
+                | IrInstr::ProcSpawn { .. }
+                | IrInstr::ChildProcOp { .. }
                 | IrInstr::Eprint { .. }
                 | IrInstr::IoReadLine { .. } => return true,
                 IrInstr::FieldGet { schema, .. } if schema == "ProcResult" => return true,
@@ -596,6 +611,7 @@ fn ir_type_is_sys_composite(ty: &IrType) -> bool {
             | IrType::Mutex(_)
             | IrType::UnixListener
             | IrType::UnixStream
+            | IrType::ChildProc
     )
 }
 
@@ -629,6 +645,9 @@ pub(super) fn program_uses_conc(program: &IrProgram) -> bool {
                     | IrInstr::MutexNew { .. }
                     | IrInstr::MutexOp { .. }
                     | IrInstr::SelectWait { .. }
+                    | IrInstr::OsSignalChan { .. }
+                    | IrInstr::ProcSpawn { .. }
+                    | IrInstr::ChildProcOp { .. }
             ) {
                 return true;
             }
@@ -640,7 +659,7 @@ pub(super) fn program_uses_conc(program: &IrProgram) -> bool {
 pub(super) fn program_uses_unix(program: &IrProgram) -> bool {
     fn uses_unix_ty(ty: &IrType) -> bool {
         match ty {
-            IrType::UnixListener | IrType::UnixStream => true,
+            IrType::UnixListener | IrType::UnixStream | IrType::ChildProc => true,
             IrType::List(i) | IrType::Option(i) | IrType::Task(i) | IrType::Chan(i) | IrType::Mutex(i) => uses_unix_ty(i),
             IrType::Map(k, v) | IrType::Result(k, v) => uses_unix_ty(k) || uses_unix_ty(v),
             _ => false,
@@ -664,6 +683,7 @@ pub(super) fn program_uses_unix(program: &IrProgram) -> bool {
                             a,
                             crate::ir::IrSelectArm::UnixAccept { .. }
                                 | crate::ir::IrSelectArm::UnixReadLine { .. }
+                                | crate::ir::IrSelectArm::ChildReadLine { .. }
                         )
                     }) =>
                 {
@@ -1090,7 +1110,8 @@ pub(super) fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
                             crate::ir::IrSelectArm::UnixAccept { .. } => {
                                 roots.push(IrType::Option(Box::new(IrType::UnixStream)));
                             }
-                            crate::ir::IrSelectArm::UnixReadLine { .. } => {
+                            crate::ir::IrSelectArm::UnixReadLine { .. }
+                            | crate::ir::IrSelectArm::ChildReadLine { .. } => {
                                 roots.push(IrType::Option(Box::new(IrType::Str)));
                             }
                             crate::ir::IrSelectArm::Timeout { .. }
@@ -1105,6 +1126,15 @@ pub(super) fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
                     roots.push(IrType::UnixStream);
                 }
                 IrInstr::UnixOp { out_ty, .. } if *out_ty != IrType::Void => {
+                    roots.push(out_ty.clone());
+                }
+                IrInstr::OsSignalChan { .. } => {
+                    roots.push(IrType::Chan(Box::new(IrType::Str)));
+                }
+                IrInstr::ProcSpawn { .. } => {
+                    roots.push(IrType::ChildProc);
+                }
+                IrInstr::ChildProcOp { out_ty, .. } if *out_ty != IrType::Void => {
                     roots.push(out_ty.clone());
                 }
                 IrInstr::HttpClientRequest {

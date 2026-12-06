@@ -417,7 +417,21 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             self.instrs.push(IrInstr::OsChmod { path, mode });
                             return (self.alloc_reg(), Type::Void);
                         }
-                        ("proc", "run") => {
+                        ("os", "signal_chan") => {
+                            let sig_ty = Type::List(Box::new(Type::Str));
+                            let (mut signals, _) =
+                                self.lower_expr_expected(&args[0], Some(&sig_ty));
+                            signals = self.coerce_shape_to_list(signals);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::OsSignalChan {
+                                dst,
+                                signals,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Chan(Box::new(Type::Str)));
+                        }
+                        ("proc", "run" | "spawn") => {
+                            let is_spawn = field == "spawn";
                             let (cmd, _) = self.lower_expr(&args[0]);
                             let str_list_ty = Type::List(Box::new(Type::Str));
                             let (mut raw_args, _) =
@@ -431,14 +445,25 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 None
                             };
                             let dst = self.alloc_reg();
-                            self.instrs.push(IrInstr::ProcRun {
-                                dst,
-                                cmd,
-                                args: raw_args,
-                                env,
-                                region: ArenaRegion::Frame,
-                            });
-                            return (dst, Type::ProcResult);
+                            if is_spawn {
+                                self.instrs.push(IrInstr::ProcSpawn {
+                                    dst,
+                                    cmd,
+                                    args: raw_args,
+                                    env,
+                                    region: ArenaRegion::Frame,
+                                });
+                                return (dst, Type::ChildProc);
+                            } else {
+                                self.instrs.push(IrInstr::ProcRun {
+                                    dst,
+                                    cmd,
+                                    args: raw_args,
+                                    env,
+                                    region: ArenaRegion::Frame,
+                                });
+                                return (dst, Type::ProcResult);
+                            }
                         }
                         ("io", "eprint") => {
                             let (src, ty) = self.lower_expr(&args[0]);
@@ -1409,6 +1434,13 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     | "read_line"
                     | "write"
                     | "write_line"
+                    | "pid"
+                    | "is_alive"
+                    | "close_stdin"
+                    | "read_stderr_line"
+                    | "try_read_line"
+                    | "wait"
+                    | "kill"
             ) {
                 let (obj_reg, obj_ty) = self.lower_expr(object);
                 if let Type::Schema(ref tname) | Type::Enum(ref tname) = obj_ty {
@@ -1729,6 +1761,68 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             region: ArenaRegion::Frame,
                         });
                         return (dst, Type::Str);
+                    }
+                    ("pid" | "is_alive" | "write" | "write_line" | "close_stdin" | "read_line"
+                    | "read_stderr_line" | "try_read_line" | "wait" | "kill", Type::ChildProc) => {
+                        let (op, out_sem, arg) = match field.as_str() {
+                            "pid" => (ChildProcOpKind::Pid, Type::I64, None),
+                            "is_alive" => (ChildProcOpKind::IsAlive, Type::Bool, None),
+                            "write" => {
+                                let (r, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                (ChildProcOpKind::Write, Type::Void, Some(r))
+                            }
+                            "write_line" => {
+                                let (r, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                (ChildProcOpKind::WriteLine, Type::Void, Some(r))
+                            }
+                            "close_stdin" => (ChildProcOpKind::CloseStdin, Type::Void, None),
+                            "read_line" => {
+                                let a = if args.len() == 1 {
+                                    Some(self.lower_expr_expected(&args[0], Some(&Type::I64)).0)
+                                } else {
+                                    None
+                                };
+                                (ChildProcOpKind::ReadLine, Type::Option(Box::new(Type::Str)), a)
+                            }
+                            "read_stderr_line" => {
+                                let a = if args.len() == 1 {
+                                    Some(self.lower_expr_expected(&args[0], Some(&Type::I64)).0)
+                                } else {
+                                    None
+                                };
+                                (
+                                    ChildProcOpKind::ReadStderrLine,
+                                    Type::Option(Box::new(Type::Str)),
+                                    a,
+                                )
+                            }
+                            "try_read_line" => (
+                                ChildProcOpKind::TryReadLine,
+                                Type::Option(Box::new(Type::Str)),
+                                None,
+                            ),
+                            "wait" => {
+                                let a = if args.len() == 1 {
+                                    Some(self.lower_expr_expected(&args[0], Some(&Type::I64)).0)
+                                } else {
+                                    None
+                                };
+                                (ChildProcOpKind::Wait, Type::I64, a)
+                            }
+                            "kill" => (ChildProcOpKind::Kill, Type::Void, None),
+                            _ => unreachable!(),
+                        };
+                        let out_ty = self.parent.type_to_ir(&out_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::ChildProcOp {
+                            dst,
+                            proc: obj_reg,
+                            op,
+                            arg,
+                            out_ty,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, out_sem);
                     }
                     ("header", ref hdr_ty @ (Type::Request | Type::Response)) => {
                         let is_response = matches!(hdr_ty, Type::Response);

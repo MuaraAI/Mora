@@ -847,6 +847,17 @@ impl fmt::Display for IrInstr {
                 Some(a) => write!(f, "{} = UNIX_{}({}, {}) [{}]", dst, op, target, a, region),
                 None => write!(f, "{} = UNIX_{}({}) [{}]", dst, op, target, region),
             },
+            IrInstr::OsSignalChan { dst, signals, region } => {
+                write!(f, "{} = OS_SIGNAL_CHAN({}) [{}]", dst, signals, region)
+            }
+            IrInstr::ProcSpawn { dst, cmd, args, env, region } => match env {
+                Some(e) => write!(f, "{} = PROC_SPAWN({}, {}, {}) [{}]", dst, cmd, args, e, region),
+                None => write!(f, "{} = PROC_SPAWN({}, {}) [{}]", dst, cmd, args, region),
+            },
+            IrInstr::ChildProcOp { dst, proc, op, arg, region, .. } => match arg {
+                Some(a) => write!(f, "{} = CHILD_{}({}, {}) [{}]", dst, op, proc, a, region),
+                None => write!(f, "{} = CHILD_{}({}) [{}]", dst, op, proc, region),
+            },
             IrInstr::HttpClientRequest {
                 dst,
                 method,

@@ -1338,17 +1338,18 @@ fn main() {{
         );
     }
 
-    // 3. E0501 gating on --vm and --native for unix.listen / os.signal_chan
+    // 3. --vm rejects concurrency/IPC/signal_chan cleanly, while --native compiles it!
     let vm_out = Command::new(mora_bin())
         .args(["run", "--vm"])
         .arg(&daemon_mr)
         .output()
         .unwrap();
     assert!(!vm_out.status.success());
+    let vm_err = String::from_utf8_lossy(&vm_out.stderr);
     assert!(
-        String::from_utf8_lossy(&vm_out.stderr).contains("E0501"),
-        "expected E0501 on --vm, got: {}",
-        String::from_utf8_lossy(&vm_out.stderr)
+        vm_err.contains("E0401") || vm_err.contains("E0501"),
+        "expected E0401/E0501 on --vm, got: {}",
+        vm_err
     );
 
     let nat_daemon = dir.file("unix_daemon_native");
@@ -1359,10 +1360,10 @@ fn main() {{
         .arg(&nat_daemon)
         .output()
         .unwrap();
-    assert!(!nat_out.status.success());
     assert!(
-        String::from_utf8_lossy(&nat_out.stderr).contains("E0501"),
-        "expected E0501 on --native, got: {}",
+        nat_out.status.success(),
+        "expected unix_daemon.mr to compile with --native, got:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&nat_out.stdout),
         String::from_utf8_lossy(&nat_out.stderr)
     );
 }

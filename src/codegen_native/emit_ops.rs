@@ -576,6 +576,74 @@ pub(super) fn emit_stdlib_and_server_op(
             IrInstr::OsChmod { path, mode } => {
                 let _ = writeln!(out, "    mora_os_chmod(r{}, r{});", path.0, mode.0);
             }
+            IrInstr::OsSignalChan { dst, signals, .. } => {
+                let _ = writeln!(out, "    r{} = mora_os_signal_chan(r{});", dst.0, signals.0);
+            }
+            IrInstr::ProcSpawn { dst, cmd, args, env, .. } => {
+                let (has_e, e_expr) = match env {
+                    Some(er) => ("true", format!("r{}", er.0)),
+                    None => ("false", "((MoraMap){0})".to_string()),
+                };
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_proc_spawn(r{}, r{}, {}, {});",
+                    dst.0, cmd.0, args.0, has_e, e_expr
+                );
+            }
+            IrInstr::ChildProcOp { dst, proc, op, arg, .. } => match op {
+                crate::ir::ChildProcOpKind::Pid => {
+                    let _ = writeln!(out, "    r{} = mora_child_pid(r{});", dst.0, proc.0);
+                }
+                crate::ir::ChildProcOpKind::IsAlive => {
+                    let _ = writeln!(out, "    r{} = mora_child_is_alive(r{});", dst.0, proc.0);
+                }
+                crate::ir::ChildProcOpKind::Write | crate::ir::ChildProcOpKind::WriteLine => {
+                    let nl = matches!(op, crate::ir::ChildProcOpKind::WriteLine);
+                    let _ = writeln!(
+                        out,
+                        "    mora_child_write(r{}, r{}, {});",
+                        proc.0,
+                        arg.expect("child write arg").0,
+                        nl
+                    );
+                }
+                crate::ir::ChildProcOpKind::CloseStdin => {
+                    let _ = writeln!(out, "    mora_child_close_stdin(r{});", proc.0);
+                }
+                crate::ir::ChildProcOpKind::ReadLine
+                | crate::ir::ChildProcOpKind::ReadStderrLine
+                | crate::ir::ChildProcOpKind::TryReadLine => {
+                    let is_err = matches!(op, crate::ir::ChildProcOpKind::ReadStderrLine);
+                    let try_only = matches!(op, crate::ir::ChildProcOpKind::TryReadLine);
+                    let (has_t, t_expr) = match arg {
+                        Some(tr) => ("true", format!("r{}", tr.0)),
+                        None => ("false", "0LL".to_string()),
+                    };
+                    let opt_ct = crate::codegen_native::sys_types::c_type_mode(
+                        &crate::ir::IrType::Option(Box::new(crate::ir::IrType::Str)),
+                        uses_autograd,
+                    );
+                    let _ = writeln!(
+                        out,
+                        "    {{ {} _cpopt = {{0}}; bool _cpok = false; const char *_cpv = mora_child_read_line_raw(&g_mora_sys_arena, r{}, {}, {}, {}, {}, &_cpok); if (_cpok) {{ _cpopt.tag = 1u; _cpopt.val = _cpv; }} r{} = _cpopt; }}",
+                        opt_ct, proc.0, is_err, has_t, t_expr, try_only, dst.0
+                    );
+                }
+                crate::ir::ChildProcOpKind::Wait => {
+                    let (has_t, t_expr) = match arg {
+                        Some(tr) => ("true", format!("r{}", tr.0)),
+                        None => ("false", "0LL".to_string()),
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_child_wait(r{}, {}, {});",
+                        dst.0, proc.0, has_t, t_expr
+                    );
+                }
+                crate::ir::ChildProcOpKind::Kill => {
+                    let _ = writeln!(out, "    mora_child_kill(r{});", proc.0);
+                }
+            },
             IrInstr::ProcRun { dst, cmd, args, env, .. } => {
                 if let Some(er) = env {
                     let _ = writeln!(
@@ -654,7 +722,8 @@ pub(super) fn emit_stdlib_and_server_op(
                 | IrType::Chan(_)
                 | IrType::Mutex(_)
                 | IrType::UnixListener
-                | IrType::UnixStream => {
+                | IrType::UnixStream
+                | IrType::ChildProc => {
                     let m = ir_type_mangle(ty);
                     let _ = writeln!(
                         out,

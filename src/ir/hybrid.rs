@@ -75,6 +75,9 @@ fn instr_is_hybrid_pure(instr: &IrInstr) -> bool {
             | IrInstr::UnixListen { .. }
             | IrInstr::UnixConnect { .. }
             | IrInstr::UnixOp { .. }
+            | IrInstr::OsSignalChan { .. }
+            | IrInstr::ProcSpawn { .. }
+            | IrInstr::ChildProcOp { .. }
             | IrInstr::HttpClientRequest { .. }
             | IrInstr::BytesOp { .. }
             | IrInstr::BytesSet { .. }

@@ -3181,3 +3181,83 @@ fn p45_native_aot_gzip_and_zip_parity() {
         "true|true\nhello\n2|a.txt|sub/b.bin|hello zip world hello zip world hello zip world|000102feff\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn p46_native_aot_signal_chan_and_proc_spawn_parity() {
+    let dir = TempDirGuard::new("p46_sig_child_parity");
+    let src_path = dir.file("sig_child_parity.mr");
+    let bin_path = exe_file(&dir, "sig_child_parity_bin");
+
+    let src = r#"fn main() {
+    let child: ChildProc = proc.spawn("sh", ["-c", "read line; echo out:$line; echo err:$line 1>&2"])
+    let has_pid = child.pid() > 0
+    child.write_line("hello")
+    child.close_stdin()
+
+    var got_sel = "none"
+    select {
+        child.read_line() => msg { got_sel = msg.unwrap_or("eof") }
+        timeout(1000) => { got_sel = "timeout" }
+    }
+    let got_err = child.read_stderr_line(1000).unwrap_or("none")
+    let res = child.wait(1000)
+
+    let sleeper: ChildProc = proc.spawn("sh", ["-c", "sleep 10"])
+    sleeper.kill()
+
+    let sigs = os.signal_chan(["SIGUSR1"])
+    let _k = proc.run("sh", ["-c", "kill -USR1 " + str(os.pid())])
+    let sig = sigs.recv(1000).unwrap_or("none")
+    sigs.close()
+
+    print(str(has_pid) + "|" + got_sel + "|" + got_err + "|" + str(res) + "|" + sig)
+}
+"#;
+    fs::write(&src_path, src).expect("write sig_child_parity.mr");
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "true|out:hello|err:hello|0|SIGUSR1\n"
+    );
+}

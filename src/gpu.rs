@@ -492,9 +492,24 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                         crate::ir::IrSelectArm::ChanRecv { chan, .. } => bump(*chan),
                         crate::ir::IrSelectArm::UnixAccept { listener, .. } => bump(*listener),
                         crate::ir::IrSelectArm::UnixReadLine { stream, .. } => bump(*stream),
+                        crate::ir::IrSelectArm::ChildReadLine { proc, .. } => bump(*proc),
                         crate::ir::IrSelectArm::Timeout { ms } => bump(*ms),
                         crate::ir::IrSelectArm::Default => {}
                     }
+                }
+            }
+            IrInstr::OsSignalChan { signals, .. } => bump(*signals),
+            IrInstr::ProcSpawn { cmd, args, env, .. } => {
+                bump(*cmd);
+                bump(*args);
+                if let Some(e) = env {
+                    bump(*e);
+                }
+            }
+            IrInstr::ChildProcOp { proc, arg, .. } => {
+                bump(*proc);
+                if let Some(a) = arg {
+                    bump(*a);
                 }
             }
             IrInstr::UnixListen { path, mode, .. } => {
