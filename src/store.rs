@@ -110,9 +110,9 @@ impl Sha256 {
 
     fn compress(&mut self, block: &[u8; 64]) {
         let mut w = [0u32; 64];
-        for i in 0..16 {
+        for (i, slot) in w.iter_mut().enumerate().take(16) {
             let j = i * 4;
-            w[i] = u32::from_be_bytes([block[j], block[j + 1], block[j + 2], block[j + 3]]);
+            *slot = u32::from_be_bytes([block[j], block[j + 1], block[j + 2], block[j + 3]]);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -123,14 +123,14 @@ impl Sha256 {
                 .wrapping_add(s1);
         }
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
-        for i in 0..64 {
+        for (i, &wi) in w.iter().enumerate() {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
             let t1 = h
                 .wrapping_add(s1)
                 .wrapping_add(ch)
                 .wrapping_add(Self::K[i])
-                .wrapping_add(w[i]);
+                .wrapping_add(wi);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let t2 = s0.wrapping_add(maj);
@@ -376,6 +376,22 @@ fn stat_fingerprint(path: &Path) -> Option<String> {
     ))
 }
 
+#[cfg(unix)]
+fn ensure_executable_bit(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        let mode = perms.mode();
+        if (mode & 0o111) == 0 {
+            perms.set_mode(mode | 0o755);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn ensure_executable_bit(_path: &Path) {}
+
 /// Look up an `input_key` in the store and materialize the cached binary to `output_path`.
 pub fn try_materialize_from_store(
     root: &Path,
@@ -399,6 +415,7 @@ pub fn try_materialize_from_store(
     if let Some(cur_fp) = stat_fingerprint(output_path) {
         if let Ok(saved_fp) = fs::read_to_string(&stat_path) {
             if saved_fp.trim() == cur_fp {
+                ensure_executable_bit(output_path);
                 return Some(StoreHit::UpToDate);
             }
         }
@@ -409,6 +426,7 @@ pub fn try_materialize_from_store(
         if out_meta.is_file() && out_meta.len() == stored_meta.len() {
             if let Ok(existing) = fs::read(output_path) {
                 if sha256_hex(&existing) == bin_hash {
+                    ensure_executable_bit(output_path);
                     if let Some(fp) = stat_fingerprint(output_path) {
                         let _ = fs::write(&stat_path, fp);
                     }
@@ -429,6 +447,7 @@ pub fn try_materialize_from_store(
         let _ = fs::remove_file(&tmp_out);
         return None;
     }
+    ensure_executable_bit(&tmp_out);
     if fs::rename(&tmp_out, output_path).is_err() {
         // On Windows, rename fails if target exists in some filesystems; replace cleanly.
         let _ = fs::remove_file(output_path);
@@ -437,6 +456,7 @@ pub fn try_materialize_from_store(
             return None;
         }
     }
+    ensure_executable_bit(output_path);
     if let Some(fp) = stat_fingerprint(output_path) {
         let _ = fs::write(&stat_path, fp);
     }
@@ -457,6 +477,7 @@ pub fn record_artifact_in_store(root: &Path, input_key: &str, output_path: &Path
             .join(format!("tmp_{}_{}.bin", std::process::id(), seq));
         fs::write(&tmp_bin, &bytes)
             .map_err(|e| format!("gagal menulis store bin '{}': {}", tmp_bin.display(), e))?;
+        ensure_executable_bit(&tmp_bin);
         if fs::rename(&tmp_bin, &bin_path).is_err() {
             let _ = fs::remove_file(&tmp_bin);
         }

@@ -411,10 +411,10 @@ fn collect_reachable_fns(program: &IrProgram) -> Result<Vec<String>, String> {
             ordered.push(name);
             for instr in &f.instrs {
                 match instr {
-                    IrInstr::Call { func, .. } | IrInstr::CallMutSelf { func, .. } => {
-                        if fn_map.contains_key(func.as_str()) && !visited.contains(func) {
-                            queue.push(func.clone());
-                        }
+                    IrInstr::Call { func, .. } | IrInstr::CallMutSelf { func, .. }
+                        if fn_map.contains_key(func.as_str()) && !visited.contains(func) =>
+                    {
+                        queue.push(func.clone());
                     }
                     _ => {}
                 }
