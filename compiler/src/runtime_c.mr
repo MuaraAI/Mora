@@ -635,5 +635,14 @@ fn emit_runtime_c() -> str {
     out.push("    if (n > 0 && fwrite(b.buf->data, 1u, n, fp) != n) { fclose(fp); fprintf(stderr, \"error[E0401]: gagal menulis '%s'\\n\", p); exit(1); }")
     out.push("    fclose(fp);")
     out.push("}")
+    out.push("")
+    out.push("static bool mc_eq_ptr(void *a, void *b) { return a == b; }")
+    out.push("static void mc_fmt_ptr(McStrBuf *sb, void *v, bool q) { (void)q; char tmp[48]; snprintf(tmp, sizeof(tmp), \"Ptr(0x%llx)\", (unsigned long long)(uintptr_t)v); mc_sb_push_str(sb, tmp); }")
+    out.push("static void *mc_ptr_null(void) { return NULL; }")
+    out.push("static bool mc_ptr_is_null(void *p) { return p == NULL; }")
+    out.push("static int64_t mc_ptr_addr(void *p) { return (int64_t)(uintptr_t)p; }")
+    out.push("static void *mc_ptr_from_addr(int64_t a) { return (void *)(uintptr_t)a; }")
+    out.push("static void *mc_ptr_offset(void *p, int64_t n) { return (void *)((uint8_t *)p + n); }")
+    out.push("static void *mc_bytes_as_ptr(McBytes b) { return (void *)(b.buf ? b.buf->data : NULL); }")
     return str.join(out, "\n") + "\n"
 }
