@@ -1776,3 +1776,29 @@ fn main() {
             codes::E0306_TYPE_MISMATCH
         );
     }
+
+    #[test]
+    fn crypto_sha1_hmac_and_jwt_typecheck() {
+        let ok = r#"
+fn main() {
+    let s1: str = crypto.sha1("abc")
+    let mac: str = crypto.hmac_sha256("key", "msg")
+    let tok: str = crypto.jwt_sign("{\"sub\":\"1\"}", "sec")
+    let dec: Option[str] = crypto.jwt_verify(tok, "sec")
+    print(s1 + mac + dec.unwrap_or("bad"))
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad_sha1 = "fn main() { let _x = crypto.sha1(123) }\n";
+        assert_eq!(
+            check_code(bad_sha1).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let bad_jwt = "fn main() { let _x = crypto.jwt_verify(\"t\") }\n";
+        assert_eq!(
+            check_code(bad_jwt).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+    }

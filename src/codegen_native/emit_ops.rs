@@ -693,6 +693,38 @@ pub(super) fn emit_stdlib_and_server_op(
                         dst.0, args[0].0
                     );
                 }
+                crate::ir::CryptoOpKind::Sha1 => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_sha1(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
+                    );
+                }
+                crate::ir::CryptoOpKind::HmacSha256 => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_hmac_sha256(&g_mora_sys_arena, r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                crate::ir::CryptoOpKind::JwtSign => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_jwt_sign(&g_mora_sys_arena, r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                crate::ir::CryptoOpKind::JwtVerify => {
+                    let opt_ct = crate::codegen_native::sys_types::c_type_mode(
+                        &crate::ir::IrType::Option(Box::new(crate::ir::IrType::Str)),
+                        uses_autograd,
+                    );
+                    let _ = writeln!(
+                        out,
+                        "    {{ {} _jopt = {{0}}; bool _jok = false; const char *_jv = mora_crypto_jwt_verify_raw(&g_mora_sys_arena, r{}, r{}, &_jok); if (_jok) {{ _jopt.tag = 1u; _jopt.val = _jv; }} r{} = _jopt; }}",
+                        opt_ct, args[0].0, args[1].0, dst.0
+                    );
+                }
                 crate::ir::CryptoOpKind::CtEq => {
                     let _ = writeln!(
                         out,

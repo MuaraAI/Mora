@@ -153,7 +153,7 @@ impl Sha256 {
         self.state[7] = self.state[7].wrapping_add(h);
     }
 
-    pub fn finalize_hex(mut self) -> String {
+    pub fn finalize_bytes(mut self) -> [u8; 32] {
         self.buf[self.buf_len] = 0x80;
         self.buf_len += 1;
         if self.buf_len > 56 {
@@ -171,13 +171,20 @@ impl Sha256 {
         let block = self.buf;
         self.compress(&block);
 
+        let mut out = [0u8; 32];
+        for (i, word) in self.state.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+
+    pub fn finalize_hex(self) -> String {
+        let bytes = self.finalize_bytes();
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut out = String::with_capacity(64);
-        for word in self.state {
-            for byte in word.to_be_bytes() {
-                out.push(HEX[(byte >> 4) as usize] as char);
-                out.push(HEX[(byte & 0x0f) as usize] as char);
-            }
+        for byte in bytes {
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
         }
         out
     }

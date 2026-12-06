@@ -2793,3 +2793,66 @@ fn main() {{
     assert_eq!(sz_json["delta_bytes"], 0);
     assert!(sz_json["sections"].as_array().is_some_and(|s| !s.is_empty()));
 }
+
+#[test]
+fn p41_native_aot_crypto_sha1_hmac_and_jwt() {
+    let dir = TempDirGuard::new("p41_crypto");
+    let mr_file = dir.file("p41.mr");
+    let aot_bin = exe_file(&dir, "p41_native");
+
+    fs::write(
+        &mr_file,
+        r#"
+fn main() {
+    print(crypto.sha1("abc"))
+    print(crypto.hmac_sha256("key", "The quick brown fox jumps over the lazy dog"))
+    let tok = crypto.jwt_sign("{\"sub\":\"42\",\"role\":\"admin\"}", "secret123")
+    let ok = crypto.jwt_verify(tok, "secret123")
+    let wrong = crypto.jwt_verify(tok, "badsecret")
+    let alg_none = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiI0MiJ9.abc"
+    let none_res = crypto.jwt_verify(alg_none, "secret123")
+    print(ok.unwrap_or("none") + "|" + wrong.unwrap_or("none") + "|" + none_res.unwrap_or("none"))
+}
+"#,
+    )
+    .unwrap();
+
+    let interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr_file)
+        .output()
+        .unwrap();
+    assert!(
+        interp.status.success(),
+        "interp failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let bld = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr_file)
+        .arg("-o")
+        .arg(&aot_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&bld.stderr)
+    );
+
+    let native = Command::new(&aot_bin).output().unwrap();
+    assert!(
+        native.status.success(),
+        "native failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "a9993e364706816aba3e25717850c26c9cd0d89d\nf7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8\n{\"sub\":\"42\",\"role\":\"admin\"}|none|none\n"
+    );
+}

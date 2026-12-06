@@ -1626,3 +1626,28 @@ fn main() {{
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn eval_crypto_sha1_hmac_and_jwt() {
+        let code = r#"
+fn main() {
+    print(crypto.sha1("abc"))
+    print(crypto.hmac_sha256("key", "The quick brown fox jumps over the lazy dog"))
+    let tok = crypto.jwt_sign("{\"sub\":\"42\"}", "mysecret")
+    let ok = crypto.jwt_verify(tok, "mysecret")
+    let bad_sec = crypto.jwt_verify(tok, "wrong")
+    let alg_none = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiI0MiJ9."
+    let bad_alg = crypto.jwt_verify(alg_none, "mysecret")
+    print(ok.unwrap_or("none") + "|" + bad_sec.unwrap_or("none") + "|" + bad_alg.unwrap_or("none"))
+}
+"#;
+        let out = eval_code(code).expect("crypto ok");
+        assert_eq!(
+            out,
+            vec![
+                "a9993e364706816aba3e25717850c26c9cd0d89d",
+                "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
+                "{\"sub\":\"42\"}|none|none",
+            ]
+        );
+    }

@@ -79,7 +79,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "vec_keys"
                     | "delete_vec"
             )
-            | ("crypto", "sha256" | "ct_eq" | "random_hex" | "uuid4")
+            | ("crypto", "sha256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "ct_eq" | "random_hex" | "uuid4")
             | ("ffi", "null" | "is_null" | "to_int" | "from_int" | "callback")
             | ("autograd", "reset" | "track" | "detach" | "backward" | "grad")
             | ("py", "eval" | "call")
@@ -1286,6 +1286,53 @@ pub(super) fn call_namespace_sync(
             );
             Some(Ok(Value::Str(Rc::new(uuid))))
         }
+        ("crypto", "sha1") => {
+            let Value::Str(input) = &args[0] else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.sha1 harus str",
+                )
+                .with_span(span)));
+            };
+            let digest = sha1_raw(input.as_str().as_bytes());
+            Some(Ok(Value::Str(Rc::new(encode_hex_lower(&digest)))))
+        }
+        ("crypto", "hmac_sha256") => {
+            let (Value::Str(key), Value::Str(msg)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.hmac_sha256 harus (str, str)",
+                )
+                .with_span(span)));
+            };
+            let mac = hmac_sha256_raw(key.as_str().as_bytes(), msg.as_str().as_bytes());
+            Some(Ok(Value::Str(Rc::new(encode_hex_lower(&mac)))))
+        }
+        ("crypto", "jwt_sign") => {
+            let (Value::Str(payload), Value::Str(secret)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.jwt_sign harus (str, str)",
+                )
+                .with_span(span)));
+            };
+            let hdr_b64 = b64url_encode_no_pad(br#"{"alg":"HS256","typ":"JWT"}"#);
+            let pay_b64 = b64url_encode_no_pad(payload.as_str().as_bytes());
+            let signing_input = format!("{}.{}", hdr_b64, pay_b64);
+            let mac = hmac_sha256_raw(secret.as_str().as_bytes(), signing_input.as_bytes());
+            let sig_b64 = b64url_encode_no_pad(&mac);
+            Some(Ok(Value::Str(Rc::new(format!("{}.{}", signing_input, sig_b64)))))
+        }
+        ("crypto", "jwt_verify") => {
+            let (Value::Str(token), Value::Str(secret)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.jwt_verify harus (str, str)",
+                )
+                .with_span(span)));
+            };
+            Some(Ok(verify_jwt_hs256(token.as_str(), secret.as_str())))
+        }
         ("ffi", "null") => Some(Ok(Value::Ptr(0))),
         ("ffi", "is_null") => match args.first() {
             Some(Value::Ptr(addr)) => Some(Ok(Value::Bool(*addr == 0))),
@@ -2483,5 +2530,165 @@ fn bytes_decode_base64(raw: &str, url_safe: bool, span: Span) -> Result<Vec<u8>,
         _ => {}
     }
     Ok(out)
+}
+
+fn sha1_raw(msg: &[u8]) -> [u8; 20] {
+    let mut h0: u32 = 0x67452301;
+    let mut h1: u32 = 0xEFCDAB89;
+    let mut h2: u32 = 0x98BADCFE;
+    let mut h3: u32 = 0x10325476;
+    let mut h4: u32 = 0xC3D2E1F0;
+    let mut buf = msg.to_vec();
+    let bit_len = (msg.len() as u64).wrapping_mul(8);
+    buf.push(0x80);
+    while (buf.len() % 64) != 56 {
+        buf.push(0);
+    }
+    buf.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in buf.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
+                _ => (b ^ c ^ d, 0xCA62C1D6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h0 = h0.wrapping_add(a);
+        h1 = h1.wrapping_add(b);
+        h2 = h2.wrapping_add(c);
+        h3 = h3.wrapping_add(d);
+        h4 = h4.wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    out[0..4].copy_from_slice(&h0.to_be_bytes());
+    out[4..8].copy_from_slice(&h1.to_be_bytes());
+    out[8..12].copy_from_slice(&h2.to_be_bytes());
+    out[12..16].copy_from_slice(&h3.to_be_bytes());
+    out[16..20].copy_from_slice(&h4.to_be_bytes());
+    out
+}
+
+fn sha256_raw(data: &[u8]) -> [u8; 32] {
+    let hex = crate::manifest::sha256_hex(data);
+    let b = hex.as_bytes();
+    let mut out = [0u8; 32];
+    for (i, chunk) in b.as_chunks::<2>().0.iter().enumerate().take(32) {
+        let hi = (chunk[0] as char).to_digit(16).unwrap_or(0) as u8;
+        let lo = (chunk[1] as char).to_digit(16).unwrap_or(0) as u8;
+        out[i] = (hi << 4) | lo;
+    }
+    out
+}
+
+fn hmac_sha256_raw(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    let mut k0 = [0u8; 64];
+    if key.len() > 64 {
+        let kh = sha256_raw(key);
+        k0[..32].copy_from_slice(&kh);
+    } else {
+        k0[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Vec::with_capacity(64 + msg.len());
+    for &b in &k0 {
+        inner.push(b ^ 0x36);
+    }
+    inner.extend_from_slice(msg);
+    let ihash = sha256_raw(&inner);
+
+    let mut outer = [0u8; 96];
+    for i in 0..64 {
+        outer[i] = k0[i] ^ 0x5c;
+    }
+    outer[64..96].copy_from_slice(&ihash);
+    sha256_raw(&outer)
+}
+
+fn b64url_encode_no_pad(data: &[u8]) -> String {
+    const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8) | (data[i + 2] as u32);
+        out.push(URL[((n >> 18) & 63) as usize] as char);
+        out.push(URL[((n >> 12) & 63) as usize] as char);
+        out.push(URL[((n >> 6) & 63) as usize] as char);
+        out.push(URL[(n & 63) as usize] as char);
+        i += 3;
+    }
+    let rem = data.len() - i;
+    if rem == 1 {
+        let n = (data[i] as u32) << 16;
+        out.push(URL[((n >> 18) & 63) as usize] as char);
+        out.push(URL[((n >> 12) & 63) as usize] as char);
+    } else if rem == 2 {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8);
+        out.push(URL[((n >> 18) & 63) as usize] as char);
+        out.push(URL[((n >> 12) & 63) as usize] as char);
+        out.push(URL[((n >> 6) & 63) as usize] as char);
+    }
+    out
+}
+
+fn verify_jwt_hs256(token: &str, secret: &str) -> Value {
+    let mut parts = token.split('.');
+    let Some(h_b64) = parts.next() else {
+        return Value::Option(None);
+    };
+    let Some(p_b64) = parts.next() else {
+        return Value::Option(None);
+    };
+    let Some(s_b64) = parts.next() else {
+        return Value::Option(None);
+    };
+    if parts.next().is_some() || h_b64.is_empty() || s_b64.is_empty() {
+        return Value::Option(None);
+    }
+    let Ok(hdr_bytes) = bytes_decode_base64(h_b64, true, Span::default()) else {
+        return Value::Option(None);
+    };
+    let Ok(hdr_val) = serde_json::from_slice::<serde_json::Value>(&hdr_bytes) else {
+        return Value::Option(None);
+    };
+    if hdr_val.get("alg").and_then(|v| v.as_str()) != Some("HS256") {
+        return Value::Option(None);
+    }
+    let signing_input = format!("{}.{}", h_b64, p_b64);
+    let mac = hmac_sha256_raw(secret.as_bytes(), signing_input.as_bytes());
+    let expected_sig = b64url_encode_no_pad(&mac);
+    if !ct_eq_bytes(s_b64.as_bytes(), expected_sig.as_bytes()) {
+        return Value::Option(None);
+    }
+    let Ok(pay_bytes) = bytes_decode_base64(p_b64, true, Span::default()) else {
+        return Value::Option(None);
+    };
+    let Ok(pay_str) = String::from_utf8(pay_bytes) else {
+        return Value::Option(None);
+    };
+    Value::Option(Some(Box::new(Value::Str(Rc::new(pay_str)))))
 }
 

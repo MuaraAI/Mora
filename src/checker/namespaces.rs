@@ -1841,6 +1841,61 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Str)
             }
+            ("crypto", "sha1") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.sha1' membutuhkan 1 argumen (str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "input 'crypto.sha1'", ctx);
+                Some(Type::Str)
+            }
+            ("crypto", "hmac_sha256") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.hmac_sha256' membutuhkan 2 argumen (key: str, msg: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "key 'crypto.hmac_sha256'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "msg 'crypto.hmac_sha256'", ctx);
+                Some(Type::Str)
+            }
+            ("crypto", "jwt_sign") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.jwt_sign' membutuhkan 2 argumen (payload_json: str, secret: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "payload_json 'crypto.jwt_sign'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "secret 'crypto.jwt_sign'", ctx);
+                Some(Type::Str)
+            }
+            ("crypto", "jwt_verify") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.jwt_verify' membutuhkan 2 argumen (token: str, secret: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "token 'crypto.jwt_verify'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "secret 'crypto.jwt_verify'", ctx);
+                Some(Type::Option(Box::new(Type::Str)))
+            }
             ("ffi", "null") => {
                 if !args.is_empty() {
                     self.error(
