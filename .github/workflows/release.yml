@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build & publish (e.g. v0.4.1)'
+        description: 'Release tag to build & publish (e.g. v0.5.0-dev.1 or v0.5.0)'
         required: true
-        default: 'v0.4.1'
+        default: 'v0.5.0-dev.1'
         type: string
 
 permissions:
@@ -277,8 +277,17 @@ jobs:
         shell: bash
         run: |
           TAG="${{ steps.tag.outputs.tag }}"
+          PRERELEASE_FLAG=""
+          case "$TAG" in
+            *-dev*|*-alpha*|*-beta*|*-rc*)
+              PRERELEASE_FLAG="--prerelease"
+              ;;
+          esac
           if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber --repo "$GH_REPO"
+            if [ -n "$PRERELEASE_FLAG" ]; then
+              gh release edit "$TAG" --prerelease --repo "$GH_REPO"
+            fi
           else
-            gh release create "$TAG" dist/* --repo "$GH_REPO" --title "Mora $TAG" --generate-notes
+            gh release create "$TAG" dist/* --repo "$GH_REPO" --title "Mora $TAG" --generate-notes $PRERELEASE_FLAG
           fi
