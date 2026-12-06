@@ -553,8 +553,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn pty_spawn_read_and_wait() {
-        let id = pty_spawn("sh", &["-c".to_string(), "echo pty-hi; exit 0".to_string()], 80, 24)
-            .unwrap();
+        let id = pty_spawn(
+            "sh",
+            &["-c".to_string(), "echo pty-hi; sleep 0.2; exit 0".to_string()],
+            80,
+            24,
+        )
+        .unwrap();
         assert!(pty_pid(id).unwrap() > 0);
         assert!(pty_resize(id, 100, 30).unwrap());
         let mut collected = Vec::new();

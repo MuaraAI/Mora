@@ -4503,6 +4503,7 @@ fn main() {{
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn p56_native_aot_pty_and_select_parity() {
     let dir = TempDirGuard::new("p56_pty_select");
@@ -4737,16 +4738,39 @@ int main(void) {{
     )
     .unwrap();
 
-    let cc = std::env::var("MORA_CC").unwrap_or_else(|_| "cc".to_string());
-    let link_host = Command::new(&cc)
-        .arg(&host_c)
-        .arg(&lib_a)
-        .arg("-lm")
-        .arg("-lpthread")
-        .arg("-o")
-        .arg(&host_bin)
-        .output()
-        .expect("link host against staticlib");
+    let link_host = if cfg!(windows) && std::env::var("MORA_CC").is_err() {
+        if Command::new("cl").arg("/?").output().is_ok_and(|o| o.status.success()) {
+            Command::new("cl")
+                .arg("/nologo")
+                .arg(&host_c)
+                .arg(&lib_a)
+                .arg(format!("/Fe:{}", host_bin.display()))
+                .output()
+                .expect("link host with cl")
+        } else {
+            let cc = std::env::var("MORA_CC").unwrap_or_else(|_| "cc".to_string());
+            Command::new(&cc)
+                .arg(&host_c)
+                .arg(&lib_a)
+                .arg("-lm")
+                .arg("-lpthread")
+                .arg("-o")
+                .arg(&host_bin)
+                .output()
+                .expect("link host against staticlib")
+        }
+    } else {
+        let cc = std::env::var("MORA_CC").unwrap_or_else(|_| "cc".to_string());
+        Command::new(&cc)
+            .arg(&host_c)
+            .arg(&lib_a)
+            .arg("-lm")
+            .arg("-lpthread")
+            .arg("-o")
+            .arg(&host_bin)
+            .output()
+            .expect("link host against staticlib")
+    };
     assert!(
         link_host.status.success(),
         "C host link failed: {}",

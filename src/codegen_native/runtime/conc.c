@@ -1370,13 +1370,107 @@ static void mora_fs_watch_run(MoraFsWatchCtx *ctx) {
         close(ifd);
     }
 #else
-    while (!ctx->ch->closed) {
+    typedef struct {
+        char name[512];
+        uint64_t mtime;
+        uint64_t size;
+    } MoraFsSnapEntry;
+
+    size_t prev_cap = 32u, prev_len = 0u;
+    MoraFsSnapEntry *prev = (MoraFsSnapEntry *)malloc(prev_cap * sizeof(MoraFsSnapEntry));
+    bool first_scan = true;
+    while (!ctx->ch->closed && prev) {
+        size_t cur_cap = 32u, cur_len = 0u;
+        MoraFsSnapEntry *cur = (MoraFsSnapEntry *)malloc(cur_cap * sizeof(MoraFsSnapEntry));
+        if (!cur) break;
+#if defined(_WIN32)
+        char pat[1024];
+        snprintf(pat, sizeof(pat), "%s\\*", ctx->path);
+        WIN32_FIND_DATAA fd;
+        HANDLE fh = FindFirstFileA(pat, &fd);
+        if (fh != INVALID_HANDLE_VALUE) {
+            do {
+                if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+                if (cur_len == cur_cap) {
+                    cur_cap *= 2u;
+                    MoraFsSnapEntry *tmp = (MoraFsSnapEntry *)realloc(cur, cur_cap * sizeof(MoraFsSnapEntry));
+                    if (!tmp) break;
+                    cur = tmp;
+                }
+                snprintf(cur[cur_len].name, sizeof(cur[cur_len].name), "%s\\%s", ctx->path, fd.cFileName);
+                cur[cur_len].mtime = (((uint64_t)fd.ftLastWriteTime.dwHighDateTime) << 32) | (uint64_t)fd.ftLastWriteTime.dwLowDateTime;
+                cur[cur_len].size = (((uint64_t)fd.nFileSizeHigh) << 32) | (uint64_t)fd.nFileSizeLow;
+                cur_len++;
+            } while (FindNextFileA(fh, &fd));
+            FindClose(fh);
+        }
+#else
+        DIR *dp = opendir(ctx->path);
+        if (dp) {
+            struct dirent *de;
+            while ((de = readdir(dp)) != NULL) {
+                if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+                if (cur_len == cur_cap) {
+                    cur_cap *= 2u;
+                    MoraFsSnapEntry *tmp = (MoraFsSnapEntry *)realloc(cur, cur_cap * sizeof(MoraFsSnapEntry));
+                    if (!tmp) break;
+                    cur = tmp;
+                }
+                snprintf(cur[cur_len].name, sizeof(cur[cur_len].name), "%s/%s", ctx->path, de->d_name);
+                struct stat st;
+                if (stat(cur[cur_len].name, &st) == 0) {
+                    cur[cur_len].mtime = (uint64_t)st.st_mtime;
+                    cur[cur_len].size = (uint64_t)st.st_size;
+                } else {
+                    cur[cur_len].mtime = 0u;
+                    cur[cur_len].size = 0u;
+                }
+                cur_len++;
+            }
+            closedir(dp);
+        }
+#endif
+        if (!first_scan) {
+            for (size_t i = 0; i < cur_len && !ctx->ch->closed; i++) {
+                bool found = false;
+                for (size_t j = 0; j < prev_len; j++) {
+                    if (strcmp(cur[i].name, prev[j].name) == 0) {
+                        found = true;
+                        if (cur[i].mtime != prev[j].mtime || cur[i].size != prev[j].size) {
+                            mora_fs_watch_emit(ctx->ch, "modify", cur[i].name);
+                        }
+                        break;
+                    }
+                }
+                if (!found) {
+                    mora_fs_watch_emit(ctx->ch, "create", cur[i].name);
+                }
+            }
+            for (size_t j = 0; j < prev_len && !ctx->ch->closed; j++) {
+                bool found = false;
+                for (size_t i = 0; i < cur_len; i++) {
+                    if (strcmp(prev[j].name, cur[i].name) == 0) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    mora_fs_watch_emit(ctx->ch, "delete", prev[j].name);
+                }
+            }
+        }
+        free(prev);
+        prev = cur;
+        prev_len = cur_len;
+        prev_cap = cur_cap;
+        first_scan = false;
 #if defined(_WIN32)
         Sleep(50);
 #else
         usleep(50000);
 #endif
     }
+    free(prev);
 #endif
     mora_chan_close(ctx->ch);
     free(ctx->path);

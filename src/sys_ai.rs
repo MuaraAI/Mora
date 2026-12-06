@@ -15,6 +15,7 @@ pub fn hardware_info() -> BTreeMap<String, String> {
         .unwrap_or(1);
     info.insert("cpu_cores".to_string(), cores.to_string());
 
+    #[allow(unused_mut)]
     let mut ram_mb = 0u64;
     #[cfg(target_os = "linux")]
     if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
