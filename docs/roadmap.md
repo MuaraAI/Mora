@@ -92,16 +92,18 @@ Unifying Mora into a fast-starting, memory-safe AI-native and general-purpose sy
 7. **Priority 5 (Complete): Production Crypto, Regex, Formats & Native AOT `proc.spawn` / Signals:**
    - **Production Crypto, Regex & Config Formats:** `crypto.{hmac_sha256, aes_gcm_encrypt, aes_gcm_decrypt, jwt_sign, jwt_verify, sha1}`, `regex.*` (`is_match`, `match`, `find`, `find_all`, `replace`, `captures`) across Interpreter and Native AOT, `toml.parse` Native AOT parity, `yaml.parse`, and `gzip`/`zip` archive utilities.
    - **Native AOT Signals & Streaming Subprocesses:** Native AOT `os.signal_chan` (`SIGWINCH`, `SIGINT`, `SIGTERM`, `SIGUSR1`, `SIGUSR2`, `SIGHUP`, `SIGCHLD`) and streaming non-blocking `proc.spawn` / `ChildProc` Native AOT parity (line-by-line stdout/stderr, `select`, `.wait()`, and `.kill()`).
-8. **Priority 6 (Next - Medium): Streaming HTTP Downloads, Raw Sockets (`net.*`) & WebSocket (`ws.*`):**
-   - **Streaming HTTP, Binary/Multipart & Raw Sockets (`net.*`):** Streaming disk downloads with progress hooks + HTTP `Range` pause/resume (for `.part` model downloads), Native AOT `http.sse`, non-blocking streaming `http.serve` & SSE passthrough, raw `Bytes` body + `multipart/form-data` builder/parser, raw TCP/UDP sockets (`net.*`), and custom CA bundles / HTTP proxies / `CONNECT` tunneling.
-   - **WebSocket Client & Server (`ws.*`):** RFC 6455 full-duplex text/binary frames and ping/pong, integrated into `select` for CDP/BiDi browser drivers, realtime CLIs, and bidirectional audio/log streaming.
+8. **Priority 6 (In Progress - Medium): Streaming HTTP, Extended Crypto, Binary Stdio, Raw Sockets (`net.*`) & WebSocket (`ws.*`):**
+   - **Streaming HTTP, Binary/Multipart & Native SSE (Done - Batch 1 & 2, PR #47):** `http.download` with HTTP `Range` pause/resume, `http.get_bytes` / `http.post_bytes`, `http.multipart_encode` / `http.multipart_parse`, and Native AOT `http.sse` streaming client parity integrated with `select`.
+   - **Stateful HTTP, Binary Stdio & Extended Crypto:** Non-blocking streaming `http.serve` & SSE passthrough, stateful HTTP client (RFC 6265 Cookie Jar, manual redirect control, custom CA bundles, HTTP `CONNECT` & SOCKS5 proxies), byte-level stdio framing (`io.read_exact` / `io.write_bytes`), and extended `crypto.*` (`hkdf`, `pbkdf2`, `scrypt`/`argon2`, `AES-CBC`, `ECDSA P-256` / `ECDH`).
+   - **Raw Sockets (`net.*`) & WebSocket (`ws.*`):** Raw TCP/UDP sockets (`net.*`) and RFC 6455 full-duplex WebSocket client/server (`ws.*`) integrated into `select` for CDP/BiDi browser drivers, realtime audio/log streaming, and wire-protocol DB clients.
 9. **Priority 7 (Medium-Hard): Terminal, PTY & Native OS File Watcher:**
    - **Terminal & PTY:** `term.*` raw terminal mode (`termios` / Win32 Console VT, alternate screen, terminal dimensions, raw key/mouse events) and `pty.*` pseudo-terminals (POSIX `openpty`/`forkpty` + Windows ConPTY integrated cleanly into `select`, plus PTY child-process inspection).
-   - **Native OS File Watcher:** Cross-platform `fs.watch` and non-polling `mora watch` via `inotify` / `FSEvents` / `ReadDirectoryChangesW`.
-10. **Priority 8 (Hard): Generics & Interfaces/Traits, AI Telemetry & Ecosystem Packages:**
+   - **Native OS File Watcher & Parallel Traversal:** Cross-platform `fs.watch`, non-polling `mora watch` via `inotify` / `FSEvents` / `ReadDirectoryChangesW`, and parallel multi-thread directory walking for fast workspace indexing and disk scanning.
+10. **Priority 8 (Hard): Generics & Interfaces/Traits, Advanced C-ABI FFI, AI Telemetry & Ecosystem Packages:**
     - **Generics & Interfaces/Traits:** Parametric polymorphism and behavioral contracts building on `impl`, `Option[T]`, `Result[T, E]`, and postfix `?` so reusable data structures, parsers, and TUI renderers can be authored cleanly in pure Mora.
+    - **Advanced C-ABI FFI & Static Library Export:** `mora build --staticlib` (`.a` + `.h` export for embedding Mora in-process inside Rust/C hosts), `ffi.dlopen` / `ffi.dlsym`, zero-copy `Bytes` pointer marshaling, and FFI panic/error boundaries.
     - **AI/Systems Bridge:** `sys.hardware()` telemetry (CPU cores, RAM, VRAM, CUDA/Metal/Vulkan availability), `fs.mmap` + standard `safetensors` checkpoint I/O, and fast BPE tokenization (`tok.*` / `tiktoken`-compatible).
-    - **Official C-FFI Starter Packages:** Maintainable reference bindings for `libtree-sitter`, `libghostty-vt`, `whisper.cpp`, and `ffmpeg`.
+    - **Official C-FFI & Wire-Protocol Starter Packages:** Maintainable reference bindings and network clients for `postgres`/`pgvector`, `redis`, `lexbor`, `quickjs-ng`, `libtree-sitter`, `libghostty-vt`, `whisper.cpp`, and `ffmpeg`.
 
 ---
 
