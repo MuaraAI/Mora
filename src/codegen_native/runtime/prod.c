@@ -1102,3 +1102,729 @@ static const char *mora_json_parse_raw_slice(MoraJsonCur *c, MoraArena *a) {
     copy[len] = '\0';
     return copy;
 }
+
+#define MORA_RE_MAX_GROUPS 16
+#define MORA_RE_MAX_SLOTS (MORA_RE_MAX_GROUPS * 2)
+#define MORA_RE_MAX_QUANT 256
+
+typedef enum {
+    MORA_RE_MATCH = 0,
+    MORA_RE_BYTE,
+    MORA_RE_SPLIT,
+    MORA_RE_JMP,
+    MORA_RE_SAVE,
+    MORA_RE_ASSERT_START,
+    MORA_RE_ASSERT_END
+} MoraReOp;
+
+typedef struct {
+    MoraReOp op;
+    uint32_t bm[8];
+    size_t out1;
+    size_t out2;
+    size_t slot;
+} MoraReInst;
+
+typedef struct {
+    MoraReInst *insts;
+    size_t len;
+    size_t cap;
+    size_t num_groups;
+} MoraReProg;
+
+typedef struct {
+    const char *p;
+    size_t pos;
+    size_t len;
+    size_t next_group;
+    MoraReProg *prog;
+} MoraReParser;
+
+static void mora_bm_zero(uint32_t bm[8]) {
+    memset(bm, 0, sizeof(uint32_t) * 8u);
+}
+
+static void mora_bm_set(uint32_t bm[8], uint8_t b) {
+    bm[b >> 5] |= (1u << (b & 31u));
+}
+
+static bool mora_bm_has(const uint32_t bm[8], uint8_t b) {
+    return (bm[b >> 5] & (1u << (b & 31u))) != 0u;
+}
+
+static void mora_bm_set_digit(uint32_t bm[8], bool neg) {
+    for (int c = 0; c < 256; c++) {
+        bool is_d = (c >= '0' && c <= '9');
+        if (is_d ^ neg) mora_bm_set(bm, (uint8_t)c);
+    }
+}
+
+static void mora_bm_set_word(uint32_t bm[8], bool neg) {
+    for (int c = 0; c < 256; c++) {
+        bool is_w = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+        if (is_w ^ neg) mora_bm_set(bm, (uint8_t)c);
+    }
+}
+
+static void mora_bm_set_space(uint32_t bm[8], bool neg) {
+    for (int c = 0; c < 256; c++) {
+        bool is_s = (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x0b || c == 0x0c);
+        if (is_s ^ neg) mora_bm_set(bm, (uint8_t)c);
+    }
+}
+
+static size_t mora_re_emit(MoraReProg *p, MoraReOp op) {
+    if (p->len >= p->cap) {
+        size_t ncap = p->cap == 0u ? 32u : p->cap * 2u;
+        MoraReInst *ni = (MoraReInst *)realloc(p->insts, ncap * sizeof(MoraReInst));
+        if (!ni) { fprintf(stderr, "mora native OOM (regex)\n"); exit(1); }
+        p->insts = ni;
+        p->cap = ncap;
+    }
+    size_t idx = p->len++;
+    memset(&p->insts[idx], 0, sizeof(MoraReInst));
+    p->insts[idx].op = op;
+    p->insts[idx].out1 = (size_t)-1;
+    p->insts[idx].out2 = (size_t)-1;
+    return idx;
+}
+
+static void mora_re_patch(MoraReProg *p, size_t idx, size_t target) {
+    MoraReInst *in = &p->insts[idx];
+    if (in->op == MORA_RE_SPLIT) {
+        if (in->out1 == (size_t)-1) in->out1 = target;
+        if (in->out2 == (size_t)-1) in->out2 = target;
+    } else if (in->op != MORA_RE_MATCH) {
+        in->out1 = target;
+    }
+}
+
+static void mora_re_fail(const char *msg) {
+    fprintf(stderr, "error[E0401]: regex: %s\n", msg);
+    exit(1);
+}
+
+typedef struct {
+    size_t entry;
+    size_t exit_jmp;
+} MoraReFrag;
+
+static MoraReFrag mora_re_clone_frag(MoraReProg *p, const char *pat, size_t start_pos, size_t end_pos);
+
+static bool mora_re_parse_escape_bm(MoraReParser *ps, uint32_t bm[8], int *single_ch) {
+    ps->pos++;
+    if (ps->pos >= ps->len) mora_re_fail("escape '\\' di akhir pola regex");
+    uint8_t c = (uint8_t)ps->p[ps->pos++];
+    *single_ch = -1;
+    if (c == 'd') { mora_bm_set_digit(bm, false); return false; }
+    if (c == 'D') { mora_bm_set_digit(bm, true); return true; }
+    if (c == 'w') { mora_bm_set_word(bm, false); return false; }
+    if (c == 'W') { mora_bm_set_word(bm, true); return true; }
+    if (c == 's') { mora_bm_set_space(bm, false); return false; }
+    if (c == 'S') { mora_bm_set_space(bm, true); return true; }
+    uint8_t lit = c;
+    if (c == 'n') lit = '\n';
+    else if (c == 'r') lit = '\r';
+    else if (c == 't') lit = '\t';
+    mora_bm_set(bm, lit);
+    *single_ch = (int)lit;
+    return false;
+}
+
+static uint8_t mora_re_parse_class_single(MoraReParser *ps) {
+    if (ps->pos >= ps->len) mora_re_fail("rentang '[' tidak lengkap");
+    if (ps->p[ps->pos] == '\\') {
+        uint32_t tmp[8];
+        mora_bm_zero(tmp);
+        int ch = -1;
+        mora_re_parse_escape_bm(ps, tmp, &ch);
+        if (ch < 0) mora_re_fail("ujung rentang '[' tidak valid");
+        return (uint8_t)ch;
+    }
+    return (uint8_t)ps->p[ps->pos++];
+}
+
+static MoraReFrag mora_re_parse_alt(MoraReParser *ps);
+
+static MoraReFrag mora_re_parse_atom(MoraReParser *ps, size_t *atom_start, size_t *atom_end) {
+    if (ps->pos >= ps->len) mora_re_fail("pola regex berakhir tak terduga");
+    *atom_start = ps->pos;
+    char ch = ps->p[ps->pos];
+    if (ch == '^') {
+        ps->pos++;
+        *atom_end = ps->pos;
+        size_t a = mora_re_emit(ps->prog, MORA_RE_ASSERT_START);
+        size_t j = mora_re_emit(ps->prog, MORA_RE_JMP);
+        mora_re_patch(ps->prog, a, j);
+        MoraReFrag f = {a, j};
+        return f;
+    }
+    if (ch == '$') {
+        ps->pos++;
+        *atom_end = ps->pos;
+        size_t a = mora_re_emit(ps->prog, MORA_RE_ASSERT_END);
+        size_t j = mora_re_emit(ps->prog, MORA_RE_JMP);
+        mora_re_patch(ps->prog, a, j);
+        MoraReFrag f = {a, j};
+        return f;
+    }
+    if (ch == '.') {
+        ps->pos++;
+        *atom_end = ps->pos;
+        size_t b = mora_re_emit(ps->prog, MORA_RE_BYTE);
+        for (int i = 0; i < 256; i++) {
+            if (i != '\n') mora_bm_set(ps->prog->insts[b].bm, (uint8_t)i);
+        }
+        size_t j = mora_re_emit(ps->prog, MORA_RE_JMP);
+        mora_re_patch(ps->prog, b, j);
+        MoraReFrag f = {b, j};
+        return f;
+    }
+    if (ch == '(') {
+        ps->pos++;
+        bool non_cap = (ps->pos + 1 < ps->len && ps->p[ps->pos] == '?' && ps->p[ps->pos + 1] == ':');
+        if (non_cap) {
+            ps->pos += 2;
+            MoraReFrag inner = mora_re_parse_alt(ps);
+            if (ps->pos >= ps->len || ps->p[ps->pos] != ')') mora_re_fail("tanda ')' penutup tidak ditemukan");
+            ps->pos++;
+            *atom_end = ps->pos;
+            return inner;
+        }
+        size_t gid = ps->next_group;
+        if (gid >= MORA_RE_MAX_GROUPS) mora_re_fail("jumlah capturing group melebihi batas");
+        ps->next_group++;
+        size_t s_open = mora_re_emit(ps->prog, MORA_RE_SAVE);
+        ps->prog->insts[s_open].slot = gid * 2u;
+        MoraReFrag inner = mora_re_parse_alt(ps);
+        if (ps->pos >= ps->len || ps->p[ps->pos] != ')') mora_re_fail("tanda ')' penutup tidak ditemukan");
+        ps->pos++;
+        *atom_end = ps->pos;
+        size_t s_close = mora_re_emit(ps->prog, MORA_RE_SAVE);
+        ps->prog->insts[s_close].slot = gid * 2u + 1u;
+        mora_re_patch(ps->prog, s_open, inner.entry);
+        mora_re_patch(ps->prog, inner.exit_jmp, s_close);
+        MoraReFrag f = {s_open, s_close};
+        return f;
+    }
+    if (ch == '[') {
+        ps->pos++;
+        bool neg = false;
+        if (ps->pos < ps->len && ps->p[ps->pos] == '^') {
+            neg = true;
+            ps->pos++;
+        }
+        uint32_t bm[8];
+        mora_bm_zero(bm);
+        bool first = true;
+        bool closed = false;
+        while (ps->pos < ps->len) {
+            uint8_t cur = (uint8_t)ps->p[ps->pos];
+            if (cur == ']' && !first) {
+                ps->pos++;
+                closed = true;
+                break;
+            }
+            first = false;
+            if (cur == '\\') {
+                uint32_t tbm[8];
+                mora_bm_zero(tbm);
+                int sch = -1;
+                if (mora_re_parse_escape_bm(ps, tbm, &sch)) mora_re_fail("escape negasi di dalam [...] tidak didukung");
+                if (sch >= 0 && ps->pos + 1 < ps->len && ps->p[ps->pos] == '-' && ps->p[ps->pos + 1] != ']') {
+                    ps->pos++;
+                    uint8_t hi = mora_re_parse_class_single(ps);
+                    if ((uint8_t)sch > hi) mora_re_fail("rentang kelas karakter terbalik");
+                    for (int c = sch; c <= (int)hi; c++) mora_bm_set(bm, (uint8_t)c);
+                } else {
+                    for (int i = 0; i < 8; i++) bm[i] |= tbm[i];
+                }
+            } else {
+                ps->pos++;
+                if (ps->pos + 1 < ps->len && ps->p[ps->pos] == '-' && ps->p[ps->pos + 1] != ']') {
+                    ps->pos++;
+                    uint8_t hi = mora_re_parse_class_single(ps);
+                    if (cur > hi) mora_re_fail("rentang kelas karakter terbalik");
+                    for (int c = (int)cur; c <= (int)hi; c++) mora_bm_set(bm, (uint8_t)c);
+                } else {
+                    mora_bm_set(bm, cur);
+                }
+            }
+        }
+        if (!closed) mora_re_fail("kelas karakter '[' tidak ditutup ']'");
+        if (neg) {
+            for (int i = 0; i < 8; i++) bm[i] = ~bm[i];
+        }
+        *atom_end = ps->pos;
+        size_t b = mora_re_emit(ps->prog, MORA_RE_BYTE);
+        memcpy(ps->prog->insts[b].bm, bm, sizeof(bm));
+        size_t j = mora_re_emit(ps->prog, MORA_RE_JMP);
+        mora_re_patch(ps->prog, b, j);
+        MoraReFrag f = {b, j};
+        return f;
+    }
+    if (ch == '\\') {
+        uint32_t bm[8];
+        mora_bm_zero(bm);
+        int sch = -1;
+        mora_re_parse_escape_bm(ps, bm, &sch);
+        *atom_end = ps->pos;
+        size_t b = mora_re_emit(ps->prog, MORA_RE_BYTE);
+        memcpy(ps->prog->insts[b].bm, bm, sizeof(bm));
+        size_t j = mora_re_emit(ps->prog, MORA_RE_JMP);
+        mora_re_patch(ps->prog, b, j);
+        MoraReFrag f = {b, j};
+        return f;
+    }
+    if (ch == '*' || ch == '+' || ch == '?' || ch == '{') {
+        mora_re_fail("kuantifier tanpa atom sebelumnya");
+    }
+    ps->pos++;
+    *atom_end = ps->pos;
+    size_t b = mora_re_emit(ps->prog, MORA_RE_BYTE);
+    mora_bm_set(ps->prog->insts[b].bm, (uint8_t)ch);
+    size_t j = mora_re_emit(ps->prog, MORA_RE_JMP);
+    mora_re_patch(ps->prog, b, j);
+    MoraReFrag f = {b, j};
+    return f;
+}
+
+static size_t mora_re_parse_uint(MoraReParser *ps, bool *ok) {
+    size_t st = ps->pos, val = 0u;
+    while (ps->pos < ps->len && ps->p[ps->pos] >= '0' && ps->p[ps->pos] <= '9') {
+        val = val * 10u + (size_t)(ps->p[ps->pos] - '0');
+        ps->pos++;
+    }
+    *ok = (ps->pos > st);
+    return val;
+}
+
+static MoraReFrag mora_re_parse_quant(MoraReParser *ps) {
+    size_t a_start = 0u, a_end = 0u;
+    MoraReFrag cur = mora_re_parse_atom(ps, &a_start, &a_end);
+    while (ps->pos < ps->len) {
+        char q = ps->p[ps->pos];
+        size_t min_n = 0u, max_n = 0u;
+        bool has_max = true;
+        if (q == '*') {
+            ps->pos++;
+            min_n = 0u;
+            has_max = false;
+        } else if (q == '+') {
+            ps->pos++;
+            min_n = 1u;
+            has_max = false;
+        } else if (q == '?') {
+            ps->pos++;
+            min_n = 0u;
+            max_n = 1u;
+        } else if (q == '{') {
+            size_t save = ps->pos;
+            ps->pos++;
+            bool ok1 = false;
+            min_n = mora_re_parse_uint(ps, &ok1);
+            if (!ok1 || min_n > MORA_RE_MAX_QUANT) mora_re_fail("kuantifier {n,m} tidak valid");
+            if (ps->pos < ps->len && ps->p[ps->pos] == ',') {
+                ps->pos++;
+                if (ps->pos < ps->len && ps->p[ps->pos] == '}') {
+                    ps->pos++;
+                    has_max = false;
+                } else {
+                    bool ok2 = false;
+                    max_n = mora_re_parse_uint(ps, &ok2);
+                    if (!ok2 || max_n > MORA_RE_MAX_QUANT || max_n < min_n || ps->pos >= ps->len || ps->p[ps->pos] != '}') {
+                        mora_re_fail("rentang {n,m} tidak valid");
+                    }
+                    ps->pos++;
+                }
+            } else if (ps->pos < ps->len && ps->p[ps->pos] == '}') {
+                ps->pos++;
+                max_n = min_n;
+            } else {
+                ps->pos = save;
+                break;
+            }
+        } else {
+            break;
+        }
+        bool greedy = true;
+        if (ps->pos < ps->len && ps->p[ps->pos] == '?') {
+            ps->pos++;
+            greedy = false;
+        }
+        size_t head = mora_re_emit(ps->prog, MORA_RE_JMP);
+        size_t tail = head;
+        // Drop the initially emitted atom from `cur`? Simpler: reuse `cur` for rep 0 if min >= 1 or wrap it directly!
+        if (min_n == 0u && !has_max) {
+            size_t out_j = mora_re_emit(ps->prog, MORA_RE_JMP);
+            size_t sp = mora_re_emit(ps->prog, MORA_RE_SPLIT);
+            ps->prog->insts[sp].out1 = greedy ? cur.entry : out_j;
+            ps->prog->insts[sp].out2 = greedy ? out_j : cur.entry;
+            mora_re_patch(ps->prog, head, sp);
+            mora_re_patch(ps->prog, cur.exit_jmp, sp);
+            cur.entry = head;
+            cur.exit_jmp = out_j;
+        } else if (min_n == 1u && !has_max) {
+            size_t out_j = mora_re_emit(ps->prog, MORA_RE_JMP);
+            size_t sp = mora_re_emit(ps->prog, MORA_RE_SPLIT);
+            ps->prog->insts[sp].out1 = greedy ? cur.entry : out_j;
+            ps->prog->insts[sp].out2 = greedy ? out_j : cur.entry;
+            mora_re_patch(ps->prog, head, cur.entry);
+            mora_re_patch(ps->prog, cur.exit_jmp, sp);
+            cur.entry = head;
+            cur.exit_jmp = out_j;
+        } else if (min_n == 0u && has_max && max_n == 1u) {
+            size_t out_j = mora_re_emit(ps->prog, MORA_RE_JMP);
+            size_t sp = mora_re_emit(ps->prog, MORA_RE_SPLIT);
+            ps->prog->insts[sp].out1 = greedy ? cur.entry : out_j;
+            ps->prog->insts[sp].out2 = greedy ? out_j : cur.entry;
+            mora_re_patch(ps->prog, head, sp);
+            mora_re_patch(ps->prog, cur.exit_jmp, out_j);
+            cur.entry = head;
+            cur.exit_jmp = out_j;
+        } else {
+            // General {min, max} using clean sub-slice re-compilation on `ps->p[a_start..a_end]`
+            // First emit `min_n` mandatory copies (reusing `cur` for first if min_n >= 1)
+            size_t used_first = 0u;
+            if (min_n >= 1u) {
+                mora_re_patch(ps->prog, tail, cur.entry);
+                tail = cur.exit_jmp;
+                used_first = 1u;
+            }
+            for (size_t r = used_first; r < min_n; r++) {
+                MoraReFrag cp = mora_re_clone_frag(ps->prog, ps->p, a_start, a_end);
+                mora_re_patch(ps->prog, tail, cp.entry);
+                tail = cp.exit_jmp;
+            }
+            if (!has_max) {
+                size_t out_j = mora_re_emit(ps->prog, MORA_RE_JMP);
+                MoraReFrag cp = mora_re_clone_frag(ps->prog, ps->p, a_start, a_end);
+                size_t sp = mora_re_emit(ps->prog, MORA_RE_SPLIT);
+                ps->prog->insts[sp].out1 = greedy ? cp.entry : out_j;
+                ps->prog->insts[sp].out2 = greedy ? out_j : cp.entry;
+                mora_re_patch(ps->prog, tail, sp);
+                mora_re_patch(ps->prog, cp.exit_jmp, sp);
+                tail = out_j;
+            } else {
+                size_t opt_c = max_n - min_n;
+                for (size_t r = 0u; r < opt_c; r++) {
+                    MoraReFrag cp = (r == 0u && used_first == 0u) ? cur : mora_re_clone_frag(ps->prog, ps->p, a_start, a_end);
+                    size_t out_j = mora_re_emit(ps->prog, MORA_RE_JMP);
+                    size_t sp = mora_re_emit(ps->prog, MORA_RE_SPLIT);
+                    ps->prog->insts[sp].out1 = greedy ? cp.entry : out_j;
+                    ps->prog->insts[sp].out2 = greedy ? out_j : cp.entry;
+                    mora_re_patch(ps->prog, tail, sp);
+                    mora_re_patch(ps->prog, cp.exit_jmp, out_j);
+                    tail = out_j;
+                }
+                if (min_n == 0u && opt_c == 0u) {
+                    // {0}
+                    tail = head;
+                }
+            }
+            cur.entry = head;
+            cur.exit_jmp = tail;
+        }
+    }
+    return cur;
+}
+
+static MoraReFrag mora_re_clone_frag(MoraReProg *prog, const char *pat, size_t start_pos, size_t end_pos) {
+    MoraReParser sub;
+    sub.p = pat;
+    sub.pos = start_pos;
+    sub.len = end_pos;
+    sub.next_group = MORA_RE_MAX_GROUPS; // non-capturing for extra {n,m} unrolls
+    sub.prog = prog;
+    // Wait: if inner has '(' group, don't fail on gid >= MAX_GROUPS; preserve non-capturing
+    size_t s0 = start_pos, s1 = end_pos;
+    return mora_re_parse_atom(&sub, &s0, &s1);
+}
+
+static MoraReFrag mora_re_parse_concat(MoraReParser *ps) {
+    size_t head = mora_re_emit(ps->prog, MORA_RE_JMP);
+    size_t tail = head;
+    while (ps->pos < ps->len) {
+        char ch = ps->p[ps->pos];
+        if (ch == ')' || ch == '|') break;
+        MoraReFrag item = mora_re_parse_quant(ps);
+        mora_re_patch(ps->prog, tail, item.entry);
+        tail = item.exit_jmp;
+    }
+    MoraReFrag f = {head, tail};
+    return f;
+}
+
+static MoraReFrag mora_re_parse_alt(MoraReParser *ps) {
+    MoraReFrag first = mora_re_parse_concat(ps);
+    if (ps->pos >= ps->len || ps->p[ps->pos] != '|') {
+        return first;
+    }
+    size_t out_j = mora_re_emit(ps->prog, MORA_RE_JMP);
+    mora_re_patch(ps->prog, first.exit_jmp, out_j);
+    size_t cur_entry = first.entry;
+    while (ps->pos < ps->len && ps->p[ps->pos] == '|') {
+        ps->pos++;
+        MoraReFrag br = mora_re_parse_concat(ps);
+        mora_re_patch(ps->prog, br.exit_jmp, out_j);
+        size_t sp = mora_re_emit(ps->prog, MORA_RE_SPLIT);
+        ps->prog->insts[sp].out1 = cur_entry;
+        ps->prog->insts[sp].out2 = br.entry;
+        cur_entry = sp;
+    }
+    MoraReFrag f = {cur_entry, out_j};
+    return f;
+}
+
+static MoraReProg mora_re_compile(const char *pattern) {
+    const char *p = pattern ? pattern : "";
+    MoraReProg prog;
+    prog.insts = NULL;
+    prog.len = 0u;
+    prog.cap = 0u;
+    prog.num_groups = 1u;
+    MoraReParser ps;
+    ps.p = p;
+    ps.pos = 0u;
+    ps.len = strlen(p);
+    ps.next_group = 1u;
+    ps.prog = &prog;
+
+    size_t s0 = mora_re_emit(&prog, MORA_RE_SAVE);
+    prog.insts[s0].slot = 0u;
+    MoraReFrag body = mora_re_parse_alt(&ps);
+    if (ps.pos < ps.len) mora_re_fail("tanda ')' penutup tanpa pembuka");
+    size_t s1 = mora_re_emit(&prog, MORA_RE_SAVE);
+    prog.insts[s1].slot = 1u;
+    size_t m = mora_re_emit(&prog, MORA_RE_MATCH);
+    mora_re_patch(&prog, s0, body.entry);
+    mora_re_patch(&prog, body.exit_jmp, s1);
+    mora_re_patch(&prog, s1, m);
+    prog.num_groups = ps.next_group;
+    return prog;
+}
+
+typedef struct {
+    size_t pc;
+    int64_t slots[MORA_RE_MAX_SLOTS];
+} MoraReThread;
+
+static void mora_re_add_thread(
+    const MoraReProg *prog,
+    MoraReThread *list,
+    size_t *list_len,
+    uint8_t *vis,
+    size_t pc,
+    const int64_t slots[MORA_RE_MAX_SLOTS],
+    size_t pos,
+    size_t text_len
+) {
+    if (vis[pc]) return;
+    vis[pc] = 1u;
+    const MoraReInst *in = &prog->insts[pc];
+    if (in->op == MORA_RE_JMP) {
+        mora_re_add_thread(prog, list, list_len, vis, in->out1, slots, pos, text_len);
+    } else if (in->op == MORA_RE_SPLIT) {
+        mora_re_add_thread(prog, list, list_len, vis, in->out1, slots, pos, text_len);
+        mora_re_add_thread(prog, list, list_len, vis, in->out2, slots, pos, text_len);
+    } else if (in->op == MORA_RE_SAVE) {
+        int64_t ns[MORA_RE_MAX_SLOTS];
+        memcpy(ns, slots, sizeof(ns));
+        if (in->slot < MORA_RE_MAX_SLOTS) ns[in->slot] = (int64_t)pos;
+        mora_re_add_thread(prog, list, list_len, vis, in->out1, ns, pos, text_len);
+    } else if (in->op == MORA_RE_ASSERT_START) {
+        if (pos == 0u) mora_re_add_thread(prog, list, list_len, vis, in->out1, slots, pos, text_len);
+    } else if (in->op == MORA_RE_ASSERT_END) {
+        if (pos == text_len) mora_re_add_thread(prog, list, list_len, vis, in->out1, slots, pos, text_len);
+    } else {
+        size_t idx = (*list_len)++;
+        list[idx].pc = pc;
+        memcpy(list[idx].slots, slots, sizeof(int64_t) * MORA_RE_MAX_SLOTS);
+    }
+}
+
+static bool mora_re_search_from(
+    const MoraReProg *prog,
+    const uint8_t *text,
+    size_t n,
+    size_t start_pos,
+    int64_t out_slots[MORA_RE_MAX_SLOTS]
+) {
+    MoraReThread *cur = (MoraReThread *)malloc(prog->len * sizeof(MoraReThread));
+    MoraReThread *next = (MoraReThread *)malloc(prog->len * sizeof(MoraReThread));
+    uint8_t *vis = (uint8_t *)malloc(prog->len);
+    if (!cur || !next || !vis) { fprintf(stderr, "mora native OOM (regex vm)\n"); exit(1); }
+
+    bool found_any = false;
+    for (size_t start = start_pos; start <= n; start++) {
+        if (n > 0u && start < n && ((text[start] & 0xC0u) == 0x80u)) continue;
+        size_t cur_len = 0u;
+        memset(vis, 0, prog->len);
+        int64_t init_slots[MORA_RE_MAX_SLOTS];
+        for (size_t k = 0u; k < MORA_RE_MAX_SLOTS; k++) init_slots[k] = -1;
+        mora_re_add_thread(prog, cur, &cur_len, vis, 0u, init_slots, start, n);
+
+        bool has_best = false;
+        int64_t best[MORA_RE_MAX_SLOTS];
+        size_t pos = start;
+        for (;;) {
+            size_t next_len = 0u;
+            memset(vis, 0, prog->len);
+            for (size_t ti = 0u; ti < cur_len; ti++) {
+                size_t pc = cur[ti].pc;
+                const MoraReInst *in = &prog->insts[pc];
+                if (in->op == MORA_RE_MATCH) {
+                    has_best = true;
+                    memcpy(best, cur[ti].slots, sizeof(best));
+                    break;
+                }
+                if (in->op == MORA_RE_BYTE && pos < n && mora_bm_has(in->bm, text[pos])) {
+                    mora_re_add_thread(prog, next, &next_len, vis, in->out1, cur[ti].slots, pos + 1u, n);
+                }
+            }
+            if (pos >= n || next_len == 0u) {
+                if (has_best) {
+                    memcpy(out_slots, best, sizeof(best));
+                    found_any = true;
+                }
+                break;
+            }
+            MoraReThread *tmp = cur; cur = next; next = tmp;
+            cur_len = next_len;
+            pos++;
+        }
+        if (found_any) break;
+    }
+
+    free(cur);
+    free(next);
+    free(vis);
+    return found_any;
+}
+
+static bool mora_regex_is_match(const char *pat, const char *text) {
+    MoraReProg prog = mora_re_compile(pat);
+    const char *t = text ? text : "";
+    int64_t slots[MORA_RE_MAX_SLOTS];
+    bool ok = mora_re_search_from(&prog, (const uint8_t *)t, strlen(t), 0u, slots);
+    free(prog.insts);
+    return ok;
+}
+
+static const char *mora_regex_find_raw(MoraArena *a, const char *pat, const char *text, bool *out_found) {
+    *out_found = false;
+    MoraReProg prog = mora_re_compile(pat);
+    const char *t = text ? text : "";
+    int64_t slots[MORA_RE_MAX_SLOTS];
+    if (!mora_re_search_from(&prog, (const uint8_t *)t, strlen(t), 0u, slots) || slots[0] < 0 || slots[1] < slots[0]) {
+        free(prog.insts);
+        return "";
+    }
+    free(prog.insts);
+    size_t len = (size_t)(slots[1] - slots[0]);
+    char *out = (char *)mora_arena_alloc(a, len + 1u);
+    if (len > 0u) memcpy(out, t + slots[0], len);
+    out[len] = '\0';
+    *out_found = true;
+    return out;
+}
+
+static MoraList mora_regex_find_all(MoraArena *a, const char *pat, const char *text) {
+    MoraReProg prog = mora_re_compile(pat);
+    const char *t = text ? text : "";
+    size_t n = strlen(t);
+    MoraList out = mora_list_new(sizeof(const char *), 0u);
+    size_t pos = 0u;
+    int64_t slots[MORA_RE_MAX_SLOTS];
+    while (pos <= n) {
+        if (!mora_re_search_from(&prog, (const uint8_t *)t, n, pos, slots) || slots[0] < 0 || slots[1] < slots[0]) {
+            break;
+        }
+        size_t s = (size_t)slots[0], e = (size_t)slots[1];
+        size_t slen = e - s;
+        char *seg = (char *)mora_arena_alloc(a, slen + 1u);
+        if (slen > 0u) memcpy(seg, t + s, slen);
+        seg[slen] = '\0';
+        mora_list_push_raw(&out, &seg, sizeof(const char *), NULL);
+        pos = (e > pos) ? e : (pos + 1u);
+    }
+    free(prog.insts);
+    return out;
+}
+
+static const char *mora_regex_replace(MoraArena *a, const char *pat, const char *text, const char *repl) {
+    MoraReProg prog = mora_re_compile(pat);
+    const char *t = text ? text : "";
+    const char *r = repl ? repl : "";
+    size_t n = strlen(t), rlen = strlen(r);
+    MoraStrBuf sb;
+    mora_sb_init(&sb);
+    size_t last = 0u, pos = 0u;
+    int64_t slots[MORA_RE_MAX_SLOTS];
+    while (pos <= n) {
+        if (!mora_re_search_from(&prog, (const uint8_t *)t, n, pos, slots) || slots[0] < 0 || slots[1] < slots[0]) {
+            break;
+        }
+        size_t s = (size_t)slots[0], e = (size_t)slots[1];
+        if (s > last) mora_sb_push_bytes(&sb, t + last, s - last);
+        size_t ri = 0u;
+        while (ri < rlen) {
+            if (r[ri] == '$' && ri + 1u < rlen) {
+                if (r[ri + 1u] == '$') {
+                    mora_sb_push_bytes(&sb, "$", 1u);
+                    ri += 2u;
+                    continue;
+                }
+                if (r[ri + 1u] >= '0' && r[ri + 1u] <= '9') {
+                    size_t g = (size_t)(r[ri + 1u] - '0');
+                    if (g < prog.num_groups && slots[g * 2u] >= 0 && slots[g * 2u + 1u] >= slots[g * 2u]) {
+                        size_t gs = (size_t)slots[g * 2u], ge = (size_t)slots[g * 2u + 1u];
+                        if (ge > gs) mora_sb_push_bytes(&sb, t + gs, ge - gs);
+                    }
+                    ri += 2u;
+                    continue;
+                }
+            }
+            mora_sb_push_bytes(&sb, &r[ri], 1u);
+            ri++;
+        }
+        last = e;
+        if (e > pos) {
+            pos = e;
+        } else {
+            if (e < n) mora_sb_push_bytes(&sb, t + e, 1u);
+            last = (e + 1u <= n) ? (e + 1u) : n;
+            pos = e + 1u;
+        }
+    }
+    if (last < n) mora_sb_push_bytes(&sb, t + last, n - last);
+    free(prog.insts);
+    return mora_sb_finish(a, &sb);
+}
+
+static MoraList mora_regex_captures_raw(MoraArena *a, const char *pat, const char *text, bool *out_found) {
+    *out_found = false;
+    MoraReProg prog = mora_re_compile(pat);
+    const char *t = text ? text : "";
+    int64_t slots[MORA_RE_MAX_SLOTS];
+    if (!mora_re_search_from(&prog, (const uint8_t *)t, strlen(t), 0u, slots)) {
+        free(prog.insts);
+        return mora_list_new(sizeof(const char *), 0u);
+    }
+    MoraList out = mora_list_new(sizeof(const char *), prog.num_groups);
+    const char **arr = (const char **)out.buf->data;
+    for (size_t g = 0u; g < prog.num_groups; g++) {
+        if (slots[g * 2u] >= 0 && slots[g * 2u + 1u] >= slots[g * 2u]) {
+            size_t gs = (size_t)slots[g * 2u], ge = (size_t)slots[g * 2u + 1u];
+            char *seg = (char *)mora_arena_alloc(a, ge - gs + 1u);
+            if (ge > gs) memcpy(seg, t + gs, ge - gs);
+            seg[ge - gs] = '\0';
+            arr[g] = seg;
+        } else {
+            arr[g] = "";
+        }
+    }
+    free(prog.insts);
+    *out_found = true;
+    return out;
+}

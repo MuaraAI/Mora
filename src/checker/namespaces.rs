@@ -1896,6 +1896,93 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[1], &Type::Str, "secret 'crypto.jwt_verify'", ctx);
                 Some(Type::Option(Box::new(Type::Str)))
             }
+            ("regex", "is_match" | "match") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'regex.{}' membutuhkan 2 argumen (pattern: str, text: str), ditemukan {}",
+                            method,
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "pattern 'regex'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "text 'regex'", ctx);
+                Some(Type::Bool)
+            }
+            ("regex", "find") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'regex.find' membutuhkan 2 argumen (pattern: str, text: str), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "pattern 'regex.find'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "text 'regex.find'", ctx);
+                Some(Type::Option(Box::new(Type::Str)))
+            }
+            ("regex", "find_all") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'regex.find_all' membutuhkan 2 argumen (pattern: str, text: str), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "pattern 'regex.find_all'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "text 'regex.find_all'", ctx);
+                Some(Type::List(Box::new(Type::Str)))
+            }
+            ("regex", "replace") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'regex.replace' membutuhkan 3 argumen (pattern: str, text: str, repl: str), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "pattern 'regex.replace'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "text 'regex.replace'", ctx);
+                self.expect_arg_type(&args[2], &Type::Str, "repl 'regex.replace'", ctx);
+                Some(Type::Str)
+            }
+            ("regex", "captures") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'regex.captures' membutuhkan 2 argumen (pattern: str, text: str), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "pattern 'regex.captures'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "text 'regex.captures'", ctx);
+                Some(Type::Option(Box::new(Type::List(Box::new(Type::Str)))))
+            }
             ("ffi", "null") => {
                 if !args.is_empty() {
                     self.error(

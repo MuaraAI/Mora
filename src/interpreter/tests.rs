@@ -1651,3 +1651,36 @@ fn main() {
             ]
         );
     }
+
+    #[test]
+    fn eval_regex_full_api() {
+        let src = r#"
+fn main() {
+    let m1 = regex.is_match("^\\d{2,4}-[a-z]+$", "123-abc")
+    let m2 = regex.match("^\\d+$", "12a")
+    let f1 = match regex.find("<.*?>", "<a><b>") {
+        Some(v) => v,
+        None => "none",
+    }
+    let f2 = match regex.find("xyz", "abc") {
+        Some(v) => v,
+        None => "none",
+    }
+    let all = regex.find_all("\\d+", "a1 b22 c333")
+    let rep = regex.replace("(\\w+)=(\\d+)", "x=1 y=2", "$2->$1($$)")
+    let caps = match regex.captures("(\\d+)-(\\w+)", "item 42-ok!") {
+        Some(cs) => cs[0] + "|" + cs[1] + "|" + cs[2],
+        None => "none",
+    }
+    print(str(m1) + "|" + str(m2) + "|" + f1 + "|" + f2 + "|" + str(all.len()) + "|" + all[1] + "|" + rep + "|" + caps)
+}
+"#;
+        let out = eval_code(src).expect("eval_regex_full_api");
+        assert_eq!(
+            out,
+            vec!["true|false|<a>|none|3|22|1->x($) 2->y($)|42-ok|42|ok"]
+        );
+
+        let err = eval_code("fn main() { let _x = regex.is_match(\"[unclosed\", \"a\") }\n");
+        assert!(err.is_err());
+    }

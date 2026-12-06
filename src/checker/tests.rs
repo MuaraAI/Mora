@@ -1802,3 +1802,48 @@ fn main() {
             codes::E0311_INVALID_CALL
         );
     }
+
+    #[test]
+    fn regex_namespace_typecheck() {
+        let src = r#"
+fn main() {
+    let a: bool = regex.is_match("[a-z]+\\d+", "abc123")
+    let b: bool = regex.match("^hello$", "hello")
+    let c: Option[str] = regex.find("\\d+", "id=42")
+    let d: list[str] = regex.find_all("\\d+", "10 and 20")
+    let e: str = regex.replace("(\\w+)=(\\d+)", "k=7", "$2:$1 $$")
+    let f: Option[list[str]] = regex.captures("(\\d+)-(\\w+)", "42-ok")
+    if a && b {
+        print(e)
+    }
+    match c {
+        Some(v) => print(v),
+        None => print("none"),
+    }
+    print(str(d.len()))
+    match f {
+        Some(cs) => print(cs[0]),
+        None => print("none"),
+    }
+}
+"#;
+        assert!(check_code(src).is_ok(), "unexpected errors: {:?}", check_code(src));
+
+        let bad_arity = "fn main() { let _x = regex.is_match(\"a\") }\n";
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_type = "fn main() { let _x = regex.find(123, \"abc\") }\n";
+        assert_eq!(
+            check_code(bad_type).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let bad_replace = "fn main() { let _x = regex.replace(\"a\", \"b\", 1) }\n";
+        assert_eq!(
+            check_code(bad_replace).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }

@@ -1629,11 +1629,16 @@ impl<'a> Parser<'a> {
 
     fn parse_field_postfix(&mut self, object: Expr) -> Option<Expr> {
         self.bump(); // '.'
-        let (field, field_span) = if self.current().kind == TokenKind::Spawn {
-            let tok = self.bump();
-            ("spawn".to_string(), tok.span)
-        } else {
-            self.expect_ident("nama field atau method")?
+        let (field, field_span) = match &self.current().kind {
+            TokenKind::Spawn => {
+                let tok = self.bump();
+                ("spawn".to_string(), tok.span)
+            }
+            TokenKind::Match => {
+                let tok = self.bump();
+                ("match".to_string(), tok.span)
+            }
+            _ => self.expect_ident("nama field atau method")?,
         };
         let span = object.span.merge(field_span);
         Some(Expr::new(

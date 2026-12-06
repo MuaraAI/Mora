@@ -34,6 +34,7 @@ pub mod mcp;
 pub mod module_loader;
 pub mod parser;
 pub mod py_bridge;
+pub mod regex_engine;
 pub mod runtime;
 #[cfg(feature = "cli")]
 pub mod store;

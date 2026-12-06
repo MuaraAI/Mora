@@ -747,6 +747,53 @@ pub(super) fn emit_stdlib_and_server_op(
                     );
                 }
             },
+            IrInstr::RegexOp { dst, op, args, .. } => match op {
+                crate::ir::RegexOpKind::IsMatch => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_regex_is_match(r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                crate::ir::RegexOpKind::Find => {
+                    let opt_ct = crate::codegen_native::sys_types::c_type_mode(
+                        &crate::ir::IrType::Option(Box::new(crate::ir::IrType::Str)),
+                        uses_autograd,
+                    );
+                    let _ = writeln!(
+                        out,
+                        "    {{ {} _ropt = {{0}}; bool _rf = false; const char *_rv = mora_regex_find_raw(&g_mora_sys_arena, r{}, r{}, &_rf); if (_rf) {{ _ropt.tag = 1u; _ropt.val = _rv; }} r{} = _ropt; }}",
+                        opt_ct, args[0].0, args[1].0, dst.0
+                    );
+                }
+                crate::ir::RegexOpKind::FindAll => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_regex_find_all(&g_mora_sys_arena, r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                crate::ir::RegexOpKind::Replace => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_regex_replace(&g_mora_sys_arena, r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0
+                    );
+                }
+                crate::ir::RegexOpKind::Captures => {
+                    let opt_ct = crate::codegen_native::sys_types::c_type_mode(
+                        &crate::ir::IrType::Option(Box::new(crate::ir::IrType::List(Box::new(
+                            crate::ir::IrType::Str,
+                        )))),
+                        uses_autograd,
+                    );
+                    let _ = writeln!(
+                        out,
+                        "    {{ {} _copt = {{0}}; bool _cf = false; MoraList _cv = mora_regex_captures_raw(&g_mora_sys_arena, r{}, r{}, &_cf); if (_cf) {{ _copt.tag = 1u; _copt.val = _cv; }} r{} = _copt; }}",
+                        opt_ct, args[0].0, args[1].0, dst.0
+                    );
+                }
+            },
             IrInstr::FfiOp { dst, op, arg } => match op {
                 crate::ir::FfiOpKind::Null => {
                     let _ = writeln!(out, "    r{} = NULL;", dst.0);

@@ -80,6 +80,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "delete_vec"
             )
             | ("crypto", "sha256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "ct_eq" | "random_hex" | "uuid4")
+            | ("regex", "is_match" | "match" | "find" | "find_all" | "replace" | "captures")
             | ("ffi", "null" | "is_null" | "to_int" | "from_int" | "callback")
             | ("autograd", "reset" | "track" | "detach" | "backward" | "grad")
             | ("py", "eval" | "call")
@@ -1332,6 +1333,88 @@ pub(super) fn call_namespace_sync(
                 .with_span(span)));
             };
             Some(Ok(verify_jwt_hs256(token.as_str(), secret.as_str())))
+        }
+        ("regex", "is_match" | "match") => {
+            let (Value::Str(pat), Value::Str(text)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new(
+                    "regex",
+                    "argumen regex.is_match harus (str, str)",
+                )
+                .with_span(span)));
+            };
+            Some(
+                crate::regex_engine::is_match(pat.as_str(), text.as_str())
+                    .map(Value::Bool)
+                    .map_err(|e| RuntimeError::new("regex", e).with_span(span)),
+            )
+        }
+        ("regex", "find") => {
+            let (Value::Str(pat), Value::Str(text)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new(
+                    "regex",
+                    "argumen regex.find harus (str, str)",
+                )
+                .with_span(span)));
+            };
+            Some(
+                crate::regex_engine::find(pat.as_str(), text.as_str())
+                    .map(|opt| Value::Option(opt.map(|s| Box::new(Value::Str(Rc::new(s))))))
+                    .map_err(|e| RuntimeError::new("regex", e).with_span(span)),
+            )
+        }
+        ("regex", "find_all") => {
+            let (Value::Str(pat), Value::Str(text)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new(
+                    "regex",
+                    "argumen regex.find_all harus (str, str)",
+                )
+                .with_span(span)));
+            };
+            Some(
+                crate::regex_engine::find_all(pat.as_str(), text.as_str())
+                    .map(|xs| {
+                        Value::List(Rc::new(
+                            xs.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
+                        ))
+                    })
+                    .map_err(|e| RuntimeError::new("regex", e).with_span(span)),
+            )
+        }
+        ("regex", "replace") => {
+            let (Value::Str(pat), Value::Str(text), Value::Str(repl)) =
+                (&args[0], &args[1], &args[2])
+            else {
+                return Some(Err(RuntimeError::new(
+                    "regex",
+                    "argumen regex.replace harus (str, str, str)",
+                )
+                .with_span(span)));
+            };
+            Some(
+                crate::regex_engine::replace(pat.as_str(), text.as_str(), repl.as_str())
+                    .map(|s| Value::Str(Rc::new(s)))
+                    .map_err(|e| RuntimeError::new("regex", e).with_span(span)),
+            )
+        }
+        ("regex", "captures") => {
+            let (Value::Str(pat), Value::Str(text)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new(
+                    "regex",
+                    "argumen regex.captures harus (str, str)",
+                )
+                .with_span(span)));
+            };
+            Some(
+                crate::regex_engine::captures(pat.as_str(), text.as_str())
+                    .map(|opt| {
+                        Value::Option(opt.map(|xs| {
+                            Box::new(Value::List(Rc::new(
+                                xs.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
+                            )))
+                        }))
+                    })
+                    .map_err(|e| RuntimeError::new("regex", e).with_span(span)),
+            )
         }
         ("ffi", "null") => Some(Ok(Value::Ptr(0))),
         ("ffi", "is_null") => match args.first() {

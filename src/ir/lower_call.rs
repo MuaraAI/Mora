@@ -491,6 +491,57 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (dst, out_sem);
                         }
+                        ("regex", member) => {
+                            let (op, out_sem, arg_expected): (RegexOpKind, Type, Vec<Option<Type>>) =
+                                match member {
+                                    "is_match" | "match" => (
+                                        RegexOpKind::IsMatch,
+                                        Type::Bool,
+                                        vec![Some(Type::Str), Some(Type::Str)],
+                                    ),
+                                    "find" => (
+                                        RegexOpKind::Find,
+                                        Type::Option(Box::new(Type::Str)),
+                                        vec![Some(Type::Str), Some(Type::Str)],
+                                    ),
+                                    "find_all" => (
+                                        RegexOpKind::FindAll,
+                                        Type::List(Box::new(Type::Str)),
+                                        vec![Some(Type::Str), Some(Type::Str)],
+                                    ),
+                                    "replace" => (
+                                        RegexOpKind::Replace,
+                                        Type::Str,
+                                        vec![Some(Type::Str), Some(Type::Str), Some(Type::Str)],
+                                    ),
+                                    "captures" => (
+                                        RegexOpKind::Captures,
+                                        Type::Option(Box::new(Type::List(Box::new(Type::Str)))),
+                                        vec![Some(Type::Str), Some(Type::Str)],
+                                    ),
+                                    _ => {
+                                        self.parent
+                                            .unsupported(span, &format!("regex.{}()", member));
+                                        return (self.alloc_reg(), Type::Void);
+                                    }
+                                };
+                            let mut arg_regs = Vec::with_capacity(args.len());
+                            for (i, a) in args.iter().enumerate() {
+                                let exp = arg_expected.get(i).and_then(|e| e.as_ref());
+                                let (r, _) = self.lower_expr_expected(a, exp);
+                                arg_regs.push(r);
+                            }
+                            let dst = self.alloc_reg();
+                            let out_ty = self.parent.type_to_ir(&out_sem, span);
+                            self.instrs.push(IrInstr::RegexOp {
+                                dst,
+                                op,
+                                args: arg_regs,
+                                out_ty,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
                         ("ffi", "callback") => {
                             let ExprKind::Ident(fn_name) = &args[0].kind else {
                                 self.parent.unsupported(span, "ffi.callback()");

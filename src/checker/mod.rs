@@ -230,6 +230,7 @@ impl<'a> Checker<'a> {
                 | "db"
                 | "time"
                 | "crypto"
+                | "regex"
                 | "os"
                 | "proc"
                 | "chan"

@@ -60,6 +60,7 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "str" => Some("`str` namespace: `str.split`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.trim`, `str.replace`, `str.slice`, `str.join`, `str.byte_at`, `str.from_byte`."),
         "time" => Some("`time` namespace: `time.now_ms`, `time.now_iso`, `time.sleep_ms`."),
         "crypto" => Some("`crypto` namespace: `crypto.sha256`, `crypto.sha1`, `crypto.hmac_sha256`, `crypto.jwt_sign`, `crypto.jwt_verify`, `crypto.ct_eq`, `crypto.random_hex`, `crypto.uuid4`."),
+        "regex" => Some("`regex` namespace: `regex.is_match`, `regex.match`, `regex.find`, `regex.find_all`, `regex.replace`, `regex.captures` (O(nm) Thompson NFA)."),
         "io" => Some("`io` namespace: `io.eprint`, `io.read_line`."),
         "os" => Some("`os` namespace: `os.args`, `os.exit`, `os.pid`, `os.chmod`, `os.signal_chan`."),
         "proc" => Some("`proc` namespace: `proc.run`, `proc.spawn`."),
@@ -131,6 +132,11 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("crypto", "hmac_sha256") => Some("```mora\ncrypto.hmac_sha256(key: str, msg: str) -> str\n```"),
         ("crypto", "jwt_sign") => Some("```mora\ncrypto.jwt_sign(payload_json: str, secret: str) -> str\n```"),
         ("crypto", "jwt_verify") => Some("```mora\ncrypto.jwt_verify(token: str, secret: str) -> Option[str]\n```"),
+        ("regex", "is_match") | ("regex", "match") => Some("```mora\nregex.is_match(pattern: str, text: str) -> bool\n```"),
+        ("regex", "find") => Some("```mora\nregex.find(pattern: str, text: str) -> Option[str]\n```"),
+        ("regex", "find_all") => Some("```mora\nregex.find_all(pattern: str, text: str) -> list[str]\n```"),
+        ("regex", "replace") => Some("```mora\nregex.replace(pattern: str, text: str, repl: str) -> str\n```"),
+        ("regex", "captures") => Some("```mora\nregex.captures(pattern: str, text: str) -> Option[list[str]]\n```"),
         ("ffi", "null") => Some("```mora\nffi.null() -> Ptr\n```"),
         ("ffi", "is_null") => Some("```mora\nffi.is_null(p: Ptr) -> bool\n```"),
         ("ffi", "to_int") => Some("```mora\nffi.to_int(p: Ptr) -> i64\n```"),
@@ -270,6 +276,14 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
             ("ct_eq", "crypto.ct_eq(a, b) -> bool"),
             ("random_hex", "crypto.random_hex(n_bytes) -> str"),
             ("uuid4", "crypto.uuid4() -> str"),
+        ],
+        "regex" => vec![
+            ("is_match", "regex.is_match(pattern, text) -> bool"),
+            ("match", "regex.match(pattern, text) -> bool"),
+            ("find", "regex.find(pattern, text) -> Option[str]"),
+            ("find_all", "regex.find_all(pattern, text) -> list[str]"),
+            ("replace", "regex.replace(pattern, text, repl) -> str"),
+            ("captures", "regex.captures(pattern, text) -> Option[list[str]]"),
         ],
         "ffi" => vec![
             ("null", "ffi.null() -> Ptr"),
@@ -414,6 +428,7 @@ pub(super) fn is_builtin_namespace(name: &str) -> bool {
             | "str"
             | "time"
             | "crypto"
+            | "regex"
             | "io"
             | "os"
             | "proc"

@@ -417,6 +417,27 @@ impl fmt::Display for CryptoOpKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegexOpKind {
+    IsMatch,
+    Find,
+    FindAll,
+    Replace,
+    Captures,
+}
+
+impl fmt::Display for RegexOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RegexOpKind::IsMatch => write!(f, "IS_MATCH"),
+            RegexOpKind::Find => write!(f, "FIND"),
+            RegexOpKind::FindAll => write!(f, "FIND_ALL"),
+            RegexOpKind::Replace => write!(f, "REPLACE"),
+            RegexOpKind::Captures => write!(f, "CAPTURES"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DbOpKind {
     Exec,
     ExecParams,
@@ -1005,6 +1026,13 @@ pub enum IrInstr {
     CryptoOp {
         dst: Reg,
         op: CryptoOpKind,
+        args: Vec<Reg>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    RegexOp {
+        dst: Reg,
+        op: RegexOpKind,
         args: Vec<Reg>,
         out_ty: IrType,
         region: ArenaRegion,

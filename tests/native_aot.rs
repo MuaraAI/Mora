@@ -2856,3 +2856,89 @@ fn main() {
         "a9993e364706816aba3e25717850c26c9cd0d89d\nf7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8\n{\"sub\":\"42\",\"role\":\"admin\"}|none|none\n"
     );
 }
+
+#[test]
+fn p42_native_aot_regex_full_parity() {
+    let dir = TempDirGuard::new("p42_regex_parity");
+    let src_path = dir.file("regex_parity.mr");
+    let bin_path = exe_file(&dir, "regex_parity_bin");
+
+    let src = r#"fn main() {
+    let m1 = regex.is_match("^\\d{2,4}-[a-z]+$", "123-abc")
+    let m2 = regex.match("^\\d+$", "12a")
+    print(str(m1) + " " + str(m2))
+
+    let f1 = match regex.find("<.*?>", "<a><b>") {
+        Some(v) => v,
+        None => "none",
+    }
+    let f2 = match regex.find("xyz", "abc") {
+        Some(v) => v,
+        None => "none",
+    }
+    print(f1 + "|" + f2)
+
+    let all = regex.find_all("\\d+", "a1 b22 c333")
+    print(str(all.len()) + " " + all[0] + " " + all[1] + " " + all[2])
+
+    let rep = regex.replace("(\\w+)=(\\d+)", "x=1 y=2", "$2->$1($$)")
+    print(rep)
+
+    let c1 = match regex.captures("(\\d+)-(\\w+)", "item 42-ok!") {
+        Some(cs) => cs[0] + "|" + cs[1] + "|" + cs[2],
+        None => "none",
+    }
+    let c2 = match regex.captures("(\\d+)-(\\w+)", "no-match") {
+        Some(cs) => cs[0],
+        None => "none",
+    }
+    print(c1 + "|" + c2)
+}
+"#;
+    fs::write(&src_path, src).expect("write regex_parity.mr");
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "true false\n<a>|none\n3 1 22 333\n1->x($) 2->y($)\n42-ok|42|ok|none\n"
+    );
+}
