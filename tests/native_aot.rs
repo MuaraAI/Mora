@@ -4075,3 +4075,874 @@ fn main() {{
         "hello aes-cbc-1234567890!|aes256|bad_pad|302|302!|abc123|1|2|200|proxied!\n"
     );
 }
+
+#[test]
+fn p53_native_aot_http_sse_server_and_socks5_parity() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let target_listener = TcpListener::bind("127.0.0.1:0").expect("bind target");
+    let target_port = target_listener.local_addr().unwrap().port();
+    target_listener.set_nonblocking(true).unwrap();
+
+    let socks_listener = TcpListener::bind("127.0.0.1:0").expect("bind socks");
+    let socks_port = socks_listener.local_addr().unwrap().port();
+    socks_listener.set_nonblocking(true).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_t = stop.clone();
+    let t_handle = std::thread::spawn(move || {
+        while !stop_t.load(Ordering::Relaxed) {
+            match target_listener.accept() {
+                Ok((mut s, _)) => {
+                    let _ = s.set_nonblocking(false);
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /upstream-sse ") {
+                        let body = "event: up\ndata: u1\n\ndata: u2\n\n";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    } else {
+                        let body = "socks5-ok";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let stop_s = stop.clone();
+    let s_handle = std::thread::spawn(move || {
+        while !stop_s.load(Ordering::Relaxed) {
+            match socks_listener.accept() {
+                Ok((mut c, _)) => {
+                    let _ = c.set_nonblocking(false);
+                    let mut g = [0u8; 3];
+                    if c.read_exact(&mut g).is_err() || g[0] != 0x05 {
+                        continue;
+                    }
+                    let _ = c.write_all(&[0x05, 0x00]);
+                    let mut hdr = [0u8; 4];
+                    if c.read_exact(&mut hdr).is_err() {
+                        continue;
+                    }
+                    let host = match hdr[3] {
+                        0x03 => {
+                            let mut lb = [0u8; 1];
+                            if c.read_exact(&mut lb).is_err() {
+                                continue;
+                            }
+                            let mut hb = vec![0u8; lb[0] as usize];
+                            if c.read_exact(&mut hb).is_err() {
+                                continue;
+                            }
+                            String::from_utf8_lossy(&hb).into_owned()
+                        }
+                        0x01 => {
+                            let mut ip = [0u8; 4];
+                            if c.read_exact(&mut ip).is_err() {
+                                continue;
+                            }
+                            format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])
+                        }
+                        _ => continue,
+                    };
+                    let mut pb = [0u8; 2];
+                    if c.read_exact(&mut pb).is_err() {
+                        continue;
+                    }
+                    let port = u16::from_be_bytes(pb);
+                    if let Ok(mut up) = std::net::TcpStream::connect((host.as_str(), port)) {
+                        let _ = c.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]);
+                        let mut c2 = c.try_clone().unwrap();
+                        let mut u2 = up.try_clone().unwrap();
+                        let t1 = std::thread::spawn(move || {
+                            let _ = std::io::copy(&mut c2, &mut up);
+                            let _ = up.shutdown(std::net::Shutdown::Write);
+                        });
+                        let _ = std::io::copy(&mut u2, &mut c);
+                        let _ = c.shutdown(std::net::Shutdown::Write);
+                        let _ = t1.join();
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let srv_port = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+
+    let dir = TempDirGuard::new("p53_native_aot");
+    let src_path = dir.file("p53_sse_socks5.mr");
+    let bin_path = exe_file(&dir, "p53_sse_socks5");
+
+    let src = format!(
+        r#"
+fn produce_direct(ch: chan[map[str, str]]) -> i64 {{
+    ch.send({{"event": "tick", "id": "1", "data": "d1"}})
+    ch.send({{"data": "d2"}})
+    ch.close()
+    return 0
+}}
+
+fn forward_sse(up: chan[map[str, str]], out_ch: chan[map[str, str]]) -> i64 {{
+    while true {{
+        match up.recv() {{
+            Some(ev) => {{ out_ch.send(ev) }},
+            None => {{ break }},
+        }}
+    }}
+    out_ch.close()
+    return 0
+}}
+
+fn handler(req: Request) -> Response {{
+    if req.path == "/stream" {{
+        let ch: chan[map[str, str]] = chan(8)
+        let _t = spawn produce_direct(ch)
+        return http.sse_response(ch, 200, {{"X-Stream": "live"}})
+    }}
+    if req.path == "/proxy-sse" {{
+        let up = http.sse("http://127.0.0.1:{target_port}/upstream-sse", {{"X-Test": "1"}})
+        let out_ch: chan[map[str, str]] = chan(8)
+        let _t = spawn forward_sse(up, out_ch)
+        return http.sse_response(out_ch)
+    }}
+    return http.response(200, "text/plain", "healthy")
+}}
+
+fn serve_bg(addr: str) -> i64 {{
+    http.serve(addr, handler)
+    return 0
+}}
+
+fn main() {{
+    let rx = http.request_ex("GET", "http://127.0.0.1:{target_port}/target", {{"X-Test": "1"}}, "", {{"proxy": "socks5://127.0.0.1:{socks_port}", "timeout_ms": "5000"}})
+    let _srv = spawn serve_bg("127.0.0.1:{srv_port}")
+    time.sleep_ms(120)
+
+    let ev1 = http.sse("http://127.0.0.1:{srv_port}/stream", {{"X-Test": "1"}})
+    var s1 = ""
+    while true {{
+        match ev1.recv() {{
+            Some(m) => {{ s1 = s1 + m.get("event", "message") + ":" + m.get("data", "") + ";" }},
+            None => {{ break }},
+        }}
+    }}
+
+    let ev2 = http.sse("http://127.0.0.1:{srv_port}/proxy-sse", {{"X-Test": "1"}})
+    var s2 = ""
+    while true {{
+        match ev2.recv() {{
+            Some(m) => {{ s2 = s2 + m.get("event", "message") + ":" + m.get("data", "") + ";" }},
+            None => {{ break }},
+        }}
+    }}
+
+    let h = http.request("GET", "http://127.0.0.1:{srv_port}/health")
+    print(str(rx.status) + "|" + rx.body + "|" + s1 + "|" + s2 + "|" + str(h.status) + "|" + h.body)
+    os.exit(0)
+}}
+"#,
+        target_port = target_port,
+        socks_port = socks_port,
+        srv_port = srv_port
+    );
+    fs::write(&src_path, src).expect("write p53_sse_socks5.mr");
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&interp.stdout),
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = t_handle.join();
+    let _ = s_handle.join();
+
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "200|socks5-ok|tick:d1;message:d2;|up:u1;message:u2;|200|healthy\n"
+    );
+}
+
+#[test]
+fn p54_native_aot_argon2id_and_p256_parity() {
+    let dir = TempDirGuard::new("p54_argon2_p256");
+    let src_path = dir.file("p54_crypto.mr");
+    let bin_path = exe_file(&dir, "p54_crypto");
+
+    let src = r#"
+fn main() {
+    let dk = crypto.argon2id(bytes.from_str("password"), bytes.from_str("somesalt"), 32, 2, 1, 32)
+    let priv_vec = "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721"
+    let pub_vec = "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299"
+    let sig = crypto.p256_sign(priv_vec, bytes.from_str("sample"))
+    let ok1 = crypto.p256_verify(pub_vec, bytes.from_str("sample"), sig)
+    let ok2 = crypto.p256_verify(pub_vec, bytes.from_str("tamper"), sig)
+
+    let k1 = crypto.p256_keypair()
+    let k2 = crypto.p256_keypair()
+    let s1 = crypto.p256_sign(k1["private"], bytes.from_str("mora"))
+    let ok3 = crypto.p256_verify(k1["public"], bytes.from_str("mora"), s1)
+    let e1 = crypto.p256_ecdh(k1["private"], k2["public"])
+    let e2 = crypto.p256_ecdh(k2["private"], k1["public"])
+
+    print(dk.to_hex() + "|" + sig.to_hex() + "|" + str(ok1) + "|" + str(ok2) + "|" + str(ok3) + "|" + str(e1 == e2) + "|" + str(len(e1)))
+}
+"#;
+    fs::write(&src_path, src).expect("write p54_crypto.mr");
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&interp.stdout),
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+
+    let n_out = String::from_utf8_lossy(&native.stdout);
+    let i_out = String::from_utf8_lossy(&interp.stdout);
+    assert_eq!(n_out, i_out);
+    assert!(
+        n_out.ends_with("|efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8|true|false|true|true|32\n"),
+        "unexpected output: {}",
+        n_out
+    );
+}
+
+#[test]
+fn p55_native_aot_term_fs_watch_and_walk_parallel_parity() {
+    let dir = TempDirGuard::new("p55_term_fs");
+    let walk_dir = dir.file("walk_root");
+    let sub_dir = walk_dir.join("sub");
+    fs::create_dir_all(&sub_dir).unwrap();
+    fs::write(walk_dir.join("a.txt"), "a").unwrap();
+    fs::write(sub_dir.join("b.txt"), "b").unwrap();
+
+    let watch_dir = dir.file("watch_root");
+    fs::create_dir_all(&watch_dir).unwrap();
+
+    let src_path = dir.file("p55.mr");
+    let bin_path = exe_file(&dir, "p55_native");
+
+    let walk_lit = walk_dir.to_string_lossy().replace('\\', "/");
+    let watch_lit = watch_dir.to_string_lossy().replace('\\', "/");
+
+    let src = format!(
+        r#"
+fn trigger_create(dir: str) -> i64 {{
+    time.sleep_ms(60)
+    fs.write(dir + "/created.txt", "hello")
+    return 0
+}}
+
+fn main() {{
+    let _tty = term.is_tty()
+    let sz = term.size()
+    let ev_none = term.read_event(5)
+    let walked = fs.walk_parallel("{walk_lit}", 4)
+
+    let events = fs.watch("{watch_lit}")
+    let t = spawn trigger_create("{watch_lit}")
+    var got_kind = "none"
+    select {{
+        events.recv() => ev {{
+            match ev {{
+                Some(m) => {{ got_kind = m["kind"] }},
+                None => {{ got_kind = "closed" }},
+            }}
+        }},
+        timeout(2000) => {{
+            got_kind = "timeout"
+        }},
+    }}
+    let _ = join(t)
+    events.close()
+
+    print(str(len(sz)) + "|" + str(sz[0] > 0) + "|" + str(sz[1] > 0) + "|" + str(ev_none.is_none()) + "|" + str(len(walked)) + "|" + got_kind)
+}}
+"#,
+        walk_lit = walk_lit,
+        watch_lit = watch_lit
+    );
+    fs::write(&src_path, src).expect("write p55.mr");
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&interp.stdout),
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let _ = fs::remove_file(watch_dir.join("created.txt"));
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "2|true|true|true|2|create\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn p56_native_aot_pty_and_select_parity() {
+    let dir = TempDirGuard::new("p56_pty_select");
+    let src_path = dir.file("p56.mr");
+    let bin_path = exe_file(&dir, "p56_native");
+
+    let src = r#"
+fn main() {
+    let p = pty.spawn("sh", ["-c", "echo pty_ready; read line; echo got:$line; exit 0"], 80, 24)
+    let pid_ok = pty.pid(p) > 0
+    var res_ok = false
+    let out = pty.output(p)
+
+    var saw_ready = false
+    var saw_got = false
+    var sent = false
+    var steps = 0
+    while steps < 20 {
+        steps = steps + 1
+        select {
+            out.recv() => chunk {
+                match chunk {
+                    Some(b) => {
+                        let s = b.to_str()
+                        if str.contains(s, "pty_ready") {
+                            saw_ready = true
+                            if !sent {
+                                res_ok = pty.resize(p, 100, 30)
+                                let _ = pty.write_str(p, "mora\n")
+                                sent = true
+                            }
+                        }
+                        if str.contains(s, "got:mora") {
+                            saw_got = true
+                            steps = 20
+                        }
+                    },
+                    None => { steps = 20 },
+                }
+            },
+            timeout(1500) => {
+                steps = 20
+            },
+        }
+    }
+    let ec = pty.wait(p, 2000)
+    out.close()
+    pty.close(p)
+    print(str(pid_ok) + "|" + str(res_ok) + "|" + str(saw_ready) + "|" + str(saw_got) + "|" + str(ec))
+}
+"#;
+    fs::write(&src_path, src).expect("write p56.mr");
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&interp.stdout),
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "true|true|true|true|0\n"
+    );
+}
+
+#[test]
+fn p57_native_aot_sys_hardware_mmap_safetensors_and_bpe_parity() {
+    let dir = TempDirGuard::new("p57_sys_ai");
+    let st_path = dir.file("weights.safetensors");
+    let src_path = dir.file("p57.mr");
+    let bin_path = exe_file(&dir, "p57_native");
+
+    let st_lit = st_path.to_string_lossy().replace('\\', "/");
+
+    let src = format!(
+        r#"
+fn main() {{
+    let hw = sys.hardware()
+    let dtypes = {{"w": "U8"}}
+    let shapes = {{"w": [4]}}
+    let tensors = {{"w": bytes.from_list([10, 20, 30, 40])}}
+    safetensors.save("{st_lit}", dtypes, shapes, tensors)
+    let hdr = safetensors.read_header("{st_lit}")
+    let mapped = fs.mmap("{st_lit}")
+    let wb = safetensors.load_bytes("{st_lit}", "w")
+
+    let vocab = {{"h": 0, "e": 1, "l": 2, "o": 3, "he": 4, "hel": 5, "lo": 6, "hello": 7}}
+    let merges = ["h e", "he l", "l o", "hel lo"]
+    let ids = tok.encode("hello", vocab, merges)
+    let dec = tok.decode(ids, vocab)
+
+    print(hw["os"] + "|" + hw["arch"] + "|" + hw["cpu_cores"] + "|" + hw["ram_mb"] + "|" + str(str.contains(hdr, "data_offsets")) + "|" + str(len(mapped) > 8) + "|" + wb.to_hex() + "|" + str(ids) + "|" + dec)
+}}
+"#,
+        st_lit = st_lit
+    );
+    fs::write(&src_path, src).expect("write p57.mr");
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&interp.stdout),
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+
+    let n_out = String::from_utf8_lossy(&native.stdout);
+    let i_out = String::from_utf8_lossy(&interp.stdout);
+    assert_eq!(n_out, i_out);
+    assert!(
+        n_out.ends_with("|true|true|0a141e28|[7]|hello\n"),
+        "unexpected output: {}",
+        n_out
+    );
+}
+
+#[test]
+fn p58_native_aot_staticlib_dlopen_bytes_ptr_and_starters() {
+    let dir = TempDirGuard::new("p58_staticlib_dlopen");
+    let lib_mr = dir.file("mora_math_lib.mr");
+    let lib_a = dir.file("libmora_math.a");
+    let lib_h = dir.file("mora_math.h");
+    let host_c = dir.file("host.c");
+    let host_bin = exe_file(&dir, "host_app");
+
+    fs::write(
+        &lib_mr,
+        r#"
+fn add_mul(a: i64, b: i64) -> i64 {
+    return (a + b) * 3
+}
+"#,
+    )
+    .unwrap();
+
+    let bld_lib = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--staticlib",
+            "--emit-header",
+            lib_h.to_str().unwrap(),
+            "-o",
+            lib_a.to_str().unwrap(),
+            lib_mr.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build staticlib");
+    assert!(
+        bld_lib.status.success(),
+        "staticlib build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&bld_lib.stdout),
+        String::from_utf8_lossy(&bld_lib.stderr)
+    );
+    assert!(lib_a.exists() && lib_h.exists());
+
+    fs::write(
+        &host_c,
+        format!(
+            r#"
+#include <stdio.h>
+#include "{}"
+int main(void) {{
+    printf("staticlib=%lld\n", (long long)mora_add_mul(4, 6));
+    return 0;
+}}
+"#,
+            lib_h.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+
+    let link_host = if cfg!(windows) && std::env::var("MORA_CC").is_err() {
+        if Command::new("cl").arg("/?").output().is_ok_and(|o| o.status.success()) {
+            Command::new("cl")
+                .arg("/nologo")
+                .arg(&host_c)
+                .arg(&lib_a)
+                .arg(format!("/Fe:{}", host_bin.display()))
+                .output()
+                .expect("link host with cl")
+        } else {
+            let cc = std::env::var("MORA_CC").unwrap_or_else(|_| "cc".to_string());
+            Command::new(&cc)
+                .arg(&host_c)
+                .arg(&lib_a)
+                .arg("-lm")
+                .arg("-lpthread")
+                .arg("-o")
+                .arg(&host_bin)
+                .output()
+                .expect("link host against staticlib")
+        }
+    } else {
+        let cc = std::env::var("MORA_CC").unwrap_or_else(|_| "cc".to_string());
+        Command::new(&cc)
+            .arg(&host_c)
+            .arg(&lib_a)
+            .arg("-lm")
+            .arg("-lpthread")
+            .arg("-o")
+            .arg(&host_bin)
+            .output()
+            .expect("link host against staticlib")
+    };
+    assert!(
+        link_host.status.success(),
+        "C host link failed: {}",
+        String::from_utf8_lossy(&link_host.stderr)
+    );
+    let host_out = Command::new(&host_bin).output().expect("run host_app");
+    assert!(host_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&host_out.stdout).trim(), "staticlib=30");
+
+    // 2. ffi.dlopen / dlsym / dlclose + ffi.bytes_ptr / bytes_from_ptr parity
+    let dl_mr = dir.file("p58_dl.mr");
+    let dl_bin = exe_file(&dir, "p58_dl_native");
+    let dl_lib = if cfg!(windows) { "ucrtbase.dll" } else { "" };
+    fs::write(
+        &dl_mr,
+        format!(
+            r#"
+fn main() {{
+    let b = bytes.from_str("mora-ffi")
+    let p = ffi.bytes_ptr(b)
+    let b2 = ffi.bytes_from_ptr(p, len(b))
+    let h = ffi.dlopen("{}")
+    let sym = ffi.dlsym(h, "strlen")
+    let ok_sym = !ffi.is_null(sym)
+    ffi.dlclose(h)
+    print(str(!ffi.is_null(p)) + "|" + b2.to_str() + "|" + str(ok_sym))
+}}
+"#,
+            dl_lib
+        ),
+    )
+    .unwrap();
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", dl_mr.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(interp.status.success(), "interp failed: {}", String::from_utf8_lossy(&interp.stderr));
+
+    let bld_dl = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["build", "--native", "-o", dl_bin.to_str().unwrap(), dl_mr.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(bld_dl.status.success(), "native build failed: {}", String::from_utf8_lossy(&bld_dl.stderr));
+
+    let native = Command::new(&dl_bin).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), String::from_utf8_lossy(&interp.stdout));
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "true|mora-ffi|true\n");
+
+    // 3. Verify all 6 official starter packages pass `mora check`
+    for pkg in ["redis", "postgres", "treesitter", "ghostty_vt", "whisper", "ffmpeg"] {
+        let pkg_path = format!("examples/packages/{}/main.mr", pkg);
+        let chk = Command::new(env!("CARGO_BIN_EXE_mora"))
+            .args(["check", &pkg_path])
+            .output()
+            .unwrap();
+        assert!(
+            chk.status.success(),
+            "starter package {} failed check: {}",
+            pkg,
+            String::from_utf8_lossy(&chk.stderr)
+        );
+    }
+}
+
+#[test]
+fn p59_native_aot_generics_and_traits_parity() {
+    let dir = TempDirGuard::new("p59_generics_traits");
+    let src_path = dir.file("generics_traits.mr");
+    let bin_path = exe_file(&dir, "generics_traits_bin");
+
+    fs::write(
+        &src_path,
+        r#"
+trait Printable {
+    fn render(self) -> str
+}
+
+schema User {
+    name: str,
+}
+
+impl Printable for User {
+    fn render(self) -> str {
+        return "User(" + self.name + ")"
+    }
+}
+
+schema Box[T] {
+    value: T,
+}
+
+impl[T] Box[T] {
+    fn new(v: T) -> Box[T] {
+        return Box[T] { value: v }
+    }
+    fn get(self) -> T {
+        return self.value
+    }
+}
+
+impl[T: Printable] Printable for Box[T] {
+    fn render(self) -> str {
+        return "Box[" + self.value.render() + "]"
+    }
+}
+
+fn identity[T](x: T) -> T {
+    return x
+}
+
+fn render_pair[T: Printable](a: T, b: T) -> str {
+    return a.render() + "&" + b.render()
+}
+
+fn main() {
+    let u = User { name: "Mora" }
+    let bi: Box[i64] = Box[i64]::new(42)
+    let bu: Box[User] = Box[User] { value: u }
+    let n: i64 = identity[i64](bi.get())
+    let s: str = identity[str]("ok")
+    let out = str(n) + "|" + s + "|" + bu.render() + "|" + render_pair[User](u, u)
+    print(out)
+}
+"#,
+    )
+    .unwrap();
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&interp.stdout),
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+
+    let n_out = String::from_utf8_lossy(&native.stdout);
+    let i_out = String::from_utf8_lossy(&interp.stdout);
+    assert_eq!(n_out, i_out);
+    assert_eq!(
+        n_out,
+        "42|ok|Box[User(Mora)]|User(Mora)&User(Mora)\n"
+    );
+}

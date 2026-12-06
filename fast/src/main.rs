@@ -31,6 +31,8 @@ pub mod ir;
 pub mod lexer;
 #[path = "../../src/module_loader.rs"]
 pub mod module_loader;
+#[path = "../../src/monomorph.rs"]
+pub mod monomorph;
 #[path = "../../src/parser.rs"]
 pub mod parser;
 #[path = "../../src/span.rs"]

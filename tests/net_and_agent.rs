@@ -2387,3 +2387,219 @@ fn main() {{
     assert_eq!(mcp_json["id"], json!(7));
     assert_eq!(mcp_json["result"]["content"][0]["text"], json!("pong:v5"));
 }
+
+#[test]
+fn p53_http_sse_response_and_socks5_proxy_interpreter() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target_port = target_listener.local_addr().unwrap().port();
+    target_listener.set_nonblocking(true).unwrap();
+
+    let socks_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let socks_port = socks_listener.local_addr().unwrap().port();
+    socks_listener.set_nonblocking(true).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_t = stop.clone();
+    let t_handle = std::thread::spawn(move || {
+        while !stop_t.load(Ordering::Relaxed) {
+            match target_listener.accept() {
+                Ok((mut s, _)) => {
+                    let _ = s.set_nonblocking(false);
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /upstream-sse ") {
+                        let body = "event: up\ndata: u1\n\ndata: u2\n\n";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    } else {
+                        let body = "socks5-ok";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let stop_s = stop.clone();
+    let s_handle = std::thread::spawn(move || {
+        while !stop_s.load(Ordering::Relaxed) {
+            match socks_listener.accept() {
+                Ok((mut c, _)) => {
+                    let _ = c.set_nonblocking(false);
+                    let mut g = [0u8; 3];
+                    if c.read_exact(&mut g).is_err() || g[0] != 0x05 {
+                        continue;
+                    }
+                    let _ = c.write_all(&[0x05, 0x00]);
+                    let mut hdr = [0u8; 4];
+                    if c.read_exact(&mut hdr).is_err() {
+                        continue;
+                    }
+                    let host = match hdr[3] {
+                        0x03 => {
+                            let mut lb = [0u8; 1];
+                            if c.read_exact(&mut lb).is_err() {
+                                continue;
+                            }
+                            let mut hb = vec![0u8; lb[0] as usize];
+                            if c.read_exact(&mut hb).is_err() {
+                                continue;
+                            }
+                            String::from_utf8_lossy(&hb).into_owned()
+                        }
+                        0x01 => {
+                            let mut ip = [0u8; 4];
+                            if c.read_exact(&mut ip).is_err() {
+                                continue;
+                            }
+                            format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])
+                        }
+                        _ => continue,
+                    };
+                    let mut pb = [0u8; 2];
+                    if c.read_exact(&mut pb).is_err() {
+                        continue;
+                    }
+                    let port = u16::from_be_bytes(pb);
+                    if let Ok(mut up) = std::net::TcpStream::connect((host.as_str(), port)) {
+                        let _ = c.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]);
+                        let mut c2 = c.try_clone().unwrap();
+                        let mut u2 = up.try_clone().unwrap();
+                        let t1 = std::thread::spawn(move || {
+                            let _ = std::io::copy(&mut c2, &mut up);
+                            let _ = up.shutdown(std::net::Shutdown::Write);
+                        });
+                        let _ = std::io::copy(&mut u2, &mut c);
+                        let _ = c.shutdown(std::net::Shutdown::Write);
+                        let _ = t1.join();
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let srv_port = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+
+    let dir = TempDirGuard::new("p53_interp");
+    let mr_path = dir.file("p53.mr");
+    let code = format!(
+        r#"
+fn produce_direct(ch: chan[map[str, str]]) -> i64 {{
+    ch.send({{"event": "tick", "id": "1", "data": "d1"}})
+    ch.send({{"data": "d2"}})
+    ch.close()
+    return 0
+}}
+
+fn forward_sse(up: chan[map[str, str]], out_ch: chan[map[str, str]]) -> i64 {{
+    while true {{
+        match up.recv() {{
+            Some(ev) => {{ out_ch.send(ev) }},
+            None => {{ break }},
+        }}
+    }}
+    out_ch.close()
+    return 0
+}}
+
+fn handler(req: Request) -> Response {{
+    if req.path == "/stream" {{
+        let ch: chan[map[str, str]] = chan(8)
+        let _t = spawn produce_direct(ch)
+        return http.sse_response(ch, 200, {{"X-Stream": "live"}})
+    }}
+    if req.path == "/proxy-sse" {{
+        let up = http.sse("http://127.0.0.1:{target_port}/upstream-sse", {{"X-Test": "1"}})
+        let out_ch: chan[map[str, str]] = chan(8)
+        let _t = spawn forward_sse(up, out_ch)
+        return http.sse_response(out_ch)
+    }}
+    return http.response(200, "text/plain", "healthy")
+}}
+
+fn serve_bg(addr: str) -> i64 {{
+    http.serve(addr, handler)
+    return 0
+}}
+
+fn main() {{
+    let rx = http.request_ex("GET", "http://127.0.0.1:{target_port}/target", {{"X-Test": "1"}}, "", {{"proxy": "socks5://127.0.0.1:{socks_port}", "timeout_ms": "5000"}})
+    let _srv = spawn serve_bg("127.0.0.1:{srv_port}")
+    time.sleep_ms(120)
+
+    let ev1 = http.sse("http://127.0.0.1:{srv_port}/stream", {{"X-Test": "1"}})
+    var s1 = ""
+    while true {{
+        match ev1.recv() {{
+            Some(m) => {{ s1 = s1 + m.get("event", "message") + ":" + m.get("data", "") + ";" }},
+            None => {{ break }},
+        }}
+    }}
+
+    let ev2 = http.sse("http://127.0.0.1:{srv_port}/proxy-sse", {{"X-Test": "1"}})
+    var s2 = ""
+    while true {{
+        match ev2.recv() {{
+            Some(m) => {{ s2 = s2 + m.get("event", "message") + ":" + m.get("data", "") + ";" }},
+            None => {{ break }},
+        }}
+    }}
+
+    let h = http.request("GET", "http://127.0.0.1:{srv_port}/health")
+    print(str(rx.status) + "|" + rx.body + "|" + s1 + "|" + s2 + "|" + str(h.status) + "|" + h.body)
+    os.exit(0)
+}}
+"#,
+        target_port = target_port,
+        socks_port = socks_port,
+        srv_port = srv_port
+    );
+    fs::write(&mr_path, code).unwrap();
+
+    let out = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr_path)
+        .output()
+        .unwrap();
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = t_handle.join();
+    let _ = s_handle.join();
+
+    assert!(
+        out.status.success(),
+        "p53 interp failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "200|socks5-ok|tick:d1;message:d2;|up:u1;message:u2;|200|healthy\n"
+    );
+}

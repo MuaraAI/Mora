@@ -79,6 +79,12 @@ fn collect_type_ann_info(ty: &TypeAnn, out: &mut DocAstIndex) {
             collect_type_ann_info(k, out);
             collect_type_ann_info(v, out);
         }
+        TypeAnn::Generic(name, args, sp) => {
+            out.named_type_refs.push((name.clone(), *sp));
+            for a in args {
+                collect_type_ann_info(a, out);
+            }
+        }
         TypeAnn::Named(name, sp) => out.named_type_refs.push((name.clone(), *sp)),
         TypeAnn::Tensor(dims, _) => {
             for d in dims {
@@ -130,6 +136,7 @@ fn walk_expr_for_index(
             name,
             name_span,
             fields,
+            ..
         } => {
             out.named_type_refs.push((name.clone(), *name_span));
             for (_, fspan, fexpr) in fields {
@@ -147,7 +154,7 @@ fn walk_expr_for_index(
             walk_expr_for_index(left, scopes, out);
             walk_expr_for_index(right, scopes, out);
         }
-        ExprKind::Call { callee, args } => {
+        ExprKind::Call { callee, args, .. } => {
             walk_expr_for_index(callee, scopes, out);
             for a in args {
                 walk_expr_for_index(a, scopes, out);
@@ -448,6 +455,10 @@ pub(super) fn index_program(prog: &Program) -> DocAstIndex {
                         collect_type_ann_info(ft, &mut out);
                     }
                 }
+            }
+            Item::Trait(tr) => {
+                out.top_decls
+                    .push((tr.name.clone(), TopSymbolKind::Schema, tr.name_span));
             }
             Item::Impl(imp) => {
                 out.named_type_refs.push((imp.target.clone(), imp.target_span));

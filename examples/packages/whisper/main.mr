@@ -1,0 +1,14 @@
+// Official Mora Starter Package: whisper.cpp C-ABI FFI Bindings
+
+extern fn whisper_init_from_file(path_model: str) -> Ptr
+extern fn whisper_free(ctx: Ptr)
+extern fn whisper_full_n_segments(ctx: Ptr) -> i64
+
+fn has_context(ctx: Ptr) -> bool {
+    return !ffi.is_null(ctx)
+}
+
+fn main() {
+    let ctx = ffi.null()
+    print("whisper_loaded=" + str(has_context(ctx)))
+}

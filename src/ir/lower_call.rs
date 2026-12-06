@@ -333,18 +333,25 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         }
                         ("fs", member) => {
                             let str_list_ty = Type::List(Box::new(Type::Str));
+                            let watch_chan_ty = Type::Chan(Box::new(Type::Map(
+                                Box::new(Type::Str),
+                                Box::new(Type::Str),
+                            )));
                             let (op, out_sem) = match member {
                                 "read" => (FsOpKind::Read, Type::Str),
                                 "write" => (FsOpKind::Write, Type::Void),
                                 "read_bytes" => (FsOpKind::ReadBytes, Type::Bytes),
                                 "write_bytes" => (FsOpKind::WriteBytes, Type::Void),
                                 "exists" => (FsOpKind::Exists, Type::Bool),
-                                "list_dir" => (FsOpKind::ListDir, str_list_ty),
+                                "list_dir" => (FsOpKind::ListDir, str_list_ty.clone()),
                                 "mkdir" => (FsOpKind::Mkdir, Type::Void),
                                 "remove" => (FsOpKind::Remove, Type::Void),
                                 "is_dir" => (FsOpKind::IsDir, Type::Bool),
                                 "file_size" => (FsOpKind::FileSize, Type::I64),
                                 "rename" => (FsOpKind::Rename, Type::Void),
+                                "watch" => (FsOpKind::Watch, watch_chan_ty),
+                                "walk_parallel" => (FsOpKind::WalkParallel, str_list_ty),
+                                "mmap" => (FsOpKind::Mmap, Type::Bytes),
                                 _ => {
                                     self.parent.unsupported(span, &format!("fs.{}()", member));
                                     return (self.alloc_reg(), Type::Void);
@@ -358,6 +365,148 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             let out_ir = self.parent.type_to_ir(&out_sem, span);
                             let dst = self.alloc_reg();
                             self.instrs.push(IrInstr::FsOp {
+                                dst,
+                                op,
+                                args: lowered_args,
+                                out_ty: out_ir,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
+                        ("term", member) => {
+                            let ev_opt_ty = Type::Option(Box::new(Type::Map(
+                                Box::new(Type::Str),
+                                Box::new(Type::Str),
+                            )));
+                            let i64_list_ty = Type::List(Box::new(Type::I64));
+                            let (op, out_sem) = match member {
+                                "is_tty" => (crate::ir::TermOpKind::IsTty, Type::Bool),
+                                "size" => (crate::ir::TermOpKind::Size, i64_list_ty),
+                                "enable_raw" => (crate::ir::TermOpKind::EnableRaw, Type::Bool),
+                                "disable_raw" => (crate::ir::TermOpKind::DisableRaw, Type::Void),
+                                "enter_alt_screen" => {
+                                    (crate::ir::TermOpKind::EnterAltScreen, Type::Void)
+                                }
+                                "leave_alt_screen" => {
+                                    (crate::ir::TermOpKind::LeaveAltScreen, Type::Void)
+                                }
+                                "read_event" => (crate::ir::TermOpKind::ReadEvent, ev_opt_ty),
+                                _ => {
+                                    self.parent.unsupported(span, &format!("term.{}()", member));
+                                    return (self.alloc_reg(), Type::Void);
+                                }
+                            };
+                            let mut lowered_args = Vec::with_capacity(args.len());
+                            for a in args {
+                                let (ar, _) = self.lower_expr(a);
+                                lowered_args.push(ar);
+                            }
+                            let out_ir = self.parent.type_to_ir(&out_sem, span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::TermOp {
+                                dst,
+                                op,
+                                args: lowered_args,
+                                out_ty: out_ir,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
+                        ("pty", member) => {
+                            let bytes_opt_ty = Type::Option(Box::new(Type::Bytes));
+                            let bytes_chan_ty = Type::Chan(Box::new(Type::Bytes));
+                            let i64_list_ty = Type::List(Box::new(Type::I64));
+                            let (op, out_sem) = match member {
+                                "spawn" => (crate::ir::PtyOpKind::Spawn, Type::I64),
+                                "read" => (crate::ir::PtyOpKind::Read, bytes_opt_ty),
+                                "write" => (crate::ir::PtyOpKind::Write, Type::I64),
+                                "write_str" => (crate::ir::PtyOpKind::WriteStr, Type::I64),
+                                "output" => (crate::ir::PtyOpKind::Output, bytes_chan_ty),
+                                "resize" => (crate::ir::PtyOpKind::Resize, Type::Bool),
+                                "pid" => (crate::ir::PtyOpKind::Pid, Type::I64),
+                                "is_alive" => (crate::ir::PtyOpKind::IsAlive, Type::Bool),
+                                "child_pids" => (crate::ir::PtyOpKind::ChildPids, i64_list_ty),
+                                "wait" => (crate::ir::PtyOpKind::Wait, Type::I64),
+                                "kill" => (crate::ir::PtyOpKind::Kill, Type::Void),
+                                "close" => (crate::ir::PtyOpKind::Close, Type::Void),
+                                _ => {
+                                    self.parent.unsupported(span, &format!("pty.{}()", member));
+                                    return (self.alloc_reg(), Type::Void);
+                                }
+                            };
+                            let mut lowered_args = Vec::with_capacity(args.len());
+                            for a in args {
+                                let (ar, _) = self.lower_expr(a);
+                                lowered_args.push(ar);
+                            }
+                            let out_ir = self.parent.type_to_ir(&out_sem, span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::PtyOp {
+                                dst,
+                                op,
+                                args: lowered_args,
+                                out_ty: out_ir,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
+                        ("sys", "hardware") => {
+                            let out_sem = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                            let out_ir = self.parent.type_to_ir(&out_sem, span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::SysAiOp {
+                                dst,
+                                op: crate::ir::SysAiOpKind::Hardware,
+                                args: vec![],
+                                out_ty: out_ir,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
+                        ("safetensors", member) => {
+                            let (op, out_sem) = match member {
+                                "read_header" => (crate::ir::SysAiOpKind::SafetensorsReadHeader, Type::Str),
+                                "load_bytes" => (crate::ir::SysAiOpKind::SafetensorsLoadBytes, Type::Bytes),
+                                "save" => (crate::ir::SysAiOpKind::SafetensorsSave, Type::Void),
+                                _ => {
+                                    self.parent.unsupported(span, &format!("safetensors.{}()", member));
+                                    return (self.alloc_reg(), Type::Void);
+                                }
+                            };
+                            let mut lowered_args = Vec::with_capacity(args.len());
+                            for a in args {
+                                let (ar, _) = self.lower_expr(a);
+                                lowered_args.push(ar);
+                            }
+                            let out_ir = self.parent.type_to_ir(&out_sem, span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::SysAiOp {
+                                dst,
+                                op,
+                                args: lowered_args,
+                                out_ty: out_ir,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
+                        ("tok", member) => {
+                            let i64_list_ty = Type::List(Box::new(Type::I64));
+                            let (op, out_sem) = match member {
+                                "encode" => (crate::ir::SysAiOpKind::TokEncode, i64_list_ty),
+                                "decode" => (crate::ir::SysAiOpKind::TokDecode, Type::Str),
+                                _ => {
+                                    self.parent.unsupported(span, &format!("tok.{}()", member));
+                                    return (self.alloc_reg(), Type::Void);
+                                }
+                            };
+                            let mut lowered_args = Vec::with_capacity(args.len());
+                            for a in args {
+                                let (ar, _) = self.lower_expr(a);
+                                lowered_args.push(ar);
+                            }
+                            let out_ir = self.parent.type_to_ir(&out_sem, span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::SysAiOp {
                                 dst,
                                 op,
                                 args: lowered_args,
@@ -600,6 +749,38 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                             Some(Type::I64),
                                         ],
                                     ),
+                                    "argon2id" => (
+                                        CryptoOpKind::Argon2id,
+                                        Type::Bytes,
+                                        vec![
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                            Some(Type::I64),
+                                            Some(Type::I64),
+                                            Some(Type::I64),
+                                            Some(Type::I64),
+                                        ],
+                                    ),
+                                    "p256_keypair" => (
+                                        CryptoOpKind::P256Keypair,
+                                        Type::Map(Box::new(Type::Str), Box::new(Type::Str)),
+                                        vec![],
+                                    ),
+                                    "p256_sign" => (
+                                        CryptoOpKind::P256Sign,
+                                        Type::Bytes,
+                                        vec![Some(Type::Str), Some(Type::Bytes)],
+                                    ),
+                                    "p256_verify" => (
+                                        CryptoOpKind::P256Verify,
+                                        Type::Bool,
+                                        vec![Some(Type::Str), Some(Type::Bytes), Some(Type::Bytes)],
+                                    ),
+                                    "p256_ecdh" => (
+                                        CryptoOpKind::P256Ecdh,
+                                        Type::Bytes,
+                                        vec![Some(Type::Str), Some(Type::Str)],
+                                    ),
                                     "aes_cbc_encrypt" => (
                                         CryptoOpKind::AesCbcEncrypt,
                                         Type::Bytes,
@@ -768,21 +949,27 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             return (dst, Type::Ptr);
                         }
                         ("ffi", member) => {
-                            let (op, out_sem, expected): (FfiOpKind, Type, Option<Type>) =
+                            let (op, out_sem, exp1, exp2): (FfiOpKind, Type, Option<Type>, Option<Type>) =
                                 match member {
-                                    "null" => (FfiOpKind::Null, Type::Ptr, None),
-                                    "is_null" => (FfiOpKind::IsNull, Type::Bool, Some(Type::Ptr)),
-                                    "to_int" => (FfiOpKind::ToInt, Type::I64, Some(Type::Ptr)),
-                                    "from_int" => (FfiOpKind::FromInt, Type::Ptr, Some(Type::I64)),
+                                    "null" => (FfiOpKind::Null, Type::Ptr, None, None),
+                                    "is_null" => (FfiOpKind::IsNull, Type::Bool, Some(Type::Ptr), None),
+                                    "to_int" => (FfiOpKind::ToInt, Type::I64, Some(Type::Ptr), None),
+                                    "from_int" => (FfiOpKind::FromInt, Type::Ptr, Some(Type::I64), None),
+                                    "dlopen" => (FfiOpKind::DlOpen, Type::Ptr, Some(Type::Str), None),
+                                    "dlsym" => (FfiOpKind::DlSym, Type::Ptr, Some(Type::Ptr), Some(Type::Str)),
+                                    "dlclose" => (FfiOpKind::DlClose, Type::Void, Some(Type::Ptr), None),
+                                    "bytes_ptr" => (FfiOpKind::BytesPtr, Type::Ptr, Some(Type::Bytes), None),
+                                    "bytes_from_ptr" => (FfiOpKind::BytesFromPtr, Type::Bytes, Some(Type::Ptr), Some(Type::I64)),
                                     _ => {
                                         self.parent
                                             .unsupported(span, &format!("ffi.{}()", member));
                                         return (self.alloc_reg(), Type::Void);
                                     }
                                 };
-                            let arg = expected.map(|exp| self.lower_expr_expected(&args[0], Some(&exp)).0);
+                            let arg = exp1.map(|e| self.lower_expr_expected(&args[0], Some(&e)).0);
+                            let arg2 = exp2.map(|e| self.lower_expr_expected(&args[1], Some(&e)).0);
                             let dst = self.alloc_reg();
-                            self.instrs.push(IrInstr::FfiOp { dst, op, arg });
+                            self.instrs.push(IrInstr::FfiOp { dst, op, arg, arg2 });
                             return (dst, out_sem);
                         }
                         ("http", "query_param") => {
@@ -1050,6 +1237,36 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 body,
                                 body_json_ty: Some(val_ir),
                                 headers: None,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Response);
+                        }
+                        ("http", "sse_response") => {
+                            let ev_ty = Type::Chan(Box::new(Type::Map(
+                                Box::new(Type::Str),
+                                Box::new(Type::Str),
+                            )));
+                            let (events, _) = self.lower_expr_expected(&args[0], Some(&ev_ty));
+                            let status = if args.len() >= 2 {
+                                let (sr, _) = self.lower_expr_expected(&args[1], Some(&Type::I64));
+                                Some(sr)
+                            } else {
+                                None
+                            };
+                            let headers = if args.len() == 3 {
+                                let hdr_map_ty =
+                                    Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                                let (hr, _) = self.lower_expr_expected(&args[2], Some(&hdr_map_ty));
+                                Some(hr)
+                            } else {
+                                None
+                            };
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpSseResponse {
+                                dst,
+                                events,
+                                status,
+                                headers,
                                 region: ArenaRegion::Frame,
                             });
                             return (dst, Type::Response);

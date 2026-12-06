@@ -844,6 +844,9 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::MapKeys { .. }
                 | IrInstr::MapValues { .. }
                 | IrInstr::FsOp { .. }
+                | IrInstr::TermOp { .. }
+                | IrInstr::PtyOp { .. }
+                | IrInstr::SysAiOp { .. }
                 | IrInstr::OsArgs { .. }
                 | IrInstr::OsExit { .. }
                 | IrInstr::OsPid { .. }
@@ -873,6 +876,7 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::TensorIndex { .. }
                 | IrInstr::HttpHeaderGet { .. }
                 | IrInstr::HttpMakeResponse { .. }
+                | IrInstr::HttpSseResponse { .. }
                 | IrInstr::HttpServe { .. }
                 | IrInstr::McpRegisterTool { .. }
                 | IrInstr::McpDispatchJsonrpc { .. }

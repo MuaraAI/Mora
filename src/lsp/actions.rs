@@ -66,7 +66,7 @@ pub(super) fn is_transpose_call(expr: &Expr) -> bool {
 }
 
 pub(super) fn tensor_ctor_parts(expr: &Expr) -> Option<(&str, &[Expr])> {
-    if let ExprKind::Call { callee, args } = &expr.kind {
+    if let ExprKind::Call { callee, args, .. } = &expr.kind {
         if let ExprKind::Ident(n) = &callee.kind {
             if matches!(n.as_str(), "zeros" | "ones" | "rand") {
                 return Some((n.as_str(), args.as_slice()));
@@ -158,7 +158,7 @@ pub(super) fn walk_exprs_collect<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
             walk_exprs_collect(left, out);
             walk_exprs_collect(right, out);
         }
-        ExprKind::Call { callee, args } => {
+        ExprKind::Call { callee, args, .. } => {
             walk_exprs_collect(callee, out);
             for a in args {
                 walk_exprs_collect(a, out);
@@ -237,7 +237,7 @@ pub(super) fn collect_all_exprs_in_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Ex
 }
 
 pub(super) fn infer_e0304_shape(value: &Expr) -> String {
-    if let ExprKind::Call { callee, args } = &value.kind {
+    if let ExprKind::Call { callee, args, .. } = &value.kind {
         match &callee.kind {
             ExprKind::Field { object, field, .. } => {
                 if let ExprKind::Ident(ns) = &object.kind {
@@ -568,7 +568,7 @@ impl LspServer {
                                 left,
                                 right,
                             } => Some((e.span, left.as_ref(), right.as_ref())),
-                            ExprKind::Call { callee, args }
+                            ExprKind::Call { callee, args, .. }
                                 if args.len() == 2
                                     && matches!(
                                         &callee.kind,

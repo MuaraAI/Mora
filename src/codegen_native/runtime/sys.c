@@ -1131,6 +1131,16 @@ static const char *mora_str_from_byte(MoraArena *a, int64_t b) {
     return buf;
 }
 
+static void *mora_ffi_bytes_ptr(MoraBytes b) {
+    if (b.len == 0u || !b.buf || !b.buf->data) return NULL;
+    return (void *)(b.buf->data + b.off);
+}
+
+static MoraBytes mora_ffi_bytes_from_ptr(void *ptr, int64_t len) {
+    if (!ptr || len <= 0) return mora_bytes_from_raw(NULL, 0u);
+    return mora_bytes_from_raw((const uint8_t *)ptr, (size_t)len);
+}
+
 static int64_t mora_str_to_i64(const char *s) {
     const char *ts = s ? s : "";
     while (*ts && mora_is_ws((unsigned char)*ts)) ts++;

@@ -52,6 +52,7 @@ fn symbol_belonging_to_doc(
             Item::ExternFn(ef) => ef.name_span,
             Item::Schema(s) => s.name_span,
             Item::Enum(e) => e.name_span,
+            Item::Trait(tr) => tr.name_span,
             Item::Impl(imp) => imp.target_span,
             Item::Test(t) => t.name_span,
             Item::Import(_) => continue,
@@ -120,6 +121,28 @@ fn symbol_belonging_to_doc(
                     "kind": 10,
                     "range": span_to_lsp_range(source, e.span, local_line),
                     "selectionRange": span_to_lsp_range(source, e.name_span, local_line),
+                    "children": children,
+                }));
+            }
+            Item::Trait(tr) => {
+                let children: Vec<Value> = tr
+                    .methods
+                    .iter()
+                    .map(|m| {
+                        let (_, mline) = source.locate_line(m.span.line);
+                        json!({
+                            "name": m.name,
+                            "kind": 6,
+                            "range": span_to_lsp_range(source, m.span, mline),
+                            "selectionRange": span_to_lsp_range(source, m.name_span, mline),
+                        })
+                    })
+                    .collect();
+                syms.push(json!({
+                    "name": tr.name,
+                    "kind": 11,
+                    "range": span_to_lsp_range(source, tr.span, local_line),
+                    "selectionRange": span_to_lsp_range(source, tr.name_span, local_line),
                     "children": children,
                 }));
             }
@@ -1173,6 +1196,7 @@ impl LspServer {
                     Item::ExternFn(ef) => (ef.name.clone(), 12, ef.name_span),
                     Item::Schema(s) => (s.name.clone(), 23, s.name_span),
                     Item::Enum(e) => (e.name.clone(), 10, e.name_span),
+                    Item::Trait(tr) => (tr.name.clone(), 11, tr.name_span),
                     Item::Test(t) => (format!("test \"{}\"", t.name), 12, t.name_span),
                     Item::Impl(imp) => (format!("impl {}", imp.target), 23, imp.target_span),
                     Item::Import(_) => continue,

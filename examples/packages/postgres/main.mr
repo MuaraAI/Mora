@@ -1,0 +1,21 @@
+// Official Mora Starter Package: PostgreSQL v3 Wire-Protocol Framing
+
+fn pg_encode_startup(user: str, database: str) -> Bytes {
+    let body = "user\0" + user + "\0database\0" + database + "\0\0"
+    let total_len = 8 + len(body)
+    var hdr = bytes.alloc(8)
+    hdr[0] = (total_len >> 24) & 255
+    hdr[1] = (total_len >> 16) & 255
+    hdr[2] = (total_len >> 8) & 255
+    hdr[3] = total_len & 255
+    hdr[4] = 0
+    hdr[5] = 3
+    hdr[6] = 0
+    hdr[7] = 0
+    return hdr + bytes.from_str(body)
+}
+
+fn main() {
+    let pkt = pg_encode_startup("postgres", "mora")
+    print("pg_startup_len=" + str(len(pkt)))
+}

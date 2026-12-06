@@ -1,14 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
+use tokio::io::AsyncWriteExt;
 use tokio::task::LocalSet;
 
 use crate::diagnostic::RuntimeError;
-use crate::runtime::{read_http_request_buffered, write_http_response_with_keep_alive};
+use crate::runtime::{
+    http_status_reason, read_http_request_buffered, write_http_response_with_keep_alive,
+};
 use crate::span::Span;
-use crate::value::{HttpResponse, Value};
+use crate::value::{ChanHandle, HttpResponse, Value};
+
+thread_local! {
+    static SSE_RESP_STREAMS: RefCell<(u64, HashMap<u64, ChanHandle>)> =
+        RefCell::new((1, HashMap::new()));
+}
+
+pub(crate) fn register_sse_response_stream(ch: ChanHandle) -> u64 {
+    SSE_RESP_STREAMS.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let id = guard.0;
+        guard.0 = guard.0.wrapping_add(1).max(1);
+        guard.1.insert(id, ch);
+        id
+    })
+}
+
+fn take_sse_response_stream(id: u64) -> Option<ChanHandle> {
+    SSE_RESP_STREAMS.with(|cell| cell.borrow_mut().1.remove(&id))
+}
 
 use super::{call_user_fn, BoxFut, SharedState, WorkerTemplate};
 
@@ -128,7 +152,7 @@ async fn serve_http_connection(
                     );
                 }
                 let req_val = Value::Request(Rc::new(req));
-                let resp = match call_user_fn(shared.clone(), &handler_name, vec![req_val], span)
+                let mut resp = match call_user_fn(shared.clone(), &handler_name, vec![req_val], span)
                     .await
                 {
                     Ok(Value::Response(resp)) => {
@@ -153,6 +177,91 @@ async fn serve_http_connection(
                         }
                     }
                 };
+                if let Some(sid_str) = resp.headers.remove("__mora_sse_stream_id") {
+                    if let Some(ch) = sid_str
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(take_sse_response_stream)
+                    {
+                        let mut head = format!(
+                            "HTTP/1.1 {} {}\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n",
+                            resp.status,
+                            http_status_reason(resp.status)
+                        );
+                        for (k, v) in &resp.headers {
+                            let kl = k.to_ascii_lowercase();
+                            if matches!(
+                                kl.as_str(),
+                                "content-length"
+                                    | "transfer-encoding"
+                                    | "connection"
+                                    | "content-type"
+                                    | "cache-control"
+                            ) {
+                                continue;
+                            }
+                            if !k.bytes().any(|b| matches!(b, b'\r' | b'\n'))
+                                && !v.bytes().any(|b| matches!(b, b'\r' | b'\n'))
+                            {
+                                head.push_str(k);
+                                head.push_str(": ");
+                                head.push_str(v);
+                                head.push_str("\r\n");
+                            }
+                        }
+                        head.push_str("\r\n");
+                        if stream.write_all(head.as_bytes()).await.is_err()
+                            || stream.flush().await.is_err()
+                        {
+                            ch.state.borrow_mut().closed = true;
+                            ch.recv_notify.notify_waiters();
+                            ch.send_notify.notify_waiters();
+                            break;
+                        }
+                        while let Some(ev_val) = super::calls::chan_recv_wait(&ch).await {
+                            let Value::Map(ev_map) = ev_val else {
+                                continue;
+                            };
+                            let mut frame = String::new();
+                            if let Some(Value::Str(ev)) = ev_map.get(&crate::value::MapKey::Str("event".to_string())) {
+                                if !ev.is_empty() {
+                                    frame.push_str("event: ");
+                                    frame.push_str(&ev.replace(['\r', '\n'], ""));
+                                    frame.push('\n');
+                                }
+                            }
+                            if let Some(Value::Str(idv)) = ev_map.get(&crate::value::MapKey::Str("id".to_string())) {
+                                if !idv.is_empty() {
+                                    frame.push_str("id: ");
+                                    frame.push_str(&idv.replace(['\r', '\n'], ""));
+                                    frame.push('\n');
+                                }
+                            }
+                            let data_str = match ev_map.get(&crate::value::MapKey::Str("data".to_string())) {
+                                Some(Value::Str(d)) => d.as_str(),
+                                _ => "",
+                            };
+                            for line in data_str.split('\n') {
+                                frame.push_str("data: ");
+                                frame.push_str(line.strip_suffix('\r').unwrap_or(line));
+                                frame.push('\n');
+                            }
+                            frame.push('\n');
+                            let chunk = format!("{:x}\r\n{}\r\n", frame.len(), frame);
+                            if stream.write_all(chunk.as_bytes()).await.is_err()
+                                || stream.flush().await.is_err()
+                            {
+                                ch.state.borrow_mut().closed = true;
+                                ch.recv_notify.notify_waiters();
+                                ch.send_notify.notify_waiters();
+                                break;
+                            }
+                        }
+                        let _ = stream.write_all(b"0\r\n\r\n").await;
+                        let _ = stream.flush().await;
+                        break;
+                    }
+                }
                 if write_http_response_with_keep_alive(&mut stream, &resp, keep_alive)
                     .await
                     .is_err()

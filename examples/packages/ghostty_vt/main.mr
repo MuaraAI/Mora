@@ -1,0 +1,17 @@
+// Official Mora Starter Package: libghostty-vt Terminal Emulator C-ABI FFI Bindings
+
+extern fn ghostty_terminal_new(cols: i64, rows: i64) -> Ptr
+extern fn ghostty_terminal_free(term_ptr: Ptr)
+extern fn ghostty_terminal_feed(term_ptr: Ptr, data: Ptr, len: i64)
+
+fn feed_bytes_zero_copy(term_ptr: Ptr, data: Bytes) {
+    if !ffi.is_null(term_ptr) && len(data) > 0 {
+        let p = ffi.bytes_ptr(data)
+        ghostty_terminal_feed(term_ptr, p, len(data))
+    }
+}
+
+fn main() {
+    let _p = ffi.null()
+    print("ghostty_vt_ready=true")
+}

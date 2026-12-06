@@ -798,6 +798,7 @@ impl<'a> Lexer<'a> {
             "schema" => TokenKind::Schema,
             "enum" => TokenKind::Enum,
             "impl" => TokenKind::Impl,
+            "trait" => TokenKind::Trait,
             "match" => TokenKind::Match,
             "try" => TokenKind::Try,
             "catch" => TokenKind::Catch,

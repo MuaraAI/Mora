@@ -2238,7 +2238,6 @@ static MoraBytes mora_crypto_pbkdf2_sha256(
     free(dk);
     return res;
 }
-
 static uint32_t mora_salsa_rotl32(uint32_t v, int s) {
     return (v << s) | (v >> (32 - s));
 }
@@ -2362,6 +2361,765 @@ static MoraBytes mora_crypto_scrypt(
     MoraBytes res = mora_bytes_from_raw(dk, out_len);
     free(dk);
     return res;
+}
+
+/* ==== RFC 9106 Argon2id + RFC 7693 BLAKE2b ==== */
+static const uint64_t MORA_BLAKE2B_IV[8] = {
+    0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL, 0x3c6ef372fe94f82bULL, 0xa54ff53a5f1d36f1ULL,
+    0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL, 0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL
+};
+
+static const uint8_t MORA_BLAKE2B_SIGMA[10][16] = {
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+    {14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3},
+    {11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4},
+    {7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8},
+    {9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13},
+    {2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9},
+    {12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11},
+    {13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10},
+    {6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5},
+    {10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0}
+};
+
+static uint64_t mora_rotr64(uint64_t x, unsigned n) {
+    return (x >> n) | (x << (64u - n));
+}
+
+static uint64_t mora_load_le64(const uint8_t *p) {
+    return ((uint64_t)p[0]) |
+           ((uint64_t)p[1] << 8) |
+           ((uint64_t)p[2] << 16) |
+           ((uint64_t)p[3] << 24) |
+           ((uint64_t)p[4] << 32) |
+           ((uint64_t)p[5] << 40) |
+           ((uint64_t)p[6] << 48) |
+           ((uint64_t)p[7] << 56);
+}
+
+static void mora_store_le64(uint8_t *p, uint64_t v) {
+    p[0] = (uint8_t)(v & 0xffu);
+    p[1] = (uint8_t)((v >> 8) & 0xffu);
+    p[2] = (uint8_t)((v >> 16) & 0xffu);
+    p[3] = (uint8_t)((v >> 24) & 0xffu);
+    p[4] = (uint8_t)((v >> 32) & 0xffu);
+    p[5] = (uint8_t)((v >> 40) & 0xffu);
+    p[6] = (uint8_t)((v >> 48) & 0xffu);
+    p[7] = (uint8_t)((v >> 56) & 0xffu);
+}
+
+static void mora_store_le32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xffu);
+    p[1] = (uint8_t)((v >> 8) & 0xffu);
+    p[2] = (uint8_t)((v >> 16) & 0xffu);
+    p[3] = (uint8_t)((v >> 24) & 0xffu);
+}
+
+static void mora_blake2b_g(uint64_t v[16], size_t a, size_t b, size_t c, size_t d, uint64_t x, uint64_t y) {
+    v[a] = v[a] + v[b] + x;
+    v[d] = mora_rotr64(v[d] ^ v[a], 32u);
+    v[c] = v[c] + v[d];
+    v[b] = mora_rotr64(v[b] ^ v[c], 24u);
+    v[a] = v[a] + v[b] + y;
+    v[d] = mora_rotr64(v[d] ^ v[a], 16u);
+    v[c] = v[c] + v[d];
+    v[b] = mora_rotr64(v[b] ^ v[c], 63u);
+}
+
+static void mora_blake2b_compress(uint64_t h[8], const uint8_t block[128], uint64_t t_lo, uint64_t t_hi, bool last) {
+    uint64_t m[16];
+    for (size_t i = 0u; i < 16u; i++) m[i] = mora_load_le64(block + i * 8u);
+    uint64_t v[16];
+    for (size_t i = 0u; i < 8u; i++) {
+        v[i] = h[i];
+        v[i + 8u] = MORA_BLAKE2B_IV[i];
+    }
+    v[12] ^= t_lo;
+    v[13] ^= t_hi;
+    if (last) v[14] = ~v[14];
+    for (size_t r = 0u; r < 12u; r++) {
+        const uint8_t *s = MORA_BLAKE2B_SIGMA[r % 10u];
+        mora_blake2b_g(v, 0u, 4u, 8u, 12u, m[s[0]], m[s[1]]);
+        mora_blake2b_g(v, 1u, 5u, 9u, 13u, m[s[2]], m[s[3]]);
+        mora_blake2b_g(v, 2u, 6u, 10u, 14u, m[s[4]], m[s[5]]);
+        mora_blake2b_g(v, 3u, 7u, 11u, 15u, m[s[6]], m[s[7]]);
+        mora_blake2b_g(v, 0u, 5u, 10u, 15u, m[s[8]], m[s[9]]);
+        mora_blake2b_g(v, 1u, 6u, 11u, 12u, m[s[10]], m[s[11]]);
+        mora_blake2b_g(v, 2u, 7u, 8u, 13u, m[s[12]], m[s[13]]);
+        mora_blake2b_g(v, 3u, 4u, 9u, 14u, m[s[14]], m[s[15]]);
+    }
+    for (size_t i = 0u; i < 8u; i++) h[i] ^= v[i] ^ v[i + 8u];
+}
+
+static void mora_blake2b(const uint8_t *data, size_t len, uint8_t *out, size_t out_len) {
+    uint64_t h[8];
+    for (size_t i = 0u; i < 8u; i++) h[i] = MORA_BLAKE2B_IV[i];
+    h[0] ^= 0x01010000ULL ^ (uint64_t)out_len;
+    size_t off = 0u;
+    uint64_t t_lo = 0ULL;
+    while (len - off > 128u) {
+        t_lo += 128ULL;
+        mora_blake2b_compress(h, data + off, t_lo, 0ULL, false);
+        off += 128u;
+    }
+    uint8_t last_blk[128];
+    memset(last_blk, 0, sizeof(last_blk));
+    size_t rem = len - off;
+    if (rem > 0u) memcpy(last_blk, data + off, rem);
+    t_lo += (uint64_t)rem;
+    mora_blake2b_compress(h, last_blk, t_lo, 0ULL, true);
+    uint8_t full[64];
+    for (size_t i = 0u; i < 8u; i++) mora_store_le64(full + i * 8u, h[i]);
+    memcpy(out, full, out_len);
+}
+
+static void mora_argon2_h_prime(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len) {
+    uint8_t *buf = (uint8_t *)malloc(4u + in_len);
+    if (!buf) { fprintf(stderr, "mora native OOM (argon2 h')\n"); exit(1); }
+    mora_store_le32(buf, (uint32_t)out_len);
+    if (in_len > 0u) memcpy(buf + 4u, in, in_len);
+    if (out_len <= 64u) {
+        mora_blake2b(buf, 4u + in_len, out, out_len);
+        free(buf);
+        return;
+    }
+    size_t r = ((out_len + 31u) / 32u) - 2u;
+    uint8_t vi[64];
+    mora_blake2b(buf, 4u + in_len, vi, 64u);
+    free(buf);
+    memcpy(out, vi, 32u);
+    size_t pos = 32u;
+    for (size_t i = 2u; i <= r; i++) {
+        uint8_t next[64];
+        mora_blake2b(vi, 64u, next, 64u);
+        memcpy(vi, next, 64u);
+        memcpy(out + pos, vi, 32u);
+        pos += 32u;
+    }
+    size_t tail = out_len - 32u * r;
+    mora_blake2b(vi, 64u, out + pos, tail);
+}
+
+static uint64_t mora_a2_f(uint64_t x, uint64_t y) {
+    uint64_t x_lo = x & 0xffffffffULL;
+    uint64_t y_lo = y & 0xffffffffULL;
+    return x + y + 2ULL * (x_lo * y_lo);
+}
+
+static void mora_a2_gb(uint64_t *v, size_t a, size_t b, size_t c, size_t d) {
+    v[a] = mora_a2_f(v[a], v[b]);
+    v[d] = mora_rotr64(v[d] ^ v[a], 32u);
+    v[c] = mora_a2_f(v[c], v[d]);
+    v[b] = mora_rotr64(v[b] ^ v[c], 24u);
+    v[a] = mora_a2_f(v[a], v[b]);
+    v[d] = mora_rotr64(v[d] ^ v[a], 16u);
+    v[c] = mora_a2_f(v[c], v[d]);
+    v[b] = mora_rotr64(v[b] ^ v[c], 63u);
+}
+
+static void mora_a2_p(uint64_t v[16]) {
+    mora_a2_gb(v, 0u, 4u, 8u, 12u);
+    mora_a2_gb(v, 1u, 5u, 9u, 13u);
+    mora_a2_gb(v, 2u, 6u, 10u, 14u);
+    mora_a2_gb(v, 3u, 7u, 11u, 15u);
+    mora_a2_gb(v, 0u, 5u, 10u, 15u);
+    mora_a2_gb(v, 1u, 6u, 11u, 12u);
+    mora_a2_gb(v, 2u, 7u, 8u, 13u);
+    mora_a2_gb(v, 3u, 4u, 9u, 14u);
+}
+
+static void mora_a2_g(const uint64_t x[128], const uint64_t y[128], uint64_t out[128]) {
+    uint64_t r[128];
+    uint64_t z[128];
+    for (size_t i = 0u; i < 128u; i++) {
+        r[i] = x[i] ^ y[i];
+        z[i] = r[i];
+    }
+    for (size_t row = 0u; row < 8u; row++) {
+        mora_a2_p(z + row * 16u);
+    }
+    for (size_t col = 0u; col < 8u; col++) {
+        uint64_t tmp[16];
+        for (size_t row = 0u; row < 8u; row++) {
+            tmp[row * 2u] = z[row * 16u + col * 2u];
+            tmp[row * 2u + 1u] = z[row * 16u + col * 2u + 1u];
+        }
+        mora_a2_p(tmp);
+        for (size_t row = 0u; row < 8u; row++) {
+            z[row * 16u + col * 2u] = tmp[row * 2u];
+            z[row * 16u + col * 2u + 1u] = tmp[row * 2u + 1u];
+        }
+    }
+    for (size_t i = 0u; i < 128u; i++) out[i] = z[i] ^ r[i];
+}
+
+static MoraBytes mora_crypto_argon2id(
+    MoraBytes password,
+    MoraBytes salt,
+    int64_t mem_kib_i,
+    int64_t iters_i,
+    int64_t par_i,
+    int64_t out_len_i
+) {
+    if (par_i <= 0 || iters_i <= 0 || mem_kib_i < 8 * par_i || mem_kib_i > 262144 || out_len_i < 4 || out_len_i > 1024) {
+        fprintf(stderr, "error[E0401]: parameter 'crypto.argon2id' tidak valid\n");
+        exit(1);
+    }
+    size_t mem_kib = (size_t)mem_kib_i;
+    size_t iters = (size_t)iters_i;
+    size_t par = (size_t)par_i;
+    size_t out_len = (size_t)out_len_i;
+    const uint8_t *pw = (password.len > 0u && password.buf && password.buf->data) ? (password.buf->data + password.off) : (const uint8_t *)"";
+    const uint8_t *sp = (salt.len > 0u && salt.buf && salt.buf->data) ? (salt.buf->data + salt.off) : (const uint8_t *)"";
+
+    size_t m_prime = 4u * par * (mem_kib / (4u * par));
+    size_t q = m_prime / par;
+    size_t seg_len = q / 4u;
+
+    size_t h0_in_len = 40u + password.len + salt.len;
+    uint8_t *h0_in = (uint8_t *)malloc(h0_in_len);
+    if (!h0_in) { fprintf(stderr, "mora native OOM (argon2 h0)\n"); exit(1); }
+    mora_store_le32(h0_in + 0u, (uint32_t)par);
+    mora_store_le32(h0_in + 4u, (uint32_t)out_len);
+    mora_store_le32(h0_in + 8u, (uint32_t)mem_kib);
+    mora_store_le32(h0_in + 12u, (uint32_t)iters);
+    mora_store_le32(h0_in + 16u, 0x13u);
+    mora_store_le32(h0_in + 20u, 2u);
+    mora_store_le32(h0_in + 24u, (uint32_t)password.len);
+    if (password.len > 0u) memcpy(h0_in + 28u, pw, password.len);
+    size_t pos = 28u + password.len;
+    mora_store_le32(h0_in + pos, (uint32_t)salt.len);
+    pos += 4u;
+    if (salt.len > 0u) memcpy(h0_in + pos, sp, salt.len);
+    pos += salt.len;
+    mora_store_le32(h0_in + pos, 0u);
+    mora_store_le32(h0_in + pos + 4u, 0u);
+
+    uint8_t h0[64];
+    mora_blake2b(h0_in, h0_in_len, h0, 64u);
+    free(h0_in);
+
+    uint64_t *blocks = (uint64_t *)calloc(m_prime * 128u, sizeof(uint64_t));
+    if (!blocks) { fprintf(stderr, "mora native OOM (argon2 mem)\n"); exit(1); }
+
+    for (size_t lane = 0u; lane < par; lane++) {
+        for (uint32_t idx = 0u; idx < 2u; idx++) {
+            uint8_t seed[72];
+            memcpy(seed, h0, 64u);
+            mora_store_le32(seed + 64u, idx);
+            mora_store_le32(seed + 68u, (uint32_t)lane);
+            uint8_t b_raw[1024];
+            mora_argon2_h_prime(seed, 72u, b_raw, 1024u);
+            uint64_t *dst_b = blocks + (lane * q + idx) * 128u;
+            for (size_t w = 0u; w < 128u; w++) dst_b[w] = mora_load_le64(b_raw + w * 8u);
+        }
+    }
+
+    uint64_t zero_blk[128];
+    memset(zero_blk, 0, sizeof(zero_blk));
+    for (size_t pass = 0u; pass < iters; pass++) {
+        for (size_t slice = 0u; slice < 4u; slice++) {
+            bool data_indep = (pass == 0u && slice < 2u);
+            for (size_t lane = 0u; lane < par; lane++) {
+                uint64_t addr_ctr = 0ULL;
+                uint64_t addr_blk[128];
+                memset(addr_blk, 0, sizeof(addr_blk));
+                size_t start_idx = (pass == 0u && slice == 0u) ? 2u : 0u;
+                for (size_t index = start_idx; index < seg_len; index++) {
+                    size_t cur_col = slice * seg_len + index;
+                    size_t prev_col = (cur_col == 0u) ? (q - 1u) : (cur_col - 1u);
+                    uint64_t j1, j2;
+                    if (data_indep) {
+                        size_t slot = index % 128u;
+                        if (slot == 0u || (pass == 0u && slice == 0u && index == 2u)) {
+                            addr_ctr++;
+                            uint64_t inp[128];
+                            memset(inp, 0, sizeof(inp));
+                            inp[0] = (uint64_t)pass;
+                            inp[1] = (uint64_t)lane;
+                            inp[2] = (uint64_t)slice;
+                            inp[3] = (uint64_t)m_prime;
+                            inp[4] = (uint64_t)iters;
+                            inp[5] = 2ULL;
+                            inp[6] = addr_ctr;
+                            uint64_t t1[128];
+                            mora_a2_g(zero_blk, inp, t1);
+                            mora_a2_g(zero_blk, t1, addr_blk);
+                        }
+                        uint64_t w = addr_blk[slot];
+                        j1 = w & 0xffffffffULL;
+                        j2 = w >> 32;
+                    } else {
+                        uint64_t w = blocks[(lane * q + prev_col) * 128u];
+                        j1 = w & 0xffffffffULL;
+                        j2 = w >> 32;
+                    }
+                    size_t ref_lane = (pass == 0u && slice == 0u) ? lane : ((size_t)j2 % par);
+                    size_t w_area;
+                    if (pass == 0u) {
+                        if (slice == 0u) w_area = index - 1u;
+                        else if (ref_lane == lane) w_area = slice * seg_len + index - 1u;
+                        else w_area = slice * seg_len - (index == 0u ? 1u : 0u);
+                    } else {
+                        if (ref_lane == lane) w_area = q - seg_len + index - 1u;
+                        else w_area = q - seg_len - (index == 0u ? 1u : 0u);
+                    }
+                    uint64_t x = (j1 * j1) >> 32;
+                    uint64_t y = ((uint64_t)w_area * x) >> 32;
+                    size_t zz = w_area - 1u - (size_t)y;
+                    size_t start_pos = (pass == 0u || slice == 3u) ? 0u : ((slice + 1u) * seg_len);
+                    size_t ref_col = (start_pos + zz) % q;
+
+                    uint64_t next_blk[128];
+                    mora_a2_g(
+                        blocks + (lane * q + prev_col) * 128u,
+                        blocks + (ref_lane * q + ref_col) * 128u,
+                        next_blk
+                    );
+                    uint64_t *dst_b = blocks + (lane * q + cur_col) * 128u;
+                    if (pass == 0u) memcpy(dst_b, next_blk, sizeof(next_blk));
+                    else for (size_t k = 0u; k < 128u; k++) dst_b[k] ^= next_blk[k];
+                }
+            }
+        }
+    }
+
+    uint64_t acc[128];
+    memcpy(acc, blocks + (q - 1u) * 128u, sizeof(acc));
+    for (size_t lane = 1u; lane < par; lane++) {
+        const uint64_t *last_b = blocks + (lane * q + (q - 1u)) * 128u;
+        for (size_t k = 0u; k < 128u; k++) acc[k] ^= last_b[k];
+    }
+    free(blocks);
+
+    uint8_t final_bytes[1024];
+    for (size_t w = 0u; w < 128u; w++) mora_store_le64(final_bytes + w * 8u, acc[w]);
+    uint8_t out_buf[1024];
+    mora_argon2_h_prime(final_bytes, 1024u, out_buf, out_len);
+    return mora_bytes_from_raw(out_buf, out_len);
+}
+
+/* ==== NIST P-256 (secp256r1) ECDSA (RFC 6979) & ECDH ==== */
+typedef struct {
+    uint64_t l[4];
+} MoraU256;
+
+static const MoraU256 MORA_P256_P = {{0xffffffffffffffffULL, 0x00000000ffffffffULL, 0x0000000000000000ULL, 0xffffffff00000001ULL}};
+static const MoraU256 MORA_P256_N = {{0xf3b9cac2fc632551ULL, 0xbce6faada7179e84ULL, 0xffffffffffffffffULL, 0xffffffff00000000ULL}};
+static const MoraU256 MORA_P256_B = {{0x3bce3c3e27d2604bULL, 0x651d06b0cc53b0f6ULL, 0xb3ebbd55769886bcULL, 0x5ac635d8aa3a93e7ULL}};
+static const MoraU256 MORA_P256_GX = {{0xf4a13945d898c296ULL, 0x77037d812deb33a0ULL, 0xf8bce6e563a440f2ULL, 0x6b17d1f2e12c4247ULL}};
+static const MoraU256 MORA_P256_GY = {{0xcbb6406837bf51f5ULL, 0x2bce33576b315eceULL, 0x8ee7eb4a7c0f9e16ULL, 0x4fe342e2fe1a7f9bULL}};
+static const MoraU256 MORA_U256_ZERO = {{0ULL, 0ULL, 0ULL, 0ULL}};
+static const MoraU256 MORA_U256_ONE = {{1ULL, 0ULL, 0ULL, 0ULL}};
+static const MoraU256 MORA_U256_THREE = {{3ULL, 0ULL, 0ULL, 0ULL}};
+
+static bool mora_u256_is_zero(const MoraU256 *a) {
+    return (a->l[0] | a->l[1] | a->l[2] | a->l[3]) == 0ULL;
+}
+
+static int mora_u256_cmp(const MoraU256 *a, const MoraU256 *b) {
+    for (int i = 3; i >= 0; i--) {
+        if (a->l[i] < b->l[i]) return -1;
+        if (a->l[i] > b->l[i]) return 1;
+    }
+    return 0;
+}
+
+static bool mora_u256_bit(const MoraU256 *a, int idx) {
+    return ((a->l[idx / 64] >> (idx % 64)) & 1ULL) != 0ULL;
+}
+
+static MoraU256 mora_u256_add_raw(const MoraU256 *a, const MoraU256 *b, bool *carry_out) {
+    MoraU256 out;
+    uint64_t carry = 0ULL;
+    for (size_t i = 0u; i < 4u; i++) {
+        uint64_t s1 = a->l[i] + b->l[i];
+        uint64_t c1 = (s1 < a->l[i]) ? 1ULL : 0ULL;
+        uint64_t s2 = s1 + carry;
+        uint64_t c2 = (s2 < s1) ? 1ULL : 0ULL;
+        out.l[i] = s2;
+        carry = c1 | c2;
+    }
+    if (carry_out) *carry_out = (carry != 0ULL);
+    return out;
+}
+
+static MoraU256 mora_u256_sub_raw(const MoraU256 *a, const MoraU256 *b) {
+    MoraU256 out;
+    uint64_t borrow = 0ULL;
+    for (size_t i = 0u; i < 4u; i++) {
+        uint64_t d1 = a->l[i] - b->l[i];
+        uint64_t b1 = (a->l[i] < b->l[i]) ? 1ULL : 0ULL;
+        uint64_t d2 = d1 - borrow;
+        uint64_t b2 = (d1 < borrow) ? 1ULL : 0ULL;
+        out.l[i] = d2;
+        borrow = b1 | b2;
+    }
+    return out;
+}
+
+static MoraU256 mora_u256_add_mod(const MoraU256 *a, const MoraU256 *b, const MoraU256 *m) {
+    bool c = false;
+    MoraU256 s = mora_u256_add_raw(a, b, &c);
+    if (c || mora_u256_cmp(&s, m) >= 0) return mora_u256_sub_raw(&s, m);
+    return s;
+}
+
+static MoraU256 mora_u256_sub_mod(const MoraU256 *a, const MoraU256 *b, const MoraU256 *m) {
+    if (mora_u256_cmp(a, b) >= 0) return mora_u256_sub_raw(a, b);
+    MoraU256 diff = mora_u256_sub_raw(b, a);
+    return mora_u256_sub_raw(m, &diff);
+}
+
+static MoraU256 mora_u256_mul_mod(const MoraU256 *a, const MoraU256 *b, const MoraU256 *m) {
+    MoraU256 acc = MORA_U256_ZERO;
+    for (int i = 255; i >= 0; i--) {
+        acc = mora_u256_add_mod(&acc, &acc, m);
+        if (mora_u256_bit(b, i)) acc = mora_u256_add_mod(&acc, a, m);
+    }
+    return acc;
+}
+
+static MoraU256 mora_u256_inv_mod(const MoraU256 *a, const MoraU256 *m) {
+    MoraU256 two = {{2ULL, 0ULL, 0ULL, 0ULL}};
+    MoraU256 exp = mora_u256_sub_raw(m, &two);
+    MoraU256 acc = MORA_U256_ONE;
+    for (int i = 255; i >= 0; i--) {
+        acc = mora_u256_mul_mod(&acc, &acc, m);
+        if (mora_u256_bit(&exp, i)) acc = mora_u256_mul_mod(&acc, a, m);
+    }
+    return acc;
+}
+
+static MoraU256 mora_u256_from_be(const uint8_t b[32]) {
+    MoraU256 out;
+    for (size_t i = 0u; i < 4u; i++) {
+        size_t off = (3u - i) * 8u;
+        out.l[i] = ((uint64_t)b[off] << 56) | ((uint64_t)b[off + 1u] << 48) |
+                   ((uint64_t)b[off + 2u] << 40) | ((uint64_t)b[off + 3u] << 32) |
+                   ((uint64_t)b[off + 4u] << 24) | ((uint64_t)b[off + 5u] << 16) |
+                   ((uint64_t)b[off + 6u] << 8) | ((uint64_t)b[off + 7u]);
+    }
+    return out;
+}
+
+static void mora_u256_to_be(const MoraU256 *a, uint8_t out[32]) {
+    for (size_t i = 0u; i < 4u; i++) {
+        size_t off = (3u - i) * 8u;
+        uint64_t v = a->l[i];
+        out[off] = (uint8_t)((v >> 56) & 0xffu);
+        out[off + 1u] = (uint8_t)((v >> 48) & 0xffu);
+        out[off + 2u] = (uint8_t)((v >> 40) & 0xffu);
+        out[off + 3u] = (uint8_t)((v >> 32) & 0xffu);
+        out[off + 4u] = (uint8_t)((v >> 24) & 0xffu);
+        out[off + 5u] = (uint8_t)((v >> 16) & 0xffu);
+        out[off + 6u] = (uint8_t)((v >> 8) & 0xffu);
+        out[off + 7u] = (uint8_t)(v & 0xffu);
+    }
+}
+
+static MoraU256 mora_u256_reduce_n(const MoraU256 *x) {
+    if (mora_u256_cmp(x, &MORA_P256_N) >= 0) return mora_u256_sub_raw(x, &MORA_P256_N);
+    return *x;
+}
+
+typedef struct {
+    MoraU256 x;
+    MoraU256 y;
+    MoraU256 z;
+} MoraP256Jac;
+
+static MoraP256Jac mora_p256_double(const MoraP256Jac *p) {
+    if (mora_u256_is_zero(&p->z) || mora_u256_is_zero(&p->y)) {
+        MoraP256Jac inf = {MORA_U256_ONE, MORA_U256_ONE, MORA_U256_ZERO};
+        return inf;
+    }
+    MoraU256 delta = mora_u256_mul_mod(&p->z, &p->z, &MORA_P256_P);
+    MoraU256 gamma = mora_u256_mul_mod(&p->y, &p->y, &MORA_P256_P);
+    MoraU256 beta = mora_u256_mul_mod(&p->x, &gamma, &MORA_P256_P);
+
+    MoraU256 xmd = mora_u256_sub_mod(&p->x, &delta, &MORA_P256_P);
+    MoraU256 xpd = mora_u256_add_mod(&p->x, &delta, &MORA_P256_P);
+    MoraU256 prod = mora_u256_mul_mod(&xmd, &xpd, &MORA_P256_P);
+    MoraU256 alpha = mora_u256_mul_mod(&MORA_U256_THREE, &prod, &MORA_P256_P);
+
+    MoraU256 beta2 = mora_u256_add_mod(&beta, &beta, &MORA_P256_P);
+    MoraU256 beta4 = mora_u256_add_mod(&beta2, &beta2, &MORA_P256_P);
+    MoraU256 beta8 = mora_u256_add_mod(&beta4, &beta4, &MORA_P256_P);
+
+    MoraU256 alpha2 = mora_u256_mul_mod(&alpha, &alpha, &MORA_P256_P);
+    MoraU256 x3 = mora_u256_sub_mod(&alpha2, &beta8, &MORA_P256_P);
+
+    MoraU256 ypz = mora_u256_add_mod(&p->y, &p->z, &MORA_P256_P);
+    MoraU256 yz2 = mora_u256_mul_mod(&ypz, &ypz, &MORA_P256_P);
+    MoraU256 z3 = mora_u256_sub_mod(&yz2, &gamma, &MORA_P256_P);
+    z3 = mora_u256_sub_mod(&z3, &delta, &MORA_P256_P);
+
+    MoraU256 g2 = mora_u256_mul_mod(&gamma, &gamma, &MORA_P256_P);
+    MoraU256 g2_2 = mora_u256_add_mod(&g2, &g2, &MORA_P256_P);
+    MoraU256 g4 = mora_u256_add_mod(&g2_2, &g2_2, &MORA_P256_P);
+    MoraU256 g8 = mora_u256_add_mod(&g4, &g4, &MORA_P256_P);
+    MoraU256 b4mx3 = mora_u256_sub_mod(&beta4, &x3, &MORA_P256_P);
+    MoraU256 ab = mora_u256_mul_mod(&alpha, &b4mx3, &MORA_P256_P);
+    MoraU256 y3 = mora_u256_sub_mod(&ab, &g8, &MORA_P256_P);
+
+    MoraP256Jac out = {x3, y3, z3};
+    return out;
+}
+
+static MoraP256Jac mora_p256_add(const MoraP256Jac *p, const MoraP256Jac *q) {
+    if (mora_u256_is_zero(&p->z)) return *q;
+    if (mora_u256_is_zero(&q->z)) return *p;
+    MoraU256 z1z1 = mora_u256_mul_mod(&p->z, &p->z, &MORA_P256_P);
+    MoraU256 z2z2 = mora_u256_mul_mod(&q->z, &q->z, &MORA_P256_P);
+    MoraU256 u1 = mora_u256_mul_mod(&p->x, &z2z2, &MORA_P256_P);
+    MoraU256 u2 = mora_u256_mul_mod(&q->x, &z1z1, &MORA_P256_P);
+    MoraU256 qzz = mora_u256_mul_mod(&q->z, &z2z2, &MORA_P256_P);
+    MoraU256 pzz = mora_u256_mul_mod(&p->z, &z1z1, &MORA_P256_P);
+    MoraU256 s1 = mora_u256_mul_mod(&p->y, &qzz, &MORA_P256_P);
+    MoraU256 s2 = mora_u256_mul_mod(&q->y, &pzz, &MORA_P256_P);
+
+    MoraU256 h = mora_u256_sub_mod(&u2, &u1, &MORA_P256_P);
+    MoraU256 r = mora_u256_sub_mod(&s2, &s1, &MORA_P256_P);
+    if (mora_u256_is_zero(&h)) {
+        if (mora_u256_is_zero(&r)) return mora_p256_double(p);
+        MoraP256Jac inf = {MORA_U256_ONE, MORA_U256_ONE, MORA_U256_ZERO};
+        return inf;
+    }
+    MoraU256 hh = mora_u256_mul_mod(&h, &h, &MORA_P256_P);
+    MoraU256 hhh = mora_u256_mul_mod(&h, &hh, &MORA_P256_P);
+    MoraU256 v = mora_u256_mul_mod(&u1, &hh, &MORA_P256_P);
+    MoraU256 v2 = mora_u256_add_mod(&v, &v, &MORA_P256_P);
+    MoraU256 r2 = mora_u256_mul_mod(&r, &r, &MORA_P256_P);
+    MoraU256 x3 = mora_u256_sub_mod(&r2, &hhh, &MORA_P256_P);
+    x3 = mora_u256_sub_mod(&x3, &v2, &MORA_P256_P);
+
+    MoraU256 vmx3 = mora_u256_sub_mod(&v, &x3, &MORA_P256_P);
+    MoraU256 rvx = mora_u256_mul_mod(&r, &vmx3, &MORA_P256_P);
+    MoraU256 sh = mora_u256_mul_mod(&s1, &hhh, &MORA_P256_P);
+    MoraU256 y3 = mora_u256_sub_mod(&rvx, &sh, &MORA_P256_P);
+    MoraU256 z1z2 = mora_u256_mul_mod(&p->z, &q->z, &MORA_P256_P);
+    MoraU256 z3 = mora_u256_mul_mod(&z1z2, &h, &MORA_P256_P);
+    MoraP256Jac out = {x3, y3, z3};
+    return out;
+}
+
+static MoraP256Jac mora_p256_mul(const MoraU256 *k, const MoraP256Jac *base) {
+    MoraP256Jac r = {MORA_U256_ONE, MORA_U256_ONE, MORA_U256_ZERO};
+    for (int i = 255; i >= 0; i--) {
+        r = mora_p256_double(&r);
+        if (mora_u256_bit(k, i)) r = mora_p256_add(&r, base);
+    }
+    return r;
+}
+
+static bool mora_p256_to_affine(const MoraP256Jac *p, MoraU256 *ox, MoraU256 *oy) {
+    if (mora_u256_is_zero(&p->z)) return false;
+    MoraU256 zi = mora_u256_inv_mod(&p->z, &MORA_P256_P);
+    MoraU256 z2 = mora_u256_mul_mod(&zi, &zi, &MORA_P256_P);
+    MoraU256 z3 = mora_u256_mul_mod(&z2, &zi, &MORA_P256_P);
+    *ox = mora_u256_mul_mod(&p->x, &z2, &MORA_P256_P);
+    *oy = mora_u256_mul_mod(&p->y, &z3, &MORA_P256_P);
+    return true;
+}
+
+static int mora_p256_hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void mora_p256_decode_hex(const char *hex, uint8_t *out, size_t nbytes, const char *label) {
+    if (!hex || strlen(hex) != nbytes * 2u) {
+        fprintf(stderr, "error[E0401]: panjang hex %s P-256 tidak valid\n", label);
+        exit(1);
+    }
+    for (size_t i = 0u; i < nbytes; i++) {
+        int hi = mora_p256_hex_nibble(hex[i * 2u]);
+        int lo = mora_p256_hex_nibble(hex[i * 2u + 1u]);
+        if (hi < 0 || lo < 0) {
+            fprintf(stderr, "error[E0401]: karakter hex %s P-256 tidak valid\n", label);
+            exit(1);
+        }
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+}
+
+static MoraU256 mora_p256_parse_priv(const char *priv_hex) {
+    uint8_t raw[32];
+    mora_p256_decode_hex(priv_hex, raw, 32u, "private key");
+    MoraU256 d = mora_u256_from_be(raw);
+    if (mora_u256_is_zero(&d) || mora_u256_cmp(&d, &MORA_P256_N) >= 0) {
+        fprintf(stderr, "error[E0401]: private key P-256 di luar rentang [1, n-1]\n");
+        exit(1);
+    }
+    return d;
+}
+
+static MoraP256Jac mora_p256_parse_pub(const char *pub_hex) {
+    uint8_t raw[65];
+    mora_p256_decode_hex(pub_hex, raw, 65u, "public key");
+    if (raw[0] != 0x04u) {
+        fprintf(stderr, "error[E0401]: public key P-256 harus uncompressed 0x04\n");
+        exit(1);
+    }
+    MoraU256 x = mora_u256_from_be(raw + 1u);
+    MoraU256 y = mora_u256_from_be(raw + 33u);
+    if (mora_u256_cmp(&x, &MORA_P256_P) >= 0 || mora_u256_cmp(&y, &MORA_P256_P) >= 0) {
+        fprintf(stderr, "error[E0401]: koordinat public key P-256 >= p\n");
+        exit(1);
+    }
+    MoraU256 lhs = mora_u256_mul_mod(&y, &y, &MORA_P256_P);
+    MoraU256 x2 = mora_u256_mul_mod(&x, &x, &MORA_P256_P);
+    MoraU256 x3 = mora_u256_mul_mod(&x2, &x, &MORA_P256_P);
+    MoraU256 ax = mora_u256_mul_mod(&MORA_U256_THREE, &x, &MORA_P256_P);
+    MoraU256 x3ax = mora_u256_sub_mod(&x3, &ax, &MORA_P256_P);
+    MoraU256 rhs = mora_u256_add_mod(&x3ax, &MORA_P256_B, &MORA_P256_P);
+    if (mora_u256_cmp(&lhs, &rhs) != 0) {
+        fprintf(stderr, "error[E0401]: public key P-256 tidak berada di kurva\n");
+        exit(1);
+    }
+    MoraP256Jac pt = {x, y, MORA_U256_ONE};
+    return pt;
+}
+
+static const char *mora_p256_encode_hex_arena(MoraArena *a, const uint8_t *b, size_t n) {
+    static const char HEX[] = "0123456789abcdef";
+    char *out = (char *)mora_arena_alloc(a, n * 2u + 1u);
+    for (size_t i = 0u; i < n; i++) {
+        out[i * 2u] = HEX[(b[i] >> 4) & 0xfu];
+        out[i * 2u + 1u] = HEX[b[i] & 0xfu];
+    }
+    out[n * 2u] = '\0';
+    return out;
+}
+
+static MoraMap mora_crypto_p256_keypair(MoraArena *a) {
+    uint8_t raw[32];
+    MoraU256 d;
+    for (;;) {
+        mora_fill_random_bytes(raw, 32u);
+        d = mora_u256_from_be(raw);
+        if (!mora_u256_is_zero(&d) && mora_u256_cmp(&d, &MORA_P256_N) < 0) break;
+    }
+    MoraP256Jac g = {MORA_P256_GX, MORA_P256_GY, MORA_U256_ONE};
+    MoraP256Jac pub_pt = mora_p256_mul(&d, &g);
+    MoraU256 px, py;
+    if (!mora_p256_to_affine(&pub_pt, &px, &py)) {
+        fprintf(stderr, "error[E0401]: titik publik P-256 tak hingga\n");
+        exit(1);
+    }
+    uint8_t priv_b[32], pub_b[65];
+    mora_u256_to_be(&d, priv_b);
+    pub_b[0] = 0x04u;
+    mora_u256_to_be(&px, pub_b + 1u);
+    mora_u256_to_be(&py, pub_b + 33u);
+
+    const char *priv_hex = mora_p256_encode_hex_arena(a, priv_b, 32u);
+    const char *pub_hex = mora_p256_encode_hex_arena(a, pub_b, 65u);
+    MoraMap m = mora_map_new(MORA_KEY_STR, sizeof(const char *), sizeof(const char *));
+    const char *k1 = "private";
+    const char *k2 = "public";
+    mora_map_set_raw(&m, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &k1, &priv_hex, NULL);
+    mora_map_set_raw(&m, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &k2, &pub_hex, NULL);
+    return m;
+}
+
+static MoraBytes mora_crypto_p256_sign(const char *priv_hex, MoraBytes msg) {
+    MoraU256 d = mora_p256_parse_priv(priv_hex);
+    uint8_t d_bytes[32];
+    mora_u256_to_be(&d, d_bytes);
+    const uint8_t *mptr = (msg.len > 0u && msg.buf && msg.buf->data) ? (msg.buf->data + msg.off) : (const uint8_t *)"";
+    uint8_t h1[32];
+    mora_sha256_raw(mptr, msg.len, h1);
+    MoraU256 h1_raw = mora_u256_from_be(h1);
+    MoraU256 z = mora_u256_reduce_n(&h1_raw);
+    uint8_t h1_mod[32];
+    mora_u256_to_be(&z, h1_mod);
+
+    uint8_t v[32], k[32];
+    memset(v, 0x01, 32u);
+    memset(k, 0x00, 32u);
+    uint8_t buf[97];
+    memcpy(buf, v, 32u); buf[32] = 0x00u; memcpy(buf + 33u, d_bytes, 32u); memcpy(buf + 65u, h1_mod, 32u);
+    mora_hmac_sha256_raw(k, 32u, buf, 97u, k);
+    mora_hmac_sha256_raw(k, 32u, v, 32u, v);
+    memcpy(buf, v, 32u); buf[32] = 0x01u; memcpy(buf + 33u, d_bytes, 32u); memcpy(buf + 65u, h1_mod, 32u);
+    mora_hmac_sha256_raw(k, 32u, buf, 97u, k);
+    mora_hmac_sha256_raw(k, 32u, v, 32u, v);
+
+    MoraP256Jac g = {MORA_P256_GX, MORA_P256_GY, MORA_U256_ONE};
+    uint8_t sig[64];
+    for (;;) {
+        mora_hmac_sha256_raw(k, 32u, v, 32u, v);
+        MoraU256 cand = mora_u256_from_be(v);
+        if (!mora_u256_is_zero(&cand) && mora_u256_cmp(&cand, &MORA_P256_N) < 0) {
+            MoraP256Jac rp = mora_p256_mul(&cand, &g);
+            MoraU256 rx, ry;
+            if (mora_p256_to_affine(&rp, &rx, &ry)) {
+                MoraU256 r = mora_u256_reduce_n(&rx);
+                if (!mora_u256_is_zero(&r)) {
+                    MoraU256 k_inv = mora_u256_inv_mod(&cand, &MORA_P256_N);
+                    MoraU256 rd = mora_u256_mul_mod(&r, &d, &MORA_P256_N);
+                    MoraU256 zprd = mora_u256_add_mod(&z, &rd, &MORA_P256_N);
+                    MoraU256 s = mora_u256_mul_mod(&k_inv, &zprd, &MORA_P256_N);
+                    if (!mora_u256_is_zero(&s)) {
+                        mora_u256_to_be(&r, sig);
+                        mora_u256_to_be(&s, sig + 32u);
+                        break;
+                    }
+                }
+            }
+        }
+        memcpy(buf, v, 32u); buf[32] = 0x00u;
+        mora_hmac_sha256_raw(k, 32u, buf, 33u, k);
+        mora_hmac_sha256_raw(k, 32u, v, 32u, v);
+    }
+    return mora_bytes_from_raw(sig, 64u);
+}
+
+static bool mora_crypto_p256_verify(const char *pub_hex, MoraBytes msg, MoraBytes sig) {
+    if (sig.len != 64u || !sig.buf || !sig.buf->data) return false;
+    MoraP256Jac q = mora_p256_parse_pub(pub_hex);
+    const uint8_t *sp = sig.buf->data + sig.off;
+    MoraU256 r = mora_u256_from_be(sp);
+    MoraU256 s = mora_u256_from_be(sp + 32u);
+    if (mora_u256_is_zero(&r) || mora_u256_cmp(&r, &MORA_P256_N) >= 0 ||
+        mora_u256_is_zero(&s) || mora_u256_cmp(&s, &MORA_P256_N) >= 0) {
+        return false;
+    }
+    const uint8_t *mptr = (msg.len > 0u && msg.buf && msg.buf->data) ? (msg.buf->data + msg.off) : (const uint8_t *)"";
+    uint8_t h1[32];
+    mora_sha256_raw(mptr, msg.len, h1);
+    MoraU256 h1_raw = mora_u256_from_be(h1);
+    MoraU256 z = mora_u256_reduce_n(&h1_raw);
+    MoraU256 w = mora_u256_inv_mod(&s, &MORA_P256_N);
+    MoraU256 u1 = mora_u256_mul_mod(&z, &w, &MORA_P256_N);
+    MoraU256 u2 = mora_u256_mul_mod(&r, &w, &MORA_P256_N);
+
+    MoraP256Jac g = {MORA_P256_GX, MORA_P256_GY, MORA_U256_ONE};
+    MoraP256Jac p1 = mora_p256_mul(&u1, &g);
+    MoraP256Jac p2 = mora_p256_mul(&u2, &q);
+    MoraP256Jac sum = mora_p256_add(&p1, &p2);
+    MoraU256 vx, vy;
+    if (!mora_p256_to_affine(&sum, &vx, &vy)) return false;
+    MoraU256 v = mora_u256_reduce_n(&vx);
+    return mora_u256_cmp(&v, &r) == 0;
+}
+
+static MoraBytes mora_crypto_p256_ecdh(const char *priv_hex, const char *peer_pub_hex) {
+    MoraU256 d = mora_p256_parse_priv(priv_hex);
+    MoraP256Jac peer = mora_p256_parse_pub(peer_pub_hex);
+    MoraP256Jac shared = mora_p256_mul(&d, &peer);
+    MoraU256 sx, sy;
+    if (!mora_p256_to_affine(&shared, &sx, &sy)) {
+        fprintf(stderr, "error[E0401]: titik ECDH P-256 tak hingga\n");
+        exit(1);
+    }
+    uint8_t out[32];
+    mora_u256_to_be(&sx, out);
+    return mora_bytes_from_raw(out, 32u);
 }
 
 static MoraBytes mora_crypto_aes_cbc_encrypt(MoraBytes key, MoraBytes iv, MoraBytes pt) {
@@ -3975,4 +4733,332 @@ static MoraMap mora_zip_extract(MoraArena *a, MoraBytes archive) {
         pos += 46u + nlen + xlen + clen;
     }
     return out;
+}
+
+/* ==== sys.hardware(), safetensors.*, tok.* ==== */
+static void mora_sys_map_set_arena(MoraArena *a, MoraMap *m, const char *k, const char *v) {
+    size_t vl = strlen(v);
+    char *vc = (char *)mora_arena_alloc(a, vl + 1u);
+    memcpy(vc, v, vl + 1u);
+    const char *kp = k, *vp = vc;
+    mora_map_set_raw(m, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &kp, &vp, NULL);
+}
+
+static bool mora_sys_file_exists(const char *p) {
+    FILE *f = fopen(p, "rb");
+    if (f) { fclose(f); return true; }
+    return false;
+}
+
+static MoraMap mora_sys_hardware(MoraArena *a) {
+    MoraMap m = mora_map_new(MORA_KEY_STR, sizeof(const char *), sizeof(const char *));
+#if defined(_WIN32)
+    mora_sys_map_set_arena(a, &m, "os", "windows");
+#elif defined(__APPLE__)
+    mora_sys_map_set_arena(a, &m, "os", "macos");
+#else
+    mora_sys_map_set_arena(a, &m, "os", "linux");
+#endif
+#if defined(__aarch64__) || defined(_M_ARM64)
+    mora_sys_map_set_arena(a, &m, "arch", "aarch64");
+#else
+    mora_sys_map_set_arena(a, &m, "arch", "x86_64");
+#endif
+    long cores = 1;
+#if defined(_WIN32)
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    if (si.dwNumberOfProcessors > 0) cores = (long)si.dwNumberOfProcessors;
+#else
+    long sc = sysconf(_SC_NPROCESSORS_ONLN);
+    if (sc > 0) cores = sc;
+#endif
+    char cbuf[32];
+    snprintf(cbuf, sizeof(cbuf), "%ld", cores);
+    mora_sys_map_set_arena(a, &m, "cpu_cores", cbuf);
+
+    unsigned long long ram_mb = 0ULL;
+#if defined(__linux__)
+    FILE *mf = fopen("/proc/meminfo", "r");
+    if (mf) {
+        char line[256];
+        while (fgets(line, sizeof(line), mf)) {
+            unsigned long long kb = 0ULL;
+            if (sscanf(line, "MemTotal: %llu kB", &kb) == 1) {
+                ram_mb = kb / 1024ULL;
+                break;
+            }
+        }
+        fclose(mf);
+    }
+#endif
+    char rbuf[32];
+    snprintf(rbuf, sizeof(rbuf), "%llu", ram_mb);
+    mora_sys_map_set_arena(a, &m, "ram_mb", rbuf);
+
+    bool has_vk = mora_sys_file_exists("/usr/lib/x86_64-linux-gnu/libvulkan.so.1") ||
+                  mora_sys_file_exists("/usr/lib/aarch64-linux-gnu/libvulkan.so.1") ||
+                  mora_sys_file_exists("/usr/lib/libvulkan.so.1") ||
+                  mora_sys_file_exists("/usr/lib64/libvulkan.so.1");
+    bool has_cuda = mora_sys_file_exists("/dev/nvidiactl") ||
+                    mora_sys_file_exists("/usr/lib/x86_64-linux-gnu/libcuda.so.1") ||
+                    mora_sys_file_exists("/usr/lib64/libcuda.so.1");
+#if defined(__APPLE__)
+    bool has_metal = true;
+#else
+    bool has_metal = false;
+#endif
+    mora_sys_map_set_arena(a, &m, "vulkan", has_vk ? "true" : "false");
+    mora_sys_map_set_arena(a, &m, "cuda", has_cuda ? "true" : "false");
+    mora_sys_map_set_arena(a, &m, "metal", has_metal ? "true" : "false");
+    return m;
+}
+
+static uint64_t mora_st_read_le64(const uint8_t b[8]) {
+    uint64_t v = 0ULL;
+    for (int i = 7; i >= 0; i--) v = (v << 8) | (uint64_t)b[i];
+    return v;
+}
+
+static void mora_st_write_le64(uint8_t b[8], uint64_t v) {
+    for (size_t i = 0u; i < 8u; i++) {
+        b[i] = (uint8_t)(v & 0xffu);
+        v >>= 8;
+    }
+}
+
+static const char *mora_safetensors_read_header(MoraArena *a, const char *path) {
+    const char *p = path ? path : "";
+    FILE *f = fopen(p, "rb");
+    if (!f) { fprintf(stderr, "error[E0401]: gagal membuka safetensors '%s'\n", p); exit(1); }
+    uint8_t lb[8];
+    if (fread(lb, 1u, 8u, f) != 8u) { fclose(f); fprintf(stderr, "error[E0401]: header safetensors terpotong\n"); exit(1); }
+    uint64_t hlen = mora_st_read_le64(lb);
+    if (hlen == 0ULL || hlen > 100000000ULL) { fclose(f); fprintf(stderr, "error[E0401]: ukuran header safetensors tidak valid\n"); exit(1); }
+    char *buf = (char *)mora_arena_alloc(a, (size_t)hlen + 1u);
+    if (fread(buf, 1u, (size_t)hlen, f) != (size_t)hlen) { fclose(f); fprintf(stderr, "error[E0401]: gagal membaca header safetensors\n"); exit(1); }
+    buf[hlen] = '\0';
+    fclose(f);
+    return buf;
+}
+
+static MoraBytes mora_safetensors_load_bytes(const char *path, const char *name) {
+    const char *p = path ? path : "";
+    const char *tname = name ? name : "";
+    FILE *f = fopen(p, "rb");
+    if (!f) { fprintf(stderr, "error[E0401]: gagal membuka safetensors '%s'\n", p); exit(1); }
+    uint8_t lb[8];
+    if (fread(lb, 1u, 8u, f) != 8u) { fclose(f); fprintf(stderr, "error[E0401]: header safetensors terpotong\n"); exit(1); }
+    uint64_t hlen = mora_st_read_le64(lb);
+    if (hlen == 0ULL || hlen > 100000000ULL) { fclose(f); fprintf(stderr, "error[E0401]: ukuran header safetensors tidak valid\n"); exit(1); }
+    char *hdr = (char *)malloc((size_t)hlen + 1u);
+    if (!hdr || fread(hdr, 1u, (size_t)hlen, f) != (size_t)hlen) { free(hdr); fclose(f); fprintf(stderr, "error[E0401]: gagal membaca header safetensors\n"); exit(1); }
+    hdr[hlen] = '\0';
+
+    size_t nlen = strlen(tname);
+    char *needle = (char *)malloc(nlen + 4u);
+    snprintf(needle, nlen + 4u, "\"%s\"", tname);
+    const char *found = strstr(hdr, needle);
+    free(needle);
+    if (!found) { free(hdr); fclose(f); fprintf(stderr, "error[E0401]: tensor '%s' tidak ditemukan di '%s'\n", tname, p); exit(1); }
+    const char *doff = strstr(found, "\"data_offsets\"");
+    if (!doff) { free(hdr); fclose(f); fprintf(stderr, "error[E0401]: data_offsets '%s' tidak ditemukan\n", tname); exit(1); }
+    const char *lbk = strchr(doff, '[');
+    unsigned long long s_off = 0ULL, e_off = 0ULL;
+    if (!lbk || sscanf(lbk, "[%llu , %llu]", &s_off, &e_off) != 2 || e_off < s_off) {
+        free(hdr); fclose(f); fprintf(stderr, "error[E0401]: format data_offsets '%s' tidak valid\n", tname); exit(1);
+    }
+    free(hdr);
+
+    size_t blen = (size_t)(e_off - s_off);
+    if (fseek(f, (long)(8ULL + hlen + s_off), SEEK_SET) != 0) {
+        fclose(f); fprintf(stderr, "error[E0401]: gagal seek safetensors '%s'\n", p); exit(1);
+    }
+    uint8_t *data = blen > 0u ? (uint8_t *)malloc(blen) : NULL;
+    if (blen > 0u && (!data || fread(data, 1u, blen, f) != blen)) {
+        free(data); fclose(f); fprintf(stderr, "error[E0401]: gagal membaca tensor '%s'\n", tname); exit(1);
+    }
+    fclose(f);
+    MoraBytes out = mora_bytes_from_raw(data, blen);
+    free(data);
+    return out;
+}
+
+static bool mora_prod_map_find_val(MoraMap m, const char *key, size_t val_size, void *out_val) {
+    if (!m.buf || !key) return false;
+    for (size_t i = 0u; i < m.buf->len; i++) {
+        const char *k = *(const char **)(m.buf->keys + i * m.buf->key_size);
+        if (k && strcmp(k, key) == 0) {
+            memcpy(out_val, m.buf->vals + i * val_size, val_size);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void mora_safetensors_save(const char *path, MoraMap dtypes, MoraMap shapes, MoraMap tensors) {
+    const char *p = path ? path : "";
+    MoraStrBuf hdr;
+    mora_sb_init(&hdr);
+    mora_sb_push_str(&hdr, "{");
+    uint64_t offset = 0ULL;
+    if (tensors.buf) {
+        for (size_t i = 0u; i < tensors.buf->len; i++) {
+            const char *name = *(const char **)(tensors.buf->keys + i * tensors.buf->key_size);
+            MoraBytes tb = *(const MoraBytes *)(tensors.buf->vals + i * tensors.buf->val_size);
+            const char *dt = "F32";
+            if (!mora_prod_map_find_val(dtypes, name, sizeof(const char *), &dt)) {
+                free(hdr.buf);
+                fprintf(stderr, "error[E0401]: dtype tensor '%s' tidak ditemukan\n", name);
+                exit(1);
+            }
+            MoraList sh = {NULL};
+            if (!mora_prod_map_find_val(shapes, name, sizeof(MoraList), &sh)) {
+                free(hdr.buf);
+                fprintf(stderr, "error[E0401]: shape tensor '%s' tidak ditemukan\n", name);
+                exit(1);
+            }
+            if (i > 0u) mora_sb_push_str(&hdr, ",");
+            mora_sb_push_str(&hdr, "\"");
+            mora_sb_push_str(&hdr, name);
+            mora_sb_push_str(&hdr, "\":{\"dtype\":\"");
+            mora_sb_push_str(&hdr, dt);
+            mora_sb_push_str(&hdr, "\",\"shape\":[");
+            size_t slen = sh.buf ? sh.buf->len : 0u;
+            const int64_t *sdims = sh.buf ? (const int64_t *)sh.buf->data : NULL;
+            for (size_t j = 0u; j < slen; j++) {
+                char db[32];
+                snprintf(db, sizeof(db), "%s%lld", j > 0u ? "," : "", (long long)sdims[j]);
+                mora_sb_push_str(&hdr, db);
+            }
+            uint64_t end = offset + (uint64_t)tb.len;
+            char ob[96];
+            snprintf(ob, sizeof(ob), "],\"data_offsets\":[%llu,%llu]}", (unsigned long long)offset, (unsigned long long)end);
+            mora_sb_push_str(&hdr, ob);
+            offset = end;
+        }
+    }
+    mora_sb_push_str(&hdr, "}");
+    FILE *f = fopen(p, "wb");
+    if (!f) { free(hdr.buf); fprintf(stderr, "error[E0401]: gagal membuat safetensors '%s'\n", p); exit(1); }
+    uint8_t lb[8];
+    mora_st_write_le64(lb, (uint64_t)hdr.len);
+    (void)fwrite(lb, 1u, 8u, f);
+    if (hdr.len > 0u && hdr.buf) (void)fwrite(hdr.buf, 1u, hdr.len, f);
+    free(hdr.buf);
+    if (tensors.buf) {
+        for (size_t i = 0u; i < tensors.buf->len; i++) {
+            MoraBytes tb = *(const MoraBytes *)(tensors.buf->vals + i * tensors.buf->val_size);
+            if (tb.len > 0u && tb.buf && tb.buf->data) {
+                (void)fwrite(tb.buf->data + tb.off, 1u, tb.len, f);
+            }
+        }
+    }
+    fclose(f);
+}
+
+static size_t mora_utf8_char_len(uint8_t b) {
+    if (b < 0x80u) return 1u;
+    if ((b & 0xe0u) == 0xc0u) return 2u;
+    if ((b & 0xf0u) == 0xe0u) return 3u;
+    if ((b & 0xf8u) == 0xf0u) return 4u;
+    return 1u;
+}
+
+static MoraList mora_tok_encode(const char *text, MoraMap vocab, MoraList merges) {
+    MoraList out = mora_list_new(sizeof(int64_t), 0);
+    if (!text || text[0] == '\0') return out;
+    size_t tlen = strlen(text);
+    size_t cap = tlen + 1u;
+    char **toks = (char **)malloc(cap * sizeof(char *));
+    size_t ntoks = 0u;
+    for (size_t pos = 0u; pos < tlen; ) {
+        size_t cl = mora_utf8_char_len((uint8_t)text[pos]);
+        if (pos + cl > tlen) cl = tlen - pos;
+        char *s = (char *)malloc(cl + 1u);
+        memcpy(s, text + pos, cl);
+        s[cl] = '\0';
+        toks[ntoks++] = s;
+        pos += cl;
+    }
+
+    size_t mlen = merges.buf ? merges.buf->len : 0u;
+    const char **m_items = merges.buf ? (const char **)merges.buf->data : NULL;
+    while (ntoks >= 2u && mlen > 0u) {
+        size_t best_rank = (size_t)-1;
+        char *best_a = NULL;
+        char *best_b = NULL;
+        for (size_t i = 0u; i + 1u < ntoks; i++) {
+            size_t al = strlen(toks[i]), bl = strlen(toks[i + 1u]);
+            for (size_t r = 0u; r < mlen && r < best_rank; r++) {
+                const char *m = m_items[r];
+                if (!m) continue;
+                const char *sp = strchr(m, ' ');
+                if (!sp) continue;
+                size_t mal = (size_t)(sp - m);
+                size_t mbl = strlen(sp + 1);
+                if (mal == al && mbl == bl && memcmp(m, toks[i], al) == 0 && memcmp(sp + 1, toks[i + 1u], bl) == 0) {
+                    best_rank = r;
+                    best_a = toks[i];
+                    best_b = toks[i + 1u];
+                    break;
+                }
+            }
+        }
+        if (!best_a) break;
+        size_t ba_len = strlen(best_a), bb_len = strlen(best_b);
+        char *pa_copy = (char *)malloc(ba_len + 1u);
+        char *pb_copy = (char *)malloc(bb_len + 1u);
+        memcpy(pa_copy, best_a, ba_len + 1u);
+        memcpy(pb_copy, best_b, bb_len + 1u);
+
+        size_t w = 0u;
+        for (size_t i = 0u; i < ntoks; ) {
+            if (i + 1u < ntoks && strcmp(toks[i], pa_copy) == 0 && strcmp(toks[i + 1u], pb_copy) == 0) {
+                char *merged = (char *)malloc(ba_len + bb_len + 1u);
+                memcpy(merged, pa_copy, ba_len);
+                memcpy(merged + ba_len, pb_copy, bb_len + 1u);
+                free(toks[i]);
+                free(toks[i + 1u]);
+                toks[w++] = merged;
+                i += 2u;
+            } else {
+                toks[w++] = toks[i++];
+            }
+        }
+        free(pa_copy);
+        free(pb_copy);
+        ntoks = w;
+    }
+
+    for (size_t i = 0u; i < ntoks; i++) {
+        int64_t id = -1;
+        const char *tk = toks[i];
+        (void)mora_prod_map_find_val(vocab, tk, sizeof(int64_t), &id);
+        mora_list_push_raw(&out, &id, sizeof(int64_t), NULL);
+        free(toks[i]);
+    }
+    free(toks);
+    return out;
+}
+
+static const char *mora_tok_decode(MoraArena *a, MoraList ids, MoraMap vocab) {
+    MoraStrBuf sb;
+    mora_sb_init(&sb);
+    size_t nids = ids.buf ? ids.buf->len : 0u;
+    const int64_t *id_items = ids.buf ? (const int64_t *)ids.buf->data : NULL;
+    for (size_t i = 0u; i < nids; i++) {
+        int64_t target = id_items[i];
+        if (vocab.buf) {
+            const char **ks = (const char **)vocab.buf->keys;
+            const int64_t *vs = (const int64_t *)vocab.buf->vals;
+            for (size_t j = 0u; j < vocab.buf->len; j++) {
+                if (vs[j] == target && ks[j]) {
+                    mora_sb_push_str(&sb, ks[j]);
+                    break;
+                }
+            }
+        }
+    }
+    return mora_sb_finish(a, &sb);
 }

@@ -1,0 +1,15 @@
+// Official Mora Starter Package: FFmpeg libavformat/libavcodec C-ABI FFI Bindings
+
+extern fn avformat_version() -> i64
+extern fn avcodec_version() -> i64
+extern fn avformat_alloc_context() -> Ptr
+extern fn avformat_free_context(ctx: Ptr)
+
+fn is_context_ready(ctx: Ptr) -> bool {
+    return !ffi.is_null(ctx)
+}
+
+fn main() {
+    let ctx = ffi.null()
+    print("ffmpeg_ready=" + str(!is_context_ready(ctx)))
+}

@@ -9,9 +9,20 @@
 #endif
 #else
 #include <sys/wait.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <termios.h>
+#include <pthread.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
+#include <signal.h>
+#ifndef SIGWINCH
+#define SIGWINCH 28
+#endif
 #endif
 
 typedef struct {
@@ -1324,3 +1335,819 @@ static int64_t mora_child_wait(MoraChildProc *cp, bool has_timeout, int64_t time
 }
 
 #endif
+
+/* ==== term.* & fs.walk_parallel ==== */
+static bool mora_term_is_tty(void) {
+#if defined(_WIN32)
+    return _isatty(_fileno(stdin)) != 0 && _isatty(_fileno(stdout)) != 0;
+#else
+    return isatty(0) != 0 && isatty(1) != 0;
+#endif
+}
+
+static MoraList mora_term_size(void) {
+    int64_t cols = 80;
+    int64_t rows = 24;
+#if defined(_WIN32)
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi)) {
+        int64_t w = (int64_t)(csbi.srWindow.Right - csbi.srWindow.Left + 1);
+        int64_t h = (int64_t)(csbi.srWindow.Bottom - csbi.srWindow.Top + 1);
+        if (w > 0 && h > 0) { cols = w; rows = h; }
+    }
+#else
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    if (ioctl(1, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 && ws.ws_row > 0) {
+        cols = (int64_t)ws.ws_col;
+        rows = (int64_t)ws.ws_row;
+    }
+#endif
+    MoraList lst = mora_list_new(sizeof(int64_t), 0);
+    mora_list_push_raw(&lst, &cols, sizeof(int64_t), NULL);
+    mora_list_push_raw(&lst, &rows, sizeof(int64_t), NULL);
+    return lst;
+}
+
+#if !defined(_WIN32)
+static struct termios g_mora_saved_termios;
+static bool g_mora_has_saved_termios = false;
+#endif
+
+static bool mora_term_enable_raw(void) {
+#if defined(_WIN32)
+    return false;
+#else
+    if (!isatty(0)) return false;
+    struct termios orig;
+    if (tcgetattr(0, &orig) != 0) return false;
+    if (!g_mora_has_saved_termios) {
+        g_mora_saved_termios = orig;
+        g_mora_has_saved_termios = true;
+    }
+    struct termios raw = orig;
+    raw.c_iflag &= (tcflag_t)~(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
+    raw.c_oflag &= (tcflag_t)~(OPOST);
+    raw.c_cflag |= (tcflag_t)(CS8);
+    raw.c_lflag &= (tcflag_t)~(ECHO | ICANON | IEXTEN | ISIG);
+    raw.c_cc[VMIN] = 0;
+    raw.c_cc[VTIME] = 1;
+    return tcsetattr(0, TCSANOW, &raw) == 0;
+#endif
+}
+
+static void mora_term_disable_raw(void) {
+#if !defined(_WIN32)
+    if (g_mora_has_saved_termios) {
+        (void)tcsetattr(0, TCSANOW, &g_mora_saved_termios);
+        g_mora_has_saved_termios = false;
+    }
+#endif
+}
+
+static void mora_term_enter_alt_screen(void) {
+    fwrite("\x1b[?1049h\x1b[2J\x1b[H", 1u, 15u, stdout);
+    fflush(stdout);
+}
+
+static void mora_term_leave_alt_screen(void) {
+    fwrite("\x1b[?1049l", 1u, 8u, stdout);
+    fflush(stdout);
+}
+
+static void mora_term_map_set(MoraArena *a, MoraMap *m, const char *k, const char *v) {
+    size_t vl = strlen(v);
+    char *vc = (char *)mora_arena_alloc(a, vl + 1u);
+    memcpy(vc, v, vl + 1u);
+    const char *kp = k;
+    const char *vp = vc;
+    mora_map_set_raw(m, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &kp, &vp, NULL);
+}
+
+static bool mora_term_read_event_raw(MoraArena *a, int64_t timeout_ms, MoraMap *out_map) {
+#if defined(_WIN32)
+    (void)a;
+    (void)timeout_ms;
+    (void)out_map;
+    return false;
+#else
+    struct pollfd pfd;
+    pfd.fd = 0;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int to = (timeout_ms < 0) ? -1 : (timeout_ms > 2147483647LL ? 2147483647 : (int)timeout_ms);
+    int rc = poll(&pfd, 1, to);
+    if (rc <= 0 || !(pfd.revents & POLLIN)) return false;
+    uint8_t buf[32];
+    ssize_t n = read(0, buf, sizeof(buf));
+    if (n <= 0) return false;
+    size_t len = (size_t)n;
+
+    MoraMap m = mora_map_new(MORA_KEY_STR, sizeof(const char *), sizeof(const char *));
+    if (len >= 6u && buf[0] == 0x1bu && buf[1] == '[' && buf[2] == '<') {
+        size_t tp = 0u;
+        for (size_t i = 3u; i < len; i++) {
+            if (buf[i] == 'M' || buf[i] == 'm') { tp = i; break; }
+        }
+        if (tp > 3u) {
+            char tmp[32];
+            size_t bl = tp - 3u;
+            if (bl >= sizeof(tmp)) bl = sizeof(tmp) - 1u;
+            memcpy(tmp, buf + 3u, bl);
+            tmp[bl] = '\0';
+            unsigned btn = 0u, mx = 0u, my = 0u;
+            if (sscanf(tmp, "%u;%u;%u", &btn, &mx, &my) == 3) {
+                const char *bstr = (btn & 3u) == 0u ? "left" : ((btn & 3u) == 1u ? "middle" : ((btn & 3u) == 2u ? "right" : "other"));
+                char xb[16], yb[16];
+                snprintf(xb, sizeof(xb), "%u", mx);
+                snprintf(yb, sizeof(yb), "%u", my);
+                mora_term_map_set(a, &m, "kind", "mouse");
+                mora_term_map_set(a, &m, "button", bstr);
+                mora_term_map_set(a, &m, "x", xb);
+                mora_term_map_set(a, &m, "y", yb);
+                mora_term_map_set(a, &m, "action", buf[tp] == 'm' ? "release" : "press");
+                *out_map = m;
+                return true;
+            }
+        }
+    }
+    const char *key = NULL;
+    char keybuf[16];
+    if (len >= 3u && buf[0] == 0x1bu && buf[1] == '[') {
+        switch (buf[2]) {
+            case 'A': key = "Up"; break;
+            case 'B': key = "Down"; break;
+            case 'C': key = "Right"; break;
+            case 'D': key = "Left"; break;
+            case 'H': key = "Home"; break;
+            case 'F': key = "End"; break;
+            case '3': if (len >= 4u && buf[3] == '~') key = "Delete"; break;
+            case '5': if (len >= 4u && buf[3] == '~') key = "PageUp"; break;
+            case '6': if (len >= 4u && buf[3] == '~') key = "PageDown"; break;
+            default: break;
+        }
+    }
+    if (!key) {
+        uint8_t b0 = buf[0];
+        if (b0 == '\r' || b0 == '\n') key = "Enter";
+        else if (b0 == 0x1bu) key = "Esc";
+        else if (b0 == '\t') key = "Tab";
+        else if (b0 == 0x7fu || b0 == 0x08u) key = "Backspace";
+        else if (b0 >= 1u && b0 <= 26u) {
+            snprintf(keybuf, sizeof(keybuf), "Ctrl+%c", (char)('a' + (b0 - 1u)));
+            key = keybuf;
+        } else {
+            size_t clen = (b0 < 0x80u) ? 1u : ((b0 & 0xe0u) == 0xc0u ? 2u : ((b0 & 0xf0u) == 0xe0u ? 3u : 4u));
+            if (clen > len) clen = len;
+            memcpy(keybuf, buf, clen);
+            keybuf[clen] = '\0';
+            key = keybuf;
+        }
+    }
+    mora_term_map_set(a, &m, "kind", "key");
+    mora_term_map_set(a, &m, "key", key);
+    *out_map = m;
+    return true;
+#endif
+}
+
+typedef struct {
+    char **dirs;
+    size_t head;
+    size_t tail;
+    size_t cap;
+    size_t active;
+    bool done;
+    char **files;
+    size_t files_len;
+    size_t files_cap;
+#if defined(_WIN32)
+    CRITICAL_SECTION lock;
+    CONDITION_VARIABLE cv;
+#else
+    pthread_mutex_t lock;
+    pthread_cond_t cv;
+#endif
+} MoraWalkCtx;
+
+static void mora_walk_lock(MoraWalkCtx *w) {
+#if defined(_WIN32)
+    EnterCriticalSection(&w->lock);
+#else
+    pthread_mutex_lock(&w->lock);
+#endif
+}
+
+static void mora_walk_unlock(MoraWalkCtx *w) {
+#if defined(_WIN32)
+    LeaveCriticalSection(&w->lock);
+#else
+    pthread_mutex_unlock(&w->lock);
+#endif
+}
+
+static void mora_walk_push_dir(MoraWalkCtx *w, char *path) {
+    if (w->tail == w->cap) {
+        size_t active_q = w->tail - w->head;
+        if (w->head > 0u) {
+            if (active_q > 0u) memmove(w->dirs, w->dirs + w->head, active_q * sizeof(char *));
+            w->head = 0u;
+            w->tail = active_q;
+        }
+        if (w->tail == w->cap) {
+            size_t nc = w->cap == 0u ? 64u : w->cap * 2u;
+            w->dirs = (char **)realloc(w->dirs, nc * sizeof(char *));
+            w->cap = nc;
+        }
+    }
+    w->dirs[w->tail++] = path;
+}
+
+static void mora_walk_push_file(MoraWalkCtx *w, char *path) {
+    if (w->files_len == w->files_cap) {
+        size_t nc = w->files_cap == 0u ? 64u : w->files_cap * 2u;
+        w->files = (char **)realloc(w->files, nc * sizeof(char *));
+        w->files_cap = nc;
+    }
+    w->files[w->files_len++] = path;
+}
+
+static char *mora_walk_strdup_slash(const char *s) {
+    size_t n = strlen(s);
+    char *p = (char *)malloc(n + 1u);
+    for (size_t i = 0u; i < n; i++) p[i] = (s[i] == '\\') ? '/' : s[i];
+    p[n] = '\0';
+    return p;
+}
+
+static char *mora_walk_join(const char *dir, const char *name) {
+    size_t dl = strlen(dir);
+    size_t nl = strlen(name);
+    bool has_sep = (dl > 0u && (dir[dl - 1u] == '/' || dir[dl - 1u] == '\\'));
+    char *p = (char *)malloc(dl + (has_sep ? 0u : 1u) + nl + 1u);
+    memcpy(p, dir, dl);
+    size_t pos = dl;
+    if (!has_sep) p[pos++] = '/';
+    memcpy(p + pos, name, nl);
+    p[pos + nl] = '\0';
+    for (size_t i = 0u; i < pos + nl; i++) {
+        if (p[i] == '\\') p[i] = '/';
+    }
+    return p;
+}
+
+static void mora_walk_worker_run(MoraWalkCtx *w) {
+    for (;;) {
+        char *dir = NULL;
+        mora_walk_lock(w);
+        for (;;) {
+            if (w->done) {
+                mora_walk_unlock(w);
+                return;
+            }
+            if (w->head < w->tail) {
+                dir = w->dirs[w->head++];
+                w->active++;
+                break;
+            }
+            if (w->active == 0u) {
+                w->done = true;
+#if defined(_WIN32)
+                WakeAllConditionVariable(&w->cv);
+#else
+                pthread_cond_broadcast(&w->cv);
+#endif
+                mora_walk_unlock(w);
+                return;
+            }
+#if defined(_WIN32)
+            SleepConditionVariableCS(&w->cv, &w->lock, INFINITE);
+#else
+            pthread_cond_wait(&w->cv, &w->lock);
+#endif
+        }
+        mora_walk_unlock(w);
+
+        char **lfiles = NULL;
+        size_t lfn = 0u, lfc = 0u;
+        char **ldirs = NULL;
+        size_t ldn = 0u, ldc = 0u;
+
+#if defined(_WIN32)
+        char *pat = mora_walk_join(dir, "*");
+        WIN32_FIND_DATAA fd;
+        HANDLE fh = FindFirstFileA(pat, &fd);
+        free(pat);
+        if (fh != INVALID_HANDLE_VALUE) {
+            do {
+                if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+                char *full = mora_walk_join(dir, fd.cFileName);
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                    if (ldn == ldc) { ldc = ldc == 0u ? 8u : ldc * 2u; ldirs = (char **)realloc(ldirs, ldc * sizeof(char *)); }
+                    ldirs[ldn++] = full;
+                } else {
+                    if (lfn == lfc) { lfc = lfc == 0u ? 16u : lfc * 2u; lfiles = (char **)realloc(lfiles, lfc * sizeof(char *)); }
+                    lfiles[lfn++] = full;
+                }
+            } while (FindNextFileA(fh, &fd));
+            FindClose(fh);
+        }
+#else
+        DIR *dp = opendir(dir);
+        if (dp) {
+            struct dirent *ent;
+            while ((ent = readdir(dp)) != NULL) {
+                if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+                char *full = mora_walk_join(dir, ent->d_name);
+                struct stat st;
+                if (lstat(full, &st) == 0) {
+                    if (S_ISDIR(st.st_mode)) {
+                        if (ldn == ldc) { ldc = ldc == 0u ? 8u : ldc * 2u; ldirs = (char **)realloc(ldirs, ldc * sizeof(char *)); }
+                        ldirs[ldn++] = full;
+                    } else if (S_ISREG(st.st_mode)) {
+                        if (lfn == lfc) { lfc = lfc == 0u ? 16u : lfc * 2u; lfiles = (char **)realloc(lfiles, lfc * sizeof(char *)); }
+                        lfiles[lfn++] = full;
+                    } else {
+                        free(full);
+                    }
+                } else {
+                    free(full);
+                }
+            }
+            closedir(dp);
+        }
+#endif
+        free(dir);
+
+        mora_walk_lock(w);
+        for (size_t i = 0u; i < lfn; i++) mora_walk_push_file(w, lfiles[i]);
+        for (size_t i = 0u; i < ldn; i++) mora_walk_push_dir(w, ldirs[i]);
+        free(lfiles);
+        free(ldirs);
+        w->active--;
+        if (w->head >= w->tail && w->active == 0u) w->done = true;
+#if defined(_WIN32)
+        WakeAllConditionVariable(&w->cv);
+#else
+        pthread_cond_broadcast(&w->cv);
+#endif
+        mora_walk_unlock(w);
+    }
+}
+
+#if defined(_WIN32)
+static unsigned __stdcall mora_walk_win_entry(void *arg) {
+    mora_walk_worker_run((MoraWalkCtx *)arg);
+    return 0u;
+}
+#else
+static void *mora_walk_posix_entry(void *arg) {
+    mora_walk_worker_run((MoraWalkCtx *)arg);
+    return NULL;
+}
+#endif
+
+static int mora_walk_cmp_str(const void *a, const void *b) {
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return strcmp(sa, sb);
+}
+
+static MoraList mora_fs_walk_parallel(MoraArena *a, const char *root, int64_t threads) {
+    const char *r = (root && root[0]) ? root : ".";
+    struct stat st;
+    if (stat(r, &st) != 0) {
+        fprintf(stderr, "error[E0401]: path '%s' tidak ditemukan\n", r);
+        exit(1);
+    }
+    MoraList out = mora_list_new(sizeof(const char *), 0);
+    if (!S_ISDIR(st.st_mode)) {
+        char *s = mora_walk_strdup_slash(r);
+        size_t sl = strlen(s);
+        char *ac = (char *)mora_arena_alloc(a, sl + 1u);
+        memcpy(ac, s, sl + 1u);
+        free(s);
+        const char *ap = ac;
+        mora_list_push_raw(&out, &ap, sizeof(const char *), NULL);
+        return out;
+    }
+
+    int nw = (threads < 1) ? 1 : (threads > 16 ? 16 : (int)threads);
+    MoraWalkCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+#if defined(_WIN32)
+    InitializeCriticalSection(&ctx.lock);
+    InitializeConditionVariable(&ctx.cv);
+#else
+    pthread_mutex_init(&ctx.lock, NULL);
+    pthread_cond_init(&ctx.cv, NULL);
+#endif
+    mora_walk_push_dir(&ctx, mora_walk_strdup_slash(r));
+
+#if defined(_WIN32)
+    HANDLE ths[16];
+    for (int i = 0; i < nw; i++) ths[i] = (HANDLE)_beginthreadex(NULL, 0, mora_walk_win_entry, &ctx, 0, NULL);
+    for (int i = 0; i < nw; i++) { if (ths[i]) { WaitForSingleObject(ths[i], INFINITE); CloseHandle(ths[i]); } }
+    DeleteCriticalSection(&ctx.lock);
+#else
+    pthread_t ths[16];
+    for (int i = 0; i < nw; i++) (void)pthread_create(&ths[i], NULL, mora_walk_posix_entry, &ctx);
+    for (int i = 0; i < nw; i++) (void)pthread_join(ths[i], NULL);
+    pthread_cond_destroy(&ctx.cv);
+    pthread_mutex_destroy(&ctx.lock);
+#endif
+    free(ctx.dirs);
+
+    if (ctx.files_len > 1u) {
+        qsort(ctx.files, ctx.files_len, sizeof(char *), mora_walk_cmp_str);
+    }
+    for (size_t i = 0u; i < ctx.files_len; i++) {
+        size_t fl = strlen(ctx.files[i]);
+        char *ac = (char *)mora_arena_alloc(a, fl + 1u);
+        memcpy(ac, ctx.files[i], fl + 1u);
+        free(ctx.files[i]);
+        const char *ap = ac;
+        mora_list_push_raw(&out, &ap, sizeof(const char *), NULL);
+    }
+    free(ctx.files);
+    return out;
+}
+
+/* ==== pty.* pseudo-terminal runtime ==== */
+#if !defined(_WIN32)
+extern int posix_openpt(int flags);
+extern int grantpt(int fd);
+extern int unlockpt(int fd);
+extern char *ptsname(int fd);
+#endif
+
+#define MORA_MAX_PTYS 64
+typedef struct {
+    int64_t id;
+    int master_fd;
+    int pid;
+    bool exited;
+    int64_t exit_code;
+} MoraPtySlot;
+
+static MoraRtMutex g_mora_pty_lock = MORA_RT_MUTEX_INIT;
+static MoraPtySlot g_mora_ptys[MORA_MAX_PTYS];
+static int64_t g_mora_pty_next_id = 1;
+
+static int64_t mora_pty_spawn(const char *cmd, MoraList args, int64_t cols, int64_t rows) {
+#if defined(_WIN32)
+    (void)cmd; (void)args; (void)cols; (void)rows;
+    fprintf(stderr, "error[E0401]: pty.spawn belum didukung di Windows\n");
+    exit(1);
+#else
+    const char *c = cmd ? cmd : "";
+    size_t argc = args.buf ? args.buf->len : 0u;
+    const char **arg_items = args.buf ? (const char **)args.buf->data : NULL;
+    char **c_argv = (char **)malloc((argc + 2u) * sizeof(char *));
+    if (!c_argv) { fprintf(stderr, "mora native OOM (pty argv)\n"); exit(1); }
+    c_argv[0] = (char *)c;
+    for (size_t i = 0u; i < argc; i++) {
+        c_argv[i + 1u] = (char *)(arg_items[i] ? arg_items[i] : "");
+    }
+    c_argv[argc + 1u] = NULL;
+
+    int master = posix_openpt(O_RDWR | O_NOCTTY);
+    if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0) {
+        if (master >= 0) close(master);
+        free(c_argv);
+        fprintf(stderr, "error[E0401]: gagal membuka PTY master untuk '%s'\n", c);
+        exit(1);
+    }
+    char *sname_ptr = ptsname(master);
+    if (!sname_ptr) {
+        close(master);
+        free(c_argv);
+        fprintf(stderr, "error[E0401]: ptsname gagal untuk '%s'\n", c);
+        exit(1);
+    }
+    char slave_name[256];
+    snprintf(slave_name, sizeof(slave_name), "%s", sname_ptr);
+
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_col = (unsigned short)(cols < 1 ? 80 : (cols > 65535 ? 65535 : cols));
+    ws.ws_row = (unsigned short)(rows < 1 ? 24 : (rows > 65535 ? 65535 : rows));
+    (void)ioctl(master, TIOCSWINSZ, &ws);
+
+    fflush(stdout);
+    fflush(stderr);
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(master);
+        free(c_argv);
+        fprintf(stderr, "error[E0401]: fork() pty.spawn gagal\n");
+        exit(1);
+    }
+    if (pid == 0) {
+        close(master);
+        (void)setsid();
+        int slave = open(slave_name, O_RDWR);
+        if (slave < 0) _exit(127);
+        (void)ioctl(slave, TIOCSCTTY, 0);
+        (void)ioctl(slave, TIOCSWINSZ, &ws);
+        (void)dup2(slave, 0);
+        (void)dup2(slave, 1);
+        (void)dup2(slave, 2);
+        if (slave > 2) close(slave);
+        execvp(c, c_argv);
+        _exit(127);
+    }
+    free(c_argv);
+
+    mora_rt_mutex_lock(&g_mora_pty_lock);
+    int slot = -1;
+    for (int i = 0; i < MORA_MAX_PTYS; i++) {
+        if (g_mora_ptys[i].id == 0) { slot = i; break; }
+    }
+    if (slot < 0) {
+        mora_rt_mutex_unlock(&g_mora_pty_lock);
+        close(master);
+        fprintf(stderr, "error[E0401]: batas PTY aktif terlampaui\n");
+        exit(1);
+    }
+    int64_t id = g_mora_pty_next_id++;
+    g_mora_ptys[slot].id = id;
+    g_mora_ptys[slot].master_fd = master;
+    g_mora_ptys[slot].pid = (int)pid;
+    g_mora_ptys[slot].exited = false;
+    g_mora_ptys[slot].exit_code = 0;
+    mora_rt_mutex_unlock(&g_mora_pty_lock);
+    return id;
+#endif
+}
+
+static MoraPtySlot *mora_pty_find_locked(int64_t id) {
+    for (int i = 0; i < MORA_MAX_PTYS; i++) {
+        if (g_mora_ptys[i].id == id) return &g_mora_ptys[i];
+    }
+    return NULL;
+}
+
+static int mora_pty_dup_fd(int64_t id) {
+#if defined(_WIN32)
+    (void)id;
+    return -1;
+#else
+    mora_rt_mutex_lock(&g_mora_pty_lock);
+    MoraPtySlot *s = mora_pty_find_locked(id);
+    int fd = (s && s->master_fd >= 0) ? dup(s->master_fd) : -1;
+    mora_rt_mutex_unlock(&g_mora_pty_lock);
+    return fd;
+#endif
+}
+
+static bool mora_pty_read_raw(int64_t id, int64_t max_bytes, int64_t timeout_ms, MoraBytes *out) {
+#if defined(_WIN32)
+    (void)id; (void)max_bytes; (void)timeout_ms; (void)out;
+    return false;
+#else
+    mora_rt_mutex_lock(&g_mora_pty_lock);
+    MoraPtySlot *s = mora_pty_find_locked(id);
+    int fd = s ? s->master_fd : -1;
+    mora_rt_mutex_unlock(&g_mora_pty_lock);
+    if (fd < 0) return false;
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int to = (timeout_ms < 0) ? -1 : (timeout_ms > 2147483647LL ? 2147483647 : (int)timeout_ms);
+    int rc = poll(&pfd, 1, to);
+    if (rc <= 0 || !(pfd.revents & POLLIN)) return false;
+    size_t cap = (max_bytes < 1) ? 1u : ((max_bytes > 1048576) ? 1048576u : (size_t)max_bytes);
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf) return false;
+    ssize_t n = read(fd, buf, cap);
+    if (n <= 0) { free(buf); return false; }
+    *out = mora_bytes_from_raw(buf, (size_t)n);
+    free(buf);
+    return true;
+#endif
+}
+
+static int64_t mora_pty_write_raw(int64_t id, const uint8_t *data, size_t len) {
+#if defined(_WIN32)
+    (void)id; (void)data; (void)len;
+    return -1;
+#else
+    mora_rt_mutex_lock(&g_mora_pty_lock);
+    MoraPtySlot *s = mora_pty_find_locked(id);
+    int fd = s ? s->master_fd : -1;
+    mora_rt_mutex_unlock(&g_mora_pty_lock);
+    if (fd < 0) { fprintf(stderr, "error[E0401]: PTY handle tidak valid\n"); exit(1); }
+    ssize_t n = write(fd, data, len);
+    if (n < 0) { fprintf(stderr, "error[E0401]: gagal menulis ke PTY\n"); exit(1); }
+    return (int64_t)n;
+#endif
+}
+
+static int64_t mora_pty_write(int64_t id, MoraBytes data) {
+    const uint8_t *p = (data.len > 0u && data.buf && data.buf->data) ? (data.buf->data + data.off) : (const uint8_t *)"";
+    return mora_pty_write_raw(id, p, data.len);
+}
+
+static int64_t mora_pty_write_str(int64_t id, const char *text) {
+    const char *t = text ? text : "";
+    return mora_pty_write_raw(id, (const uint8_t *)t, strlen(t));
+}
+
+static bool mora_pty_resize(int64_t id, int64_t cols, int64_t rows) {
+#if defined(_WIN32)
+    (void)id; (void)cols; (void)rows;
+    return false;
+#else
+    mora_rt_mutex_lock(&g_mora_pty_lock);
+    MoraPtySlot *s = mora_pty_find_locked(id);
+    int fd = s ? s->master_fd : -1;
+    int pid = s ? s->pid : -1;
+    mora_rt_mutex_unlock(&g_mora_pty_lock);
+    if (fd < 0) return false;
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_col = (unsigned short)(cols < 1 ? 80 : (cols > 65535 ? 65535 : cols));
+    ws.ws_row = (unsigned short)(rows < 1 ? 24 : (rows > 65535 ? 65535 : rows));
+    int rc = ioctl(fd, TIOCSWINSZ, &ws);
+    if (pid > 0) (void)kill(-(pid_t)pid, SIGWINCH);
+    return rc == 0;
+#endif
+}
+
+static int64_t mora_pty_pid(int64_t id) {
+    mora_rt_mutex_lock(&g_mora_pty_lock);
+    MoraPtySlot *s = mora_pty_find_locked(id);
+    int pid = s ? s->pid : -1;
+    mora_rt_mutex_unlock(&g_mora_pty_lock);
+    return (int64_t)pid;
+}
+
+static bool mora_pty_is_alive(int64_t id) {
+#if defined(_WIN32)
+    (void)id;
+    return false;
+#else
+    mora_rt_mutex_lock(&g_mora_pty_lock);
+    MoraPtySlot *s = mora_pty_find_locked(id);
+    if (!s) { mora_rt_mutex_unlock(&g_mora_pty_lock); return false; }
+    if (s->exited) { mora_rt_mutex_unlock(&g_mora_pty_lock); return false; }
+    int st = 0;
+    pid_t rc = waitpid((pid_t)s->pid, &st, WNOHANG);
+    if (rc == (pid_t)s->pid) {
+        s->exited = true;
+        s->exit_code = WIFEXITED(st) ? (int64_t)WEXITSTATUS(st) : -1;
+        mora_rt_mutex_unlock(&g_mora_pty_lock);
+        return false;
+    }
+    mora_rt_mutex_unlock(&g_mora_pty_lock);
+    return true;
+#endif
+}
+
+static int mora_pty_i64_cmp(const void *a, const void *b) {
+    int64_t va = *(const int64_t *)a;
+    int64_t vb = *(const int64_t *)b;
+    return (va > vb) - (va < vb);
+}
+
+static MoraList mora_pty_child_pids(int64_t id) {
+    MoraList out = mora_list_new(sizeof(int64_t), 0);
+#if defined(__linux__)
+    int64_t parent_pid = mora_pty_pid(id);
+    if (parent_pid <= 0) return out;
+    DIR *dp = opendir("/proc");
+    if (!dp) return out;
+    struct dirent *ent;
+    while ((ent = readdir(dp)) != NULL) {
+        char *endp = NULL;
+        long pval = strtol(ent->d_name, &endp, 10);
+        if (!endp || *endp != '\0' || pval <= 0) continue;
+        char spath[128];
+        snprintf(spath, sizeof(spath), "/proc/%ld/stat", pval);
+        FILE *f = fopen(spath, "r");
+        if (!f) continue;
+        char line[512];
+        size_t rn = fread(line, 1u, sizeof(line) - 1u, f);
+        fclose(f);
+        line[rn] = '\0';
+        const char *rp = strrchr(line, ')');
+        if (rp) {
+            char stc = 0;
+            long ppid = 0;
+            if (sscanf(rp + 1, " %c %ld", &stc, &ppid) == 2 && ppid == (long)parent_pid) {
+                int64_t cpid = (int64_t)pval;
+                mora_list_push_raw(&out, &cpid, sizeof(int64_t), NULL);
+            }
+        }
+    }
+    closedir(dp);
+    if (out.buf && out.buf->len > 1u) {
+        qsort(out.buf->data, out.buf->len, sizeof(int64_t), mora_pty_i64_cmp);
+    }
+#else
+    (void)id;
+#endif
+    return out;
+}
+
+static int64_t mora_pty_wait(int64_t id, bool has_timeout, int64_t timeout_ms) {
+#if defined(_WIN32)
+    (void)id; (void)has_timeout; (void)timeout_ms;
+    return -1;
+#else
+    mora_rt_mutex_lock(&g_mora_pty_lock);
+    MoraPtySlot *s = mora_pty_find_locked(id);
+    if (!s) { mora_rt_mutex_unlock(&g_mora_pty_lock); return -1; }
+    if (s->exited) { int64_t ec = s->exit_code; mora_rt_mutex_unlock(&g_mora_pty_lock); return ec; }
+    int pid = s->pid;
+    mora_rt_mutex_unlock(&g_mora_pty_lock);
+
+    int64_t deadline = has_timeout ? (mora_os_now_ms_mono() + (timeout_ms < 0 ? 0 : timeout_ms)) : 0;
+    for (;;) {
+        int st = 0;
+        pid_t rc = waitpid((pid_t)pid, &st, has_timeout ? WNOHANG : 0);
+        if (rc == (pid_t)pid) {
+            int64_t ec = WIFEXITED(st) ? (int64_t)WEXITSTATUS(st) : -1;
+            mora_rt_mutex_lock(&g_mora_pty_lock);
+            MoraPtySlot *s2 = mora_pty_find_locked(id);
+            if (s2) { s2->exited = true; s2->exit_code = ec; }
+            mora_rt_mutex_unlock(&g_mora_pty_lock);
+            return ec;
+        }
+        if (has_timeout && mora_os_now_ms_mono() >= deadline) {
+            fprintf(stderr, "error[E0401]: pty.wait timeout\n");
+            exit(1);
+        }
+        if (!has_timeout && rc < 0 && errno != EINTR) return -1;
+        usleep(2000);
+    }
+#endif
+}
+
+static void mora_pty_kill(int64_t id) {
+#if defined(_WIN32)
+    (void)id;
+#else
+    mora_rt_mutex_lock(&g_mora_pty_lock);
+    MoraPtySlot *s = mora_pty_find_locked(id);
+    int pid = s ? s->pid : -1;
+    int fd = s ? s->master_fd : -1;
+    if (s) { s->master_fd = -1; s->exited = true; s->exit_code = -1; }
+    mora_rt_mutex_unlock(&g_mora_pty_lock);
+    if (pid > 0) {
+        (void)kill(-(pid_t)pid, SIGKILL);
+        int st = 0;
+        while (waitpid((pid_t)pid, &st, 0) < 0 && errno == EINTR) {}
+    }
+    if (fd >= 0) close(fd);
+#endif
+}
+
+static void mora_pty_close(int64_t id) {
+    mora_rt_mutex_lock(&g_mora_pty_lock);
+    MoraPtySlot *s = mora_pty_find_locked(id);
+    int fd = s ? s->master_fd : -1;
+    if (s) { s->id = 0; s->master_fd = -1; }
+    mora_rt_mutex_unlock(&g_mora_pty_lock);
+#if !defined(_WIN32)
+    if (fd >= 0) close(fd);
+#else
+    (void)fd;
+#endif
+}
+
+static MoraBytes mora_fs_mmap(const char *path) {
+    const char *p = path ? path : "";
+#if defined(_WIN32)
+    return mora_fs_read_bytes(p);
+#else
+    int fd = open(p, O_RDONLY);
+    if (fd < 0) {
+        fprintf(stderr, "error[E0401]: gagal membuka '%s' untuk fs.mmap: %s\n", p, strerror(errno));
+        exit(1);
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int saved = errno;
+        close(fd);
+        fprintf(stderr, "error[E0401]: gagal membaca metadata '%s': %s\n", p, strerror(saved));
+        exit(1);
+    }
+    size_t len = (size_t)st.st_size;
+    if (len == 0u) {
+        close(fd);
+        return mora_bytes_from_raw(NULL, 0u);
+    }
+    void *mapped = mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (mapped == MAP_FAILED) {
+        close(fd);
+        return mora_fs_read_bytes(p);
+    }
+    MoraBytes out = mora_bytes_from_raw((const uint8_t *)mapped, len);
+    munmap(mapped, len);
+    close(fd);
+    return out;
+#endif
+}

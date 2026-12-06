@@ -29,8 +29,9 @@ use emit_fn::emit_fn;
 use serde_helpers::{emit_server_adapters, emit_sys_type_helpers};
 use sys_types::{
     c_type, c_type_mode, emit_c_header_schema_typedefs, emit_composite_typedefs, ir_type_mangle,
-    is_c_abi_type, program_uses_conc, program_uses_db, program_uses_http, program_uses_mcp,
-    program_uses_os, program_uses_prod, program_uses_sys, program_uses_unix, program_uses_net, type_contains_cow,
+    is_c_abi_type, program_uses_conc, program_uses_db, program_uses_dl, program_uses_http,
+    program_uses_mcp, program_uses_net, program_uses_os, program_uses_prod, program_uses_sys,
+    program_uses_unix, type_contains_cow,
 };
 
 pub(super) static TMP_C_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -53,6 +54,7 @@ const C99_CONC_RUNTIME: &str = include_str!("runtime/conc.c");
 pub struct NativeBuildOptions {
     pub emit_c_only: bool,
     pub shared: bool,
+    pub staticlib: bool,
     pub portable: bool,
     pub fast: bool,
     pub pure_imports: bool,
@@ -118,6 +120,36 @@ pub(super) fn emit_c99_definitions_mode(
         out.push('\n');
         out.push_str(C99_RUNTIME_PREAMBLE);
         out.push('\n');
+    }
+    if program_uses_dl(program) {
+        out.push_str(
+            r#"
+#if defined(_WIN32)
+static void *mora_ffi_dlopen(const char *path) {
+    if (!path || path[0] == '\0') return (void *)GetModuleHandleA(NULL);
+    return (void *)LoadLibraryA(path);
+}
+static void *mora_ffi_dlsym(void *handle, const char *sym) {
+    HMODULE h = handle ? (HMODULE)handle : GetModuleHandleA(NULL);
+    return sym ? (void *)GetProcAddress(h, sym) : NULL;
+}
+static void mora_ffi_dlclose(void *handle) {
+    if (handle) (void)FreeLibrary((HMODULE)handle);
+}
+#else
+#include <dlfcn.h>
+static void *mora_ffi_dlopen(const char *path) {
+    return dlopen((path && path[0] != '\0') ? path : NULL, RTLD_LAZY | RTLD_LOCAL);
+}
+static void *mora_ffi_dlsym(void *handle, const char *sym) {
+    return sym ? dlsym(handle, sym) : NULL;
+}
+static void mora_ffi_dlclose(void *handle) {
+    if (handle) (void)dlclose(handle);
+}
+#endif
+"#,
+        );
     }
     let uses_gguf = program.functions.iter().any(|f| {
         f.instrs
@@ -195,6 +227,9 @@ pub(super) fn emit_c99_definitions_mode(
         out.push('\n');
     }
     if uses_conc {
+        if uses_os {
+            out.push_str("#define MORA_HAS_OS 1\n");
+        }
         if uses_unix {
             out.push_str("#define MORA_HAS_UNIX 1\n");
         }

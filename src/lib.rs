@@ -21,6 +21,7 @@ pub mod fast_hash;
 pub mod fast_lexer;
 #[cfg(feature = "cli")]
 pub mod fmt;
+pub mod fs_ops;
 pub mod gguf;
 #[cfg(feature = "cli")]
 pub mod gpu;
@@ -35,14 +36,19 @@ pub mod lsp;
 pub mod manifest;
 pub mod mcp;
 pub mod module_loader;
+pub mod monomorph;
+pub mod p256;
 pub mod parser;
+pub mod pty;
 pub mod py_bridge;
 pub mod regex_engine;
 pub mod runtime;
 #[cfg(feature = "cli")]
 pub mod store;
 pub mod span;
+pub mod sys_ai;
 pub mod tensor;
+pub mod term;
 pub mod token;
 pub mod ws;
 pub mod types;

@@ -650,6 +650,7 @@ impl RuntimeClient {
         follow_redirects: bool,
         proxy: Option<&str>,
         timeout_ms: Option<u64>,
+        ca_bundle: Option<&str>,
     ) -> Result<HttpResponse, RuntimeError> {
         let norm_method = validate_http_method(method)?;
         let mut validated_headers = Vec::with_capacity(headers.len());
@@ -667,6 +668,89 @@ impl RuntimeClient {
             let secret0 = secrets.first().map(String::as_str).unwrap_or("");
 
             if let Some(proxy_url) = proxy.filter(|s| !s.is_empty()) {
+                if let Some((phost, pport)) = parse_socks5_proxy(proxy_url) {
+                    if url.starts_with("http://") {
+                        let (thost, tport, target_host_header, path_and_query) =
+                            parse_plain_http_url(url).ok_or_else(|| {
+                                RuntimeError::new("http", format!("URL tidak valid: {}", safe_url))
+                            })?;
+                        let mut stream =
+                            socks5_connect(&phost, pport, &thost, tport).await?;
+                        let req_buf = build_http1_request_custom(
+                            &norm_method,
+                            &path_and_query,
+                            &target_host_header,
+                            &validated_headers,
+                            body,
+                        );
+                        stream.write_all(&req_buf).await.map_err(|e| {
+                            RuntimeError::new(
+                                "http",
+                                redact_secrets(
+                                    &format!("SOCKS5 request ke {} gagal: {}", safe_url, e),
+                                    &secrets,
+                                ),
+                            )
+                        })?;
+                        let mut buf = Vec::with_capacity(4096);
+                        let header_end_pos = loop {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos;
+                            }
+                            if buf.len() > MAX_FAST_HTTP_HEADER_BYTES {
+                                return Err(RuntimeError::new(
+                                    "http",
+                                    format!("header response {} melebihi batas 64 KiB", safe_url),
+                                ));
+                            }
+                            if buf.capacity() - buf.len() < 4096 {
+                                buf.reserve(4096);
+                            }
+                            let n = stream.read_buf(&mut buf).await.map_err(|e| {
+                                RuntimeError::new(
+                                    "http",
+                                    redact_secrets(
+                                        &format!("gagal membaca response {}: {}", safe_url, e),
+                                        &secrets,
+                                    ),
+                                )
+                            })?;
+                            if n == 0 {
+                                return Err(RuntimeError::new(
+                                    "http",
+                                    format!("response {} terpotong sebelum header selesai", safe_url),
+                                ));
+                            }
+                        };
+                        let Some(head) =
+                            parse_http1_head(&buf, header_end_pos, "http", &safe_url, secret0, false)?
+                        else {
+                            return Err(RuntimeError::new(
+                                "http",
+                                format!("respons SOCKS5 tidak valid untuk '{}'", safe_url),
+                            ));
+                        };
+                        let (body_bytes, _clean_boundary) = read_fast_http_body(
+                            &mut stream,
+                            &mut buf,
+                            &head,
+                            &norm_method,
+                            "http",
+                            &safe_url,
+                            secret0,
+                        )
+                        .await
+                        .map_err(|e| RuntimeError::new("http", redact_secrets(&e.message, &secrets)))?;
+                        let text = String::from_utf8(body_bytes)
+                            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+                        return Ok(HttpResponse {
+                            status: head.status as i64,
+                            content_type: head.content_type,
+                            body: text,
+                            headers: head.headers,
+                        });
+                    }
+                }
                 if url.starts_with("http://") {
                     if let Some((phost, pport, _, _)) = parse_plain_http_url(proxy_url) {
                         let (_, _, target_host_header, _) = parse_plain_http_url(url)
@@ -712,6 +796,15 @@ impl RuntimeClient {
                             RuntimeError::new("http", format!("proxy tidak valid '{}': {}", proxy_url, e))
                         })?,
                     );
+                    if let Some(ca_path) = ca_bundle.filter(|s| !s.is_empty()) {
+                        let pem = std::fs::read(ca_path).map_err(|e| {
+                            RuntimeError::new("http", format!("gagal membaca ca_bundle '{}': {}", ca_path, e))
+                        })?;
+                        let cert = reqwest::Certificate::from_pem(&pem).map_err(|e| {
+                            RuntimeError::new("http", format!("ca_bundle PEM tidak valid '{}': {}", ca_path, e))
+                        })?;
+                        builder = builder.add_root_certificate(cert);
+                    }
                     if !follow_redirects {
                         builder = builder.redirect(reqwest::redirect::Policy::none());
                     }
@@ -755,6 +848,62 @@ impl RuntimeClient {
                 #[cfg(not(feature = "tls"))]
                 {
                     return Err(RuntimeError::new("http", "HTTPS membutuhkan fitur 'tls'"));
+                }
+            }
+
+            if let Some(ca_path) = ca_bundle.filter(|s| !s.is_empty()) {
+                if url.starts_with("https://") {
+                    #[cfg(feature = "tls")]
+                    {
+                        let pem = std::fs::read(ca_path).map_err(|e| {
+                            RuntimeError::new("http", format!("gagal membaca ca_bundle '{}': {}", ca_path, e))
+                        })?;
+                        let cert = reqwest::Certificate::from_pem(&pem).map_err(|e| {
+                            RuntimeError::new("http", format!("ca_bundle PEM tidak valid '{}': {}", ca_path, e))
+                        })?;
+                        let mut builder = reqwest::Client::builder().add_root_certificate(cert);
+                        if !follow_redirects {
+                            builder = builder.redirect(reqwest::redirect::Policy::none());
+                        }
+                        let client = builder
+                            .build()
+                            .map_err(|e| RuntimeError::new("http", format!("gagal membangun client TLS: {}", e)))?;
+                        let req_m = reqwest::Method::from_bytes(norm_method.as_bytes())
+                            .map_err(|e| RuntimeError::new("http", format!("{}", e)))?;
+                        let mut rb = client.request(req_m, url);
+                        for (k, v) in &validated_headers {
+                            rb = rb.header(k.as_str(), v.as_str());
+                        }
+                        if let Some(b) = body {
+                            rb = rb.body(b.to_string());
+                        }
+                        let resp = rb.send().await.map_err(|e| {
+                            RuntimeError::new("http", redact_secrets(&e.to_string(), &secrets))
+                        })?;
+                        let status = resp.status().as_u16() as i64;
+                        let mut out_hdrs = std::collections::BTreeMap::new();
+                        for (k, v) in resp.headers() {
+                            if let Ok(vs) = v.to_str() {
+                                out_hdrs.insert(k.as_str().to_ascii_lowercase(), vs.to_string());
+                            }
+                        }
+                        let ct = out_hdrs.get("content-type").cloned().unwrap_or_default();
+                        let rbody = resp
+                            .text()
+                            .await
+                            .map_err(|e| RuntimeError::new("http", format!("{}", e)))?;
+                        return Ok(HttpResponse {
+                            status,
+                            content_type: ct,
+                            body: rbody,
+                            headers: out_hdrs,
+                        });
+                    }
+                    #[cfg(not(feature = "tls"))]
+                    {
+                        let _ = ca_path;
+                        return Err(RuntimeError::new("http", "HTTPS membutuhkan fitur 'tls'"));
+                    }
                 }
             }
 
@@ -1059,4 +1208,124 @@ impl RuntimeClient {
         ))
     }
 
+}
+
+fn parse_socks5_proxy(proxy_url: &str) -> Option<(String, u16)> {
+    let rest = proxy_url
+        .strip_prefix("socks5h://")
+        .or_else(|| proxy_url.strip_prefix("socks5://"))?;
+    let host_port = rest.split('/').next().unwrap_or(rest);
+    if host_port.is_empty() {
+        return None;
+    }
+    if let Some(stripped) = host_port.strip_prefix('[') {
+        let end = stripped.find(']')?;
+        let host = &stripped[..end];
+        let after = &stripped[end + 1..];
+        let port = if let Some(p) = after.strip_prefix(':') {
+            p.parse::<u16>().ok()?
+        } else if after.is_empty() {
+            1080
+        } else {
+            return None;
+        };
+        return Some((host.to_string(), port));
+    }
+    if let Some((host, p)) = host_port.rsplit_once(':') {
+        let port = p.parse::<u16>().ok()?;
+        if host.is_empty() {
+            return None;
+        }
+        Some((host.to_string(), port))
+    } else {
+        Some((host_port.to_string(), 1080))
+    }
+}
+
+async fn socks5_connect(
+    phost: &str,
+    pport: u16,
+    target_host: &str,
+    target_port: u16,
+) -> Result<TcpStream, RuntimeError> {
+    let mut stream = TcpStream::connect((phost, pport)).await.map_err(|e| {
+        RuntimeError::new("http", format!("gagal konek ke proxy SOCKS5 {}:{}: {}", phost, pport, e))
+    })?;
+    let _ = stream.set_nodelay(true);
+
+    stream
+        .write_all(&[0x05, 0x01, 0x00])
+        .await
+        .map_err(|e| RuntimeError::new("http", format!("SOCKS5 greeting gagal: {}", e)))?;
+    let mut method_rep = [0u8; 2];
+    stream
+        .read_exact(&mut method_rep)
+        .await
+        .map_err(|e| RuntimeError::new("http", format!("SOCKS5 greeting reply gagal: {}", e)))?;
+    if method_rep != [0x05, 0x00] {
+        return Err(RuntimeError::new(
+            "http",
+            format!("SOCKS5 auth method ditolak ({:?})", method_rep),
+        ));
+    }
+
+    let hbytes = target_host.as_bytes();
+    if hbytes.len() > 255 {
+        return Err(RuntimeError::new(
+            "http",
+            "host target SOCKS5 melebihi 255 byte",
+        ));
+    }
+    let mut req = Vec::with_capacity(7 + hbytes.len());
+    req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, hbytes.len() as u8]);
+    req.extend_from_slice(hbytes);
+    req.push((target_port >> 8) as u8);
+    req.push((target_port & 0xff) as u8);
+    stream
+        .write_all(&req)
+        .await
+        .map_err(|e| RuntimeError::new("http", format!("SOCKS5 CONNECT gagal: {}", e)))?;
+
+    let mut hdr = [0u8; 4];
+    stream
+        .read_exact(&mut hdr)
+        .await
+        .map_err(|e| RuntimeError::new("http", format!("SOCKS5 CONNECT reply gagal: {}", e)))?;
+    if hdr[0] != 0x05 || hdr[1] != 0x00 {
+        return Err(RuntimeError::new(
+            "http",
+            format!("SOCKS5 CONNECT ditolak dengan kode {}", hdr[1]),
+        ));
+    }
+    match hdr[3] {
+        0x01 => {
+            let mut rest = [0u8; 6];
+            stream.read_exact(&mut rest).await.map_err(|e| {
+                RuntimeError::new("http", format!("SOCKS5 bind IPv4 gagal: {}", e))
+            })?;
+        }
+        0x03 => {
+            let mut len_b = [0u8; 1];
+            stream.read_exact(&mut len_b).await.map_err(|e| {
+                RuntimeError::new("http", format!("SOCKS5 bind domain len gagal: {}", e))
+            })?;
+            let mut rest = vec![0u8; len_b[0] as usize + 2];
+            stream.read_exact(&mut rest).await.map_err(|e| {
+                RuntimeError::new("http", format!("SOCKS5 bind domain gagal: {}", e))
+            })?;
+        }
+        0x04 => {
+            let mut rest = [0u8; 18];
+            stream.read_exact(&mut rest).await.map_err(|e| {
+                RuntimeError::new("http", format!("SOCKS5 bind IPv6 gagal: {}", e))
+            })?;
+        }
+        other => {
+            return Err(RuntimeError::new(
+                "http",
+                format!("SOCKS5 ATYP tidak dikenal: {}", other),
+            ));
+        }
+    }
+    Ok(stream)
 }

@@ -341,7 +341,7 @@ fn expr_is_sync_with(
                 fn_is_sync.get(&key).copied().unwrap_or(true)
             }
         }
-        ExprKind::Call { callee, args } => {
+        ExprKind::Call { callee, args, .. } => {
             if !args
                 .iter()
                 .all(|a| expr_is_sync_with(a, fn_is_sync, method_to_impl_keys, shared))
@@ -963,7 +963,7 @@ pub(super) fn eval_expr_sync(
             let val = eval_expr_sync(shared, inner, env)?;
             apply_try_op(val, env, expr.span)
         }
-        ExprKind::Call { callee, args } => eval_call_sync(shared, callee, args, env, expr.span),
+        ExprKind::Call { callee, args, .. } => eval_call_sync(shared, callee, args, env, expr.span),
         ExprKind::Spawn(_) | ExprKind::Select { .. } => unreachable!("async expr in sync_eval"),
     }
 }
