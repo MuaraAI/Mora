@@ -3031,3 +3031,79 @@ fn p43_native_aot_crypto_aes_gcm_parity() {
         "58e2fccefa7e3061367f1d57a4e7455a\ncea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919\nHello Mora AES-256-GCM!|none|none\n"
     );
 }
+
+#[test]
+fn p44_native_aot_toml_and_yaml_parse_parity() {
+    let dir = TempDirGuard::new("p44_toml_yaml_parity");
+    let src_path = dir.file("toml_yaml_parity.mr");
+    let bin_path = exe_file(&dir, "toml_yaml_parity_bin");
+
+    let src = r#"schema Service {
+    name: str,
+    port: i64,
+}
+schema Cfg {
+    title: str,
+    enabled: bool,
+    tags: list[str],
+    services: list[Service],
+    note: Option[str],
+    extra: Option[str],
+}
+fn main() {
+    let toml_raw = "title = \"mora-toml\"\nenabled = true\ntags = [\"a\", \"b\"]\nnote = \"present\"\n\n[[services]]\nname = \"web\"\nport = 8080\n\n[[services]]\nname = \"rpc\"\nport = 9090\n"
+    let t = toml.parse(toml_raw, Cfg)
+    print(t.title + "|" + str(t.enabled) + "|" + t.tags[1] + "|" + t.services[0].name + ":" + str(t.services[1].port) + "|" + t.note.unwrap_or("none") + "|" + t.extra.unwrap_or("none"))
+
+    let yaml_raw = "---\n# sample config\ntitle: mora-yaml\nenabled: false\ntags: [x, y]\nextra: ok\nservices:\n  - name: api\n    port: 3000\n  - name: worker\n    port: 3001\n"
+    let y = yaml.parse(yaml_raw, Cfg)
+    print(y.title + "|" + str(y.enabled) + "|" + y.tags[0] + "|" + y.services[0].name + ":" + str(y.services[1].port) + "|" + y.note.unwrap_or("none") + "|" + y.extra.unwrap_or("none"))
+}
+"#;
+    fs::write(&src_path, src).expect("write toml_yaml_parity.mr");
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "mora-toml|true|b|web:9090|present|none\nmora-yaml|false|x|api:3001|none|ok\n"
+    );
+}

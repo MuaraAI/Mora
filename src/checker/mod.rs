@@ -222,6 +222,7 @@ impl<'a> Checker<'a> {
                 | "http"
                 | "json"
                 | "toml"
+                | "yaml"
                 | "env"
                 | "fs"
                 | "gguf"

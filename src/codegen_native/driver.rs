@@ -19,7 +19,9 @@ use crate::store::{self, StoreHit};
 
 use super::{
     emit_c99_runtime_unit, emit_c99_split_user, emit_c99_with_options, emit_c_header,
-    NativeBuildOptions, C99_RUNTIME_PREAMBLE, C99_RUNTIME_PREAMBLE_DECL, TMP_C_COUNTER,
+    NativeBuildOptions, C99_AUTOGRAD_RUNTIME, C99_CONC_RUNTIME, C99_DB_RUNTIME, C99_GGUF_RUNTIME,
+    C99_HTTP_RUNTIME, C99_MCP_RUNTIME, C99_OS_RUNTIME, C99_PROD_RUNTIME, C99_RUNTIME_PREAMBLE,
+    C99_RUNTIME_PREAMBLE_DECL, C99_SYS_RUNTIME, C99_UNIX_RUNTIME, TMP_C_COUNTER,
 };
 
 pub fn compile_native(
@@ -535,6 +537,16 @@ fn fnv1a_64_runtime_key(cc_bin: &str, shared: bool, portable: bool) -> String {
     feed(&mut hash, &[u8::from(shared), u8::from(portable)]);
     feed(&mut hash, C99_RUNTIME_PREAMBLE_DECL.as_bytes());
     feed(&mut hash, C99_RUNTIME_PREAMBLE.as_bytes());
+    feed(&mut hash, C99_GGUF_RUNTIME.as_bytes());
+    feed(&mut hash, C99_AUTOGRAD_RUNTIME.as_bytes());
+    feed(&mut hash, C99_SYS_RUNTIME.as_bytes());
+    feed(&mut hash, C99_OS_RUNTIME.as_bytes());
+    feed(&mut hash, C99_PROD_RUNTIME.as_bytes());
+    feed(&mut hash, C99_DB_RUNTIME.as_bytes());
+    feed(&mut hash, C99_HTTP_RUNTIME.as_bytes());
+    feed(&mut hash, C99_MCP_RUNTIME.as_bytes());
+    feed(&mut hash, C99_UNIX_RUNTIME.as_bytes());
+    feed(&mut hash, C99_CONC_RUNTIME.as_bytes());
     format!("{:016x}", hash)
 }
 

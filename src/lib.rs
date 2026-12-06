@@ -46,6 +46,7 @@ pub mod types;
 pub mod value;
 #[cfg(feature = "cli")]
 pub mod vm;
+pub mod yaml;
 
 use std::path::Path;
 

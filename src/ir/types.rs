@@ -421,6 +421,21 @@ impl fmt::Display for CryptoOpKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigFormat {
+    Toml,
+    Yaml,
+}
+
+impl fmt::Display for ConfigFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConfigFormat::Toml => write!(f, "TOML"),
+            ConfigFormat::Yaml => write!(f, "YAML"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegexOpKind {
     IsMatch,
     Find,
@@ -1070,6 +1085,12 @@ pub enum IrInstr {
         dst: Reg,
         src: Reg,
         src_ty: IrType,
+        region: ArenaRegion,
+    },
+    ConfigToJson {
+        dst: Reg,
+        format: ConfigFormat,
+        raw: Reg,
         region: ArenaRegion,
     },
     JsonParse {

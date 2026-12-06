@@ -1878,3 +1878,35 @@ fn main() {
             codes::E0306_TYPE_MISMATCH
         );
     }
+
+    #[test]
+    fn yaml_parse_typecheck() {
+        let src = r#"
+schema Service {
+    name: str,
+    port: i64,
+}
+schema YamlCfg {
+    app: str,
+    services: list[Service],
+    note: Option[str],
+}
+fn main() {
+    let cfg: YamlCfg = yaml.parse("app: mora\nservices: []", YamlCfg)
+    print(cfg.app)
+}
+"#;
+        assert!(check_code(src).is_ok(), "unexpected errors: {:?}", check_code(src));
+
+        let bad_arity = "fn main() { let _x = yaml.parse(\"a: 1\") }\n";
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_type = "schema S { a: i64 }\nfn main() { let _x = yaml.parse(123, S) }\n";
+        assert_eq!(
+            check_code(bad_type).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }

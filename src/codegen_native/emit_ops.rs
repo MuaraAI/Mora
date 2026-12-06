@@ -868,6 +868,19 @@ pub(super) fn emit_stdlib_and_server_op(
                     m, src.0, dst.0
                 );
             }
+            IrInstr::ConfigToJson {
+                dst, format, raw, ..
+            } => {
+                let fn_name = match format {
+                    crate::ir::ConfigFormat::Toml => "mora_toml_to_json",
+                    crate::ir::ConfigFormat::Yaml => "mora_yaml_to_json",
+                };
+                let _ = writeln!(
+                    out,
+                    "    r{} = {}(&g_mora_sys_arena, r{});",
+                    dst.0, fn_name, raw.0
+                );
+            }
             IrInstr::JsonParse {
                 dst,
                 raw,

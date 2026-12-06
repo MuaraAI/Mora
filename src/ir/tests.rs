@@ -101,7 +101,6 @@ fn main() {
     fn lower_rejects_interpreter_only_features_with_e0501() {
         let cases = [
             ("try_catch", "fn main() {\n    try {\n        print(1)\n    } catch e {\n        print(e.message)\n    }\n}\n"),
-            ("toml_parse", "schema Cfg { a: i64 }\nfn main() {\n    print(toml.parse(\"a = 1\", Cfg))\n}\n"),
             ("py_eval", "fn main() {\n    let _v = py.eval(\"1 + 1\", i64)\n}\n"),
             ("llm_ask", "fn main() {\n    print(llm.ask(\"hi\"))\n}\n"),
         ];
@@ -436,17 +435,18 @@ schema Small {
 
 fn main() {
     let s = toml.parse("k = \"v\"\n", Small)
-    print(s.k)
+    let y = yaml.parse("k: v\n", Small)
+    print(s.k + y.k)
 }
 "#;
-        let toml_src = SourceFile::new("ir_toml_parse.mr", toml_code);
-        let toml_checked = check_source("ir_toml_parse.mr", toml_code).unwrap();
-        let toml_err = lower_program(&toml_src, &toml_checked).unwrap_err();
-        assert!(
-            toml_err
-                .iter()
-                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
-            "expected E0501 for toml.parse, got {:?}",
-            toml_err
-        );
+        let toml_src = SourceFile::new("ir_toml_yaml_parse.mr", toml_code);
+        let toml_checked = check_source("ir_toml_yaml_parse.mr", toml_code).unwrap();
+        let prog = lower_program(&toml_src, &toml_checked).expect("toml.parse and yaml.parse should lower");
+        let main_fn = prog.functions.iter().find(|f| f.name == "main").unwrap();
+        let cfg_count = main_fn
+            .instrs
+            .iter()
+            .filter(|i| matches!(i, IrInstr::ConfigToJson { .. }))
+            .count();
+        assert_eq!(cfg_count, 2);
     }

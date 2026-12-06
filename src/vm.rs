@@ -860,6 +860,7 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::TensorL2Norm { .. }
                 | IrInstr::TensorTopk { .. }
                 | IrInstr::JsonStringify { .. }
+                | IrInstr::ConfigToJson { .. }
                 | IrInstr::JsonParse { .. }
                 | IrInstr::DbOp { .. }
                 | IrInstr::TensorIndex { .. }

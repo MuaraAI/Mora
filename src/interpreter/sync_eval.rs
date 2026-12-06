@@ -214,6 +214,7 @@ fn is_builtin_namespace(ns: &str) -> bool {
             | "http"
             | "json"
             | "toml"
+            | "yaml"
             | "env"
             | "fs"
             | "gguf"
@@ -982,6 +983,7 @@ fn eval_call_sync(
                         && ((ns == "llm" && field == "ask")
                             || (ns == "json" && field == "parse")
                             || (ns == "toml" && field == "parse")
+                            || (ns == "yaml" && field == "parse")
                             || (ns == "http" && field == "get_json")))
                         || (ns == "db" && field == "query" && i == 2)
                         || (ns == "db" && field == "query_params" && i == 3)

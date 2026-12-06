@@ -49,6 +49,7 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "http" => Some("`http` namespace: `http.get`, `http.post`, `http.get_json`, `http.request`, `http.sse`, `http.serve`, `http.text`, `http.json`, `http.response`, `http.query_param`."),
         "json" => Some("`json` namespace: `json.parse(raw, Type)`, `json.stringify(val)`."),
         "toml" => Some("`toml` namespace: `toml.parse(raw, Type)`."),
+        "yaml" => Some("`yaml` namespace: `yaml.parse(raw, Type)`."),
         "fs" => Some("`fs` namespace: `fs.read`, `fs.write`, `fs.read_bytes`, `fs.write_bytes`, `fs.exists`, `fs.list_dir`, `fs.mkdir`, `fs.remove`, `fs.is_dir`, `fs.file_size`, `fs.rename`."),
         "bytes" => Some("`bytes` namespace: `bytes.alloc`, `bytes.from_str`, `bytes.from_list`, `bytes.from_hex`, `bytes.from_base64`, `bytes.from_base64url`."),
         "env" => Some("`env` namespace: `env.get`, `env.get_or`."),
@@ -165,6 +166,7 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("json", "parse") => Some("```mora\njson.parse(raw: str, TargetType) -> TargetType\n```"),
         ("json", "stringify") => Some("```mora\njson.stringify(val: any) -> str\n```"),
         ("toml", "parse") => Some("```mora\ntoml.parse(raw: str, TargetType) -> TargetType\n```"),
+        ("yaml", "parse") => Some("```mora\nyaml.parse(raw: str, TargetType) -> TargetType\n```"),
         ("http", "get") => Some("```mora\nhttp.get(url: str) -> str\n```"),
         ("http", "post") => Some("```mora\nhttp.post(url: str, body: str) -> str\n```"),
         ("http", "get_json") => Some("```mora\nhttp.get_json(url: str, TargetType) -> TargetType\n```"),
@@ -343,6 +345,9 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
         "toml" => vec![
             ("parse", "toml.parse(raw, TargetType) -> TargetType"),
         ],
+        "yaml" => vec![
+            ("parse", "yaml.parse(raw, TargetType) -> TargetType"),
+        ],
         _ => return None,
     };
     Some(
@@ -421,6 +426,7 @@ pub(super) fn is_builtin_namespace(name: &str) -> bool {
             | "http"
             | "json"
             | "toml"
+            | "yaml"
             | "fs"
             | "bytes"
             | "env"

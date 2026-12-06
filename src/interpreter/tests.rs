@@ -1723,3 +1723,34 @@ fn main() {
             vec!["cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919|Hello AES-GCM!|none|none"]
         );
     }
+
+    #[test]
+    fn eval_yaml_parse_full() {
+        let src = r#"
+schema Service {
+    name: str,
+    port: i64,
+}
+schema AppYaml {
+    title: str,
+    tags: list[str],
+    services: list[Service],
+    note: Option[str],
+    script: str,
+}
+fn main() {
+    let raw = "title: mora-yaml\ntags: [fast, safe]\nservices:\n  - name: api\n    port: 8080\n  - name: worker\n    port: 8081\nscript: |-\n  line1\n  line2\n"
+    let cfg = yaml.parse(raw, AppYaml)
+    let n = cfg.note.unwrap_or("none")
+    print(cfg.title + "|" + cfg.tags[1] + "|" + cfg.services[0].name + ":" + str(cfg.services[1].port) + "|" + n + "|" + cfg.script)
+}
+"#;
+        let out = eval_code(src).expect("eval_yaml_parse_full");
+        assert_eq!(
+            out,
+            vec!["mora-yaml|safe|api:8081|none|line1\nline2"]
+        );
+
+        let err = eval_code("schema S { a: i64 }\nfn main() { let _x = yaml.parse(\"a: [1, 2\", S) }\n");
+        assert!(err.is_err());
+    }

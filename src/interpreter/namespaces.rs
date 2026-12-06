@@ -22,7 +22,7 @@ use super::{call_user_fn, Env, SharedState};
 pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
     matches!(
         (ns, method),
-        ("toml", "parse")
+        ("toml" | "yaml", "parse")
             | ("json", "parse" | "stringify")
             | ("http", "text" | "json" | "response" | "query_param")
             | ("env", "get" | "get_or")
@@ -99,26 +99,34 @@ pub(super) fn call_namespace_sync(
     span: Span,
 ) -> Option<Result<Value, RuntimeError>> {
     match (ns, method) {
-        ("toml", "parse") => {
+        ("toml" | "yaml", "parse") => {
             let Value::Str(raw) = &args[0] else {
-                return Some(Err(RuntimeError::new("toml", "argumen toml.parse harus str")
-                    .with_span(span)));
+                return Some(Err(RuntimeError::new(
+                    ns,
+                    format!("argumen {}.parse harus str", ns),
+                )
+                .with_span(span)));
             };
             let Some(target_ty) = type_arg else {
-                return Some(Err(
-                    RuntimeError::new("toml", "target tipe toml.parse tidak ditemukan")
-                        .with_span(span),
-                ));
+                return Some(Err(RuntimeError::new(
+                    ns,
+                    format!("target tipe {}.parse tidak ditemukan", ns),
+                )
+                .with_span(span)));
             };
-            let parsed = match crate::manifest::parse_toml_to_json(raw) {
+            let parsed = match ns {
+                "toml" => crate::manifest::parse_toml_to_json(raw),
+                _ => crate::yaml::parse_yaml_to_json(raw),
+            };
+            let parsed = match parsed {
                 Ok(v) => v,
-                Err(e) => return Some(Err(RuntimeError::new("toml", e).with_span(span))),
+                Err(e) => return Some(Err(RuntimeError::new(ns, e).with_span(span))),
             };
             Some(
                 json_value_to_mora_value(&parsed, target_ty, &shared.schemas, runtime_dims, sig_dims)
                     .map_err(|e| {
                         RuntimeError::new(
-                            if e.kind == "json" { "toml" } else { e.kind.as_str() },
+                            if e.kind == "json" { ns } else { e.kind.as_str() },
                             e.message,
                         )
                         .with_span(span)

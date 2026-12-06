@@ -232,6 +232,54 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             self.parent.unsupported(span, "json.parse()");
                             return (self.alloc_reg(), Type::Void);
                         }
+                        ("toml" | "yaml", "parse") => {
+                            let fmt = if ns == "toml" {
+                                ConfigFormat::Toml
+                            } else {
+                                ConfigFormat::Yaml
+                            };
+                            if args.len() == 2 {
+                                if let Some(target_sem_ty) = self.resolve_ir_type_arg(&args[1]) {
+                                    let expected_dims = match &target_sem_ty {
+                                        Type::Tensor(dims) => dims
+                                            .iter()
+                                            .map(|d| match d {
+                                                Dim::Lit(n) => *n as i64,
+                                                _ => -1,
+                                            })
+                                            .collect(),
+                                        _ => Vec::new(),
+                                    };
+                                    if expected_dims.len() > 2 {
+                                        self.parent
+                                            .unsupported(span, &format!("{}.parse() tensor rank > 2", ns));
+                                        return (self.alloc_reg(), Type::Void);
+                                    }
+                                    let (raw, _) =
+                                        self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                    let json_reg = self.alloc_reg();
+                                    self.instrs.push(IrInstr::ConfigToJson {
+                                        dst: json_reg,
+                                        format: fmt,
+                                        raw,
+                                        region: ArenaRegion::Frame,
+                                    });
+                                    let target_ty =
+                                        self.parent.type_to_ir(&target_sem_ty, args[1].span);
+                                    let dst = self.alloc_reg();
+                                    self.instrs.push(IrInstr::JsonParse {
+                                        dst,
+                                        raw: json_reg,
+                                        target_ty,
+                                        expected_dims,
+                                        region: ArenaRegion::Frame,
+                                    });
+                                    return (dst, target_sem_ty);
+                                }
+                            }
+                            self.parent.unsupported(span, &format!("{}.parse()", ns));
+                            return (self.alloc_reg(), Type::Void);
+                        }
                         ("json", "stringify") => {
                             let (mut src, src_sem_ty) = self.lower_expr(&args[0]);
                             src = self.coerce_shape_to_list(src);
@@ -1167,6 +1215,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             "llm"
                                 | "http"
                                 | "toml"
+                                | "yaml"
                                 | "env"
                                 | "fs"
                                 | "gguf"

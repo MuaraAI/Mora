@@ -348,7 +348,7 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                 bump(*scores);
                 bump(*k);
             }
-            IrInstr::JsonParse { raw, .. } => bump(*raw),
+            IrInstr::ConfigToJson { raw, .. } | IrInstr::JsonParse { raw, .. } => bump(*raw),
             IrInstr::TensorIndex { src, idx, .. } => {
                 bump(*src);
                 bump(*idx);

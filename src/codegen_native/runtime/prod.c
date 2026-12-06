@@ -2072,3 +2072,912 @@ static MoraBytes mora_crypto_aes_gcm_decrypt_raw(MoraBytes key, MoraBytes nonce,
     *out_ok = true;
     return res;
 }
+
+/* ==== Pure-C99 TOML 1.0 & YAML 1.2 Parsers (to JSON for mora_json_parse) ==== */
+
+typedef enum {
+    MORA_CFG_NULL = 0,
+    MORA_CFG_BOOL,
+    MORA_CFG_INT,
+    MORA_CFG_FLOAT,
+    MORA_CFG_STR,
+    MORA_CFG_ARRAY,
+    MORA_CFG_OBJECT
+} MoraCfgKind;
+
+typedef struct MoraCfgVal MoraCfgVal;
+
+typedef struct {
+    char *key;
+    MoraCfgVal *val;
+} MoraCfgKV;
+
+struct MoraCfgVal {
+    MoraCfgKind kind;
+    bool b;
+    int64_t i;
+    double f;
+    char *s;
+    MoraCfgVal **items;
+    size_t len;
+    size_t cap;
+    MoraCfgKV *kvs;
+    bool is_array_table;
+};
+
+static MoraCfgVal *mora_cfg_new(MoraCfgKind kind) {
+    MoraCfgVal *v = (MoraCfgVal *)calloc(1u, sizeof(MoraCfgVal));
+    if (!v) { fprintf(stderr, "mora native OOM (cfg)\n"); exit(1); }
+    v->kind = kind;
+    return v;
+}
+
+static char *mora_cfg_strdup_n(const char *s, size_t n) {
+    char *p = (char *)malloc(n + 1u);
+    if (!p) { fprintf(stderr, "mora native OOM (cfg strdup)\n"); exit(1); }
+    if (n > 0u) memcpy(p, s, n);
+    p[n] = '\0';
+    return p;
+}
+
+static MoraCfgVal *mora_cfg_str_n(const char *s, size_t n) {
+    MoraCfgVal *v = mora_cfg_new(MORA_CFG_STR);
+    v->s = mora_cfg_strdup_n(s, n);
+    return v;
+}
+
+static void mora_cfg_arr_push(MoraCfgVal *arr, MoraCfgVal *item) {
+    if (arr->len == arr->cap) {
+        size_t nc = arr->cap ? arr->cap * 2u : 8u;
+        arr->items = (MoraCfgVal **)realloc(arr->items, nc * sizeof(MoraCfgVal *));
+        if (!arr->items) { fprintf(stderr, "mora native OOM (cfg arr)\n"); exit(1); }
+        arr->cap = nc;
+    }
+    arr->items[arr->len++] = item;
+}
+
+static MoraCfgVal *mora_cfg_obj_get(const MoraCfgVal *obj, const char *key) {
+    if (!obj || obj->kind != MORA_CFG_OBJECT) return NULL;
+    for (size_t i = 0u; i < obj->len; i++) {
+        if (strcmp(obj->kvs[i].key, key) == 0) return obj->kvs[i].val;
+    }
+    return NULL;
+}
+
+static void mora_cfg_obj_set(MoraCfgVal *obj, const char *key, MoraCfgVal *val) {
+    for (size_t i = 0u; i < obj->len; i++) {
+        if (strcmp(obj->kvs[i].key, key) == 0) {
+            obj->kvs[i].val = val;
+            return;
+        }
+    }
+    if (obj->len == obj->cap) {
+        size_t nc = obj->cap ? obj->cap * 2u : 8u;
+        obj->kvs = (MoraCfgKV *)realloc(obj->kvs, nc * sizeof(MoraCfgKV));
+        if (!obj->kvs) { fprintf(stderr, "mora native OOM (cfg obj)\n"); exit(1); }
+        obj->cap = nc;
+    }
+    obj->kvs[obj->len].key = mora_cfg_strdup_n(key, strlen(key));
+    obj->kvs[obj->len].val = val;
+    obj->len++;
+}
+
+static void mora_cfg_free(MoraCfgVal *v) {
+    if (!v) return;
+    if (v->kind == MORA_CFG_STR) free(v->s);
+    else if (v->kind == MORA_CFG_ARRAY) {
+        for (size_t i = 0u; i < v->len; i++) mora_cfg_free(v->items[i]);
+        free(v->items);
+    } else if (v->kind == MORA_CFG_OBJECT) {
+        for (size_t i = 0u; i < v->len; i++) {
+            free(v->kvs[i].key);
+            mora_cfg_free(v->kvs[i].val);
+        }
+        free(v->kvs);
+    }
+    free(v);
+}
+
+static void mora_cfg_emit_json(MoraStrBuf *sb, const MoraCfgVal *v) {
+    if (!v || v->kind == MORA_CFG_NULL) { mora_sb_push_str(sb, "null"); return; }
+    if (v->kind == MORA_CFG_BOOL) { mora_sb_push_str(sb, v->b ? "true" : "false"); return; }
+    if (v->kind == MORA_CFG_INT) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%lld", (long long)v->i);
+        mora_sb_push_str(sb, buf);
+        return;
+    }
+    if (v->kind == MORA_CFG_FLOAT) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%.17g", v->f);
+        mora_sb_push_str(sb, buf);
+        return;
+    }
+    if (v->kind == MORA_CFG_STR) { mora_json_write_escaped_str(sb, v->s); return; }
+    if (v->kind == MORA_CFG_ARRAY) {
+        mora_sb_push_bytes(sb, "[", 1u);
+        for (size_t i = 0u; i < v->len; i++) {
+            if (i > 0u) mora_sb_push_bytes(sb, ",", 1u);
+            mora_cfg_emit_json(sb, v->items[i]);
+        }
+        mora_sb_push_bytes(sb, "]", 1u);
+        return;
+    }
+    mora_sb_push_bytes(sb, "{", 1u);
+    for (size_t i = 0u; i < v->len; i++) {
+        if (i > 0u) mora_sb_push_bytes(sb, ",", 1u);
+        mora_json_write_escaped_str(sb, v->kvs[i].key);
+        mora_sb_push_bytes(sb, ":", 1u);
+        mora_cfg_emit_json(sb, v->kvs[i].val);
+    }
+    mora_sb_push_bytes(sb, "}", 1u);
+}
+
+static void mora_cfg_fail(const char *kind, const char *msg) {
+    fprintf(stderr, "mora native %s parse error: %s\n", kind, msg);
+    exit(1);
+}
+
+static bool mora_cfg_parse_i64_str(const char *s, size_t n, int64_t *out) {
+    if (n == 0u) return false;
+    char *clean = (char *)malloc(n + 1u);
+    if (!clean) return false;
+    size_t j = 0u;
+    for (size_t i = 0u; i < n; i++) {
+        if (s[i] != '_') clean[j++] = s[i];
+    }
+    clean[j] = '\0';
+    if (j == 0u) { free(clean); return false; }
+    char *end = NULL;
+    long long v = 0;
+    if (j > 2u && clean[0] == '0' && (clean[1] == 'x' || clean[1] == 'X')) {
+        v = strtoll(clean + 2, &end, 16);
+    } else if (j > 2u && clean[0] == '0' && (clean[1] == 'o' || clean[1] == 'O')) {
+        v = strtoll(clean + 2, &end, 8);
+    } else if (j > 2u && clean[0] == '0' && (clean[1] == 'b' || clean[1] == 'B')) {
+        v = strtoll(clean + 2, &end, 2);
+    } else {
+        v = strtoll(clean, &end, 10);
+    }
+    bool ok = (end && *end == '\0');
+    free(clean);
+    if (ok) *out = (int64_t)v;
+    return ok;
+}
+
+static bool mora_cfg_parse_f64_str(const char *s, size_t n, double *out) {
+    if (n == 0u) return false;
+    char *clean = (char *)malloc(n + 1u);
+    if (!clean) return false;
+    size_t j = 0u;
+    bool has_dot_or_exp = false;
+    for (size_t i = 0u; i < n; i++) {
+        if (s[i] == '.' || s[i] == 'e' || s[i] == 'E') has_dot_or_exp = true;
+        if (s[i] != '_') clean[j++] = s[i];
+    }
+    clean[j] = '\0';
+    if (!has_dot_or_exp || j == 0u) { free(clean); return false; }
+    char *end = NULL;
+    double v = strtod(clean, &end);
+    bool ok = (end && *end == '\0');
+    free(clean);
+    if (ok) *out = v;
+    return ok;
+}
+
+/* ---- TOML 1.0 C99 Parser ---- */
+
+typedef struct {
+    const char *src;
+    size_t len;
+    size_t pos;
+} MoraTomlP;
+
+static void mora_toml_skip_ws_inline(MoraTomlP *p) {
+    while (p->pos < p->len && (p->src[p->pos] == ' ' || p->src[p->pos] == '\t')) p->pos++;
+}
+
+static void mora_toml_skip_ws_comments(MoraTomlP *p) {
+    for (;;) {
+        while (p->pos < p->len && (p->src[p->pos] == ' ' || p->src[p->pos] == '\t' || p->src[p->pos] == '\r' || p->src[p->pos] == '\n')) p->pos++;
+        if (p->pos < p->len && p->src[p->pos] == '#') {
+            while (p->pos < p->len && p->src[p->pos] != '\n') p->pos++;
+            continue;
+        }
+        break;
+    }
+}
+
+static char *mora_toml_parse_basic_str(MoraTomlP *p, bool multi) {
+    MoraStrBuf sb; mora_sb_init(&sb);
+    if (multi) {
+        p->pos += 3u;
+        if (p->pos < p->len && p->src[p->pos] == '\r') p->pos++;
+        if (p->pos < p->len && p->src[p->pos] == '\n') p->pos++;
+    } else {
+        p->pos += 1u;
+    }
+    while (p->pos < p->len) {
+        if (multi) {
+            if (p->pos + 2u < p->len && p->src[p->pos] == '"' && p->src[p->pos + 1u] == '"' && p->src[p->pos + 2u] == '"') {
+                p->pos += 3u;
+                char *out = mora_cfg_strdup_n(sb.buf ? sb.buf : "", sb.len);
+                free(sb.buf);
+                return out;
+            }
+        } else {
+            if (p->src[p->pos] == '"') {
+                p->pos += 1u;
+                char *out = mora_cfg_strdup_n(sb.buf ? sb.buf : "", sb.len);
+                free(sb.buf);
+                return out;
+            }
+            if (p->src[p->pos] == '\n' || p->src[p->pos] == '\r') {
+                free(sb.buf);
+                mora_cfg_fail("toml", "newline di dalam basic string");
+            }
+        }
+        if (p->src[p->pos] == '\\') {
+            p->pos++;
+            if (p->pos >= p->len) { free(sb.buf); mora_cfg_fail("toml", "escape tidak lengkap"); }
+            char c = p->src[p->pos++];
+            char out_c = c;
+            if (c == 'n') out_c = '\n';
+            else if (c == 'r') out_c = '\r';
+            else if (c == 't') out_c = '\t';
+            else if (c == 'b') out_c = '\b';
+            else if (c == 'f') out_c = '\f';
+            else if (c == '\\') out_c = '\\';
+            else if (c == '"') out_c = '"';
+            else if (multi && (c == '\n' || c == '\r' || c == ' ' || c == '\t')) {
+                while (p->pos < p->len && (p->src[p->pos] == ' ' || p->src[p->pos] == '\t' || p->src[p->pos] == '\r' || p->src[p->pos] == '\n')) p->pos++;
+                continue;
+            }
+            mora_sb_push_bytes(&sb, &out_c, 1u);
+        } else {
+            mora_sb_push_bytes(&sb, &p->src[p->pos], 1u);
+            p->pos++;
+        }
+    }
+    free(sb.buf);
+    mora_cfg_fail("toml", "string tidak ditutup");
+    return NULL;
+}
+
+static char *mora_toml_parse_lit_str(MoraTomlP *p, bool multi) {
+    if (multi) {
+        p->pos += 3u;
+        if (p->pos < p->len && p->src[p->pos] == '\r') p->pos++;
+        if (p->pos < p->len && p->src[p->pos] == '\n') p->pos++;
+        size_t st = p->pos;
+        while (p->pos + 2u < p->len) {
+            if (p->src[p->pos] == '\'' && p->src[p->pos + 1u] == '\'' && p->src[p->pos + 2u] == '\'') {
+                char *out = mora_cfg_strdup_n(p->src + st, p->pos - st);
+                p->pos += 3u;
+                return out;
+            }
+            p->pos++;
+        }
+        mora_cfg_fail("toml", "multiline literal string tidak ditutup");
+    } else {
+        p->pos += 1u;
+        size_t st = p->pos;
+        while (p->pos < p->len && p->src[p->pos] != '\'' && p->src[p->pos] != '\n' && p->src[p->pos] != '\r') p->pos++;
+        if (p->pos >= p->len || p->src[p->pos] != '\'') mora_cfg_fail("toml", "literal string tidak ditutup");
+        char *out = mora_cfg_strdup_n(p->src + st, p->pos - st);
+        p->pos++;
+        return out;
+    }
+    return NULL;
+}
+
+static char *mora_toml_parse_key_part(MoraTomlP *p) {
+    mora_toml_skip_ws_inline(p);
+    if (p->pos >= p->len) mora_cfg_fail("toml", "key diharapkan");
+    if (p->src[p->pos] == '"') return mora_toml_parse_basic_str(p, false);
+    if (p->src[p->pos] == '\'') return mora_toml_parse_lit_str(p, false);
+    size_t st = p->pos;
+    while (p->pos < p->len) {
+        char c = p->src[p->pos];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') p->pos++;
+        else break;
+    }
+    if (p->pos == st) mora_cfg_fail("toml", "key TOML tidak valid");
+    return mora_cfg_strdup_n(p->src + st, p->pos - st);
+}
+
+static void mora_toml_parse_dotted_key(MoraTomlP *p, char ***out_parts, size_t *out_n) {
+    char **parts = NULL;
+    size_t n = 0u;
+    for (;;) {
+        char *k = mora_toml_parse_key_part(p);
+        parts = (char **)realloc(parts, (n + 1u) * sizeof(char *));
+        parts[n++] = k;
+        mora_toml_skip_ws_inline(p);
+        if (p->pos < p->len && p->src[p->pos] == '.') { p->pos++; continue; }
+        break;
+    }
+    *out_parts = parts;
+    *out_n = n;
+}
+
+static MoraCfgVal *mora_toml_parse_value(MoraTomlP *p);
+
+static MoraCfgVal *mora_toml_parse_array(MoraTomlP *p) {
+    p->pos++; /* '[' */
+    MoraCfgVal *arr = mora_cfg_new(MORA_CFG_ARRAY);
+    for (;;) {
+        mora_toml_skip_ws_comments(p);
+        if (p->pos >= p->len) mora_cfg_fail("toml", "array '[' tidak ditutup");
+        if (p->src[p->pos] == ']') { p->pos++; return arr; }
+        mora_cfg_arr_push(arr, mora_toml_parse_value(p));
+        mora_toml_skip_ws_comments(p);
+        if (p->pos < p->len && p->src[p->pos] == ',') { p->pos++; continue; }
+        if (p->pos < p->len && p->src[p->pos] == ']') { p->pos++; return arr; }
+        mora_cfg_fail("toml", "diharapkan ',' atau ']' di array TOML");
+    }
+}
+
+static void mora_toml_set_dotted(MoraCfgVal *tbl, char **parts, size_t n, MoraCfgVal *val) {
+    MoraCfgVal *cur = tbl;
+    for (size_t i = 0u; i + 1u < n; i++) {
+        MoraCfgVal *nxt = mora_cfg_obj_get(cur, parts[i]);
+        if (!nxt) {
+            nxt = mora_cfg_new(MORA_CFG_OBJECT);
+            mora_cfg_obj_set(cur, parts[i], nxt);
+        }
+        cur = nxt;
+    }
+    mora_cfg_obj_set(cur, parts[n - 1u], val);
+}
+
+static MoraCfgVal *mora_toml_parse_inline_table(MoraTomlP *p) {
+    p->pos++; /* '{' */
+    MoraCfgVal *obj = mora_cfg_new(MORA_CFG_OBJECT);
+    for (;;) {
+        mora_toml_skip_ws_inline(p);
+        if (p->pos >= p->len) mora_cfg_fail("toml", "inline table '{' tidak ditutup");
+        if (p->src[p->pos] == '}') { p->pos++; return obj; }
+        char **parts = NULL; size_t n = 0u;
+        mora_toml_parse_dotted_key(p, &parts, &n);
+        mora_toml_skip_ws_inline(p);
+        if (p->pos >= p->len || p->src[p->pos] != '=') mora_cfg_fail("toml", "diharapkan '=' di inline table");
+        p->pos++;
+        mora_toml_skip_ws_inline(p);
+        MoraCfgVal *val = mora_toml_parse_value(p);
+        mora_toml_set_dotted(obj, parts, n, val);
+        for (size_t i = 0u; i < n; i++) free(parts[i]);
+        free(parts);
+        mora_toml_skip_ws_inline(p);
+        if (p->pos < p->len && p->src[p->pos] == ',') { p->pos++; continue; }
+        if (p->pos < p->len && p->src[p->pos] == '}') { p->pos++; return obj; }
+        mora_cfg_fail("toml", "diharapkan ',' atau '}' di inline table");
+    }
+}
+
+static MoraCfgVal *mora_toml_parse_value(MoraTomlP *p) {
+    mora_toml_skip_ws_inline(p);
+    if (p->pos >= p->len) mora_cfg_fail("toml", "nilai diharapkan");
+    char c = p->src[p->pos];
+    if (c == '"') {
+        bool multi = (p->pos + 2u < p->len && p->src[p->pos + 1u] == '"' && p->src[p->pos + 2u] == '"');
+        char *s = mora_toml_parse_basic_str(p, multi);
+        MoraCfgVal *v = mora_cfg_new(MORA_CFG_STR);
+        v->s = s;
+        return v;
+    }
+    if (c == '\'') {
+        bool multi = (p->pos + 2u < p->len && p->src[p->pos + 1u] == '\'' && p->src[p->pos + 2u] == '\'');
+        char *s = mora_toml_parse_lit_str(p, multi);
+        MoraCfgVal *v = mora_cfg_new(MORA_CFG_STR);
+        v->s = s;
+        return v;
+    }
+    if (c == '[') return mora_toml_parse_array(p);
+    if (c == '{') return mora_toml_parse_inline_table(p);
+    size_t st = p->pos;
+    while (p->pos < p->len) {
+        char ch = p->src[p->pos];
+        if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '#' || ch == ',' || ch == ']' || ch == '}') break;
+        p->pos++;
+    }
+    size_t n = p->pos - st;
+    if (n == 4u && strncmp(p->src + st, "true", 4u) == 0) { MoraCfgVal *v = mora_cfg_new(MORA_CFG_BOOL); v->b = true; return v; }
+    if (n == 5u && strncmp(p->src + st, "false", 5u) == 0) { MoraCfgVal *v = mora_cfg_new(MORA_CFG_BOOL); v->b = false; return v; }
+    int64_t iv = 0;
+    if (mora_cfg_parse_i64_str(p->src + st, n, &iv)) { MoraCfgVal *v = mora_cfg_new(MORA_CFG_INT); v->i = iv; return v; }
+    double fv = 0.0;
+    if (mora_cfg_parse_f64_str(p->src + st, n, &fv)) { MoraCfgVal *v = mora_cfg_new(MORA_CFG_FLOAT); v->f = fv; return v; }
+    mora_cfg_fail("toml", "literal TOML tidak valid");
+    return NULL;
+}
+
+static MoraCfgVal *mora_toml_ensure_table(MoraCfgVal *root, char **parts, size_t n, bool array_table) {
+    MoraCfgVal *cur = root;
+    for (size_t i = 0u; i < n; i++) {
+        bool is_last = (i + 1u == n);
+        MoraCfgVal *existing = mora_cfg_obj_get(cur, parts[i]);
+        if (is_last && array_table) {
+            if (!existing) {
+                existing = mora_cfg_new(MORA_CFG_ARRAY);
+                existing->is_array_table = true;
+                mora_cfg_obj_set(cur, parts[i], existing);
+            } else if (existing->kind != MORA_CFG_ARRAY) {
+                mora_cfg_fail("toml", "konflik tipe array-of-tables");
+            }
+            MoraCfgVal *elem = mora_cfg_new(MORA_CFG_OBJECT);
+            mora_cfg_arr_push(existing, elem);
+            cur = elem;
+        } else {
+            if (!existing) {
+                existing = mora_cfg_new(MORA_CFG_OBJECT);
+                mora_cfg_obj_set(cur, parts[i], existing);
+            } else if (existing->kind == MORA_CFG_ARRAY) {
+                if (existing->len == 0u) mora_cfg_fail("toml", "array-of-tables kosong");
+                existing = existing->items[existing->len - 1u];
+            } else if (existing->kind != MORA_CFG_OBJECT) {
+                mora_cfg_fail("toml", "konflik tipe tabel TOML");
+            }
+            cur = existing;
+        }
+    }
+    return cur;
+}
+
+static const char *mora_toml_to_json(MoraArena *a, const char *raw) {
+    MoraTomlP p = { raw ? raw : "", raw ? strlen(raw) : 0u, 0u };
+    MoraCfgVal *root = mora_cfg_new(MORA_CFG_OBJECT);
+    MoraCfgVal *cur = root;
+
+    for (;;) {
+        mora_toml_skip_ws_comments(&p);
+        if (p.pos >= p.len) break;
+        if (p.src[p.pos] == '[') {
+            bool is_arr = (p.pos + 1u < p.len && p.src[p.pos + 1u] == '[');
+            p.pos += is_arr ? 2u : 1u;
+            char **parts = NULL; size_t n = 0u;
+            mora_toml_parse_dotted_key(&p, &parts, &n);
+            mora_toml_skip_ws_inline(&p);
+            if (is_arr) {
+                if (p.pos + 1u >= p.len || p.src[p.pos] != ']' || p.src[p.pos + 1u] != ']') mora_cfg_fail("toml", "diharapkan ']]'");
+                p.pos += 2u;
+            } else {
+                if (p.pos >= p.len || p.src[p.pos] != ']') mora_cfg_fail("toml", "diharapkan ']'");
+                p.pos += 1u;
+            }
+            cur = mora_toml_ensure_table(root, parts, n, is_arr);
+            for (size_t i = 0u; i < n; i++) free(parts[i]);
+            free(parts);
+        } else {
+            char **parts = NULL; size_t n = 0u;
+            mora_toml_parse_dotted_key(&p, &parts, &n);
+            mora_toml_skip_ws_inline(&p);
+            if (p.pos >= p.len || p.src[p.pos] != '=') mora_cfg_fail("toml", "diharapkan '=' setelah key");
+            p.pos++;
+            MoraCfgVal *val = mora_toml_parse_value(&p);
+            mora_toml_set_dotted(cur, parts, n, val);
+            for (size_t i = 0u; i < n; i++) free(parts[i]);
+            free(parts);
+        }
+        mora_toml_skip_ws_inline(&p);
+        if (p.pos < p.len && p.src[p.pos] == '#') {
+            while (p.pos < p.len && p.src[p.pos] != '\n') p.pos++;
+        }
+        if (p.pos < p.len) {
+            if (p.src[p.pos] == '\r') p.pos++;
+            if (p.pos < p.len && p.src[p.pos] == '\n') p.pos++;
+            else if (p.pos < p.len) mora_cfg_fail("toml", "token tak terduga di akhir baris");
+        }
+    }
+
+    MoraStrBuf sb; mora_sb_init(&sb);
+    mora_cfg_emit_json(&sb, root);
+    mora_cfg_free(root);
+    return mora_sb_finish(a, &sb);
+}
+
+/* ---- YAML 1.2 C99 Parser ---- */
+
+typedef struct {
+    size_t lineno;
+    size_t indent;
+    char *text;
+    char *raw_after;
+} MoraYamlLine;
+
+static char *mora_yaml_strip_comment(const char *s, size_t n) {
+    bool in_dq = false, in_sq = false;
+    size_t end = n;
+    for (size_t i = 0u; i < n; i++) {
+        char b = s[i];
+        if (in_dq) {
+            if (b == '\\' && i + 1u < n) { i++; continue; }
+            if (b == '"') in_dq = false;
+        } else if (in_sq) {
+            if (b == '\'') {
+                if (i + 1u < n && s[i + 1u] == '\'') { i++; continue; }
+                in_sq = false;
+            }
+        } else if (b == '"') in_dq = true;
+        else if (b == '\'') in_sq = true;
+        else if (b == '#' && (i == 0u || s[i - 1u] == ' ' || s[i - 1u] == '\t')) { end = i; break; }
+    }
+    while (end > 0u && (s[end - 1u] == ' ' || s[end - 1u] == '\t')) end--;
+    return mora_cfg_strdup_n(s, end);
+}
+
+static char *mora_yaml_dq(const char *s, size_t *out_used) {
+    MoraStrBuf sb; mora_sb_init(&sb);
+    size_t i = 1u;
+    while (s[i]) {
+        if (s[i] == '"') { *out_used = i + 1u; char *r = mora_cfg_strdup_n(sb.buf ? sb.buf : "", sb.len); free(sb.buf); return r; }
+        if (s[i] == '\\' && s[i + 1u]) {
+            i++;
+            char c = s[i++];
+            char oc = c;
+            if (c == 'n') oc = '\n'; else if (c == 'r') oc = '\r'; else if (c == 't') oc = '\t';
+            else if (c == '\\') oc = '\\'; else if (c == '"') oc = '"'; else if (c == '/') oc = '/';
+            mora_sb_push_bytes(&sb, &oc, 1u);
+        } else {
+            mora_sb_push_bytes(&sb, &s[i], 1u);
+            i++;
+        }
+    }
+    free(sb.buf);
+    mora_cfg_fail("yaml", "string kutip ganda tidak ditutup");
+    return NULL;
+}
+
+static char *mora_yaml_sq(const char *s, size_t *out_used) {
+    MoraStrBuf sb; mora_sb_init(&sb);
+    size_t i = 1u;
+    while (s[i]) {
+        if (s[i] == '\'') {
+            if (s[i + 1u] == '\'') { mora_sb_push_bytes(&sb, "'", 1u); i += 2u; continue; }
+            *out_used = i + 1u;
+            char *r = mora_cfg_strdup_n(sb.buf ? sb.buf : "", sb.len);
+            free(sb.buf);
+            return r;
+        }
+        mora_sb_push_bytes(&sb, &s[i], 1u);
+        i++;
+    }
+    free(sb.buf);
+    mora_cfg_fail("yaml", "string kutip tunggal tidak ditutup");
+    return NULL;
+}
+
+static MoraCfgVal *mora_yaml_parse_scalar(const char *s) {
+    while (*s == ' ' || *s == '\t') s++;
+    size_t n = strlen(s);
+    while (n > 0u && (s[n - 1u] == ' ' || s[n - 1u] == '\t')) n--;
+    if (n == 0u || (n == 1u && s[0] == '~') ||
+        (n == 4u && (strncmp(s, "null", 4u) == 0 || strncmp(s, "Null", 4u) == 0 || strncmp(s, "NULL", 4u) == 0))) {
+        return mora_cfg_new(MORA_CFG_NULL);
+    }
+    if (s[0] == '"') {
+        size_t used = 0u;
+        char *str = mora_yaml_dq(s, &used);
+        MoraCfgVal *v = mora_cfg_new(MORA_CFG_STR); v->s = str; return v;
+    }
+    if (s[0] == '\'') {
+        size_t used = 0u;
+        char *str = mora_yaml_sq(s, &used);
+        MoraCfgVal *v = mora_cfg_new(MORA_CFG_STR); v->s = str; return v;
+    }
+    if ((n == 4u && (strncmp(s, "true", 4u) == 0 || strncmp(s, "True", 4u) == 0 || strncmp(s, "TRUE", 4u) == 0))) {
+        MoraCfgVal *v = mora_cfg_new(MORA_CFG_BOOL); v->b = true; return v;
+    }
+    if ((n == 5u && (strncmp(s, "false", 5u) == 0 || strncmp(s, "False", 5u) == 0 || strncmp(s, "FALSE", 5u) == 0))) {
+        MoraCfgVal *v = mora_cfg_new(MORA_CFG_BOOL); v->b = false; return v;
+    }
+    int64_t iv = 0;
+    if (mora_cfg_parse_i64_str(s, n, &iv)) { MoraCfgVal *v = mora_cfg_new(MORA_CFG_INT); v->i = iv; return v; }
+    double fv = 0.0;
+    if (mora_cfg_parse_f64_str(s, n, &fv)) { MoraCfgVal *v = mora_cfg_new(MORA_CFG_FLOAT); v->f = fv; return v; }
+    return mora_cfg_str_n(s, n);
+}
+
+static MoraCfgVal *mora_yaml_parse_flow_val(const char **pp);
+
+static void mora_yaml_flow_ws(const char **pp) {
+    while (**pp == ' ' || **pp == '\t' || **pp == '\n' || **pp == '\r') (*pp)++;
+}
+
+static MoraCfgVal *mora_yaml_parse_flow_seq(const char **pp) {
+    (*pp)++; /* '[' */
+    MoraCfgVal *arr = mora_cfg_new(MORA_CFG_ARRAY);
+    for (;;) {
+        mora_yaml_flow_ws(pp);
+        if (!**pp) mora_cfg_fail("yaml", "flow sequence '[' tidak ditutup");
+        if (**pp == ']') { (*pp)++; return arr; }
+        mora_cfg_arr_push(arr, mora_yaml_parse_flow_val(pp));
+        mora_yaml_flow_ws(pp);
+        if (**pp == ',') { (*pp)++; continue; }
+        if (**pp == ']') { (*pp)++; return arr; }
+        mora_cfg_fail("yaml", "diharapkan ',' atau ']' di flow sequence");
+    }
+}
+
+static MoraCfgVal *mora_yaml_parse_flow_map(const char **pp) {
+    (*pp)++; /* '{' */
+    MoraCfgVal *obj = mora_cfg_new(MORA_CFG_OBJECT);
+    for (;;) {
+        mora_yaml_flow_ws(pp);
+        if (!**pp) mora_cfg_fail("yaml", "flow mapping '{' tidak ditutup");
+        if (**pp == '}') { (*pp)++; return obj; }
+        char *key = NULL;
+        if (**pp == '"') { size_t u = 0u; key = mora_yaml_dq(*pp, &u); *pp += u; }
+        else if (**pp == '\'') { size_t u = 0u; key = mora_yaml_sq(*pp, &u); *pp += u; }
+        else {
+            const char *st = *pp;
+            while (**pp && **pp != ':') {
+                if (**pp == ',' || **pp == '}') mora_cfg_fail("yaml", "diharapkan ':' di flow mapping");
+                (*pp)++;
+            }
+            const char *en = *pp;
+            while (en > st && (en[-1] == ' ' || en[-1] == '\t')) en--;
+            key = mora_cfg_strdup_n(st, (size_t)(en - st));
+        }
+        mora_yaml_flow_ws(pp);
+        if (**pp != ':') mora_cfg_fail("yaml", "diharapkan ':' di flow mapping");
+        (*pp)++;
+        MoraCfgVal *val = mora_yaml_parse_flow_val(pp);
+        mora_cfg_obj_set(obj, key, val);
+        free(key);
+        mora_yaml_flow_ws(pp);
+        if (**pp == ',') { (*pp)++; continue; }
+        if (**pp == '}') { (*pp)++; return obj; }
+        mora_cfg_fail("yaml", "diharapkan ',' atau '}' di flow mapping");
+    }
+}
+
+static MoraCfgVal *mora_yaml_parse_flow_val(const char **pp) {
+    mora_yaml_flow_ws(pp);
+    if (!**pp) mora_cfg_fail("yaml", "nilai flow YAML habis");
+    if (**pp == '[') return mora_yaml_parse_flow_seq(pp);
+    if (**pp == '{') return mora_yaml_parse_flow_map(pp);
+    if (**pp == '"') { size_t u = 0u; char *s = mora_yaml_dq(*pp, &u); *pp += u; MoraCfgVal *v = mora_cfg_new(MORA_CFG_STR); v->s = s; return v; }
+    if (**pp == '\'') { size_t u = 0u; char *s = mora_yaml_sq(*pp, &u); *pp += u; MoraCfgVal *v = mora_cfg_new(MORA_CFG_STR); v->s = s; return v; }
+    const char *st = *pp;
+    while (**pp && **pp != ',' && **pp != ']' && **pp != '}') (*pp)++;
+    char *sub = mora_cfg_strdup_n(st, (size_t)(*pp - st));
+    MoraCfgVal *v = mora_yaml_parse_scalar(sub);
+    free(sub);
+    return v;
+}
+
+static MoraCfgVal *mora_yaml_parse_inline(const char *s) {
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '[' || *s == '{') {
+        const char *p = s;
+        MoraCfgVal *v = mora_yaml_parse_flow_val(&p);
+        mora_yaml_flow_ws(&p);
+        if (*p) mora_cfg_fail("yaml", "token tak terduga setelah flow YAML");
+        return v;
+    }
+    return mora_yaml_parse_scalar(s);
+}
+
+static bool mora_yaml_split_kv(const char *s, char **out_k, char **out_v) {
+    if (s[0] == '"') {
+        size_t u = 0u;
+        char *k = mora_yaml_dq(s, &u);
+        const char *after = s + u;
+        while (*after == ' ' || *after == '\t') after++;
+        if (*after == ':' && (after[1] == '\0' || after[1] == ' ' || after[1] == '\t')) {
+            after++;
+            while (*after == ' ' || *after == '\t') after++;
+            *out_k = k; *out_v = mora_cfg_strdup_n(after, strlen(after)); return true;
+        }
+        free(k); return false;
+    }
+    if (s[0] == '\'') {
+        size_t u = 0u;
+        char *k = mora_yaml_sq(s, &u);
+        const char *after = s + u;
+        while (*after == ' ' || *after == '\t') after++;
+        if (*after == ':' && (after[1] == '\0' || after[1] == ' ' || after[1] == '\t')) {
+            after++;
+            while (*after == ' ' || *after == '\t') after++;
+            *out_k = k; *out_v = mora_cfg_strdup_n(after, strlen(after)); return true;
+        }
+        free(k); return false;
+    }
+    int depth = 0;
+    for (size_t i = 0u; s[i]; i++) {
+        char b = s[i];
+        if (b == '[' || b == '{') depth++;
+        else if (b == ']' || b == '}') depth--;
+        else if (b == ':' && depth == 0 && (s[i + 1u] == '\0' || s[i + 1u] == ' ' || s[i + 1u] == '\t')) {
+            size_t kn = i;
+            while (kn > 0u && (s[kn - 1u] == ' ' || s[kn - 1u] == '\t')) kn--;
+            const char *vp = s + i + 1u;
+            while (*vp == ' ' || *vp == '\t') vp++;
+            *out_k = mora_cfg_strdup_n(s, kn);
+            *out_v = mora_cfg_strdup_n(vp, strlen(vp));
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool mora_yaml_is_seq(const char *s) {
+    return (s[0] == '-' && (s[1] == '\0' || s[1] == ' '));
+}
+
+static bool mora_yaml_is_block_hdr(const char *v) {
+    return strcmp(v, "|") == 0 || strcmp(v, "|-") == 0 || strcmp(v, "|+") == 0 ||
+           strcmp(v, ">") == 0 || strcmp(v, ">-") == 0 || strcmp(v, ">+") == 0;
+}
+
+static MoraCfgVal *mora_yaml_parse_block_scalar(const MoraYamlLine *lines, size_t nlines, size_t *idx, size_t parent_indent, const char *hdr) {
+    bool folded = (hdr[0] == '>');
+    bool strip = (strchr(hdr, '-') != NULL);
+    MoraStrBuf sb; mora_sb_init(&sb);
+    bool has_base = false;
+    size_t base = 0u;
+    size_t count = 0u;
+    while (*idx < nlines) {
+        const MoraYamlLine *ln = &lines[*idx];
+        if (ln->indent <= parent_indent) break;
+        if (!has_base) { base = ln->indent; has_base = true; }
+        if (ln->indent < base) break;
+        if (count > 0u) mora_sb_push_bytes(&sb, folded ? " " : "\n", 1u);
+        for (size_t k = 0u; k < ln->indent - base; k++) mora_sb_push_bytes(&sb, " ", 1u);
+        size_t rn = strlen(ln->raw_after);
+        while (rn > 0u && (ln->raw_after[rn - 1u] == ' ' || ln->raw_after[rn - 1u] == '\t')) rn--;
+        if (rn > 0u) mora_sb_push_bytes(&sb, ln->raw_after, rn);
+        count++;
+        (*idx)++;
+    }
+    if (!strip && sb.len > 0u) mora_sb_push_bytes(&sb, "\n", 1u);
+    MoraCfgVal *v = mora_cfg_str_n(sb.buf ? sb.buf : "", sb.len);
+    free(sb.buf);
+    return v;
+}
+
+static MoraCfgVal *mora_yaml_parse_block(const MoraYamlLine *lines, size_t nlines, size_t *idx, size_t min_indent);
+static MoraCfgVal *mora_yaml_parse_mapping(const MoraYamlLine *lines, size_t nlines, size_t *idx, size_t map_indent);
+
+static MoraCfgVal *mora_yaml_parse_sequence(const MoraYamlLine *lines, size_t nlines, size_t *idx, size_t seq_indent) {
+    MoraCfgVal *arr = mora_cfg_new(MORA_CFG_ARRAY);
+    while (*idx < nlines) {
+        const MoraYamlLine *ln = &lines[*idx];
+        if (ln->indent < seq_indent || !mora_yaml_is_seq(ln->text)) break;
+        if (ln->indent > seq_indent) mora_cfg_fail("yaml", "indentasi item sequence tidak sejajar");
+        const char *rest = (ln->text[1] == '\0') ? "" : (ln->text + 2);
+        while (*rest == ' ' || *rest == '\t') rest++;
+        (*idx)++;
+        if (*rest == '\0') {
+            if (*idx < nlines && lines[*idx].indent > seq_indent) {
+                mora_cfg_arr_push(arr, mora_yaml_parse_block(lines, nlines, idx, seq_indent + 1u));
+            } else {
+                mora_cfg_arr_push(arr, mora_cfg_new(MORA_CFG_NULL));
+            }
+            continue;
+        }
+        char *k = NULL, *v = NULL;
+        if (mora_yaml_split_kv(rest, &k, &v)) {
+            MoraCfgVal *obj = mora_cfg_new(MORA_CFG_OBJECT);
+            size_t item_indent = seq_indent + 2u;
+            MoraCfgVal *fv = NULL;
+            if (mora_yaml_is_block_hdr(v)) fv = mora_yaml_parse_block_scalar(lines, nlines, idx, seq_indent, v);
+            else if (*v == '\0') {
+                if (*idx < nlines && (lines[*idx].indent > item_indent || (lines[*idx].indent == item_indent && mora_yaml_is_seq(lines[*idx].text)))) {
+                    fv = mora_yaml_parse_block(lines, nlines, idx, item_indent);
+                } else fv = mora_cfg_new(MORA_CFG_NULL);
+            } else fv = mora_yaml_parse_inline(v);
+            mora_cfg_obj_set(obj, k, fv);
+            free(k); free(v);
+            if (*idx < nlines && lines[*idx].indent >= item_indent && !mora_yaml_is_seq(lines[*idx].text)) {
+                MoraCfgVal *extra = mora_yaml_parse_mapping(lines, nlines, idx, lines[*idx].indent);
+                for (size_t ei = 0u; ei < extra->len; ei++) {
+                    mora_cfg_obj_set(obj, extra->kvs[ei].key, extra->kvs[ei].val);
+                    extra->kvs[ei].val = NULL;
+                }
+                mora_cfg_free(extra);
+            }
+            mora_cfg_arr_push(arr, obj);
+        } else {
+            mora_cfg_arr_push(arr, mora_yaml_parse_inline(rest));
+        }
+    }
+    return arr;
+}
+
+static MoraCfgVal *mora_yaml_parse_mapping(const MoraYamlLine *lines, size_t nlines, size_t *idx, size_t map_indent) {
+    MoraCfgVal *obj = mora_cfg_new(MORA_CFG_OBJECT);
+    while (*idx < nlines) {
+        const MoraYamlLine *ln = &lines[*idx];
+        if (ln->indent < map_indent) break;
+        if (ln->indent > map_indent) mora_cfg_fail("yaml", "indentasi mapping tidak sejajar");
+        if (mora_yaml_is_seq(ln->text)) break;
+        char *k = NULL, *v = NULL;
+        if (!mora_yaml_split_kv(ln->text, &k, &v)) mora_cfg_fail("yaml", "diharapkan 'key: value'");
+        (*idx)++;
+        MoraCfgVal *val = NULL;
+        if (mora_yaml_is_block_hdr(v)) val = mora_yaml_parse_block_scalar(lines, nlines, idx, map_indent, v);
+        else if (*v == '\0') {
+            if (*idx < nlines && (lines[*idx].indent > map_indent || (lines[*idx].indent == map_indent && mora_yaml_is_seq(lines[*idx].text)))) {
+                val = mora_yaml_parse_block(lines, nlines, idx, map_indent);
+            } else val = mora_cfg_new(MORA_CFG_NULL);
+        } else val = mora_yaml_parse_inline(v);
+        mora_cfg_obj_set(obj, k, val);
+        free(k); free(v);
+    }
+    return obj;
+}
+
+static MoraCfgVal *mora_yaml_parse_block(const MoraYamlLine *lines, size_t nlines, size_t *idx, size_t min_indent) {
+    if (*idx >= nlines) return mora_cfg_new(MORA_CFG_NULL);
+    size_t bi = lines[*idx].indent;
+    if (bi < min_indent) return mora_cfg_new(MORA_CFG_NULL);
+    if (mora_yaml_is_seq(lines[*idx].text)) return mora_yaml_parse_sequence(lines, nlines, idx, bi);
+    char *k = NULL, *v = NULL;
+    if (mora_yaml_split_kv(lines[*idx].text, &k, &v)) {
+        free(k); free(v);
+        return mora_yaml_parse_mapping(lines, nlines, idx, bi);
+    }
+    MoraCfgVal *val = mora_yaml_parse_inline(lines[*idx].text);
+    (*idx)++;
+    return val;
+}
+
+static const char *mora_yaml_to_json(MoraArena *a, const char *raw) {
+    const char *s = raw ? raw : "";
+    size_t slen = strlen(s);
+    MoraYamlLine *lines = NULL;
+    size_t nlines = 0u, cap = 0u, lineno = 1u;
+    size_t pos = 0u;
+    while (pos <= slen) {
+        size_t end = pos;
+        while (end < slen && s[end] != '\n') end++;
+        size_t lend = end;
+        if (lend > pos && s[lend - 1u] == '\r') lend--;
+        size_t indent = 0u;
+        while (pos + indent < lend) {
+            if (s[pos + indent] == ' ') indent++;
+            else if (s[pos + indent] == '\t') mora_cfg_fail("yaml", "tab indentation tidak didukung");
+            else break;
+        }
+        size_t alen = lend - (pos + indent);
+        char *stripped = mora_yaml_strip_comment(s + pos + indent, alen);
+        if (stripped[0] != '\0' && strcmp(stripped, "---") != 0 && strcmp(stripped, "...") != 0) {
+            if (nlines == cap) {
+                cap = cap ? cap * 2u : 16u;
+                lines = (MoraYamlLine *)realloc(lines, cap * sizeof(MoraYamlLine));
+                if (!lines) { fprintf(stderr, "mora native OOM (yaml lines)\n"); exit(1); }
+            }
+            lines[nlines].lineno = lineno;
+            lines[nlines].indent = indent;
+            lines[nlines].text = stripped;
+            lines[nlines].raw_after = mora_cfg_strdup_n(s + pos + indent, alen);
+            nlines++;
+        } else {
+            free(stripped);
+        }
+        if (end >= slen) break;
+        pos = end + 1u;
+        lineno++;
+    }
+
+    MoraCfgVal *root = NULL;
+    if (nlines == 0u) {
+        root = mora_cfg_new(MORA_CFG_OBJECT);
+    } else {
+        size_t idx = 0u;
+        root = mora_yaml_parse_block(lines, nlines, &idx, 0u);
+        if (idx < nlines) mora_cfg_fail("yaml", "konten tak terduga di tingkat teratas");
+    }
+    for (size_t i = 0u; i < nlines; i++) {
+        free(lines[i].text);
+        free(lines[i].raw_after);
+    }
+    free(lines);
+
+    MoraStrBuf sb; mora_sb_init(&sb);
+    mora_cfg_emit_json(&sb, root);
+    mora_cfg_free(root);
+    return mora_sb_finish(a, &sb);
+}

@@ -309,6 +309,9 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::HttpMakeResponse { dst, .. } => {
                 types[dst.0] = IrType::Response;
             }
+            IrInstr::ConfigToJson { dst, .. } => {
+                types[dst.0] = IrType::Str;
+            }
             IrInstr::JsonParse { dst, target_ty, .. } if *target_ty != IrType::Void => {
                 types[dst.0] = target_ty.clone();
             }
@@ -755,6 +758,7 @@ pub(super) fn program_uses_prod(program: &IrProgram) -> bool {
                     | IrInstr::TensorL2Norm { .. }
                     | IrInstr::TensorTopk { .. }
                     | IrInstr::JsonStringify { .. }
+                    | IrInstr::ConfigToJson { .. }
                     | IrInstr::JsonParse { .. }
                     | IrInstr::DbOp { .. }
             )

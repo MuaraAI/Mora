@@ -586,6 +586,12 @@ impl fmt::Display for IrInstr {
                 src_ty,
                 region,
             } => write!(f, "{} = JSON_STRINGIFY<{}>({}) [{}]", dst, src_ty, src, region),
+            IrInstr::ConfigToJson {
+                dst,
+                format,
+                raw,
+                region,
+            } => write!(f, "{} = {}_TO_JSON({}) [{}]", dst, format, raw, region),
             IrInstr::JsonParse {
                 dst,
                 raw,

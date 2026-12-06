@@ -50,6 +50,7 @@ fn instr_is_hybrid_pure(instr: &IrInstr) -> bool {
             | IrInstr::HttpQueryParam { .. }
             | IrInstr::TensorTopk { .. }
             | IrInstr::JsonStringify { .. }
+            | IrInstr::ConfigToJson { .. }
             | IrInstr::JsonParse { .. }
             | IrInstr::DbOp { .. }
             | IrInstr::HttpHeaderGet { .. }

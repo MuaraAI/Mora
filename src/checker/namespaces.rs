@@ -238,12 +238,12 @@ impl<'a> Checker<'a> {
                 }
                 Some(str_map)
             }
-            ("toml", "parse") => {
+            ("toml" | "yaml", "parse") => {
                 if args.len() != 2 {
                     self.error(
                         codes::E0311_INVALID_CALL,
                         span,
-                        format!("'toml.parse' membutuhkan 2 argumen (toml_str, TargetType), ditemukan {}", args.len()),
+                        format!("'{}.parse' membutuhkan 2 argumen ({}_str, TargetType), ditemukan {}", ns, ns, args.len()),
                         None,
                     );
                     return None;
@@ -253,7 +253,7 @@ impl<'a> Checker<'a> {
                     self.error(
                         codes::E0306_TYPE_MISMATCH,
                         args[0].span,
-                        format!("argumen pertama 'toml.parse' harus 'str', ditemukan {}", st),
+                        format!("argumen pertama '{}.parse' harus 'str', ditemukan {}", ns, st),
                         None,
                     );
                     return None;
