@@ -69,6 +69,7 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "proc" => Some("`proc` namespace: `proc.run`, `proc.spawn`."),
         "unix" => Some("`unix` namespace: `unix.listen`, `unix.connect`."),
         "net" => Some("`net` namespace: `net.tcp_listen`, `net.tcp_connect`, `net.udp_bind`."),
+        "ws" => Some("`ws` namespace: `ws.listen`, `ws.connect`."),
         "ffi" => Some("`ffi` namespace: `ffi.null`, `ffi.is_null`, `ffi.to_int`, `ffi.from_int`, `ffi.callback`."),
         _ => None,
     }
@@ -125,6 +126,8 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("net", "tcp_listen") => Some("```mora\nnet.tcp_listen(addr: str) -> TcpListener\n```"),
         ("net", "tcp_connect") => Some("```mora\nnet.tcp_connect(addr: str) -> TcpStream\n```"),
         ("net", "udp_bind") => Some("```mora\nnet.udp_bind(addr: str) -> UdpSocket\n```"),
+        ("ws", "listen") => Some("```mora\nws.listen(addr: str) -> WsListener\n```"),
+        ("ws", "connect") => Some("```mora\nws.connect(url: str, [headers: map[str, str]]) -> WsConn\n```"),
         ("proc", "run") => Some("```mora\nproc.run(cmd: str, args: list[str], [env: map[str, str]]) -> ProcResult\n```"),
         ("proc", "spawn") => Some("```mora\nproc.spawn(cmd: str, args: list[str], [env: map[str, str]]) -> ChildProc\n```"),
         ("chan", "new") => Some("```mora\nchan.new(T, [cap: i64]) -> chan[T]\n```"),
@@ -289,6 +292,10 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
             ("tcp_listen", "net.tcp_listen(addr) -> TcpListener"),
             ("tcp_connect", "net.tcp_connect(addr) -> TcpStream"),
             ("udp_bind", "net.udp_bind(addr) -> UdpSocket"),
+        ],
+        "ws" => vec![
+            ("listen", "ws.listen(addr) -> WsListener"),
+            ("connect", "ws.connect(url, [headers]) -> WsConn"),
         ],
         "proc" => vec![
             ("run", "proc.run(cmd, args, [env]) -> ProcResult"),
@@ -492,6 +499,7 @@ pub(super) fn is_builtin_namespace(name: &str) -> bool {
             | "chan"
             | "unix"
             | "net"
+            | "ws"
             | "ffi"
     )
 }

@@ -3848,3 +3848,112 @@ fn main() {
         "1|hello tcp|00aabb|8|udp-ping|true\n"
     );
 }
+
+#[test]
+fn p51_native_aot_ws_client_server_and_select_parity() {
+    let dir = TempDirGuard::new("p51_ws_parity");
+    let src_path = dir.file("ws_parity.mr");
+    let bin_path = exe_file(&dir, "ws_parity_bin");
+
+    let src = r#"fn ws_client(addr: str) -> i64 {
+    let cli = ws.connect("ws://" + addr + "/ws", {"X-Test": "mora"})
+    cli.ping(bytes.from_str("p"))
+    cli.send_text("hello ws")
+    let r1 = cli.recv_text().unwrap_or("none")
+    cli.send_bytes(bytes.from_hex("00ff10"))
+    let r2 = match cli.recv() {
+        Some(b) => b.to_hex(),
+        None => "none",
+    }
+    cli.close()
+    if r1 == "echo:hello ws" && r2 == "00ff10" {
+        return 1
+    }
+    return 0
+}
+
+fn main() {
+    let srv = ws.listen("127.0.0.1:0")
+    let t = spawn ws_client(srv.local_addr())
+
+    var msg1 = ""
+    var msg2 = ""
+    select {
+        srv.accept() => c_opt {
+            match c_opt {
+                Some(conn) => {
+                    select {
+                        conn.recv() => f1 {
+                            match f1 {
+                                Some(b) => { msg1 = b.to_str() },
+                                None => { msg1 = "eof" },
+                            }
+                        }
+                    }
+                    conn.send_text("echo:" + msg1)
+                    let f2 = conn.recv()
+                    match f2 {
+                        Some(b) => {
+                            msg2 = b.to_hex()
+                            conn.send_bytes(b)
+                        },
+                        None => { msg2 = "eof" },
+                    }
+                    conn.close()
+                },
+                None => {},
+            }
+        }
+    }
+    let ok = join(t)
+    srv.close()
+    print(str(ok) + "|" + msg1 + "|" + msg2)
+}
+"#;
+    fs::write(&src_path, src).expect("write ws_parity.mr");
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&interp.stdout),
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "1|hello ws|00ff10\n"
+    );
+}

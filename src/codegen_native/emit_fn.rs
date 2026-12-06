@@ -429,6 +429,8 @@ pub(super) fn emit_fn(
                     | IrType::TcpListener
                     | IrType::TcpStream
                     | IrType::UdpSocket
+                    | IrType::WsListener
+                    | IrType::WsConn
                     | IrType::ChildProc => {
                         let m = ir_type_mangle(src_ty);
                         let _ = writeln!(
@@ -1347,6 +1349,8 @@ pub(super) fn emit_fn(
                 | IrType::TcpListener
                 | IrType::TcpStream
                 | IrType::UdpSocket
+                | IrType::WsListener
+                | IrType::WsConn
                 | IrType::ChildProc => {
                     let m = ir_type_mangle(ty);
                     let _ = writeln!(
@@ -1668,6 +1672,20 @@ pub(super) fn emit_fn(
                                 out_dst.0, out_dst.0, i, i, stream.0, i, i, out_dst.0, i, out_dst.0
                             );
                         }
+                        crate::ir::IrSelectArm::WsAccept { listener, out_dst } => {
+                            let _ = writeln!(
+                                out,
+                                "      memset(&r{}, 0, sizeof(r{})); _sc[{}].kind = MORA_SEL_WS_ACCEPT; _sc[{}].handle = r{}; _sc[{}].timeout_ms = 0LL; _sc[{}].tag_out = &r{}.tag; _sc[{}].val_out = &r{}.val;",
+                                out_dst.0, out_dst.0, i, i, listener.0, i, i, out_dst.0, i, out_dst.0
+                            );
+                        }
+                        crate::ir::IrSelectArm::WsRecv { conn, out_dst } => {
+                            let _ = writeln!(
+                                out,
+                                "      memset(&r{}, 0, sizeof(r{})); _sc[{}].kind = MORA_SEL_WS_RECV; _sc[{}].handle = r{}; _sc[{}].timeout_ms = 0LL; _sc[{}].tag_out = &r{}.tag; _sc[{}].val_out = &r{}.val;",
+                                out_dst.0, out_dst.0, i, i, conn.0, i, i, out_dst.0, i, out_dst.0
+                            );
+                        }
                         crate::ir::IrSelectArm::ChildReadLine { proc, is_stderr, out_dst } => {
                             let kind = if *is_stderr { "MORA_SEL_CHILD_READ_STDERR" } else { "MORA_SEL_CHILD_READ_STDOUT" };
                             let _ = writeln!(
@@ -1802,6 +1820,54 @@ pub(super) fn emit_fn(
                     }
                     NetOpKind::UdpClose => {
                         let _ = writeln!(out, "    mora_net_udp_close(r{});", args[0].0);
+                    }
+                    NetOpKind::WsListen => {
+                        let _ = writeln!(out, "    r{} = mora_ws_listen(r{});", dst.0, args[0].0);
+                    }
+                    NetOpKind::WsConnect => {
+                        let _ = writeln!(out, "    r{} = mora_ws_connect(r{}, r{});", dst.0, args[0].0, args[1].0);
+                    }
+                    NetOpKind::WsAccept => {
+                        let opt_ct = c_type_mode(out_ty, uses_autograd);
+                        let _ = writeln!(
+                            out,
+                            "    {{ {} _opt = {{0}}; bool _ok = false; MoraWsConn *_wc = mora_ws_accept_raw(r{}, r{}, &_ok); if (_ok) {{ _opt.tag = 1u; _opt.val = _wc; }} r{} = _opt; }}",
+                            opt_ct, args[0].0, args[1].0, dst.0
+                        );
+                    }
+                    NetOpKind::WsCloseListener => {
+                        let _ = writeln!(out, "    mora_ws_close_listener(r{});", args[0].0);
+                    }
+                    NetOpKind::WsListenerLocalAddr => {
+                        let _ = writeln!(out, "    r{} = mora_ws_listener_local_addr(&g_mora_sys_arena, r{});", dst.0, args[0].0);
+                    }
+                    NetOpKind::WsSendText => {
+                        let _ = writeln!(out, "    mora_ws_send_text(r{}, r{});", args[0].0, args[1].0);
+                    }
+                    NetOpKind::WsSendBytes => {
+                        let _ = writeln!(out, "    mora_ws_send_bytes(r{}, r{});", args[0].0, args[1].0);
+                    }
+                    NetOpKind::WsRecv => {
+                        let opt_ct = c_type_mode(out_ty, uses_autograd);
+                        let _ = writeln!(
+                            out,
+                            "    {{ {} _opt = {{0}}; bool _ok = false; MoraBytes _b = mora_ws_recv_raw(r{}, r{}, &_ok); if (_ok) {{ _opt.tag = 1u; _opt.val = _b; }} r{} = _opt; }}",
+                            opt_ct, args[0].0, args[1].0, dst.0
+                        );
+                    }
+                    NetOpKind::WsRecvText => {
+                        let opt_ct = c_type_mode(out_ty, uses_autograd);
+                        let _ = writeln!(
+                            out,
+                            "    {{ {} _opt = {{0}}; bool _ok = false; const char *_s = mora_ws_recv_text_raw(&g_mora_sys_arena, r{}, r{}, &_ok); if (_ok) {{ _opt.tag = 1u; _opt.val = _s; }} r{} = _opt; }}",
+                            opt_ct, args[0].0, args[1].0, dst.0
+                        );
+                    }
+                    NetOpKind::WsPing => {
+                        let _ = writeln!(out, "    mora_ws_ping(r{}, r{});", args[0].0, args[1].0);
+                    }
+                    NetOpKind::WsCloseConn => {
+                        let _ = writeln!(out, "    mora_ws_close_conn(r{});", args[0].0);
                     }
                 }
             }

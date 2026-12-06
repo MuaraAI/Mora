@@ -37,6 +37,8 @@ pub(super) fn c_type_mode(ty: &IrType, uses_autograd: bool) -> String {
         IrType::TcpListener => "MoraTcpListener *".to_string(),
         IrType::TcpStream => "MoraTcpStream *".to_string(),
         IrType::UdpSocket => "MoraUdpSocket *".to_string(),
+        IrType::WsListener => "MoraWsListener *".to_string(),
+        IrType::WsConn => "MoraWsConn *".to_string(),
         IrType::ChildProc => "MoraChildProc *".to_string(),
         IrType::Bytes => "MoraBytes".to_string(),
     }
@@ -62,6 +64,8 @@ pub(super) fn c_zero_init_mode(ty: &IrType, uses_autograd: bool) -> &'static str
         | IrType::TcpListener
         | IrType::TcpStream
         | IrType::UdpSocket
+        | IrType::WsListener
+        | IrType::WsConn
         | IrType::ChildProc => "NULL",
         IrType::Tensor { .. } => if uses_autograd { "{{{0}}, -1, 0u}" } else { "{0}" },
         IrType::ShapeList
@@ -384,6 +388,12 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
                         crate::ir::IrSelectArm::TcpAccept { out_dst, .. } => {
                             types[out_dst.0] = IrType::Option(Box::new(IrType::TcpStream));
                         }
+                        crate::ir::IrSelectArm::WsAccept { out_dst, .. } => {
+                            types[out_dst.0] = IrType::Option(Box::new(IrType::WsConn));
+                        }
+                        crate::ir::IrSelectArm::WsRecv { out_dst, .. } => {
+                            types[out_dst.0] = IrType::Option(Box::new(IrType::Bytes));
+                        }
                         crate::ir::IrSelectArm::UnixReadLine { out_dst, .. }
                         | crate::ir::IrSelectArm::TcpReadLine { out_dst, .. }
                         | crate::ir::IrSelectArm::ChildReadLine { out_dst, .. } => {
@@ -501,6 +511,8 @@ pub(super) fn ir_type_mangle(ty: &IrType) -> String {
         IrType::TcpListener => "tcp_listener".to_string(),
         IrType::TcpStream => "tcp_stream".to_string(),
         IrType::UdpSocket => "udp_socket".to_string(),
+        IrType::WsListener => "ws_listener".to_string(),
+        IrType::WsConn => "ws_conn".to_string(),
         IrType::ChildProc => "child_proc".to_string(),
         IrType::Bytes => "bytes".to_string(),
     }
@@ -641,6 +653,8 @@ fn ir_type_is_sys_composite(ty: &IrType) -> bool {
             | IrType::TcpListener
             | IrType::TcpStream
             | IrType::UdpSocket
+            | IrType::WsListener
+            | IrType::WsConn
             | IrType::ChildProc
     )
 }
@@ -652,7 +666,9 @@ pub(super) fn program_uses_conc(program: &IrProgram) -> bool {
             | IrType::Chan(_)
             | IrType::Mutex(_)
             | IrType::TcpListener
-            | IrType::TcpStream => true,
+            | IrType::TcpStream
+            | IrType::WsListener
+            | IrType::WsConn => true,
             IrType::List(i) | IrType::Option(i) => uses_conc_ty(i),
             IrType::Map(k, v) | IrType::Result(k, v) => uses_conc_ty(k) || uses_conc_ty(v),
             _ => false,
@@ -737,7 +753,11 @@ pub(super) fn program_uses_unix(program: &IrProgram) -> bool {
 pub(super) fn program_uses_net(program: &IrProgram) -> bool {
     fn uses_net_ty(ty: &IrType) -> bool {
         match ty {
-            IrType::TcpListener | IrType::TcpStream | IrType::UdpSocket => true,
+            IrType::TcpListener
+            | IrType::TcpStream
+            | IrType::UdpSocket
+            | IrType::WsListener
+            | IrType::WsConn => true,
             IrType::List(i) | IrType::Option(i) | IrType::Task(i) | IrType::Chan(i) | IrType::Mutex(i) => uses_net_ty(i),
             IrType::Map(k, v) | IrType::Result(k, v) => uses_net_ty(k) || uses_net_ty(v),
             _ => false,
@@ -759,6 +779,8 @@ pub(super) fn program_uses_net(program: &IrProgram) -> bool {
                             a,
                             crate::ir::IrSelectArm::TcpAccept { .. }
                                 | crate::ir::IrSelectArm::TcpReadLine { .. }
+                                | crate::ir::IrSelectArm::WsAccept { .. }
+                                | crate::ir::IrSelectArm::WsRecv { .. }
                         )
                     }) =>
                 {
@@ -1196,6 +1218,12 @@ pub(super) fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
                             }
                             crate::ir::IrSelectArm::TcpAccept { .. } => {
                                 roots.push(IrType::Option(Box::new(IrType::TcpStream)));
+                            }
+                            crate::ir::IrSelectArm::WsAccept { .. } => {
+                                roots.push(IrType::Option(Box::new(IrType::WsConn)));
+                            }
+                            crate::ir::IrSelectArm::WsRecv { .. } => {
+                                roots.push(IrType::Option(Box::new(IrType::Bytes)));
                             }
                             crate::ir::IrSelectArm::UnixReadLine { .. }
                             | crate::ir::IrSelectArm::TcpReadLine { .. }

@@ -692,6 +692,8 @@ impl<'a> Parser<'a> {
             "TcpListener" => Some(TypeAnn::TcpListener(span)),
             "TcpStream" => Some(TypeAnn::TcpStream(span)),
             "UdpSocket" => Some(TypeAnn::UdpSocket(span)),
+            "WsListener" => Some(TypeAnn::WsListener(span)),
+            "WsConn" => Some(TypeAnn::WsConn(span)),
             "Ptr" => Some(TypeAnn::Ptr(span)),
             "f32" => {
                 if self.current().kind == TokenKind::LBracket {

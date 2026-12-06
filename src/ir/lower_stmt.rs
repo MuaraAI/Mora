@@ -245,6 +245,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             TypeAnn::TcpListener(_) => Type::TcpListener,
             TypeAnn::TcpStream(_) => Type::TcpStream,
             TypeAnn::UdpSocket(_) => Type::UdpSocket,
+            TypeAnn::WsListener(_) => Type::WsListener,
+            TypeAnn::WsConn(_) => Type::WsConn,
             TypeAnn::Ptr(_) => Type::Ptr,
             TypeAnn::List(inner, _) => Type::List(Box::new(self.resolve_type_ann(inner))),
             TypeAnn::Map(k, v, _) => Type::Map(

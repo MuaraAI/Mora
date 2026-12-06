@@ -1586,12 +1586,13 @@ impl<'a> Checker<'a> {
                 SelectSource::ChanRecv(ch_expr) => {
                     match self.check_expr(ch_expr, None, ctx) {
                         Some(Type::Chan(elem_ty)) => Some(Type::Option(elem_ty)),
+                        Some(Type::WsConn) => Some(Type::Option(Box::new(Type::Bytes))),
                         Some(other) => {
                             self.error(
                                 codes::E0306_TYPE_MISMATCH,
                                 ch_expr.span,
                                 format!(
-                                    "'.recv()' pada select mengharapkan tipe 'chan[T]', ditemukan {}",
+                                    "'.recv()' pada select mengharapkan tipe 'chan[T]' atau 'WsConn', ditemukan {}",
                                     other
                                 ),
                                 None,
@@ -1646,6 +1647,9 @@ impl<'a> Checker<'a> {
                         }
                         Some(Type::TcpListener) => {
                             Some(Type::Option(Box::new(Type::TcpStream)))
+                        }
+                        Some(Type::WsListener) => {
+                            Some(Type::Option(Box::new(Type::WsConn)))
                         }
                         Some(other) => {
                             self.error(

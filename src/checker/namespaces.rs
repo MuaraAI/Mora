@@ -438,6 +438,8 @@ impl<'a> Checker<'a> {
                             | Type::TcpListener
                             | Type::TcpStream
                             | Type::UdpSocket
+                            | Type::WsListener
+                            | Type::WsConn
                             | Type::Bytes
                             | Type::UncheckedTensor { .. }
                     ) {
@@ -1511,6 +1513,36 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[0], &Type::Str, "addr 'net.udp_bind'", ctx);
                 Some(Type::UdpSocket)
             }
+            ("ws", "listen") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ws.listen' membutuhkan 1 argumen (addr: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "addr 'ws.listen'", ctx);
+                Some(Type::WsListener)
+            }
+            ("ws", "connect") => {
+                if args.is_empty() || args.len() > 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ws.connect' membutuhkan 1 atau 2 argumen (url: str, [headers: map[str, str]]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "url 'ws.connect'", ctx);
+                if args.len() == 2 {
+                    let hdr_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                    self.expect_arg_type(&args[1], &hdr_ty, "headers 'ws.connect'", ctx);
+                }
+                Some(Type::WsConn)
+            }
             ("chan", "new") => {
                 if args.is_empty() || args.len() > 2 {
                     self.error(
@@ -2537,6 +2569,8 @@ impl<'a> Checker<'a> {
                                 | Type::TcpListener
                                 | Type::TcpStream
                                 | Type::UdpSocket
+                                | Type::WsListener
+                                | Type::WsConn
                                 | Type::Bytes
                                 | Type::UncheckedTensor { .. }
                         ) {

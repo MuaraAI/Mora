@@ -902,3 +902,749 @@ static void mora_net_udp_close(MoraUdpSocket *u) {
     }
     mora_rt_mutex_unlock(&u->lock);
 }
+
+/* ==== RFC 6455 WebSocket Client & Server (ws.*) ==== */
+
+typedef struct MoraWsConn {
+    mora_net_fd_t fd;
+    char *peer_addr;
+    bool is_client;
+    bool closed;
+    bool eof;
+    MoraRtMutex rd_lock;
+    MoraRtMutex wr_lock;
+    uint8_t *rbuf;
+    size_t rlen;
+    size_t rcap;
+#if !defined(_WIN32)
+    int close_pipe[2];
+#endif
+    struct MoraWsConn *alloc_next;
+} MoraWsConn;
+
+typedef struct MoraWsListener {
+    mora_net_fd_t fd;
+    char *local_addr;
+    bool closed;
+    MoraRtMutex lock;
+#if !defined(_WIN32)
+    int close_pipe[2];
+#endif
+    struct MoraWsListener *alloc_next;
+} MoraWsListener;
+
+static MoraWsListener *g_mora_all_ws_listeners = NULL;
+static MoraWsConn *g_mora_all_ws_conns = NULL;
+
+static uint32_t mora_ws_rotl32(uint32_t v, int s) {
+    return (v << s) | (v >> (32 - s));
+}
+
+static void mora_ws_sha1(const uint8_t *msg, size_t len, uint8_t out[20]) {
+    uint32_t h0 = 0x67452301u, h1 = 0xEFCDAB89u, h2 = 0x98BADCFEu, h3 = 0x10325476u, h4 = 0xC3D2E1F0u;
+    size_t rem = (len + 1u) % 64u;
+    size_t pad = (rem <= 56u) ? (56u - rem) : (64u + 56u - rem);
+    size_t total = len + 1u + pad + 8u;
+    uint8_t *buf = (uint8_t *)calloc(total, 1u);
+    if (!buf) { fprintf(stderr, "mora native OOM (ws sha1)\n"); exit(1); }
+    if (len > 0u && msg) memcpy(buf, msg, len);
+    buf[len] = 0x80u;
+    uint64_t bits = (uint64_t)len * 8ULL;
+    for (int i = 0; i < 8; i++) {
+        buf[total - 8u + (size_t)i] = (uint8_t)(bits >> (56 - i * 8));
+    }
+    for (size_t off = 0u; off < total; off += 64u) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; i++) {
+            size_t o = off + (size_t)i * 4u;
+            w[i] = ((uint32_t)buf[o] << 24) | ((uint32_t)buf[o + 1u] << 16) |
+                   ((uint32_t)buf[o + 2u] << 8) | (uint32_t)buf[o + 3u];
+        }
+        for (int i = 16; i < 80; i++) {
+            w[i] = mora_ws_rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        }
+        uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+        for (int i = 0; i < 80; i++) {
+            uint32_t f, k;
+            if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999u; }
+            else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+            else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+            uint32_t tmp = mora_ws_rotl32(a, 5) + f + e + k + w[i];
+            e = d; d = c; c = mora_ws_rotl32(b, 30); b = a; a = tmp;
+        }
+        h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+    }
+    free(buf);
+    uint32_t hs[5] = {h0, h1, h2, h3, h4};
+    for (int i = 0; i < 5; i++) {
+        out[i * 4] = (uint8_t)(hs[i] >> 24);
+        out[i * 4 + 1] = (uint8_t)(hs[i] >> 16);
+        out[i * 4 + 2] = (uint8_t)(hs[i] >> 8);
+        out[i * 4 + 3] = (uint8_t)hs[i];
+    }
+}
+
+static void mora_ws_b64_encode(const uint8_t *in, size_t len, char *out) {
+    static const char TBL[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t oi = 0u, i = 0u;
+    while (i + 3u <= len) {
+        uint32_t n = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1u] << 8) | (uint32_t)in[i + 2u];
+        out[oi++] = TBL[(n >> 18) & 63u];
+        out[oi++] = TBL[(n >> 12) & 63u];
+        out[oi++] = TBL[(n >> 6) & 63u];
+        out[oi++] = TBL[n & 63u];
+        i += 3u;
+    }
+    if (len - i == 1u) {
+        uint32_t n = (uint32_t)in[i] << 16;
+        out[oi++] = TBL[(n >> 18) & 63u];
+        out[oi++] = TBL[(n >> 12) & 63u];
+        out[oi++] = '=';
+        out[oi++] = '=';
+    } else if (len - i == 2u) {
+        uint32_t n = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1u] << 8);
+        out[oi++] = TBL[(n >> 18) & 63u];
+        out[oi++] = TBL[(n >> 12) & 63u];
+        out[oi++] = TBL[(n >> 6) & 63u];
+        out[oi++] = '=';
+    }
+    out[oi] = '\0';
+}
+
+static void mora_ws_compute_accept(const char *client_key, char out[32]) {
+    const char *guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    size_t klen = strlen(client_key);
+    size_t glen = strlen(guid);
+    char *comb = (char *)malloc(klen + glen + 1u);
+    if (!comb) { fprintf(stderr, "mora native OOM (ws accept)\n"); exit(1); }
+    memcpy(comb, client_key, klen);
+    memcpy(comb + klen, guid, glen + 1u);
+    uint8_t digest[20];
+    mora_ws_sha1((const uint8_t *)comb, klen + glen, digest);
+    free(comb);
+    mora_ws_b64_encode(digest, 20u, out);
+}
+
+static int mora_ws_ci_find_hdr(const char *hdr, size_t len, const char *name, char *val_out, size_t val_cap) {
+    size_t nlen = strlen(name);
+    size_t pos = 0u;
+    while (pos < len) {
+        const char *nl = (const char *)memchr(hdr + pos, '\n', len - pos);
+        size_t llen = nl ? (size_t)(nl - (hdr + pos)) : (len - pos);
+        const char *line = hdr + pos;
+        if (llen > nlen + 1u) {
+            bool match = true;
+            for (size_t i = 0u; i < nlen; i++) {
+                char a = line[i];
+                char b = name[i];
+                if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+                if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+                if (a != b) { match = false; break; }
+            }
+            if (match && line[nlen] == ':') {
+                size_t vs = nlen + 1u;
+                while (vs < llen && (line[vs] == ' ' || line[vs] == '\t')) vs++;
+                size_t ve = llen;
+                while (ve > vs && (line[ve - 1u] == '\r' || line[ve - 1u] == ' ')) ve--;
+                size_t cp = (ve - vs < val_cap - 1u) ? (ve - vs) : (val_cap - 1u);
+                memcpy(val_out, line + vs, cp);
+                val_out[cp] = '\0';
+                return 1;
+            }
+        }
+        pos += nl ? (llen + 1u) : llen;
+    }
+    return 0;
+}
+
+static bool mora_ws_send_all_blocking(mora_net_fd_t fd, const uint8_t *ptr, size_t len) {
+    size_t sent = 0u;
+    while (sent < len) {
+#if defined(_WIN32)
+        int wn = send(fd, (const char *)(ptr + sent), (int)(len - sent), 0);
+#else
+        ssize_t wn = send(fd, ptr + sent, len - sent, 0);
+#endif
+        if (wn > 0) { sent += (size_t)wn; continue; }
+        if (mora_net_would_block()) {
+#if defined(_WIN32)
+            Sleep(5);
+#else
+            struct pollfd pfd;
+            pfd.fd = fd; pfd.events = POLLOUT; pfd.revents = 0;
+            (void)poll(&pfd, 1, 50);
+#endif
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+static MoraWsConn *mora_ws_alloc_conn(mora_net_fd_t fd, const char *peer, bool is_client, const uint8_t *init, size_t init_len) {
+    mora_net_set_nonblock(fd);
+    MoraWsConn *wc = (MoraWsConn *)calloc(1u, sizeof(MoraWsConn));
+    if (!wc) { fprintf(stderr, "mora native OOM (ws conn)\n"); exit(1); }
+    wc->fd = fd;
+    wc->peer_addr = mora_net_strdup(peer);
+    wc->is_client = is_client;
+    wc->closed = false;
+    wc->rd_lock = (MoraRtMutex)MORA_RT_MUTEX_INIT;
+    wc->wr_lock = (MoraRtMutex)MORA_RT_MUTEX_INIT;
+    if (init && init_len > 0u) {
+        wc->rcap = init_len > 2048u ? init_len : 2048u;
+        wc->rbuf = (uint8_t *)malloc(wc->rcap);
+        if (!wc->rbuf) { fprintf(stderr, "mora native OOM (ws rbuf)\n"); exit(1); }
+        memcpy(wc->rbuf, init, init_len);
+        wc->rlen = init_len;
+    }
+#if !defined(_WIN32)
+    wc->close_pipe[0] = -1;
+    wc->close_pipe[1] = -1;
+    if (pipe(wc->close_pipe) == 0) {
+        mora_net_set_nonblock(wc->close_pipe[0]);
+        mora_net_set_nonblock(wc->close_pipe[1]);
+    }
+#endif
+    mora_rt_mutex_lock(&g_mora_net_alloc_lock);
+    wc->alloc_next = g_mora_all_ws_conns;
+    g_mora_all_ws_conns = wc;
+    mora_rt_mutex_unlock(&g_mora_net_alloc_lock);
+    return wc;
+}
+
+static MoraWsListener *mora_ws_listen(const char *addr) {
+    MoraTcpListener *tl = mora_net_tcp_listen(addr);
+    MoraWsListener *wl = (MoraWsListener *)calloc(1u, sizeof(MoraWsListener));
+    if (!wl) { fprintf(stderr, "mora native OOM (ws listener)\n"); exit(1); }
+    wl->fd = tl->fd;
+    wl->local_addr = mora_net_strdup(tl->local_addr);
+    wl->closed = false;
+    wl->lock = (MoraRtMutex)MORA_RT_MUTEX_INIT;
+#if !defined(_WIN32)
+    wl->close_pipe[0] = tl->close_pipe[0];
+    wl->close_pipe[1] = tl->close_pipe[1];
+    tl->close_pipe[0] = -1;
+    tl->close_pipe[1] = -1;
+#endif
+    tl->fd = MORA_NET_INVALID_FD;
+    tl->closed = true;
+    mora_rt_mutex_lock(&g_mora_net_alloc_lock);
+    wl->alloc_next = g_mora_all_ws_listeners;
+    g_mora_all_ws_listeners = wl;
+    mora_rt_mutex_unlock(&g_mora_net_alloc_lock);
+    return wl;
+}
+
+static MoraWsConn *mora_ws_connect(const char *url, MoraMap headers) {
+    mora_net_init_once();
+    const char *u = url ? url : "";
+    if (strncmp(u, "ws://", 5) != 0) {
+        fprintf(stderr, "error[E0401]: URL WebSocket harus diawali 'ws://': '%s'\n", u);
+        exit(1);
+    }
+    const char *rest = u + 5;
+    const char *slash = strchr(rest, '/');
+    char host_port[300];
+    const char *path = slash ? slash : "/";
+    size_t hplen = slash ? (size_t)(slash - rest) : strlen(rest);
+    if (hplen >= sizeof(host_port)) hplen = sizeof(host_port) - 1u;
+    memcpy(host_port, rest, hplen);
+    host_port[hplen] = '\0';
+
+    char addr[320];
+    if (strchr(host_port, ':') != NULL) {
+        snprintf(addr, sizeof(addr), "%s", host_port);
+    } else {
+        snprintf(addr, sizeof(addr), "%s:80", host_port);
+    }
+
+    char host[256], port[32];
+    mora_net_split_host_port(addr, host, sizeof(host), port, sizeof(port));
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, port, &hints, &res) != 0 || !res) {
+        fprintf(stderr, "error[E0401]: gagal resolve addr ws.connect '%s'\n", addr);
+        exit(1);
+    }
+    mora_net_fd_t fd = MORA_NET_INVALID_FD;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (!mora_net_fd_valid(fd)) continue;
+        if (connect(fd, ai->ai_addr, (socklen_t)ai->ai_addrlen) == 0) break;
+        mora_net_fd_close(fd);
+        fd = MORA_NET_INVALID_FD;
+    }
+    freeaddrinfo(res);
+    if (!mora_net_fd_valid(fd)) {
+        fprintf(stderr, "error[E0401]: gagal terhubung WS '%s'\n", u);
+        exit(1);
+    }
+
+    uint8_t raw_key[16];
+    int64_t ts = mora_rt_now_ms();
+    for (int i = 0; i < 16; i++) raw_key[i] = (uint8_t)((ts >> ((i % 8) * 8)) ^ (i * 37));
+    char key_b64[32];
+    mora_ws_b64_encode(raw_key, 16u, key_b64);
+    char expected_accept[32];
+    mora_ws_compute_accept(key_b64, expected_accept);
+
+    MoraStrBuf req;
+    mora_sb_init(&req);
+    mora_sb_push_str(&req, "GET ");
+    mora_sb_push_str(&req, path);
+    mora_sb_push_str(&req, " HTTP/1.1\r\nHost: ");
+    mora_sb_push_str(&req, addr);
+    mora_sb_push_str(&req, "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ");
+    mora_sb_push_str(&req, key_b64);
+    mora_sb_push_str(&req, "\r\nSec-WebSocket-Version: 13\r\n");
+    if (headers.buf) {
+        for (size_t i = 0u; i < headers.buf->len; i++) {
+            const char *k = *(const char **)(headers.buf->keys + i * headers.buf->key_size);
+            const char *v = *(const char **)(headers.buf->vals + i * headers.buf->val_size);
+            mora_sb_push_str(&req, k ? k : "");
+            mora_sb_push_str(&req, ": ");
+            mora_sb_push_str(&req, v ? v : "");
+            mora_sb_push_str(&req, "\r\n");
+        }
+    }
+    mora_sb_push_str(&req, "\r\n");
+
+    if (!mora_ws_send_all_blocking(fd, (const uint8_t *)req.buf, req.len)) {
+        free(req.buf);
+        mora_net_fd_close(fd);
+        fprintf(stderr, "error[E0401]: gagal mengirim handshake WS ke '%s'\n", u);
+        exit(1);
+    }
+    free(req.buf);
+
+    uint8_t hbuf[4096];
+    size_t hlen = 0u;
+    size_t hend = 0u;
+    while (hlen < sizeof(hbuf)) {
+#if defined(_WIN32)
+        int rn = recv(fd, (char *)(hbuf + hlen), (int)(sizeof(hbuf) - hlen), 0);
+#else
+        ssize_t rn = recv(fd, hbuf + hlen, sizeof(hbuf) - hlen, 0);
+#endif
+        if (rn <= 0) break;
+        hlen += (size_t)rn;
+        for (size_t i = 0u; i + 4u <= hlen; i++) {
+            if (hbuf[i] == '\r' && hbuf[i + 1u] == '\n' && hbuf[i + 2u] == '\r' && hbuf[i + 3u] == '\n') {
+                hend = i + 4u;
+                break;
+            }
+        }
+        if (hend > 0u) break;
+    }
+    bool has_101 = false;
+    for (size_t i = 0u; i + 5u <= hend; i++) {
+        if (memcmp(hbuf + i, " 101 ", 5u) == 0) { has_101 = true; break; }
+    }
+    if (hend == 0u || !has_101) {
+        mora_net_fd_close(fd);
+        fprintf(stderr, "error[E0401]: handshake WS ditolak oleh '%s'\n", u);
+        exit(1);
+    }
+    char got_accept[64];
+    if (!mora_ws_ci_find_hdr((const char *)hbuf, hend, "sec-websocket-accept", got_accept, sizeof(got_accept)) ||
+        strcmp(got_accept, expected_accept) != 0) {
+        mora_net_fd_close(fd);
+        fprintf(stderr, "error[E0401]: Sec-WebSocket-Accept tidak cocok dari '%s'\n", u);
+        exit(1);
+    }
+    char *pa = mora_net_query_peer_addr(fd);
+    MoraWsConn *wc = mora_ws_alloc_conn(fd, pa, true, hbuf + hend, hlen - hend);
+    free(pa);
+    return wc;
+}
+
+static bool mora_ws_try_accept_nonblock(MoraWsListener *wl, MoraWsConn **out_conn, bool *out_is_some) {
+    if (!wl) {
+        *out_is_some = false;
+        *out_conn = NULL;
+        return true;
+    }
+    mora_rt_mutex_lock(&wl->lock);
+    if (wl->closed || !mora_net_fd_valid(wl->fd)) {
+        mora_rt_mutex_unlock(&wl->lock);
+        *out_is_some = false;
+        *out_conn = NULL;
+        return true;
+    }
+    struct sockaddr_storage ss;
+    socklen_t slen = (socklen_t)sizeof(ss);
+    mora_net_fd_t cfd = accept(wl->fd, (struct sockaddr *)&ss, &slen);
+    mora_rt_mutex_unlock(&wl->lock);
+    if (!mora_net_fd_valid(cfd)) {
+        if (mora_net_would_block()) return false;
+        *out_is_some = false;
+        *out_conn = NULL;
+        return true;
+    }
+
+    uint8_t hbuf[4096];
+    size_t hlen = 0u;
+    size_t hend = 0u;
+    while (hlen < sizeof(hbuf)) {
+#if defined(_WIN32)
+        int rn = recv(cfd, (char *)(hbuf + hlen), (int)(sizeof(hbuf) - hlen), 0);
+#else
+        ssize_t rn = recv(cfd, hbuf + hlen, sizeof(hbuf) - hlen, 0);
+#endif
+        if (rn <= 0) break;
+        hlen += (size_t)rn;
+        for (size_t i = 0u; i + 4u <= hlen; i++) {
+            if (hbuf[i] == '\r' && hbuf[i + 1u] == '\n' && hbuf[i + 2u] == '\r' && hbuf[i + 3u] == '\n') {
+                hend = i + 4u;
+                break;
+            }
+        }
+        if (hend > 0u) break;
+    }
+    char key[128];
+    if (hend == 0u || !mora_ws_ci_find_hdr((const char *)hbuf, hend, "sec-websocket-key", key, sizeof(key))) {
+        mora_net_fd_close(cfd);
+        fprintf(stderr, "error[E0401]: handshake WS client tidak valid\n");
+        exit(1);
+    }
+    char accept_key[32];
+    mora_ws_compute_accept(key, accept_key);
+    char resp[256];
+    int rlen = snprintf(
+        resp, sizeof(resp),
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n",
+        accept_key
+    );
+    if (!mora_ws_send_all_blocking(cfd, (const uint8_t *)resp, (size_t)rlen)) {
+        mora_net_fd_close(cfd);
+        *out_is_some = false;
+        *out_conn = NULL;
+        return true;
+    }
+    char peer[160];
+    mora_net_format_sa((struct sockaddr *)&ss, peer, sizeof(peer));
+    *out_conn = mora_ws_alloc_conn(cfd, peer, false, hbuf + hend, hlen - hend);
+    *out_is_some = true;
+    return true;
+}
+
+static MoraWsConn *mora_ws_accept_raw(MoraWsListener *wl, int64_t timeout_ms, bool *out_ok) {
+    int64_t deadline = (timeout_ms >= 0) ? (mora_rt_now_ms() + timeout_ms) : -1LL;
+    for (;;) {
+        MoraWsConn *wc = NULL;
+        bool is_some = false;
+        if (mora_ws_try_accept_nonblock(wl, &wc, &is_some)) {
+            *out_ok = is_some;
+            return wc;
+        }
+        int wait_ms = 50;
+        if (deadline >= 0) {
+            int64_t rem = deadline - mora_rt_now_ms();
+            if (rem <= 0) {
+                fprintf(stderr, "error[E0401]: timeout pada '.accept()' setelah %lld ms\n", (long long)timeout_ms);
+                exit(1);
+            }
+            if (rem < wait_ms) wait_ms = (int)rem;
+        }
+#if defined(_WIN32)
+        Sleep((DWORD)wait_ms);
+#else
+        struct pollfd pfds[2];
+        nfds_t nfds = 0;
+        mora_rt_mutex_lock(&wl->lock);
+        if (mora_net_fd_valid(wl->fd)) {
+            pfds[nfds].fd = wl->fd; pfds[nfds].events = POLLIN; pfds[nfds].revents = 0; nfds++;
+        }
+        if (wl->close_pipe[0] >= 0) {
+            pfds[nfds].fd = wl->close_pipe[0]; pfds[nfds].events = POLLIN; pfds[nfds].revents = 0; nfds++;
+        }
+        mora_rt_mutex_unlock(&wl->lock);
+        if (nfds > 0) (void)poll(pfds, nfds, wait_ms);
+#endif
+    }
+}
+
+static void mora_ws_send_frame_raw(MoraWsConn *wc, uint8_t opcode, const uint8_t *payload, size_t len) {
+    if (!wc || wc->closed || !mora_net_fd_valid(wc->fd)) {
+        fprintf(stderr, "error[E0401]: WsConn sudah ditutup\n");
+        exit(1);
+    }
+    uint8_t hdr[14];
+    size_t hlen = 2u;
+    hdr[0] = (uint8_t)(0x80u | (opcode & 0x0Fu));
+    uint8_t mask_bit = wc->is_client ? 0x80u : 0x00u;
+    if (len <= 125u) {
+        hdr[1] = mask_bit | (uint8_t)len;
+    } else if (len <= 65535u) {
+        hdr[1] = mask_bit | 126u;
+        hdr[2] = (uint8_t)(len >> 8);
+        hdr[3] = (uint8_t)len;
+        hlen = 4u;
+    } else {
+        hdr[1] = mask_bit | 127u;
+        uint64_t l64 = (uint64_t)len;
+        for (int i = 0; i < 8; i++) hdr[2 + i] = (uint8_t)(l64 >> (56 - i * 8));
+        hlen = 10u;
+    }
+    const uint8_t mask[4] = {0x11u, 0x22u, 0x33u, 0x44u};
+    if (wc->is_client) {
+        memcpy(hdr + hlen, mask, 4u);
+        hlen += 4u;
+    }
+
+    mora_rt_mutex_lock(&wc->wr_lock);
+    bool ok = mora_ws_send_all_blocking(wc->fd, hdr, hlen);
+    if (ok && len > 0u && payload) {
+        if (wc->is_client) {
+            uint8_t *masked = (uint8_t *)malloc(len);
+            if (!masked) { fprintf(stderr, "mora native OOM (ws send)\n"); exit(1); }
+            for (size_t i = 0u; i < len; i++) masked[i] = payload[i] ^ mask[i % 4u];
+            ok = mora_ws_send_all_blocking(wc->fd, masked, len);
+            free(masked);
+        } else {
+            ok = mora_ws_send_all_blocking(wc->fd, payload, len);
+        }
+    }
+    mora_rt_mutex_unlock(&wc->wr_lock);
+    if (!ok) {
+        fprintf(stderr, "error[E0401]: gagal mengirim frame WS ke '%s'\n", wc->peer_addr ? wc->peer_addr : "");
+        exit(1);
+    }
+}
+
+static void mora_ws_send_text(MoraWsConn *wc, const char *msg) {
+    const char *p = msg ? msg : "";
+    mora_ws_send_frame_raw(wc, 0x1u, (const uint8_t *)p, strlen(p));
+}
+
+static void mora_ws_send_bytes(MoraWsConn *wc, MoraBytes data) {
+    const uint8_t *p = (data.buf && data.buf->data) ? (data.buf->data + data.off) : (const uint8_t *)"";
+    mora_ws_send_frame_raw(wc, 0x2u, p, data.len);
+}
+
+static void mora_ws_ping(MoraWsConn *wc, MoraBytes payload) {
+    const uint8_t *p = (payload.buf && payload.buf->data) ? (payload.buf->data + payload.off) : (const uint8_t *)"";
+    mora_ws_send_frame_raw(wc, 0x9u, p, payload.len);
+}
+
+static void mora_ws_close_listener(MoraWsListener *wl) {
+    if (!wl) return;
+    mora_rt_mutex_lock(&wl->lock);
+    if (!wl->closed) {
+        wl->closed = true;
+        if (mora_net_fd_valid(wl->fd)) {
+            mora_net_fd_close(wl->fd);
+            wl->fd = MORA_NET_INVALID_FD;
+        }
+#if !defined(_WIN32)
+        if (wl->close_pipe[1] >= 0) {
+            char b = 1;
+            ssize_t wr = write(wl->close_pipe[1], &b, 1u);
+            (void)wr;
+        }
+#endif
+    }
+    mora_rt_mutex_unlock(&wl->lock);
+}
+
+static void mora_ws_close_conn(MoraWsConn *wc) {
+    if (!wc) return;
+    if (!wc->closed && mora_net_fd_valid(wc->fd)) {
+        uint8_t close_frame[6] = {0x88u, wc->is_client ? 0x80u : 0x00u, 0x11u, 0x22u, 0x33u, 0x44u};
+        mora_rt_mutex_lock(&wc->wr_lock);
+        (void)mora_ws_send_all_blocking(wc->fd, close_frame, wc->is_client ? 6u : 2u);
+        mora_rt_mutex_unlock(&wc->wr_lock);
+    }
+    wc->closed = true;
+    mora_rt_mutex_lock(&wc->rd_lock);
+    mora_rt_mutex_lock(&wc->wr_lock);
+    if (mora_net_fd_valid(wc->fd)) {
+        mora_net_fd_close(wc->fd);
+        wc->fd = MORA_NET_INVALID_FD;
+    }
+#if !defined(_WIN32)
+    if (wc->close_pipe[1] >= 0) {
+        char b = 1;
+        ssize_t wr = write(wc->close_pipe[1], &b, 1u);
+        (void)wr;
+    }
+#endif
+    mora_rt_mutex_unlock(&wc->wr_lock);
+    mora_rt_mutex_unlock(&wc->rd_lock);
+}
+
+static const char *mora_ws_listener_local_addr(MoraArena *a, MoraWsListener *wl) {
+    const char *s = (wl && wl->local_addr) ? wl->local_addr : "";
+    size_t n = strlen(s);
+    char *copy = (char *)mora_arena_alloc(a, n + 1u);
+    memcpy(copy, s, n + 1u);
+    return copy;
+}
+
+static bool mora_ws_try_pop_frame_locked(MoraWsConn *wc, MoraBytes *out_bytes, bool *out_is_some) {
+    for (;;) {
+        if (wc->rlen < 2u) return false;
+        uint8_t op = wc->rbuf[0] & 0x0Fu;
+        bool masked = (wc->rbuf[1] & 0x80u) != 0;
+        size_t len7 = wc->rbuf[1] & 0x7Fu;
+        size_t pos = 2u;
+        size_t plen = 0u;
+        if (len7 <= 125u) {
+            plen = len7;
+        } else if (len7 == 126u) {
+            if (wc->rlen < 4u) return false;
+            plen = ((size_t)wc->rbuf[2] << 8) | (size_t)wc->rbuf[3];
+            pos = 4u;
+        } else {
+            if (wc->rlen < 10u) return false;
+            uint64_t l64 = 0u;
+            for (int i = 0; i < 8; i++) l64 = (l64 << 8) | (uint64_t)wc->rbuf[2 + i];
+            plen = (size_t)l64;
+            pos = 10u;
+        }
+        size_t mask_off = pos;
+        if (masked) pos += 4u;
+        if (wc->rlen < pos + plen) return false;
+
+        uint8_t *payload = wc->rbuf + pos;
+        if (masked) {
+            const uint8_t *mk = wc->rbuf + mask_off;
+            for (size_t i = 0u; i < plen; i++) payload[i] ^= mk[i % 4u];
+        }
+
+        if (op == 0x8u) {
+            size_t rem = wc->rlen - (pos + plen);
+            if (rem > 0u) memmove(wc->rbuf, wc->rbuf + pos + plen, rem);
+            wc->rlen = rem;
+            wc->closed = true;
+            *out_is_some = false;
+            *out_bytes = mora_bytes_from_raw(NULL, 0u);
+            return true;
+        }
+        if (op == 0x9u) {
+            uint8_t *copy = plen > 0u ? (uint8_t *)malloc(plen) : NULL;
+            if (plen > 0u && copy) memcpy(copy, payload, plen);
+            size_t rem = wc->rlen - (pos + plen);
+            if (rem > 0u) memmove(wc->rbuf, wc->rbuf + pos + plen, rem);
+            wc->rlen = rem;
+            if (!wc->closed && mora_net_fd_valid(wc->fd)) {
+                mora_ws_send_frame_raw(wc, 0xAu, copy, plen);
+            }
+            free(copy);
+            continue;
+        }
+        if (op == 0xAu) {
+            size_t rem = wc->rlen - (pos + plen);
+            if (rem > 0u) memmove(wc->rbuf, wc->rbuf + pos + plen, rem);
+            wc->rlen = rem;
+            continue;
+        }
+
+        *out_bytes = mora_bytes_from_raw(payload, plen);
+        size_t rem = wc->rlen - (pos + plen);
+        if (rem > 0u) memmove(wc->rbuf, wc->rbuf + pos + plen, rem);
+        wc->rlen = rem;
+        *out_is_some = true;
+        return true;
+    }
+}
+
+static bool mora_ws_try_recv_nonblock(MoraWsConn *wc, MoraBytes *out_bytes, bool *out_is_some) {
+    if (!wc) {
+        *out_is_some = false;
+        *out_bytes = mora_bytes_from_raw(NULL, 0u);
+        return true;
+    }
+    mora_rt_mutex_lock(&wc->rd_lock);
+    if (mora_ws_try_pop_frame_locked(wc, out_bytes, out_is_some)) {
+        mora_rt_mutex_unlock(&wc->rd_lock);
+        return true;
+    }
+    if (wc->closed || !mora_net_fd_valid(wc->fd) || wc->eof) {
+        mora_rt_mutex_unlock(&wc->rd_lock);
+        *out_is_some = false;
+        *out_bytes = mora_bytes_from_raw(NULL, 0u);
+        return true;
+    }
+    uint8_t tmp[2048];
+    for (;;) {
+#if defined(_WIN32)
+        int rn = recv(wc->fd, (char *)tmp, (int)sizeof(tmp), 0);
+#else
+        ssize_t rn = recv(wc->fd, tmp, sizeof(tmp), 0);
+#endif
+        if (rn > 0) {
+            if (wc->rlen + (size_t)rn > wc->rcap) {
+                size_t ncap = wc->rcap == 0u ? 4096u : wc->rcap * 2u;
+                while (ncap < wc->rlen + (size_t)rn) ncap *= 2u;
+                uint8_t *nb = (uint8_t *)realloc(wc->rbuf, ncap);
+                if (!nb) { fprintf(stderr, "mora native OOM (ws rbuf)\n"); exit(1); }
+                wc->rbuf = nb;
+                wc->rcap = ncap;
+            }
+            memcpy(wc->rbuf + wc->rlen, tmp, (size_t)rn);
+            wc->rlen += (size_t)rn;
+            if (mora_ws_try_pop_frame_locked(wc, out_bytes, out_is_some)) {
+                mora_rt_mutex_unlock(&wc->rd_lock);
+                return true;
+            }
+            continue;
+        }
+        if (rn == 0 || !mora_net_would_block()) {
+            wc->eof = true;
+            mora_rt_mutex_unlock(&wc->rd_lock);
+            *out_is_some = false;
+            *out_bytes = mora_bytes_from_raw(NULL, 0u);
+            return true;
+        }
+        mora_rt_mutex_unlock(&wc->rd_lock);
+        return false;
+    }
+}
+
+static MoraBytes mora_ws_recv_raw(MoraWsConn *wc, int64_t timeout_ms, bool *out_ok) {
+    int64_t deadline = (timeout_ms >= 0) ? (mora_rt_now_ms() + timeout_ms) : -1LL;
+    for (;;) {
+        MoraBytes b = mora_bytes_from_raw(NULL, 0u);
+        bool is_some = false;
+        if (mora_ws_try_recv_nonblock(wc, &b, &is_some)) {
+            *out_ok = is_some;
+            return b;
+        }
+        int wait_ms = 50;
+        if (deadline >= 0) {
+            int64_t rem = deadline - mora_rt_now_ms();
+            if (rem <= 0) {
+                fprintf(stderr, "error[E0401]: timeout pada '.recv()' setelah %lld ms\n", (long long)timeout_ms);
+                exit(1);
+            }
+            if (rem < wait_ms) wait_ms = (int)rem;
+        }
+#if defined(_WIN32)
+        Sleep((DWORD)wait_ms);
+#else
+        struct pollfd pfds[2];
+        nfds_t nfds = 0;
+        if (mora_net_fd_valid(wc->fd)) {
+            pfds[nfds].fd = wc->fd; pfds[nfds].events = POLLIN; pfds[nfds].revents = 0; nfds++;
+        }
+        if (wc->close_pipe[0] >= 0) {
+            pfds[nfds].fd = wc->close_pipe[0]; pfds[nfds].events = POLLIN; pfds[nfds].revents = 0; nfds++;
+        }
+        if (nfds > 0) (void)poll(pfds, nfds, wait_ms);
+#endif
+    }
+}
+
+static const char *mora_ws_recv_text_raw(MoraArena *a, MoraWsConn *wc, int64_t timeout_ms, bool *out_ok) {
+    MoraBytes b = mora_ws_recv_raw(wc, timeout_ms, out_ok);
+    if (!*out_ok) return "";
+    char *copy = (char *)mora_arena_alloc(a, b.len + 1u);
+    if (b.len > 0u && b.buf && b.buf->data) memcpy(copy, b.buf->data + b.off, b.len);
+    copy[b.len] = '\0';
+    return copy;
+}

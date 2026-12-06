@@ -166,6 +166,8 @@ impl<'a> Lowerer<'a> {
             Type::TcpListener => IrType::TcpListener,
             Type::TcpStream => IrType::TcpStream,
             Type::UdpSocket => IrType::UdpSocket,
+            Type::WsListener => IrType::WsListener,
+            Type::WsConn => IrType::WsConn,
             Type::ChildProc => IrType::ChildProc,
             other => {
                 self.unsupported(span, &format!("tipe {}", other));
@@ -191,6 +193,8 @@ impl<'a> Lowerer<'a> {
             | Type::TcpListener
             | Type::TcpStream
             | Type::UdpSocket
+            | Type::WsListener
+            | Type::WsConn
             | Type::ChildProc => {
                 true
             }

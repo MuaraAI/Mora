@@ -1304,18 +1304,30 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             match &arm.source {
                 SelectSource::ChanRecv(ch_expr) => {
                     let (ch_r, ch_ty) = self.lower_expr(ch_expr);
-                    let Type::Chan(elem_sem) = ch_ty else {
-                        self.parent.unsupported(ch_expr.span, "select .recv() non-chan");
-                        return (self.alloc_reg(), Type::Void);
-                    };
-                    let elem_ir = self.parent.type_to_ir(&elem_sem, ch_expr.span);
-                    let out_dst = self.alloc_reg();
-                    ir_arms.push(IrSelectArm::ChanRecv {
-                        chan: ch_r,
-                        out_dst,
-                        elem_ty: elem_ir,
-                    });
-                    bound_regs.push(Some((out_dst, Type::Option(elem_sem))));
+                    if ch_ty == Type::WsConn {
+                        let out_dst = self.alloc_reg();
+                        ir_arms.push(IrSelectArm::WsRecv {
+                            conn: ch_r,
+                            out_dst,
+                        });
+                        bound_regs.push(Some((
+                            out_dst,
+                            Type::Option(Box::new(Type::Bytes)),
+                        )));
+                    } else {
+                        let Type::Chan(elem_sem) = ch_ty else {
+                            self.parent.unsupported(ch_expr.span, "select .recv() non-chan");
+                            return (self.alloc_reg(), Type::Void);
+                        };
+                        let elem_ir = self.parent.type_to_ir(&elem_sem, ch_expr.span);
+                        let out_dst = self.alloc_reg();
+                        ir_arms.push(IrSelectArm::ChanRecv {
+                            chan: ch_r,
+                            out_dst,
+                            elem_ty: elem_ir,
+                        });
+                        bound_regs.push(Some((out_dst, Type::Option(elem_sem))));
+                    }
                 }
                 SelectSource::UnixAccept(srv_expr) => {
                     let (srv_r, srv_ty) = self.lower_expr(srv_expr);
@@ -1328,6 +1340,15 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         bound_regs.push(Some((
                             out_dst,
                             Type::Option(Box::new(Type::TcpStream)),
+                        )));
+                    } else if srv_ty == Type::WsListener {
+                        ir_arms.push(IrSelectArm::WsAccept {
+                            listener: srv_r,
+                            out_dst,
+                        });
+                        bound_regs.push(Some((
+                            out_dst,
+                            Type::Option(Box::new(Type::WsConn)),
                         )));
                     } else {
                         ir_arms.push(IrSelectArm::UnixAccept {

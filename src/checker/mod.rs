@@ -263,6 +263,8 @@ impl<'a> Checker<'a> {
                 | "TcpListener"
                 | "TcpStream"
                 | "UdpSocket"
+                | "WsListener"
+                | "WsConn"
                 | "Ptr"
                 | "Self"
         )
@@ -910,11 +912,13 @@ impl<'a> Checker<'a> {
             | TypeAnn::UnixStream(sp)
             | TypeAnn::TcpListener(sp)
             | TypeAnn::TcpStream(sp)
-            | TypeAnn::UdpSocket(sp) => {
+            | TypeAnn::UdpSocket(sp)
+            | TypeAnn::WsListener(sp)
+            | TypeAnn::WsConn(sp) => {
                 self.error(
                     codes::E0306_TYPE_MISMATCH,
                     *sp,
-                    "field schema tidak boleh bertipe Request, Response, ProcResult, ChildProc, UnixListener, UnixStream, TcpListener, TcpStream, atau UdpSocket",
+                    "field schema tidak boleh bertipe Request, Response, ProcResult, ChildProc, socket, atau WebSocket",
                     None,
                 );
                 None
@@ -979,6 +983,8 @@ impl<'a> Checker<'a> {
             TypeAnn::TcpListener(_) => Some(Type::TcpListener),
             TypeAnn::TcpStream(_) => Some(Type::TcpStream),
             TypeAnn::UdpSocket(_) => Some(Type::UdpSocket),
+            TypeAnn::WsListener(_) => Some(Type::WsListener),
+            TypeAnn::WsConn(_) => Some(Type::WsConn),
             TypeAnn::Ptr(_) => Some(Type::Ptr),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_sig_param_type(inner, sig_syms)?,
@@ -1038,6 +1044,8 @@ impl<'a> Checker<'a> {
             TypeAnn::TcpListener(_) => Some(Type::TcpListener),
             TypeAnn::TcpStream(_) => Some(Type::TcpStream),
             TypeAnn::UdpSocket(_) => Some(Type::UdpSocket),
+            TypeAnn::WsListener(_) => Some(Type::WsListener),
+            TypeAnn::WsConn(_) => Some(Type::WsConn),
             TypeAnn::Ptr(_) => Some(Type::Ptr),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_sig_return_type(inner, sig_syms)?,
@@ -1098,6 +1106,8 @@ impl<'a> Checker<'a> {
             TypeAnn::TcpListener(_) => Some(Type::TcpListener),
             TypeAnn::TcpStream(_) => Some(Type::TcpStream),
             TypeAnn::UdpSocket(_) => Some(Type::UdpSocket),
+            TypeAnn::WsListener(_) => Some(Type::WsListener),
+            TypeAnn::WsConn(_) => Some(Type::WsConn),
             TypeAnn::Ptr(_) => Some(Type::Ptr),
             TypeAnn::List(inner, _) => Some(Type::List(Box::new(
                 self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
@@ -1386,6 +1396,8 @@ impl<'a> Checker<'a> {
                 "TcpListener" => Type::TcpListener,
                 "TcpStream" => Type::TcpStream,
                 "UdpSocket" => Type::UdpSocket,
+                "WsListener" => Type::WsListener,
+                "WsConn" => Type::WsConn,
                 "Ptr" => Type::Ptr,
                 other if self.schemas.contains_key(other) => Type::Schema(other.to_string()),
                 other if self.enums.contains_key(other) => Type::Enum(other.to_string()),

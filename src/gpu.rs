@@ -495,9 +495,11 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                     match arm {
                         crate::ir::IrSelectArm::ChanRecv { chan, .. } => bump(*chan),
                         crate::ir::IrSelectArm::UnixAccept { listener, .. }
-                        | crate::ir::IrSelectArm::TcpAccept { listener, .. } => bump(*listener),
+                        | crate::ir::IrSelectArm::TcpAccept { listener, .. }
+                        | crate::ir::IrSelectArm::WsAccept { listener, .. } => bump(*listener),
                         crate::ir::IrSelectArm::UnixReadLine { stream, .. }
                         | crate::ir::IrSelectArm::TcpReadLine { stream, .. } => bump(*stream),
+                        crate::ir::IrSelectArm::WsRecv { conn, .. } => bump(*conn),
                         crate::ir::IrSelectArm::ChildReadLine { proc, .. } => bump(*proc),
                         crate::ir::IrSelectArm::Timeout { ms } => bump(*ms),
                         crate::ir::IrSelectArm::Default => {}

@@ -845,6 +845,116 @@ impl<'a> Checker<'a> {
                     self.expect_arg_type(&args[0], &Type::I64, "max_bytes '.recv'", ctx);
                     return Some(Type::Option(Box::new(Type::Bytes)));
                 }
+                (Type::WsListener, "accept") => {
+                    if args.len() > 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.accept()' menerima 0 atau 1 argumen ([timeout_ms: i64]), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    if args.len() == 1 {
+                        self.expect_arg_type(&args[0], &Type::I64, "timeout_ms '.accept'", ctx);
+                    }
+                    return Some(Type::Option(Box::new(Type::WsConn)));
+                }
+                (Type::WsListener, "local_addr") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.local_addr()' tidak menerima argumen, ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Str);
+                }
+                (Type::WsListener | Type::WsConn, "close") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.close()' tidak menerima argumen, ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Void);
+                }
+                (Type::WsConn, "send_text") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.send_text()' membutuhkan 1 argumen (str), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::Str, "msg '.send_text'", ctx);
+                    return Some(Type::Void);
+                }
+                (Type::WsConn, "send_bytes") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.send_bytes()' membutuhkan 1 argumen (Bytes), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::Bytes, "data '.send_bytes'", ctx);
+                    return Some(Type::Void);
+                }
+                (Type::WsConn, "recv") => {
+                    if args.len() > 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.recv()' menerima 0 atau 1 argumen ([timeout_ms: i64]), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    if args.len() == 1 {
+                        self.expect_arg_type(&args[0], &Type::I64, "timeout_ms '.recv'", ctx);
+                    }
+                    return Some(Type::Option(Box::new(Type::Bytes)));
+                }
+                (Type::WsConn, "recv_text") => {
+                    if args.len() > 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.recv_text()' menerima 0 atau 1 argumen ([timeout_ms: i64]), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    if args.len() == 1 {
+                        self.expect_arg_type(&args[0], &Type::I64, "timeout_ms '.recv_text'", ctx);
+                    }
+                    return Some(Type::Option(Box::new(Type::Str)));
+                }
+                (Type::WsConn, "ping") => {
+                    if args.len() > 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.ping()' menerima 0 atau 1 argumen ([payload: Bytes]), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    if args.len() == 1 {
+                        self.expect_arg_type(&args[0], &Type::Bytes, "payload '.ping'", ctx);
+                    }
+                    return Some(Type::Void);
+                }
                 (Type::Option(_), "is_some") | (Type::Option(_), "is_none") => {
                     if !args.is_empty() {
                         self.error(

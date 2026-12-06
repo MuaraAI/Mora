@@ -44,6 +44,7 @@ pub mod store;
 pub mod span;
 pub mod tensor;
 pub mod token;
+pub mod ws;
 pub mod types;
 pub mod value;
 #[cfg(feature = "cli")]
