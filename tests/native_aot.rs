@@ -3957,3 +3957,121 @@ fn main() {
         "1|hello ws|00ff10\n"
     );
 }
+
+#[test]
+fn p52_native_aot_aes_cbc_and_stateful_http_parity() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let tmp = TempDirGuard::new("mora_aes_cbc_http_ex");
+    let src_path = tmp.file("aes_cbc_http_ex.mr");
+    let bin_path = tmp.file("aes_cbc_http_ex_bin");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind test http server");
+    let port = listener.local_addr().unwrap().port();
+
+    let server_handle = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req.lines().next().unwrap_or("");
+            if first_line.starts_with("GET http://example.local/via-proxy ") {
+                let resp = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nproxied!";
+                let _ = stream.write_all(resp.as_bytes());
+            } else {
+                let resp = "HTTP/1.1 302 Found\r\nLocation: /next\r\nSet-Cookie: sid=abc123; Path=/; HttpOnly\r\nContent-Length: 4\r\nConnection: close\r\n\r\n302!";
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+    });
+
+    let src = format!(
+        r#"
+fn main() {{
+    let k128 = bytes.from_str("0123456789abcdef")
+    let k256 = bytes.from_str("0123456789abcdef0123456789abcdef")
+    let iv = bytes.from_str("abcdef0123456789")
+    let msg = "hello aes-cbc-1234567890!"
+    let ct1 = crypto.aes_cbc_encrypt(k128, iv, bytes.from_str(msg))
+    let pt1_opt = crypto.aes_cbc_decrypt(k128, iv, ct1)
+    var pt1 = ""
+    match pt1_opt {{
+        Some(b) => {{ pt1 = b.to_str() }},
+        None => {{ pt1 = "err1" }},
+    }}
+    let ct2 = crypto.aes_cbc_encrypt(k256, iv, bytes.from_str("aes256"))
+    let pt2_opt = crypto.aes_cbc_decrypt(k256, iv, ct2)
+    var pt2 = ""
+    match pt2_opt {{
+        Some(b) => {{ pt2 = b.to_str() }},
+        None => {{ pt2 = "err2" }},
+    }}
+    var bad_tag = "ok"
+    match crypto.aes_cbc_decrypt(k128, iv, bytes.from_str("short")) {{
+        Some(_b) => {{ bad_tag = "unexpected" }},
+        None => {{ bad_tag = "bad_pad" }},
+    }}
+    let r1 = http.request_ex("GET", "http://127.0.0.1:{port}/login", {{"X-Test": "1"}}, "", {{"follow_redirects": "false", "timeout_ms": "5000"}})
+    let raw_sc = r1.headers["set-cookie"]
+    let ck1 = http.parse_cookies(raw_sc)
+    let sid = ck1["sid"]
+    let chdr = http.cookie_header({{"a": "1", "b": "2"}})
+    let ck2 = http.parse_cookies(chdr)
+    let r2 = http.request_ex("GET", "http://example.local/via-proxy", {{"X-Test": "2"}}, "", {{"proxy": "http://127.0.0.1:{port}", "timeout_ms": "5000"}})
+    print(pt1 + "|" + pt2 + "|" + bad_tag + "|" + str(r1.status) + "|" + r1.body + "|" + sid + "|" + ck2["a"] + "|" + ck2["b"] + "|" + str(r2.status) + "|" + r2.body)
+}}
+"#,
+        port = port
+    );
+    fs::write(&src_path, src).expect("write aes_cbc_http_ex.mr");
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&interp.stdout),
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+
+    server_handle.join().expect("server thread");
+
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "hello aes-cbc-1234567890!|aes256|bad_pad|302|302!|abc123|1|2|200|proxied!\n"
+    );
+}

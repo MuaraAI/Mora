@@ -503,6 +503,8 @@ pub enum CryptoOpKind {
     JwtVerify,
     AesGcmEncrypt,
     AesGcmDecrypt,
+    AesCbcEncrypt,
+    AesCbcDecrypt,
     HkdfSha256,
     Pbkdf2Sha256,
     Scrypt,
@@ -521,6 +523,8 @@ impl fmt::Display for CryptoOpKind {
             CryptoOpKind::JwtVerify => write!(f, "JWT_VERIFY"),
             CryptoOpKind::AesGcmEncrypt => write!(f, "AES_GCM_ENCRYPT"),
             CryptoOpKind::AesGcmDecrypt => write!(f, "AES_GCM_DECRYPT"),
+            CryptoOpKind::AesCbcEncrypt => write!(f, "AES_CBC_ENCRYPT"),
+            CryptoOpKind::AesCbcDecrypt => write!(f, "AES_CBC_DECRYPT"),
             CryptoOpKind::HkdfSha256 => write!(f, "HKDF_SHA256"),
             CryptoOpKind::Pbkdf2Sha256 => write!(f, "PBKDF2_SHA256"),
             CryptoOpKind::Scrypt => write!(f, "SCRYPT"),
@@ -606,6 +610,9 @@ pub enum HttpBinaryOpKind {
     MultipartEncode,
     MultipartParse,
     Sse,
+    RequestEx,
+    ParseCookies,
+    CookieHeader,
 }
 
 impl fmt::Display for HttpBinaryOpKind {
@@ -617,6 +624,9 @@ impl fmt::Display for HttpBinaryOpKind {
             HttpBinaryOpKind::MultipartEncode => write!(f, "MULTIPART_ENCODE"),
             HttpBinaryOpKind::MultipartParse => write!(f, "MULTIPART_PARSE"),
             HttpBinaryOpKind::Sse => write!(f, "SSE"),
+            HttpBinaryOpKind::RequestEx => write!(f, "REQUEST_EX"),
+            HttpBinaryOpKind::ParseCookies => write!(f, "PARSE_COOKIES"),
+            HttpBinaryOpKind::CookieHeader => write!(f, "COOKIE_HEADER"),
         }
     }
 }

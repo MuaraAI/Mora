@@ -2099,3 +2099,44 @@ fn main() {
             codes::E0306_TYPE_MISMATCH
         );
     }
+
+    #[test]
+    fn aes_cbc_and_stateful_http_typecheck() {
+        let src = r#"
+fn main() {
+    let key = bytes.from_str("0123456789abcdef")
+    let iv = bytes.from_str("abcdef0123456789")
+    let ct = crypto.aes_cbc_encrypt(key, iv, bytes.from_str("hello"))
+    let pt = crypto.aes_cbc_decrypt(key, iv, ct)
+    match pt {
+        Some(b) => { print(b.to_str()) },
+        None => {},
+    }
+    let resp = http.request_ex("GET", "http://127.0.0.1:8080/", {"X-Test": "1"}, "", {"follow_redirects": "false"})
+    let ck = http.parse_cookies("a=1; b=2")
+    let hdr = http.cookie_header(ck)
+    print(str(resp.status) + hdr)
+}
+"#;
+        assert!(check_code(src).is_ok(), "aes_cbc and stateful http should typecheck");
+
+        let bad_key = r#"
+fn main() {
+    let _x = crypto.aes_cbc_encrypt("not_bytes", bytes.from_str("abcdef0123456789"), bytes.from_str("hi"))
+}
+"#;
+        assert_eq!(
+            check_code(bad_key).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let bad_opts = r#"
+fn main() {
+    let _x = http.request_ex("GET", "http://127.0.0.1/", {"X-Test": "1"}, "", 123)
+}
+"#;
+        assert_eq!(
+            check_code(bad_opts).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }

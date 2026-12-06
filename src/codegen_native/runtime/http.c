@@ -1621,7 +1621,7 @@ static int mora_ssl_io_read(void *ctx_p, char *buf, size_t cap) {
 }
 #endif
 
-static MoraHttpResponse mora_http_client_request_ex(
+static MoraHttpResponse mora_http_client_request_ex2(
     MoraArena *a,
     const char *method,
     const char *url,
@@ -1633,6 +1633,8 @@ static MoraHttpResponse mora_http_client_request_ex(
     bool has_timeout,
     int64_t timeout_ms,
     bool auto_json_ct,
+    bool follow_redirects,
+    const char *proxy_url,
     size_t *out_body_len
 ) {
     mora_http_validate_method(method);
@@ -1642,6 +1644,31 @@ static MoraHttpResponse mora_http_client_request_ex(
     }
     bool has_ct_header = false;
     mora_http_validate_headers(headers, has_headers, &has_ct_header);
+
+    bool has_proxy = (proxy_url != NULL && proxy_url[0] != '\0');
+    char proxy_host[256];
+    char proxy_port[32];
+    if (has_proxy) {
+        bool proxy_is_https = false;
+        char proxy_host_hdr[300];
+        char proxy_target[2048];
+        mora_http_parse_url(
+            proxy_url,
+            &proxy_is_https,
+            proxy_host,
+            sizeof(proxy_host),
+            proxy_port,
+            sizeof(proxy_port),
+            proxy_host_hdr,
+            sizeof(proxy_host_hdr),
+            proxy_target,
+            sizeof(proxy_target)
+        );
+        if (proxy_is_https) {
+            fprintf(stderr, "error[E0401]: proxy HTTPS tidak didukung, gunakan http://host:port\n");
+            exit(1);
+        }
+    }
 
     int64_t eff_timeout = has_timeout ? (timeout_ms == 0 ? 30000LL : timeout_ms) : 30000LL;
     const char *cur_method = method;
@@ -1668,6 +1695,10 @@ static MoraHttpResponse mora_http_client_request_ex(
             sizeof(target)
         );
 
+        const char *eff_target = (!is_https && has_proxy) ? cur_url : target;
+        const char *conn_host = has_proxy ? proxy_host : host;
+        const char *conn_port = has_proxy ? proxy_port : port;
+
         const char *location = NULL;
         MoraHttpResponse resp;
 #if defined(_WIN32)
@@ -1692,14 +1723,14 @@ static MoraHttpResponse mora_http_client_request_ex(
             );
         } else {
             int64_t deadline = mora_rt_now_ms() + eff_timeout;
-            mora_sock_t fd = mora_http_client_connect_tcp(host, port, cur_url, deadline);
+            mora_sock_t fd = mora_http_client_connect_tcp(conn_host, conn_port, cur_url, deadline);
             MoraPlainIoCtx ctx = {fd, deadline, cur_url};
             resp = mora_http_client_exchange_io(
                 a,
                 cur_method,
                 cur_url,
                 host_hdr,
-                target,
+                eff_target,
                 headers,
                 has_headers,
                 has_ct_header,
@@ -1716,8 +1747,44 @@ static MoraHttpResponse mora_http_client_request_ex(
         }
 #else
         int64_t deadline = mora_rt_now_ms() + eff_timeout;
-        mora_sock_t fd = mora_http_client_connect_tcp(host, port, cur_url, deadline);
+        mora_sock_t fd = mora_http_client_connect_tcp(conn_host, conn_port, cur_url, deadline);
         if (is_https) {
+            if (has_proxy) {
+                char connect_req[512];
+                int cn = snprintf(
+                    connect_req,
+                    sizeof(connect_req),
+                    "CONNECT %s:%s HTTP/1.1\r\nHost: %s:%s\r\n\r\n",
+                    host,
+                    port,
+                    host,
+                    port
+                );
+                MoraPlainIoCtx pctx = {fd, deadline, cur_url};
+                if (cn <= 0 || mora_plain_io_write(&pctx, connect_req, (size_t)cn) != 0) {
+                    mora_sock_close(fd);
+                    fprintf(stderr, "error[E0401]: gagal mengirim CONNECT ke proxy untuk '%s'\n", cur_url);
+                    exit(1);
+                }
+                char cbuf[1024];
+                size_t clen = 0u;
+                bool got_hdr = false;
+                while (clen + 1u < sizeof(cbuf)) {
+                    int r = mora_plain_io_read(&pctx, cbuf + clen, sizeof(cbuf) - 1u - clen);
+                    if (r <= 0) break;
+                    clen += (size_t)r;
+                    cbuf[clen] = '\0';
+                    if (strstr(cbuf, "\r\n\r\n") != NULL) {
+                        got_hdr = true;
+                        break;
+                    }
+                }
+                if (!got_hdr || strstr(cbuf, " 200") == NULL) {
+                    mora_sock_close(fd);
+                    fprintf(stderr, "error[E0401]: proxy CONNECT ditolak untuk '%s'\n", cur_url);
+                    exit(1);
+                }
+            }
             if (!mora_ssl_ensure_loaded()) {
                 mora_sock_close(fd);
                 fprintf(stderr, "error[E0401]: OpenSSL (libssl) tidak ditemukan untuk HTTPS '%s'\n", cur_url);
@@ -1793,7 +1860,7 @@ static MoraHttpResponse mora_http_client_request_ex(
                 cur_method,
                 cur_url,
                 host_hdr,
-                target,
+                eff_target,
                 headers,
                 has_headers,
                 has_ct_header,
@@ -1810,7 +1877,8 @@ static MoraHttpResponse mora_http_client_request_ex(
         }
 #endif
 
-        if ((resp.f_status == 301 || resp.f_status == 302 || resp.f_status == 303 ||
+        if (follow_redirects &&
+            (resp.f_status == 301 || resp.f_status == 302 || resp.f_status == 303 ||
              resp.f_status == 307 || resp.f_status == 308) &&
             location && *location && hop < 5) {
             if (mora_http_starts_with_ci(location, "http://") ||
@@ -1837,6 +1905,38 @@ static MoraHttpResponse mora_http_client_request_ex(
 
     fprintf(stderr, "error[E0401]: terlalu banyak HTTP redirect untuk '%s'\n", url ? url : "");
     exit(1);
+}
+
+static MoraHttpResponse mora_http_client_request_ex(
+    MoraArena *a,
+    const char *method,
+    const char *url,
+    MoraMap headers,
+    bool has_headers,
+    const char *body,
+    size_t body_len,
+    bool has_body,
+    bool has_timeout,
+    int64_t timeout_ms,
+    bool auto_json_ct,
+    size_t *out_body_len
+) {
+    return mora_http_client_request_ex2(
+        a,
+        method,
+        url,
+        headers,
+        has_headers,
+        body,
+        body_len,
+        has_body,
+        has_timeout,
+        timeout_ms,
+        auto_json_ct,
+        true,
+        NULL,
+        out_body_len
+    );
 }
 
 static MoraHttpResponse mora_http_client_request(
@@ -2839,3 +2939,97 @@ static MoraChan *mora_http_sse(
     return ch;
 }
 #endif
+
+static MoraHttpResponse mora_http_request_ex(
+    MoraArena *a,
+    const char *method,
+    const char *url,
+    MoraMap headers,
+    const char *body,
+    MoraMap opts
+) {
+    bool follow_redirects = true;
+    const char *proxy_url = NULL;
+    bool has_timeout = false;
+    int64_t timeout_ms = 30000;
+
+    if (opts.buf) {
+        for (size_t i = 0; i < opts.buf->len; i++) {
+            const char *k = *(const char **)(opts.buf->keys + i * opts.buf->key_size);
+            const char *v = *(const char **)(opts.buf->vals + i * opts.buf->val_size);
+            if (!k || !v) continue;
+            if (strcmp(k, "follow_redirects") == 0) {
+                if (strcmp(v, "false") == 0 || strcmp(v, "0") == 0) follow_redirects = false;
+                else if (strcmp(v, "true") == 0 || strcmp(v, "1") == 0) follow_redirects = true;
+            } else if (strcmp(k, "proxy") == 0) {
+                if (v[0] != '\0') proxy_url = v;
+            } else if (strcmp(k, "timeout_ms") == 0) {
+                char *endp = NULL;
+                long long tv = strtoll(v, &endp, 10);
+                if (endp && endp != v) {
+                    has_timeout = true;
+                    timeout_ms = (int64_t)tv;
+                }
+            }
+        }
+    }
+
+    size_t blen = body ? strlen(body) : 0u;
+    return mora_http_client_request_ex2(
+        a,
+        method,
+        url,
+        headers,
+        true,
+        body,
+        blen,
+        blen > 0u,
+        has_timeout,
+        timeout_ms,
+        false,
+        follow_redirects,
+        proxy_url,
+        NULL
+    );
+}
+
+static MoraMap mora_http_parse_cookies(MoraArena *a, const char *header_val) {
+    MoraMap out = mora_map_new(MORA_KEY_STR, sizeof(const char *), sizeof(const char *));
+    if (!header_val) return out;
+    const char *p = header_val;
+    while (*p) {
+        const char *semi = strchr(p, ';');
+        size_t seg_len = semi ? (size_t)(semi - p) : strlen(p);
+        const char *eq = (const char *)memchr(p, '=', seg_len);
+        if (eq) {
+            const char *k = mora_http_arena_trim(a, p, (size_t)(eq - p));
+            const char *v = mora_http_arena_trim(a, eq + 1, seg_len - (size_t)(eq - p) - 1u);
+            if (k[0] != '\0') {
+                mora_map_set_raw(&out, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &k, &v, NULL);
+            }
+        }
+        if (!semi) break;
+        p = semi + 1;
+    }
+    return out;
+}
+
+static const char *mora_http_cookie_header(MoraArena *a, MoraMap cookies) {
+    MoraStrBuf sb;
+    mora_sb_init(&sb);
+    if (cookies.buf) {
+        for (size_t i = 0; i < cookies.buf->len; i++) {
+            const char *k = *(const char **)(cookies.buf->keys + i * cookies.buf->key_size);
+            const char *v = *(const char **)(cookies.buf->vals + i * cookies.buf->val_size);
+            if (i > 0u) mora_sb_push_str(&sb, "; ");
+            if (k) mora_sb_push_str(&sb, k);
+            mora_sb_push_str(&sb, "=");
+            if (v) mora_sb_push_str(&sb, v);
+        }
+    }
+    char *res = (char *)mora_arena_alloc(a, sb.len + 1u);
+    if (sb.len > 0u && sb.buf) memcpy(res, sb.buf, sb.len);
+    res[sb.len] = '\0';
+    free(sb.buf);
+    return res;
+}
