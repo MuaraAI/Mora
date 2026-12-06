@@ -2236,6 +2236,12 @@ fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Resul
                 }
                 return Ok(MType::TBool)
             }
+            if op == "~" {
+                if it != MType::TI64 {
+                    return Err("unary '~' expects i64")
+                }
+                return Ok(MType::TI64)
+            }
             return Err("unknown unary op " + op)
         }
         Expr::Binary(op, pair) => {
@@ -2324,11 +2330,11 @@ fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Resul
                 }
                 return Err("operator '" + op + "' unsupported for " + c_mtype_str(lt) + " and " + c_mtype_str(rt))
             }
-            if op == "%" {
+            if op == "%" || op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>" {
                 if lt == MType::TI64 && rt == MType::TI64 {
                     return Ok(MType::TI64)
                 }
-                return Err("operator '%' expects i64")
+                return Err("operator '" + op + "' expects i64")
             }
             if op == "<" || op == "<=" || op == ">" || op == ">=" {
                 if (lt == MType::TI64 && rt == MType::TI64) || (lt == MType::TF32 && rt == MType::TF32) || (lt == MType::TStr && rt == MType::TStr) {
@@ -2785,6 +2791,9 @@ fn c_check_block(ctx: CheckCtx, stmts: list[Stmt], push_scope: bool) -> Result[B
                     }
                 }
                 diverged = true
+            }
+            Stmt::DeferStmt(ds) => {
+                let _ = c_check_block(step_ctx, ds, true)?
             }
             Stmt::ExprStmt(e) => {
                 let no_exp: Option[MType] = None

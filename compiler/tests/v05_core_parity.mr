@@ -1,0 +1,53 @@
+schema DeferLog {
+    entries: list[str]
+}
+
+impl DeferLog {
+    fn push_defers_and_return(var self) -> i64 {
+        var x = 10
+        defer {
+            self.entries.push("first:" + str(x))
+        }
+        defer self.entries.push("second")
+        x = 42
+        return x
+    }
+
+    fn run_void_defers(var self) {
+        defer {
+            self.entries.push("a")
+        }
+        defer {
+            self.entries.push("b")
+        }
+        self.entries.push("body")
+    }
+}
+
+test "morac v0.5 bitwise operators and precedence" {
+    assert_eq(240 & 60, 48)
+    assert_eq(12 | 3, 15)
+    assert_eq(15 ^ 9, 6)
+    assert_eq(1 << 5, 32)
+    assert_eq(64 >> 3, 8)
+    assert_eq(~ 0, -1)
+    assert_eq(~ 1, -2)
+    assert_eq(1 | 2 & 3, 3)
+    assert_eq((1 << 4) | (3 << 1), 22)
+}
+
+test "morac v0.5 LIFO defer on early return and void exit" {
+    var log = DeferLog { entries: [] }
+    let ret = log.push_defers_and_return()
+    assert_eq(ret, 42)
+    assert_eq(log.entries.len(), 2)
+    assert_eq(log.entries[0], "second")
+    assert_eq(log.entries[1], "first:42")
+
+    var vlog = DeferLog { entries: [] }
+    vlog.run_void_defers()
+    assert_eq(vlog.entries.len(), 3)
+    assert_eq(vlog.entries[0], "body")
+    assert_eq(vlog.entries[1], "b")
+    assert_eq(vlog.entries[2], "a")
+}
