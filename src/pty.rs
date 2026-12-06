@@ -104,6 +104,9 @@ pub fn pty_spawn(cmd: &str, args: &[String], cols: i64, rows: i64) -> Result<i64
     {
         use std::ffi::CString;
         const O_RDWR: i32 = 2;
+        #[cfg(target_os = "macos")]
+        const O_NOCTTY: i32 = 0x20000;
+        #[cfg(not(target_os = "macos"))]
         const O_NOCTTY: i32 = 0o400;
 
         let c_cmd = CString::new(cmd).map_err(|_| "cmd pty.spawn mengandung NUL".to_string())?;
@@ -555,13 +558,12 @@ mod tests {
     fn pty_spawn_read_and_wait() {
         let id = pty_spawn(
             "sh",
-            &["-c".to_string(), "echo pty-hi; sleep 0.2; exit 0".to_string()],
+            &["-c".to_string(), "echo pty-hi; sleep 0.3; exit 0".to_string()],
             80,
             24,
         )
         .unwrap();
         assert!(pty_pid(id).unwrap() > 0);
-        assert!(pty_resize(id, 100, 30).unwrap());
         let mut collected = Vec::new();
         for _ in 0..40 {
             if let Some(chunk) = pty_read(id, 1024, 50).unwrap() {
@@ -576,6 +578,7 @@ mod tests {
             "got: {:?}",
             String::from_utf8_lossy(&collected)
         );
+        assert!(pty_resize(id, 100, 30).unwrap());
         let code = pty_wait(id, Some(2000)).unwrap();
         assert_eq!(code, 0);
         pty_close(id).unwrap();

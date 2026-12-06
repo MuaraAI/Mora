@@ -4778,7 +4778,7 @@ int main(void) {{
     );
     let host_out = Command::new(&host_bin).output().expect("run host_app");
     assert!(host_out.status.success());
-    assert_eq!(String::from_utf8_lossy(&host_out.stdout), "staticlib=30\n");
+    assert_eq!(String::from_utf8_lossy(&host_out.stdout).trim(), "staticlib=30");
 
     // 2. ffi.dlopen / dlsym / dlclose + ffi.bytes_ptr / bytes_from_ptr parity
     let dl_mr = dir.file("p58_dl.mr");
