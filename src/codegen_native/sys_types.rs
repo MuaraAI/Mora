@@ -651,6 +651,10 @@ pub(super) fn program_uses_conc(program: &IrProgram) -> bool {
                     | IrInstr::OsSignalChan { .. }
                     | IrInstr::ProcSpawn { .. }
                     | IrInstr::ChildProcOp { .. }
+                    | IrInstr::HttpBinaryOp {
+                        op: crate::ir::HttpBinaryOpKind::Sse,
+                        ..
+                    }
             ) {
                 return true;
             }

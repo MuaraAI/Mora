@@ -403,14 +403,9 @@ fn main() {
 "#;
         let sse_src = SourceFile::new("ir_http_sse.mr", sse_code);
         let sse_checked = check_source("ir_http_sse.mr", sse_code).unwrap();
-        let sse_err = lower_program(&sse_src, &sse_checked).unwrap_err();
-        assert!(
-            sse_err
-                .iter()
-                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
-            "expected E0501 for http.sse, got {:?}",
-            sse_err
-        );
+        let sse_ir = lower_program(&sse_src, &sse_checked).expect("http.sse lowers cleanly");
+        let sse_rendered = format!("{}", sse_ir);
+        assert!(sse_rendered.contains("HTTP_SSE("));
     }
 
     #[test]

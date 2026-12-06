@@ -988,6 +988,13 @@ pub(super) fn emit_stdlib_and_server_op(
                         dst.0, args[0].0, args[1].0
                     );
                 }
+                crate::ir::HttpBinaryOpKind::Sse => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_http_sse(&g_mora_sys_arena, r{}, r{}, r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0, args[3].0, args[4].0
+                    );
+                }
             },
             IrInstr::JsonStringify {
                 dst, src, src_ty, ..

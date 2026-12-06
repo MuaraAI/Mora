@@ -860,6 +860,58 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (dst, out_sem);
                         }
+                        ("http", "sse") => {
+                            let hdr_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                            let out_sem = Type::Chan(Box::new(hdr_ty.clone()));
+                            let (url, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let headers = if args.len() >= 2 {
+                                self.lower_expr_expected(&args[1], Some(&hdr_ty)).0
+                            } else {
+                                let r = self.alloc_reg();
+                                self.instrs.push(IrInstr::MapNew {
+                                    dst: r,
+                                    key_ty: IrType::Str,
+                                    val_ty: IrType::Str,
+                                    entries: Vec::new(),
+                                });
+                                r
+                            };
+                            let (body, has_body_val) = if args.len() >= 3 {
+                                (self.lower_expr_expected(&args[2], Some(&Type::Str)).0, true)
+                            } else {
+                                let r = self.alloc_reg();
+                                self.instrs.push(IrInstr::ConstStr {
+                                    dst: r,
+                                    val: String::new(),
+                                });
+                                (r, false)
+                            };
+                            let has_body = self.alloc_reg();
+                            self.instrs.push(IrInstr::ConstBool {
+                                dst: has_body,
+                                val: has_body_val,
+                            });
+                            let method = if args.len() >= 4 {
+                                self.lower_expr_expected(&args[3], Some(&Type::Str)).0
+                            } else {
+                                let r = self.alloc_reg();
+                                self.instrs.push(IrInstr::ConstStr {
+                                    dst: r,
+                                    val: "GET".to_string(),
+                                });
+                                r
+                            };
+                            let dst = self.alloc_reg();
+                            let out_ty = self.parent.type_to_ir(&out_sem, span);
+                            self.instrs.push(IrInstr::HttpBinaryOp {
+                                dst,
+                                op: HttpBinaryOpKind::Sse,
+                                args: vec![url, headers, body, has_body, method],
+                                out_ty,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
                         ("http", "text") => {
                             let (status, _) = self.lower_expr_expected(&args[0], Some(&Type::I64));
                             let (body, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
