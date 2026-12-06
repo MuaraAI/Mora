@@ -242,7 +242,125 @@ fn p_parse_type_ann(filename: str, tokens: list[Token], start: i64) -> Result[Pa
         let pair: list[TypeAnn] = [ok_t.ty, err_t.ty]
         return Ok(ParseTypeRes { ty: TypeAnn::TResult(pair), pos: pos })
     }
+    if p_tok(tokens, pos).kind == TokKind::LBracket {
+        pos = pos + 1
+        var targs: list[TypeAnn] = []
+        while true {
+            pos = p_skip_nl(tokens, pos)
+            let targ = p_parse_type_ann(filename, tokens, pos)?
+            targs.push(targ.ty)
+            pos = p_skip_nl(tokens, targ.pos)
+            let sep = p_tok(tokens, pos)
+            if sep.kind == TokKind::Comma {
+                pos = pos + 1
+            } else if sep.kind == TokKind::RBracket {
+                pos = pos + 1
+                break
+            } else {
+                return Err(p_err(filename, sep, "expected ',' or ']' in generic type arguments"))
+            }
+        }
+        return Ok(ParseTypeRes { ty: TypeAnn::TGeneric(name, targs), pos: pos })
+    }
     return Ok(ParseTypeRes { ty: TypeAnn::TNamed(name), pos: pos })
+}
+
+schema ParseTypeParamsRes {
+    params: list[TypeParam]
+    pos: i64
+}
+
+fn p_parse_type_params(filename: str, tokens: list[Token], start: i64) -> Result[ParseTypeParamsRes, str] {
+    var pos = start
+    if p_tok(tokens, pos).kind != TokKind::LBracket {
+        let empty: list[TypeParam] = []
+        return Ok(ParseTypeParamsRes { params: empty, pos: pos })
+    }
+    pos = pos + 1
+    var params: list[TypeParam] = []
+    while true {
+        pos = p_skip_nl(tokens, pos)
+        if p_tok(tokens, pos).kind == TokKind::RBracket {
+            pos = pos + 1
+            break
+        }
+        let tp_idx = p_expect_ident(filename, tokens, pos, "type parameter name", false)?
+        let tp_name = tokens[tp_idx].text
+        pos = tp_idx + 1
+        var bounds: list[str] = []
+        if p_tok(tokens, pos).kind == TokKind::Colon {
+            pos = pos + 1
+            while true {
+                let b_idx = p_expect_ident(filename, tokens, pos, "trait bound name", false)?
+                bounds.push(tokens[b_idx].text)
+                pos = b_idx + 1
+                if p_tok(tokens, pos).kind == TokKind::Plus {
+                    pos = pos + 1
+                } else {
+                    break
+                }
+            }
+        }
+        params.push(TypeParam { name: tp_name, bounds: bounds })
+        pos = p_skip_nl(tokens, pos)
+        let sep = p_tok(tokens, pos)
+        if sep.kind == TokKind::Comma {
+            pos = pos + 1
+        } else if sep.kind == TokKind::RBracket {
+            pos = pos + 1
+            break
+        } else {
+            return Err(p_err(filename, sep, "expected ',' or ']' in type parameters"))
+        }
+    }
+    return Ok(ParseTypeParamsRes { params: params, pos: pos })
+}
+
+schema ParseTypeArgsRes {
+    args: list[TypeAnn]
+    pos: i64
+}
+
+fn p_parse_type_args(filename: str, tokens: list[Token], start: i64) -> Result[ParseTypeArgsRes, str] {
+    var pos = p_expect_kind(filename, tokens, start, TokKind::LBracket, false)?
+    var targs: list[TypeAnn] = []
+    while true {
+        pos = p_skip_nl(tokens, pos)
+        let targ = p_parse_type_ann(filename, tokens, pos)?
+        targs.push(targ.ty)
+        pos = p_skip_nl(tokens, targ.pos)
+        let sep = p_tok(tokens, pos)
+        if sep.kind == TokKind::Comma {
+            pos = pos + 1
+        } else if sep.kind == TokKind::RBracket {
+            pos = pos + 1
+            break
+        } else {
+            return Err(p_err(filename, sep, "expected ',' or ']' in type arguments"))
+        }
+    }
+    return Ok(ParseTypeArgsRes { args: targs, pos: pos })
+}
+
+fn p_scan_matching_rbracket(tokens: list[Token], lb_pos: i64) -> i64 {
+    if p_tok(tokens, lb_pos).kind != TokKind::LBracket {
+        return -1
+    }
+    var depth = 0
+    var i = lb_pos
+    while i < tokens.len() {
+        let k = tokens[i].kind
+        if k == TokKind::LBracket {
+            depth = depth + 1
+        } else if k == TokKind::RBracket {
+            depth = depth - 1
+            if depth == 0 {
+                return i
+            }
+        }
+        i = i + 1
+    }
+    return -1
 }
 
 fn p_infix_bp(k: TokKind) -> i64 {
@@ -511,6 +629,63 @@ fn p_parse_prefix(filename: str, tokens: list[Token], start: i64, allow_struct_l
             return Ok(ParseExprRes { expr: Expr::TypeArg(ty_res.ty), pos: ty_res.pos })
         }
         pos = pos + 1
+        if p_tok(tokens, pos).kind == TokKind::LBracket {
+            let rb = p_scan_matching_rbracket(tokens, pos)
+            if rb > pos {
+                let after_rb = p_tok(tokens, rb + 1).kind
+                if after_rb == TokKind::LParen || after_rb == TokKind::ColonColon || (allow_struct_lit && after_rb == TokKind::LBrace) {
+                    let ta_res = p_parse_type_args(filename, tokens, pos)?
+                    pos = ta_res.pos
+                    if p_tok(tokens, pos).kind == TokKind::LParen {
+                        let arg_res = p_parse_arg_list(filename, tokens, pos)?
+                        return Ok(ParseExprRes { expr: Expr::GenericCall(name, ta_res.args, arg_res.exprs), pos: arg_res.pos })
+                    }
+                    if p_tok(tokens, pos).kind == TokKind::ColonColon {
+                        pos = pos + 1
+                        let v_idx = p_expect_ident(filename, tokens, pos, "associated method or variant name", false)?
+                        let mname = tokens[v_idx].text
+                        pos = v_idx + 1
+                        var args: list[Expr] = []
+                        if p_tok(tokens, pos).kind == TokKind::LParen {
+                            let arg_res = p_parse_arg_list(filename, tokens, pos)?
+                            args = arg_res.exprs
+                            pos = arg_res.pos
+                        }
+                        return Ok(ParseExprRes { expr: Expr::GenericAssocCall(name, ta_res.args, mname, args), pos: pos })
+                    }
+                    if allow_struct_lit && p_tok(tokens, pos).kind == TokKind::LBrace {
+                        pos = pos + 1
+                        var fnames: list[str] = []
+                        var fvals: list[Expr] = []
+                        while true {
+                            pos = p_skip_nl(tokens, pos)
+                            if p_tok(tokens, pos).kind == TokKind::RBrace {
+                                pos = pos + 1
+                                break
+                            }
+                            let f_idx = p_expect_ident(filename, tokens, pos, "struct field name", false)?
+                            let fname = tokens[f_idx].text
+                            pos = p_expect_kind(filename, tokens, f_idx + 1, TokKind::Colon, false)?
+                            pos = p_skip_nl(tokens, pos)
+                            let fval = p_parse_expr_bp(filename, tokens, pos, 0, true)?
+                            fnames.push(fname)
+                            fvals.push(fval.expr)
+                            pos = p_skip_nl(tokens, fval.pos)
+                            let sep = p_tok(tokens, pos)
+                            if sep.kind == TokKind::Comma {
+                                pos = pos + 1
+                            } else if sep.kind == TokKind::RBrace {
+                                pos = pos + 1
+                                break
+                            } else {
+                                return Err(p_err(filename, sep, "expected ',' or '}' in generic struct literal"))
+                            }
+                        }
+                        return Ok(ParseExprRes { expr: Expr::GenericStructLit(name, ta_res.args, fnames, fvals), pos: pos })
+                    }
+                }
+            }
+        }
         if p_tok(tokens, pos).kind == TokKind::ColonColon {
             pos = pos + 1
             let v_idx = p_expect_ident(filename, tokens, pos, "enum variant name", false)?
@@ -781,6 +956,13 @@ fn p_sub_self_type(ann: TypeAnn, target: str) -> TypeAnn {
             let nl: list[TypeAnn] = [p_sub_self_type(kv[0], target), p_sub_self_type(kv[1], target)]
             return TypeAnn::TResult(nl)
         }
+        TypeAnn::TGeneric(gn, args) => {
+            var n_args: list[TypeAnn] = []
+            for a in args {
+                n_args.push(p_sub_self_type(a, target))
+            }
+            return TypeAnn::TGeneric(gn, n_args)
+        }
         _ => ann
     }
 }
@@ -844,6 +1026,27 @@ fn p_sub_self_expr(e: Expr, target: str) -> Expr {
         }
         Expr::TryOp(xs) => Expr::TryOp(p_sub_self_expr_list(xs, target))
         Expr::TypeArg(ta) => Expr::TypeArg(p_sub_self_type(ta, target))
+        Expr::GenericCall(gn, targs, args) => {
+            var n_ta: list[TypeAnn] = []
+            for a in targs {
+                n_ta.push(p_sub_self_type(a, target))
+            }
+            return Expr::GenericCall(gn, n_ta, p_sub_self_expr_list(args, target))
+        }
+        Expr::GenericStructLit(sn, targs, fns, fvs) => {
+            var n_ta: list[TypeAnn] = []
+            for a in targs {
+                n_ta.push(p_sub_self_type(a, target))
+            }
+            return Expr::GenericStructLit(sn, n_ta, fns, p_sub_self_expr_list(fvs, target))
+        }
+        Expr::GenericAssocCall(gn, targs, mn, args) => {
+            var n_ta: list[TypeAnn] = []
+            for a in targs {
+                n_ta.push(p_sub_self_type(a, target))
+            }
+            return Expr::GenericAssocCall(gn, n_ta, mn, p_sub_self_expr_list(args, target))
+        }
         _ => e
     }
 }
@@ -895,11 +1098,16 @@ schema ParseImplMethodRes {
     pos: i64
 }
 
-fn p_parse_fn_item(filename: str, tokens: list[Token], start: i64, impl_target: str) -> Result[ParseImplMethodRes, str] {
+fn p_parse_fn_item(filename: str, tokens: list[Token], start: i64, impl_target: str, impl_targs: list[TypeAnn]) -> Result[ParseImplMethodRes, str] {
     var pos = start
     let name_idx = p_expect_ident(filename, tokens, pos + 1, "function name", false)?
     let fname = tokens[name_idx].text
-    pos = p_expect_kind(filename, tokens, name_idx + 1, TokKind::LParen, false)?
+    let tps_res = p_parse_type_params(filename, tokens, name_idx + 1)?
+    pos = p_expect_kind(filename, tokens, tps_res.pos, TokKind::LParen, false)?
+    var self_type = TypeAnn::TNamed(impl_target)
+    if impl_targs.len() > 0 {
+        self_type = TypeAnn::TGeneric(impl_target, impl_targs)
+    }
     var params: list[ParamDecl] = []
     var has_self = false
     var mut_self = false
@@ -920,7 +1128,7 @@ fn p_parse_fn_item(filename: str, tokens: list[Token], start: i64, impl_target: 
             }
             has_self = true
             mut_self = true
-            params.push(ParamDecl { name: "self", ty: TypeAnn::TNamed(impl_target) })
+            params.push(ParamDecl { name: "self", ty: self_type })
             pos = s_idx + 1
         } else if cur_p.kind == TokKind::Ident && cur_p.text == "self" {
             if impl_target == "" || params.len() > 0 {
@@ -931,7 +1139,7 @@ fn p_parse_fn_item(filename: str, tokens: list[Token], start: i64, impl_target: 
             }
             has_self = true
             mut_self = false
-            params.push(ParamDecl { name: "self", ty: TypeAnn::TNamed(impl_target) })
+            params.push(ParamDecl { name: "self", ty: self_type })
             pos = pos + 1
         } else {
             let p_idx = p_expect_ident(filename, tokens, pos, "parameter name", false)?
@@ -971,12 +1179,13 @@ fn p_parse_fn_item(filename: str, tokens: list[Token], start: i64, impl_target: 
     if impl_target != "" {
         final_body = p_sub_self_stmts(final_body, impl_target)
     }
-    let decl = FnDecl { name: fname, params: params, ret_ty: ret_ty, body: final_body, is_extern: false }
+    let decl = FnDecl { name: fname, type_params: tps_res.params, params: params, ret_ty: ret_ty, body: final_body, is_extern: false }
     return Ok(ParseImplMethodRes { method: ImplMethod { has_self: has_self, mut_self: mut_self, func: decl }, pos: body_res.pos })
 }
 
 fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
     var imports: list[str] = []
+    var traits: list[TraitDecl] = []
     var schemas: list[SchemaDecl] = []
     var enums: list[EnumDecl] = []
     var impls: list[ImplDecl] = []
@@ -1034,11 +1243,88 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
             }
             pos = p_expect_stmt_end(filename, tokens, pos)?
             let empty_body: list[Stmt] = []
-            fns.push(FnDecl { name: fname, params: params, ret_ty: ret_ty, body: empty_body, is_extern: true })
+            let empty_tps: list[TypeParam] = []
+            fns.push(FnDecl { name: fname, type_params: empty_tps, params: params, ret_ty: ret_ty, body: empty_body, is_extern: true })
+        } else if tok.kind == TokKind::KwTrait {
+            let name_idx = p_expect_ident(filename, tokens, pos + 1, "trait name", false)?
+            let tname = tokens[name_idx].text
+            pos = p_expect_kind(filename, tokens, name_idx + 1, TokKind::LBrace, true)?
+            var methods: list[TraitMethodSig] = []
+            while true {
+                pos = p_skip_nl(tokens, pos)
+                let cur_m = p_tok(tokens, pos)
+                if cur_m.kind == TokKind::RBrace {
+                    pos = pos + 1
+                    break
+                }
+                if cur_m.kind != TokKind::KwFn {
+                    return Err(p_err(filename, cur_m, "expected 'fn' or '}' inside trait"))
+                }
+                let mn_idx = p_expect_ident(filename, tokens, pos + 1, "trait method name", false)?
+                let mname = tokens[mn_idx].text
+                pos = p_expect_kind(filename, tokens, mn_idx + 1, TokKind::LParen, false)?
+                var m_params: list[ParamDecl] = []
+                var m_has_self = false
+                var m_mut_self = false
+                while true {
+                    pos = p_skip_nl(tokens, pos)
+                    if p_tok(tokens, pos).kind == TokKind::RParen {
+                        pos = pos + 1
+                        break
+                    }
+                    let cp = p_tok(tokens, pos)
+                    if cp.kind == TokKind::KwVar {
+                        let si = p_expect_ident(filename, tokens, pos + 1, "self", false)?
+                        if tokens[si].text != "self" || m_params.len() > 0 {
+                            return Err(p_err(filename, cp, "'var self' is only valid as first param"))
+                        }
+                        m_has_self = true
+                        m_mut_self = true
+                        m_params.push(ParamDecl { name: "self", ty: TypeAnn::TNamed("Self") })
+                        pos = si + 1
+                    } else if cp.kind == TokKind::Ident && cp.text == "self" {
+                        if m_params.len() > 0 {
+                            return Err(p_err(filename, cp, "'self' is only valid as first param"))
+                        }
+                        m_has_self = true
+                        m_mut_self = false
+                        m_params.push(ParamDecl { name: "self", ty: TypeAnn::TNamed("Self") })
+                        pos = pos + 1
+                    } else {
+                        let pi = p_expect_ident(filename, tokens, pos, "parameter name", false)?
+                        let pn = tokens[pi].text
+                        pos = p_expect_kind(filename, tokens, pi + 1, TokKind::Colon, false)?
+                        let pt = p_parse_type_ann(filename, tokens, pos)?
+                        m_params.push(ParamDecl { name: pn, ty: pt.ty })
+                        pos = pt.pos
+                    }
+                    pos = p_skip_nl(tokens, pos)
+                    let sep = p_tok(tokens, pos)
+                    if sep.kind == TokKind::Comma {
+                        pos = pos + 1
+                    } else if sep.kind == TokKind::RParen {
+                        pos = pos + 1
+                        break
+                    } else {
+                        return Err(p_err(filename, sep, "expected ',' or ')' in trait method parameters"))
+                    }
+                }
+                pos = p_skip_nl(tokens, pos)
+                var m_ret = TypeAnn::TVoid
+                if p_tok(tokens, pos).kind == TokKind::Arrow {
+                    let mrt = p_parse_type_ann(filename, tokens, pos + 1)?
+                    m_ret = mrt.ty
+                    pos = mrt.pos
+                }
+                pos = p_expect_stmt_end(filename, tokens, pos)?
+                methods.push(TraitMethodSig { name: mname, has_self: m_has_self, mut_self: m_mut_self, params: m_params, ret_ty: m_ret })
+            }
+            traits.push(TraitDecl { name: tname, methods: methods })
         } else if tok.kind == TokKind::KwSchema {
             let name_idx = p_expect_ident(filename, tokens, pos + 1, "schema name", false)?
             let sname = tokens[name_idx].text
-            pos = p_expect_kind(filename, tokens, name_idx + 1, TokKind::LBrace, true)?
+            let stps = p_parse_type_params(filename, tokens, name_idx + 1)?
+            pos = p_expect_kind(filename, tokens, stps.pos, TokKind::LBrace, true)?
             var fields: list[FieldDecl] = []
             while true {
                 while pos < tokens.len() && (tokens[pos].kind == TokKind::Newline || tokens[pos].kind == TokKind::Comma) {
@@ -1055,11 +1341,12 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
                 fields.push(FieldDecl { name: fname, ty: fty.ty })
                 pos = fty.pos
             }
-            schemas.push(SchemaDecl { name: sname, fields: fields })
+            schemas.push(SchemaDecl { name: sname, type_params: stps.params, fields: fields })
         } else if tok.kind == TokKind::KwEnum {
             let name_idx = p_expect_ident(filename, tokens, pos + 1, "enum name", false)?
             let ename = tokens[name_idx].text
-            pos = p_expect_kind(filename, tokens, name_idx + 1, TokKind::LBrace, true)?
+            let etps = p_parse_type_params(filename, tokens, name_idx + 1)?
+            pos = p_expect_kind(filename, tokens, etps.pos, TokKind::LBrace, true)?
             var variants: list[VariantDecl] = []
             while true {
                 while pos < tokens.len() && (tokens[pos].kind == TokKind::Newline || tokens[pos].kind == TokKind::Comma) {
@@ -1097,11 +1384,27 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
                 }
                 variants.push(VariantDecl { name: vname, fields: vfields })
             }
-            enums.push(EnumDecl { name: ename, variants: variants })
+            enums.push(EnumDecl { name: ename, type_params: etps.params, variants: variants })
         } else if tok.kind == TokKind::KwImpl {
-            let t_idx = p_expect_ident(filename, tokens, pos + 1, "impl target type name", false)?
-            let tname = tokens[t_idx].text
-            pos = p_expect_kind(filename, tokens, t_idx + 1, TokKind::LBrace, true)?
+            let itps = p_parse_type_params(filename, tokens, pos + 1)?
+            let first_idx = p_expect_ident(filename, tokens, itps.pos, "impl target or trait name", false)?
+            let first_name = tokens[first_idx].text
+            var trait_name = ""
+            var tname = first_name
+            var cur_p = first_idx + 1
+            if p_tok(tokens, cur_p).kind == TokKind::KwFor {
+                trait_name = first_name
+                let tgt_idx = p_expect_ident(filename, tokens, cur_p + 1, "impl target type name", false)?
+                tname = tokens[tgt_idx].text
+                cur_p = tgt_idx + 1
+            }
+            var target_targs: list[TypeAnn] = []
+            if p_tok(tokens, cur_p).kind == TokKind::LBracket {
+                let ta_res = p_parse_type_args(filename, tokens, cur_p)?
+                target_targs = ta_res.args
+                cur_p = ta_res.pos
+            }
+            pos = p_expect_kind(filename, tokens, cur_p, TokKind::LBrace, true)?
             var methods: list[ImplMethod] = []
             while true {
                 pos = p_skip_nl(tokens, pos)
@@ -1113,13 +1416,14 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
                 if cur_m.kind != TokKind::KwFn {
                     return Err(p_err(filename, cur_m, "expected 'fn' or '}' inside impl block"))
                 }
-                let mres = p_parse_fn_item(filename, tokens, pos, tname)?
+                let mres = p_parse_fn_item(filename, tokens, pos, tname, target_targs)?
                 methods.push(mres.method)
                 pos = mres.pos
             }
-            impls.push(ImplDecl { target: tname, methods: methods })
+            impls.push(ImplDecl { type_params: itps.params, trait_name: trait_name, target: tname, target_type_args: target_targs, methods: methods })
         } else if tok.kind == TokKind::KwFn {
-            let fres = p_parse_fn_item(filename, tokens, pos, "")?
+            let empty_ta: list[TypeAnn] = []
+            let fres = p_parse_fn_item(filename, tokens, pos, "", empty_ta)?
             fns.push(fres.method.func)
             pos = fres.pos
         } else if tok.kind == TokKind::Ident && tok.text == "test" {
@@ -1135,5 +1439,5 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
         }
     }
 
-    return Ok(Program { imports: imports, schemas: schemas, enums: enums, impls: impls, fns: fns, tests: tests })
+    return Ok(Program { imports: imports, traits: traits, schemas: schemas, enums: enums, impls: impls, fns: fns, tests: tests })
 }

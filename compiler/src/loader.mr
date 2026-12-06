@@ -4,6 +4,7 @@ import "./manifest.mr"
 schema LoadState {
     visited: map[str, bool]
     visiting: map[str, bool]
+    traits: list[TraitDecl]
     schemas: list[SchemaDecl]
     enums: list[EnumDecl]
     impls: list[ImplDecl]
@@ -39,6 +40,9 @@ fn load_module_rec(path: str, state: LoadState) -> Result[LoadState, str] {
         cur = load_module_rec(child_path, cur)?
     }
 
+    for t in prog.traits {
+        cur.traits.push(t)
+    }
     for s in prog.schemas {
         cur.schemas.push(s)
     }
@@ -64,13 +68,14 @@ fn load_program(entry_path: str) -> Result[Program, str] {
     let norm = mf_abs_norm(entry_path)
     let empty_visited: map[str, bool] = {}
     let empty_visiting: map[str, bool] = {}
+    let empty_traits: list[TraitDecl] = []
     let empty_schemas: list[SchemaDecl] = []
     let empty_enums: list[EnumDecl] = []
     let empty_impls: list[ImplDecl] = []
     let empty_fns: list[FnDecl] = []
     let empty_tests: list[TestDecl] = []
-    let init = LoadState { visited: empty_visited, visiting: empty_visiting, schemas: empty_schemas, enums: empty_enums, impls: empty_impls, fns: empty_fns, tests: empty_tests }
+    let init = LoadState { visited: empty_visited, visiting: empty_visiting, traits: empty_traits, schemas: empty_schemas, enums: empty_enums, impls: empty_impls, fns: empty_fns, tests: empty_tests }
     let final_state = load_module_rec(norm, init)?
     let no_imps: list[str] = []
-    return Ok(Program { imports: no_imps, schemas: final_state.schemas, enums: final_state.enums, impls: final_state.impls, fns: final_state.fns, tests: final_state.tests })
+    return Ok(Program { imports: no_imps, traits: final_state.traits, schemas: final_state.schemas, enums: final_state.enums, impls: final_state.impls, fns: final_state.fns, tests: final_state.tests })
 }
