@@ -257,6 +257,40 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect binary section sizes (ELF64, PE, Mach-O 64, Wasm) and optional baseline delta
+    #[command(alias = "bloat")]
+    Size {
+        /// Path to the compiled binary or Wasm module
+        file: PathBuf,
+        /// Optional baseline binary to diff section sizes against
+        #[arg(long)]
+        baseline: Option<PathBuf>,
+        /// Emit machine-readable JSON report
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check for or install Mora updates (stable or --dev/--nightly pre-releases) with SHA-256 verification
+    #[command(name = "self-update")]
+    SelfUpdate {
+        /// Target the latest pre-release (-dev / -alpha / -beta / -rc) channel
+        #[arg(long)]
+        dev: bool,
+        /// Alias for --dev (target the latest pre-release channel)
+        #[arg(long)]
+        nightly: bool,
+        /// Pin a specific release tag (e.g. v0.5.0-dev.1)
+        #[arg(long)]
+        version: Option<String>,
+        /// Only check installed vs available version without modifying binaries
+        #[arg(long)]
+        check: bool,
+        /// GitHub repository slug (default: MuaraAI/Mora)
+        #[arg(long, default_value = "MuaraAI/Mora")]
+        repo: String,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1379,6 +1413,19 @@ fn execute_clap_cli() -> ExitCode {
             }
         }
         Command::Doctor { json } => execute_doctor(json),
+        Command::Size {
+            file,
+            baseline,
+            json,
+        } => execute_size(&file, baseline.as_deref(), json),
+        Command::SelfUpdate {
+            dev,
+            nightly,
+            version,
+            check,
+            repo,
+            json,
+        } => execute_self_update(dev || nightly, version, check, &repo, json),
     }
 }
 
@@ -1516,6 +1563,627 @@ fn execute_doctor(json: bool) -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+fn read_u16_le(b: &[u8], off: usize) -> Option<u16> {
+    let s = b.get(off..off + 2)?;
+    Some(u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn read_u32_le(b: &[u8], off: usize) -> Option<u32> {
+    let s = b.get(off..off + 4)?;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn read_u64_le(b: &[u8], off: usize) -> Option<u64> {
+    let s = b.get(off..off + 8)?;
+    Some(u64::from_le_bytes([
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+    ]))
+}
+
+fn read_cstr(b: &[u8], off: usize) -> String {
+    if off >= b.len() {
+        return String::new();
+    }
+    let slice = &b[off..];
+    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    String::from_utf8_lossy(&slice[..end]).into_owned()
+}
+
+fn read_leb_u32(b: &[u8], pos: &mut usize) -> Option<u32> {
+    let mut res = 0u32;
+    let mut shift = 0u32;
+    for _ in 0..5 {
+        let byte = *b.get(*pos)?;
+        *pos += 1;
+        res |= ((byte & 0x7F) as u32) << shift;
+        if (byte & 0x80) == 0 {
+            return Some(res);
+        }
+        shift += 7;
+    }
+    None
+}
+
+pub(crate) fn analyze_binary_sections(bytes: &[u8]) -> (&'static str, Vec<(String, u64)>) {
+    let mut out = Vec::new();
+    // ELF64 little-endian
+    if bytes.len() >= 64 && &bytes[0..4] == b"\x7fELF" && bytes[4] == 2 && bytes[5] == 1 {
+        let shoff = read_u64_le(bytes, 40).unwrap_or(0) as usize;
+        let shentsize = read_u16_le(bytes, 58).unwrap_or(0) as usize;
+        let shnum = read_u16_le(bytes, 60).unwrap_or(0) as usize;
+        let shstrndx = read_u16_le(bytes, 62).unwrap_or(0) as usize;
+        if shoff > 0 && shentsize >= 64 && shstrndx < shnum {
+            let str_hdr = shoff.saturating_add(shstrndx.saturating_mul(shentsize));
+            let str_off = read_u64_le(bytes, str_hdr + 24).unwrap_or(0) as usize;
+            let str_sz = read_u64_le(bytes, str_hdr + 32).unwrap_or(0) as usize;
+            let shstr = bytes.get(str_off..str_off.saturating_add(str_sz)).unwrap_or(&[]);
+            for idx in 0..shnum {
+                let hdr = shoff.saturating_add(idx.saturating_mul(shentsize));
+                if hdr + 64 > bytes.len() {
+                    break;
+                }
+                let name_off = read_u32_le(bytes, hdr).unwrap_or(0) as usize;
+                let sh_size = read_u64_le(bytes, hdr + 32).unwrap_or(0);
+                if sh_size > 0 {
+                    let name = read_cstr(shstr, name_off);
+                    if !name.is_empty() {
+                        out.push((name, sh_size));
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        return ("ELF64", out);
+    }
+
+    // PE32 / PE64
+    if bytes.len() >= 64 && &bytes[0..2] == b"MZ" {
+        let pe_off = read_u32_le(bytes, 60).unwrap_or(0) as usize;
+        if bytes.get(pe_off..pe_off + 4) == Some(b"PE\0\0") {
+            let coff = pe_off + 4;
+            let num_sec = read_u16_le(bytes, coff + 2).unwrap_or(0) as usize;
+            let opt_sz = read_u16_le(bytes, coff + 16).unwrap_or(0) as usize;
+            let sec_off = coff + 20 + opt_sz;
+            for i in 0..num_sec {
+                let sh = sec_off + i * 40;
+                if sh + 40 > bytes.len() {
+                    break;
+                }
+                let raw_name = &bytes[sh..sh + 8];
+                let end = raw_name.iter().position(|&c| c == 0).unwrap_or(8);
+                let name = String::from_utf8_lossy(&raw_name[..end]).into_owned();
+                let raw_sz = read_u32_le(bytes, sh + 16).unwrap_or(0) as u64;
+                if raw_sz > 0 {
+                    out.push((name, raw_sz));
+                }
+            }
+            out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            return ("PE", out);
+        }
+    }
+
+    // Mach-O 64 little-endian (0xFEEDFACF)
+    if bytes.len() >= 32 && read_u32_le(bytes, 0) == Some(0xFEED_FACF) {
+        let ncmds = read_u32_le(bytes, 16).unwrap_or(0) as usize;
+        let mut off = 32usize;
+        for _ in 0..ncmds {
+            let Some(cmd) = read_u32_le(bytes, off) else {
+                break;
+            };
+            let Some(cmdsize) = read_u32_le(bytes, off + 4) else {
+                break;
+            };
+            if cmdsize < 8 || off + cmdsize as usize > bytes.len() {
+                break;
+            }
+            // LC_SEGMENT_64 == 0x19
+            if cmd == 0x19 && cmdsize as usize >= 72 {
+                let nsects = read_u32_le(bytes, off + 64).unwrap_or(0) as usize;
+                let mut soff = off + 72;
+                for _ in 0..nsects {
+                    if soff + 80 > off + cmdsize as usize {
+                        break;
+                    }
+                    let sectname = read_cstr(&bytes[soff..soff + 16], 0);
+                    let segname = read_cstr(&bytes[soff + 16..soff + 32], 0);
+                    let sz = read_u64_le(bytes, soff + 40).unwrap_or(0);
+                    if sz > 0 {
+                        out.push((format!("{}.{}", segname, sectname), sz));
+                    }
+                    soff += 80;
+                }
+            }
+            off += cmdsize as usize;
+        }
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        return ("Mach-O64", out);
+    }
+
+    // WebAssembly (\0asm)
+    if bytes.len() >= 8 && &bytes[0..4] == b"\0asm" {
+        let mut pos = 8usize;
+        while pos < bytes.len() {
+            let sec_id = bytes[pos];
+            pos += 1;
+            let Some(sec_len) = read_leb_u32(bytes, &mut pos) else {
+                break;
+            };
+            let label = match sec_id {
+                0 => "custom",
+                1 => "type",
+                2 => "import",
+                3 => "function",
+                4 => "table",
+                5 => "memory",
+                6 => "global",
+                7 => "export",
+                8 => "start",
+                9 => "element",
+                10 => "code",
+                11 => "data",
+                12 => "datacount",
+                _ => "unknown",
+            };
+            out.push((label.to_string(), sec_len as u64));
+            pos = pos.saturating_add(sec_len as usize);
+        }
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        return ("Wasm", out);
+    }
+
+    ("raw", out)
+}
+
+fn execute_size(file: &Path, baseline: Option<&Path>, json: bool) -> ExitCode {
+    let bytes = match fs::read(file) {
+        Ok(b) => b,
+        Err(e) => {
+            emit_simple_error(
+                codes::E0204_MODULE_ERROR,
+                "io",
+                &file.to_string_lossy(),
+                format!("gagal membaca '{}': {}", file.display(), e),
+                json,
+            );
+            return ExitCode::from(1);
+        }
+    };
+    let total = bytes.len() as u64;
+    let (format, sections) = analyze_binary_sections(&bytes);
+
+    let base_data = if let Some(bp) = baseline {
+        match fs::read(bp) {
+            Ok(bb) => {
+                let bt = bb.len() as u64;
+                let (_bf, bs) = analyze_binary_sections(&bb);
+                let mut map = BTreeMap::new();
+                for (name, sz) in bs {
+                    *map.entry(name).or_insert(0u64) += sz;
+                }
+                Some((bt, map))
+            }
+            Err(e) => {
+                emit_simple_error(
+                    codes::E0204_MODULE_ERROR,
+                    "io",
+                    &bp.to_string_lossy(),
+                    format!("gagal membaca baseline '{}': {}", bp.display(), e),
+                    json,
+                );
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        None
+    };
+
+    if json {
+        let secs_json: Vec<serde_json::Value> = sections
+            .iter()
+            .map(|(name, sz)| {
+                let pct = if total > 0 {
+                    (*sz as f64 / total as f64) * 100.0
+                } else {
+                    0.0
+                };
+                if let Some((_, ref bmap)) = base_data {
+                    let bsz = bmap.get(name).copied().unwrap_or(0);
+                    serde_json::json!({
+                        "name": name,
+                        "bytes": sz,
+                        "percent": (pct * 100.0).round() / 100.0,
+                        "delta_bytes": (*sz as i64) - (bsz as i64),
+                    })
+                } else {
+                    serde_json::json!({
+                        "name": name,
+                        "bytes": sz,
+                        "percent": (pct * 100.0).round() / 100.0,
+                    })
+                }
+            })
+            .collect();
+        let mut obj = serde_json::json!({
+            "file": file.display().to_string(),
+            "format": format,
+            "total_bytes": total,
+            "sections": secs_json,
+        });
+        if let Some((bt, _)) = &base_data {
+            obj["baseline_bytes"] = serde_json::json!(bt);
+            obj["delta_bytes"] = serde_json::json!((total as i64) - (*bt as i64));
+        }
+        println!("{}", obj);
+        return ExitCode::SUCCESS;
+    }
+
+    if let Some((bt, _)) = &base_data {
+        let delta = (total as i64) - (*bt as i64);
+        println!(
+            "{} ({}): {} bytes ({:+} vs baseline)",
+            file.display(),
+            format,
+            total,
+            delta
+        );
+    } else {
+        println!("{} ({}): {} bytes", file.display(), format, total);
+    }
+    for (name, sz) in sections.iter().take(20) {
+        let pct = if total > 0 {
+            (*sz as f64 / total as f64) * 100.0
+        } else {
+            0.0
+        };
+        if let Some((_, ref bmap)) = base_data {
+            let bsz = bmap.get(name).copied().unwrap_or(0);
+            let delta = (*sz as i64) - (bsz as i64);
+            println!("  {:>10} B  ({:5.1}%)  [{:+}]  {}", sz, pct, delta, name);
+        } else {
+            println!("  {:>10} B  ({:5.1}%)  {}", sz, pct, name);
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UpdateChannel {
+    Stable,
+    Dev,
+    Version(String),
+}
+
+pub(crate) fn resolve_release_tag_from_json(
+    raw: &str,
+    channel: &UpdateChannel,
+) -> Result<(String, bool), String> {
+    match channel {
+        UpdateChannel::Version(v) => {
+            let tag = if v.starts_with('v') {
+                v.clone()
+            } else {
+                format!("v{}", v)
+            };
+            let is_pre = tag.contains("-dev")
+                || tag.contains("-alpha")
+                || tag.contains("-beta")
+                || tag.contains("-rc")
+                || tag.contains("nightly");
+            Ok((tag, is_pre))
+        }
+        UpdateChannel::Stable => {
+            let val: serde_json::Value =
+                serde_json::from_str(raw).map_err(|e| format!("JSON release tidak valid: {}", e))?;
+            let tag = val
+                .get("tag_name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "tag_name tidak ditemukan pada response release".to_string())?;
+            let pre = val
+                .get("prerelease")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            Ok((tag.to_string(), pre))
+        }
+        UpdateChannel::Dev => {
+            let arr: Vec<serde_json::Value> = serde_json::from_str(raw)
+                .map_err(|e| format!("JSON releases list tidak valid: {}", e))?;
+            for item in &arr {
+                let pre = item
+                    .get("prerelease")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let tag = item.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
+                if pre
+                    || tag.contains("-dev")
+                    || tag.contains("-alpha")
+                    || tag.contains("-beta")
+                    || tag.contains("-rc")
+                    || tag.contains("nightly")
+                {
+                    return Ok((tag.to_string(), true));
+                }
+            }
+            Err("belum ada pre-release (-dev/-alpha/-beta/-rc) yang dipublikasikan".to_string())
+        }
+    }
+}
+
+fn execute_self_update(
+    dev_channel: bool,
+    version: Option<String>,
+    check_only: bool,
+    repo: &str,
+    json: bool,
+) -> ExitCode {
+    #[cfg(not(feature = "tls"))]
+    {
+        let _ = (dev_channel, version, check_only, repo);
+        emit_simple_error(
+            codes::E0204_MODULE_ERROR,
+            "cli",
+            "self-update",
+            "mora self-update membutuhkan fitur 'tls' aktif saat kompilasi".to_string(),
+            json,
+        );
+        ExitCode::from(1)
+    }
+
+    #[cfg(feature = "tls")]
+    {
+        let channel = if let Some(v) = version {
+            UpdateChannel::Version(v)
+        } else if dev_channel {
+            UpdateChannel::Dev
+        } else {
+            UpdateChannel::Stable
+        };
+
+        let rt = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(r) => r,
+            Err(e) => {
+                emit_simple_error(
+                    codes::E0204_MODULE_ERROR,
+                    "cli",
+                    "self-update",
+                    format!("gagal inisialisasi runtime HTTP: {}", e),
+                    json,
+                );
+                return ExitCode::from(1);
+            }
+        };
+
+        let current_ver = env!("CARGO_PKG_VERSION");
+        let current_tag = format!("v{}", current_ver);
+
+        let res: Result<(String, bool, bool), String> = rt.block_on(async {
+            let client = reqwest::Client::builder()
+                .user_agent(format!("mora-cli/{}", current_ver))
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .map_err(|e| format!("gagal membuat HTTP client: {}", e))?;
+
+            let (tag, is_pre) = match &channel {
+                UpdateChannel::Version(_) => resolve_release_tag_from_json("", &channel)?,
+                UpdateChannel::Stable => {
+                    let api_url = std::env::var("MORA_RELEASES_API_URL").unwrap_or_else(|_| {
+                        format!("https://api.github.com/repos/{}/releases/latest", repo)
+                    });
+                    let body = client
+                        .get(&api_url)
+                        .header("Accept", "application/vnd.github+json")
+                        .send()
+                        .await
+                        .map_err(|e| format!("gagal query {}: {}", api_url, e))?
+                        .error_for_status()
+                        .map_err(|e| format!("HTTP error {}: {}", api_url, e))?
+                        .text()
+                        .await
+                        .map_err(|e| format!("gagal membaca respons: {}", e))?;
+                    resolve_release_tag_from_json(&body, &channel)?
+                }
+                UpdateChannel::Dev => {
+                    let api_url = std::env::var("MORA_RELEASES_API_URL").unwrap_or_else(|_| {
+                        format!(
+                            "https://api.github.com/repos/{}/releases?per_page=20",
+                            repo
+                        )
+                    });
+                    let body = client
+                        .get(&api_url)
+                        .header("Accept", "application/vnd.github+json")
+                        .send()
+                        .await
+                        .map_err(|e| format!("gagal query {}: {}", api_url, e))?
+                        .error_for_status()
+                        .map_err(|e| format!("HTTP error {}: {}", api_url, e))?
+                        .text()
+                        .await
+                        .map_err(|e| format!("gagal membaca respons: {}", e))?;
+                    resolve_release_tag_from_json(&body, &channel)?
+                }
+            };
+
+            if check_only {
+                return Ok((tag, is_pre, false));
+            }
+
+            let target_triple = match (std::env::consts::ARCH, std::env::consts::OS) {
+                ("x86_64", "linux") => "x86_64-unknown-linux-gnu",
+                ("aarch64", "linux") => "aarch64-unknown-linux-gnu",
+                ("x86_64", "macos") => "x86_64-apple-darwin",
+                ("aarch64", "macos") => "aarch64-apple-darwin",
+                ("x86_64", "windows") => "x86_64-pc-windows-msvc",
+                (a, o) => return Err(format!("platform {}-{} belum didukung self-update", a, o)),
+            };
+            let ext = if cfg!(target_os = "windows") {
+                "zip"
+            } else {
+                "tar.gz"
+            };
+            let ver_num = tag.strip_prefix('v').unwrap_or(&tag);
+            let asset_name = format!("mora-{}-{}.{}", ver_num, target_triple, ext);
+            let base_url = format!("https://github.com/{}/releases/download/{}", repo, tag);
+            let sums_txt = client
+                .get(format!("{}/SHA256SUMS.txt", base_url))
+                .send()
+                .await
+                .map_err(|e| format!("gagal mengunduh SHA256SUMS.txt: {}", e))?
+                .error_for_status()
+                .map_err(|e| format!("SHA256SUMS.txt tidak ditemukan: {}", e))?
+                .text()
+                .await
+                .map_err(|e| format!("gagal membaca SHA256SUMS.txt: {}", e))?;
+
+            let expected_sha = sums_txt
+                .lines()
+                .find_map(|line| {
+                    let mut parts = line.split_whitespace();
+                    let sha = parts.next()?;
+                    let name = parts.next()?.trim_start_matches('*');
+                    if name == asset_name {
+                        Some(sha.to_string())
+                    } else {
+                        None
+                    }
+                })
+                .ok_or_else(|| format!("entri '{}' tidak ada di SHA256SUMS.txt", asset_name))?;
+
+            let archive_bytes = client
+                .get(format!("{}/{}", base_url, asset_name))
+                .send()
+                .await
+                .map_err(|e| format!("gagal mengunduh {}: {}", asset_name, e))?
+                .error_for_status()
+                .map_err(|e| format!("gagal mengunduh {}: {}", asset_name, e))?
+                .bytes()
+                .await
+                .map_err(|e| format!("gagal membaca {}: {}", asset_name, e))?;
+
+            let actual_sha = store::sha256_hex(&archive_bytes);
+            if actual_sha != expected_sha {
+                return Err(format!(
+                    "SHA-256 mismatch untuk {} (expected {}, got {})",
+                    asset_name, expected_sha, actual_sha
+                ));
+            }
+
+            let cur_exe = std::env::current_exe()
+                .map_err(|e| format!("gagal mendeteksi path executable: {}", e))?;
+            let install_dir = cur_exe
+                .parent()
+                .ok_or_else(|| "direktori executable tidak valid".to_string())?;
+            let tmp_dir =
+                std::env::temp_dir().join(format!("mora_self_update_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&tmp_dir);
+            fs::create_dir_all(&tmp_dir)
+                .map_err(|e| format!("gagal membuat temp dir: {}", e))?;
+            let archive_path = tmp_dir.join(&asset_name);
+            fs::write(&archive_path, &archive_bytes)
+                .map_err(|e| format!("gagal menulis archive: {}", e))?;
+
+            let unpack_dir = tmp_dir.join("unpack");
+            fs::create_dir_all(&unpack_dir)
+                .map_err(|e| format!("gagal membuat unpack dir: {}", e))?;
+
+            let extract_ok = if ext == "tar.gz" {
+                std::process::Command::new("tar")
+                    .args(["-xzf"])
+                    .arg(&archive_path)
+                    .arg("-C")
+                    .arg(&unpack_dir)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+            } else {
+                std::process::Command::new("tar")
+                    .args(["-xf"])
+                    .arg(&archive_path)
+                    .arg("-C")
+                    .arg(&unpack_dir)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+            };
+            if !extract_ok {
+                let _ = fs::remove_dir_all(&tmp_dir);
+                return Err(format!("gagal mengekstrak {}", asset_name));
+            }
+
+            let exe_suffix = std::env::consts::EXE_SUFFIX;
+            for bin_name in ["mora", "mora-rt", "mora-rt-slim"] {
+                let fname = format!("{}{}", bin_name, exe_suffix);
+                let src_bin = unpack_dir.join(&fname);
+                if src_bin.is_file() {
+                    let dst_bin = install_dir.join(&fname);
+                    let stage_bin = install_dir.join(format!("{}.new", fname));
+                    fs::copy(&src_bin, &stage_bin)
+                        .map_err(|e| format!("gagal menyalin {}: {}", fname, e))?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = fs::set_permissions(&stage_bin, fs::Permissions::from_mode(0o755));
+                    }
+                    if cfg!(target_os = "windows") && dst_bin.exists() {
+                        let old_bin = install_dir.join(format!("{}.old", fname));
+                        let _ = fs::remove_file(&old_bin);
+                        let _ = fs::rename(&dst_bin, &old_bin);
+                    }
+                    fs::rename(&stage_bin, &dst_bin)
+                        .map_err(|e| format!("gagal mengganti {}: {}", fname, e))?;
+                }
+            }
+            let _ = fs::remove_dir_all(&tmp_dir);
+            Ok((tag, is_pre, true))
+        });
+
+        match res {
+            Ok((tag, is_pre, updated)) => {
+                let update_available = tag != current_tag;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "installed": current_tag,
+                            "target": tag,
+                            "prerelease": is_pre,
+                            "update_available": update_available,
+                            "updated": updated,
+                        })
+                    );
+                } else if check_only {
+                    println!(
+                        "Installed: {} | Target{}: {} ({})",
+                        current_tag,
+                        if is_pre { " [pre-release]" } else { "" },
+                        tag,
+                        if update_available {
+                            "update available"
+                        } else {
+                            "up to date"
+                        }
+                    );
+                } else {
+                    println!("Updated Mora from {} to {}", current_tag, tag);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(msg) => {
+                emit_simple_error(
+                    codes::E0204_MODULE_ERROR,
+                    "cli",
+                    "self-update",
+                    msg,
+                    json,
+                );
+                ExitCode::from(1)
+            }
+        }
     }
 }
 
@@ -2002,5 +2670,67 @@ mod tests {
         assert_eq!(try_parse_fast_run_args(s(&["run", "a.mr", "b.mr"])), None);
         assert_eq!(try_parse_fast_run_args(s(&["check", "a.mr"])), None);
         assert_eq!(try_parse_fast_run_args(s(&["--version"])), None);
+    }
+
+    #[test]
+    fn size_analyzer_parses_elf64_wasm_and_pe_headers() {
+        // Minimal valid Wasm header + type(id=1,len=4) + code(id=10,len=12)
+        let wasm = [
+            0x00, b'a', b's', b'm', 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+            0x0a, 0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let (fmt_w, secs_w) = analyze_binary_sections(&wasm);
+        assert_eq!(fmt_w, "Wasm");
+        assert_eq!(secs_w, vec![("code".to_string(), 12), ("type".to_string(), 4)]);
+
+        // Minimal ELF64 little-endian with .shstrtab (17 bytes) & .text (128 bytes)
+        let mut elf = vec![0u8; 280];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // 64-bit
+        elf[5] = 1; // little-endian
+        elf[40..48].copy_from_slice(&64u64.to_le_bytes()); // e_shoff = 64
+        elf[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize = 64
+        elf[60..62].copy_from_slice(&3u16.to_le_bytes()); // e_shnum = 3
+        elf[62..64].copy_from_slice(&2u16.to_le_bytes()); // e_shstrndx = 2
+        // Section 1 (.text) at 64 + 64 = 128
+        elf[128..132].copy_from_slice(&1u32.to_le_bytes()); // sh_name = 1
+        elf[128 + 32..128 + 40].copy_from_slice(&128u64.to_le_bytes()); // sh_size = 128
+        // Section 2 (.shstrtab) at 64 + 128 = 192
+        elf[192..196].copy_from_slice(&7u32.to_le_bytes()); // sh_name = 7
+        elf[192 + 24..192 + 32].copy_from_slice(&256u64.to_le_bytes()); // sh_offset = 256
+        elf[192 + 32..192 + 40].copy_from_slice(&17u64.to_le_bytes()); // sh_size = 17
+        // String table at offset 256: "\0.text\0.shstrtab\0" (17 bytes)
+        elf[256..273].copy_from_slice(b"\0.text\0.shstrtab\0");
+        let (fmt_e, secs_e) = analyze_binary_sections(&elf);
+        assert_eq!(fmt_e, "ELF64");
+        assert_eq!(
+            secs_e,
+            vec![(".text".to_string(), 128), (".shstrtab".to_string(), 17)]
+        );
+    }
+
+    #[test]
+    fn self_update_tag_resolution_covers_stable_and_dev() {
+        let stable_json = r#"{"tag_name":"v0.4.1","prerelease":false}"#;
+        assert_eq!(
+            resolve_release_tag_from_json(stable_json, &UpdateChannel::Stable).unwrap(),
+            ("v0.4.1".to_string(), false)
+        );
+
+        let list_json = r#"[
+            {"tag_name":"v0.4.1","prerelease":false},
+            {"tag_name":"v0.5.0-dev.2","prerelease":true},
+            {"tag_name":"v0.5.0-dev.1","prerelease":true}
+        ]"#;
+        assert_eq!(
+            resolve_release_tag_from_json(list_json, &UpdateChannel::Dev).unwrap(),
+            ("v0.5.0-dev.2".to_string(), true)
+        );
+
+        assert_eq!(
+            resolve_release_tag_from_json("", &UpdateChannel::Version("0.5.0-dev.3".to_string()))
+                .unwrap(),
+            ("v0.5.0-dev.3".to_string(), true)
+        );
     }
 }

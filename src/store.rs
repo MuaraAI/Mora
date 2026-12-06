@@ -392,6 +392,54 @@ fn ensure_executable_bit(path: &Path) {
 #[cfg(not(unix))]
 fn ensure_executable_bit(_path: &Path) {}
 
+#[cfg(target_os = "linux")]
+fn copy_file_cow(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    const FICLONE: std::ffi::c_ulong = 0x4004_9409;
+    unsafe extern "C" {
+        fn ioctl(fd: std::ffi::c_int, request: std::ffi::c_ulong, ...) -> std::ffi::c_int;
+    }
+    if let (Ok(sf), Ok(df)) = (fs::File::open(src), fs::File::create(dst)) {
+        // SAFETY: Both file descriptors are valid open files; FICLONE either clones extents CoW or fails cleanly with errno.
+        let rc = unsafe { ioctl(df.as_raw_fd(), FICLONE, sf.as_raw_fd()) };
+        if rc == 0 {
+            return Ok(());
+        }
+        drop(df);
+        let _ = fs::remove_file(dst);
+    }
+    fs::copy(src, dst).map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
+fn copy_file_cow(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn clonefile(
+            src: *const std::ffi::c_char,
+            dst: *const std::ffi::c_char,
+            flags: u32,
+        ) -> std::ffi::c_int;
+    }
+    if let (Ok(cs), Ok(cd)) = (
+        CString::new(src.as_os_str().as_bytes()),
+        CString::new(dst.as_os_str().as_bytes()),
+    ) {
+        // SAFETY: Both CStrings are valid NUL-terminated paths and flags == 0.
+        if unsafe { clonefile(cs.as_ptr(), cd.as_ptr(), 0) } == 0 {
+            return Ok(());
+        }
+        let _ = fs::remove_file(dst);
+    }
+    fs::copy(src, dst).map(|_| ())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn copy_file_cow(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::copy(src, dst).map(|_| ())
+}
+
 /// Look up an `input_key` in the store and materialize the cached binary to `output_path`.
 pub fn try_materialize_from_store(
     root: &Path,
@@ -443,7 +491,7 @@ pub fn try_materialize_from_store(
     }
     let seq = STORE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_out = output_path.with_extension(format!("mora_tmp_{}_{}", std::process::id(), seq));
-    if fs::copy(&stored_bin, &tmp_out).is_err() {
+    if copy_file_cow(&stored_bin, &tmp_out).is_err() {
         let _ = fs::remove_file(&tmp_out);
         return None;
     }

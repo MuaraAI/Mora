@@ -2774,4 +2774,22 @@ fn main() {{
     let doc_json: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
     assert_eq!(doc_json["ok"], true);
     assert!(doc_json["checks"].as_array().is_some_and(|a| a.len() >= 4));
+
+    let sz_out = Command::new(mora_bin())
+        .args(["size"])
+        .arg(&aot_bin)
+        .args(["--baseline"])
+        .arg(&aot_bin)
+        .args(["--json"])
+        .output()
+        .unwrap();
+    assert!(
+        sz_out.status.success(),
+        "mora size --json failed: {}",
+        String::from_utf8_lossy(&sz_out.stderr)
+    );
+    let sz_json: serde_json::Value = serde_json::from_slice(&sz_out.stdout).unwrap();
+    assert!(sz_json["total_bytes"].as_u64().is_some_and(|n| n > 0));
+    assert_eq!(sz_json["delta_bytes"], 0);
+    assert!(sz_json["sections"].as_array().is_some_and(|s| !s.is_empty()));
 }

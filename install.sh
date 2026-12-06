@@ -14,10 +14,10 @@ usage() {
 Mora (.mr) Installer
 
 Usage:
-  install.sh [--version vX.Y.Z] [--dir /path/to/bin] [--uninstall] [-h|--help]
+  install.sh [--version vX.Y.Z | --dev | --nightly] [--dir /path/to/bin] [--uninstall] [-h|--help]
 
 Environment variables:
-  MORA_VERSION           Target release tag (default: latest)
+  MORA_VERSION           Target release tag (default: latest; or dev/nightly for pre-releases)
   MORA_INSTALL_DIR       Target bin directory (default: ~/.local/bin, or /usr/local/bin for root)
   MORA_RELEASE_BASE_URL  Override base URL (uses <base>/<version>/<asset>; for mirrors/tests)
   MORA_REPO              GitHub repository slug (default: MuaraAI/Mora)
@@ -39,6 +39,10 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || err "$1 requires a version argument"
       VERSION="$2"
       shift 2
+      ;;
+    --dev|--nightly)
+      VERSION="dev"
+      shift
       ;;
     -d|--dir)
       [ "$#" -ge 2 ] || err "$1 requires a directory argument"
@@ -129,9 +133,35 @@ resolve_latest_tag() {
   printf '%s' "$tag"
 }
 
+resolve_prerelease_tag() {
+  api_url="https://api.github.com/repos/${REPO}/releases?per_page=20"
+  if command -v curl >/dev/null 2>&1; then
+    rel_json="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$api_url")" || err "failed to query releases from ${api_url}"
+  elif command -v wget >/dev/null 2>&1; then
+    rel_json="$(wget -qO- --header='Accept: application/vnd.github+json' "$api_url")" || err "failed to query releases from ${api_url}"
+  else
+    err "curl or wget is required to resolve pre-release tag"
+  fi
+  tag="$(printf '%s' "$rel_json" | tr '\n' ' ' | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"|"prerelease"[[:space:]]*:[[:space:]]*(true|false)' | awk '
+    /^"tag_name"/ {
+      t = $0
+      sub(/^"tag_name"[[:space:]]*:[[:space:]]*"/, "", t)
+      sub(/"$/, "", t)
+    }
+    /^"prerelease":[[:space:]]*true/ {
+      if (t != "") { print t; exit }
+    }
+  ')"
+  [ -n "$tag" ] || err "no pre-release (-dev/-alpha/-beta/-rc) found in ${REPO}"
+  printf '%s' "$tag"
+}
+
 if [ "$VERSION" = "latest" ]; then
   [ -z "$RELEASE_BASE_URL" ] || err "MORA_RELEASE_BASE_URL requires an explicit --version tag (or MORA_VERSION)"
   VERSION="$(resolve_latest_tag)"
+elif [ "$VERSION" = "dev" ] || [ "$VERSION" = "nightly" ]; then
+  [ -z "$RELEASE_BASE_URL" ] || err "MORA_RELEASE_BASE_URL requires an explicit --version tag (or MORA_VERSION)"
+  VERSION="$(resolve_prerelease_tag)"
 fi
 
 case "$VERSION" in
