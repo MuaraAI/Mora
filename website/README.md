@@ -7,7 +7,7 @@ Static 5-page programming language portal for Mora (`https://mora-lang.vercel.ap
 - `index.html` + `home.js`: Overview, quick-install bar, 3-tab interactive `.mr` workbench with `E0301` toggle, workload domains, toolchain matrix, and release/benchmark summary.
 - `docs.html` + `docs.js`: Searchable 9-section language guide (quickstart, syntax, types, `impl`, tensors/E0301, agents, MCP stdio, Native AOT vs VM, diagnostic codes).
 - `stdlib.html` + `stdlib.js`: Category-filterable and searchable standard library reference across 12 built-in modules.
-- `download.html` + `download.js`: OS/source installer selector, v0.4.1 binary footprint cards, full 12-asset release matrix with verified SHA-256 checksums, and 8 editor LSP setup guides.
+- `download.html` + `download.js`: OS/source installer selector, v0.5.0 binary footprint cards, full 12-asset release matrix with verified SHA-256 checksums, and 8 editor LSP setup guides.
 - `benchmarks.html` + `benchmarks.js`: Interactive Suite 1/2/3 comparison charts and complete benchmark tables with methodology disclosures.
 
 ## Local Preview

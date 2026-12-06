@@ -20,13 +20,13 @@
       "footer.colLang": "Language",
       "footer.colTools": "Resources",
       "footer.colProject": "Project",
-      "footer.release": "v0.4.1 Release",
+      "footer.release": "v0.5.0 Release",
       "footer.checksums": "SHA-256 Checksums",
       "footer.license": "Apache-2.0 License",
       "footer.copyright": "MuaraAI / Mora contributors. Apache-2.0 open source.",
       "notFound.eyebrow": "HTTP 404 / NOT_FOUND",
       "notFound.title": "Page not found.",
-      "notFound.lead": "The requested URL does not match any document or installer route in Mora v0.4.1.",
+      "notFound.lead": "The requested URL does not match any document or installer route in Mora v0.5.0.",
       "notFound.diagHint": "Use one of the canonical routes below to continue:",
       "notFound.ctaHome": "Back to Home",
       "notFound.ctaDocs": "Open Docs",
@@ -35,7 +35,7 @@
       "notFound.r1Desc": "Overview, interactive .mr workbench, and release highlights.",
       "notFound.r2Desc": "Language syntax, impl methods, tensor shapes (E0301), agents, and Native AOT.",
       "notFound.r3Desc": "Searchable built-in modules: tensor, autograd, gguf, agent, mcp, sqlite, http.",
-      "notFound.r4Desc": "Installers, v0.4.1 binary sizes, SHA-256 checksums, and 8 editor LSP configs."
+      "notFound.r4Desc": "Installers, v0.5.0 binary sizes, SHA-256 checksums, and 8 editor LSP configs."
     },
     id: {
       "nav.home": "Beranda",
@@ -53,13 +53,13 @@
       "footer.colLang": "Bahasa",
       "footer.colTools": "Sumber Daya",
       "footer.colProject": "Proyek",
-      "footer.release": "Rilis v0.4.1",
+      "footer.release": "Rilis v0.5.0",
       "footer.checksums": "Checksum SHA-256",
       "footer.license": "Lisensi Apache-2.0",
       "footer.copyright": "MuaraAI / kontributor Mora. Sumber terbuka Apache-2.0.",
       "notFound.eyebrow": "HTTP 404 / TIDAK DITEMUKAN",
       "notFound.title": "Halaman tidak ditemukan.",
-      "notFound.lead": "URL yang diminta tidak cocok dengan dokumen atau rute installer mana pun di Mora v0.4.1.",
+      "notFound.lead": "URL yang diminta tidak cocok dengan dokumen atau rute installer mana pun di Mora v0.5.0.",
       "notFound.diagHint": "Gunakan salah satu rute kanonik di bawah untuk melanjutkan:",
       "notFound.ctaHome": "Kembali ke Beranda",
       "notFound.ctaDocs": "Buka Dokumentasi",
@@ -68,7 +68,7 @@
       "notFound.r1Desc": "Ringkasan bahasa, workbench .mr interaktif, dan sorotan rilis.",
       "notFound.r2Desc": "Sintaks, metode impl, dimensi tensor (E0301), agen, dan Native AOT.",
       "notFound.r3Desc": "Pustaka standar bawaan: tensor, autograd, gguf, agent, mcp, sqlite, http.",
-      "notFound.r4Desc": "Installer, ukuran biner v0.4.1, checksum SHA-256, dan panduan LSP 8 editor."
+      "notFound.r4Desc": "Installer, ukuran biner v0.5.0, checksum SHA-256, dan panduan LSP 8 editor."
     }
   };
 
