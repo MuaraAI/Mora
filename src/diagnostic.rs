@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
+#[cfg(not(feature = "pure_std"))]
 use serde::Serialize;
 
 use crate::span::{SourceFile, Span};
@@ -47,14 +48,16 @@ pub mod codes {
     pub const E0501_NATIVE_UNSUPPORTED: &str = "E0501";
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "pure_std"), derive(Serialize))]
+#[cfg_attr(not(feature = "pure_std"), serde(rename_all = "lowercase"))]
 pub enum Severity {
     Error,
     Warning,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(feature = "pure_std"), derive(Serialize))]
 pub struct Diagnostic {
     pub code: String,
     pub severity: Severity,
@@ -119,6 +122,7 @@ impl Diagnostic {
         out
     }
 
+    #[cfg(not(feature = "pure_std"))]
     pub fn render_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| {
             format!(
@@ -126,6 +130,48 @@ impl Diagnostic {
                 self.code, self.kind
             )
         })
+    }
+
+    #[cfg(feature = "pure_std")]
+    pub fn render_json(&self) -> String {
+        fn esc(s: &str) -> String {
+            let mut out = String::with_capacity(s.len() + 2);
+            out.push('"');
+            for ch in s.chars() {
+                match ch {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+            out
+        }
+        let sev = match self.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        };
+        let help = match &self.help {
+            Some(h) => esc(h),
+            None => "null".to_string(),
+        };
+        format!(
+            "{{\"code\":{},\"severity\":\"{}\",\"kind\":{},\"message\":{},\"file\":{},\"line\":{},\"col\":{},\"end_col\":{},\"snippet\":{},\"help\":{}}}",
+            esc(&self.code),
+            sev,
+            esc(&self.kind),
+            esc(&self.message),
+            esc(&self.file),
+            self.line,
+            self.col,
+            self.end_col,
+            esc(&self.snippet),
+            help
+        )
     }
 }
 
@@ -265,10 +311,20 @@ mod tests {
         assert!(human.contains("help:"));
 
         let json_str = diag.render_json();
-        let v: serde_json::Value = serde_json::from_str(&json_str).expect("valid json");
-        assert_eq!(v["code"], "E0301");
-        assert_eq!(v["line"], 2);
-        assert_eq!(v["col"], 18);
-        assert_eq!(v["file"], "test.mr");
+        #[cfg(not(feature = "pure_std"))]
+        {
+            let v: serde_json::Value = serde_json::from_str(&json_str).expect("valid json");
+            assert_eq!(v["code"], "E0301");
+            assert_eq!(v["line"], 2);
+            assert_eq!(v["col"], 18);
+            assert_eq!(v["file"], "test.mr");
+        }
+        #[cfg(feature = "pure_std")]
+        {
+            assert!(json_str.contains("\"code\":\"E0301\""));
+            assert!(json_str.contains("\"line\":2"));
+            assert!(json_str.contains("\"col\":18"));
+            assert!(json_str.contains("\"file\":\"test.mr\""));
+        }
     }
 }

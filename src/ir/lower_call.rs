@@ -4,11 +4,15 @@
 use std::collections::HashMap;
 
 use crate::ast::*;
+#[cfg(not(feature = "pure_std"))]
 use crate::diagnostic::{codes, Diagnostic};
 use crate::span::Span;
 use crate::types::{Dim, Type};
 
+#[cfg(not(feature = "pure_std"))]
 use super::lower_expr::{dim_ann_to_dim, substitute_dims};
+#[cfg(feature = "pure_std")]
+use super::lower_expr::substitute_dims;
 use super::lower_stmt::FnLowerer;
 use super::types::*;
 
@@ -122,6 +126,13 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                     ExprKind::TypeArg(TypeAnn::Tensor(dim_anns, _)),
                                 ) = (&args[0].kind, &args[1].kind)
                                 {
+                                    #[cfg(feature = "pure_std")]
+                                    {
+                                        let _ = (raw, dim_anns);
+                                        self.parent.unsupported(span, "json.parse(str, f32[...]) in mora-fast (use full mora)");
+                                        return (self.alloc_reg(), Type::Void);
+                                    }
+                                    #[cfg(not(feature = "pure_std"))]
                                     match crate::runtime::parse_json_tensor_literal(
                                         raw,
                                         dim_anns.len(),
@@ -746,6 +757,15 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 _ => None,
                             });
                             let input_json_schema = if let Some(ref sname) = input_schema {
+                                #[cfg(feature = "pure_std")]
+                                {
+                                    self.parent.unsupported(
+                                        span,
+                                        &format!("mcp.tool({}) in mora-fast (use full mora)", sname),
+                                    );
+                                    return (self.alloc_reg(), Type::Void);
+                                }
+                                #[cfg(not(feature = "pure_std"))]
                                 match crate::runtime::schema_to_json_schema(
                                     sname,
                                     &self.parent.checked.schemas,
@@ -760,12 +780,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                     }
                                 }
                             } else {
-                                serde_json::json!({
-                                    "type": "object",
-                                    "properties": {},
-                                    "additionalProperties": false
-                                })
-                                .to_string()
+                                "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}".to_string()
                             };
                             let ret_ty = self.parent.type_to_ir(&sig.return_type, span);
                             let (name, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));

@@ -2,12 +2,13 @@
 // Copyright 2026 MuaraAI
 
 mod display;
+#[cfg(not(feature = "pure_std"))]
 mod hybrid;
 mod lower_call;
 mod lower_expr;
 mod lower_stmt;
 mod types;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "pure_std")))]
 mod tests;
 
 use std::collections::{HashMap, HashSet};
@@ -18,6 +19,7 @@ use crate::diagnostic::{codes, Diagnostic};
 use crate::span::{SourceFile, Span};
 use crate::types::{Dim, Type};
 
+#[cfg(not(feature = "pure_std"))]
 pub use hybrid::lower_hybrid_subset;
 pub use types::*;
 

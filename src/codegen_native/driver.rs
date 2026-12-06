@@ -2,15 +2,20 @@
 // Copyright 2026 MuaraAI
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
 
 use crate::arena_planner::plan_arenas;
+#[cfg(not(feature = "pure_std"))]
 use crate::bundler::BuildError;
+#[cfg(feature = "pure_std")]
+use crate::BuildError;
 use crate::diagnostic::{codes, Diagnostic, Severity};
 use crate::gpu::{emit_gpu_kernels, plan_gpu_offload, GpuTarget};
 use crate::ir::lower_program;
+use crate::module_loader::load_source_with_files;
+use crate::store::{self, StoreHit};
 
 use super::{
     emit_c99_runtime_unit, emit_c99_split_user, emit_c99_with_options, emit_c_header,
@@ -22,8 +27,54 @@ pub fn compile_native(
     output_path: &Path,
     opts: &NativeBuildOptions,
 ) -> Result<(), BuildError> {
+    compile_native_with_report(source_path, output_path, opts).map(|_| ())
+}
+
+pub fn compile_native_with_report(
+    source_path: &Path,
+    output_path: &Path,
+    opts: &NativeBuildOptions,
+) -> Result<Option<StoreHit>, BuildError> {
     let filename = source_path.to_string_lossy().into_owned();
-    let (src_file, checked) = crate::check_file(source_path).map_err(BuildError::Diagnostics)?;
+    let (src_file, _loaded_files) =
+        load_source_with_files(source_path, opts.pure_imports).map_err(BuildError::Diagnostics)?;
+
+    let is_windows = cfg!(target_os = "windows");
+    let env_cc = std::env::var("MORA_CC").ok();
+    let (cc_bin, is_msvc) = select_c_compiler(env_cc.as_deref(), is_windows);
+
+    let use_store = !opts.no_cache
+        && !store::cache_disabled_by_env()
+        && !opts.emit_c_only
+        && opts.emit_header.is_none()
+        && opts.emit_gpu.is_none()
+        && !opts.gpu.is_enabled();
+
+    let store_root = store::resolve_store_dir();
+    let mut store_input_key: Option<String> = None;
+    if use_store {
+        let rt_fp = if opts.direct_x64 {
+            "direct-x64-pe64-v1".to_string()
+        } else {
+            fnv1a_64_runtime_key(&cc_bin, opts.shared, opts.portable)
+        };
+        if let Ok(key) = store::compute_build_input_key(
+            &src_file.content,
+            if opts.direct_x64 { "mora-x64" } else { &cc_bin },
+            opts.shared,
+            opts.portable,
+            opts.fast,
+            &rt_fp,
+            &opts.links,
+        ) {
+            if let Some(hit) = store::try_materialize_from_store(&store_root, &key, output_path) {
+                return Ok(Some(hit));
+            }
+            store_input_key = Some(key);
+        }
+    }
+
+    let checked = crate::check_loaded_fast(&src_file).map_err(BuildError::Diagnostics)?;
 
     if !opts.shared && !checked.functions.contains_key("main") {
         return Err(BuildError::Diagnostics(vec![Diagnostic {
@@ -48,6 +99,26 @@ pub fn compile_native(
         let _gpu_stats = plan_gpu_offload(&mut ir, opts.gpu);
     }
     let _stats = plan_arenas(&mut ir);
+
+    // Zero-GCC / Zero-LLVM Direct x86-64 Windows PE64 fast backend!
+    if opts.direct_x64 {
+        if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+            return Err(BuildError::Io(
+                "--x64 direct PE64 backend hanya tersedia di Windows x86_64".to_string(),
+            ));
+        }
+        if opts.shared || !opts.links.is_empty() || opts.gpu.is_enabled() || opts.emit_c_only {
+            return Err(BuildError::Io(
+                "--x64 direct backend tidak mendukung --shared, --link eksternal, --gpu, atau --emit-c"
+                    .to_string(),
+            ));
+        }
+        crate::codegen_x64::compile_x64_pe_to_file(&ir, output_path).map_err(BuildError::Io)?;
+        if let Some(key) = &store_input_key {
+            let _ = store::record_artifact_in_store(&store_root, key, output_path);
+        }
+        return Ok(None);
+    }
     if let Some(gpu_path) = &opts.emit_gpu {
         if let Some(parent) = gpu_path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -115,7 +186,7 @@ pub fn compile_native(
                 e
             ))
         })?;
-        return Ok(());
+        return Ok(None);
     }
 
     let needs_sqlite = super::sys_types::program_uses_db(&ir);
@@ -123,9 +194,6 @@ pub fn compile_native(
     let needs_http = super::sys_types::program_uses_http(&ir);
     let needs_unix = super::sys_types::program_uses_unix(&ir);
     let needs_conc = super::sys_types::program_uses_conc(&ir);
-    let is_windows = cfg!(target_os = "windows");
-    let env_cc = std::env::var("MORA_CC").ok();
-    let (cc_bin, is_msvc) = select_c_compiler(env_cc.as_deref(), is_windows);
 
     let mut effective_links = opts.links.clone();
     if is_windows {
@@ -157,6 +225,20 @@ pub fn compile_native(
         }
     }
 
+    // Cache linked external `.c` sources (e.g. platform/windows/win32.c) as reusable `.o`/`.obj`
+    if !opts.no_cache && !store::cache_disabled_by_env() && !opts.gpu.is_enabled() {
+        effective_links = cache_linked_c_sources(
+            &store_root,
+            &cc_bin,
+            is_msvc,
+            is_windows,
+            opts.shared,
+            opts.portable,
+            opts.fast,
+            &effective_links,
+        );
+    }
+
     if !opts.gpu.is_enabled() {
         let rt_obj =
             ensure_cached_runtime_obj(&cc_bin, is_msvc, is_windows, opts.shared, opts.portable)?;
@@ -164,7 +246,7 @@ pub fn compile_native(
         let mut links_with_rt = Vec::with_capacity(1 + effective_links.len());
         links_with_rt.push(rt_obj.to_string_lossy().into_owned());
         links_with_rt.extend(effective_links.iter().cloned());
-        return invoke_c_compiler_with(
+        invoke_c_compiler_with(
             &cc_bin,
             is_msvc,
             is_windows,
@@ -175,7 +257,11 @@ pub fn compile_native(
             opts.fast,
             &links_with_rt,
             opts.gpu,
-        );
+        )?;
+        if let Some(key) = &store_input_key {
+            let _ = store::record_artifact_in_store(&store_root, key, output_path);
+        }
+        return Ok(None);
     }
 
     let c_code = emit_c99_with_options(&ir, opts.shared, opts.gpu);
@@ -191,7 +277,8 @@ pub fn compile_native(
         opts.fast,
         &effective_links,
         opts.gpu,
-    )
+    )?;
+    Ok(None)
 }
 
 fn is_msvc_binary(bin: &str) -> bool {
@@ -361,43 +448,129 @@ fn fnv1a_64_runtime_key(cc_bin: &str, shared: bool, portable: bool) -> String {
 }
 
 fn resolve_runtime_cache_dir() -> std::path::PathBuf {
-    let mut candidates = Vec::new();
-    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-        let trimmed = local_app.trim();
-        if !trimmed.is_empty() {
-            candidates.push(Path::new(trimmed).join("mora").join("native-rt"));
-        }
-    }
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-        let trimmed = xdg.trim();
-        if !trimmed.is_empty() {
-            candidates.push(Path::new(trimmed).join("mora").join("native-rt"));
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let trimmed = home.trim();
-        if !trimmed.is_empty() {
-            candidates.push(Path::new(trimmed).join(".cache").join("mora").join("native-rt"));
-        }
-    }
-    if let Ok(user_profile) = std::env::var("USERPROFILE") {
-        let trimmed = user_profile.trim();
-        if !trimmed.is_empty() {
-            candidates.push(Path::new(trimmed).join(".cache").join("mora").join("native-rt"));
-        }
-    }
-    candidates.push(std::env::temp_dir().join("mora-native-rt-cache"));
-
-    for dir in &candidates {
-        if fs::create_dir_all(dir).is_ok() {
-            let probe = dir.join(format!(".probe_{}", std::process::id()));
-            if fs::write(&probe, b"").is_ok() {
-                let _ = fs::remove_file(&probe);
-                return dir.clone();
-            }
-        }
+    let dir = store::store_obj_dir(&store::resolve_store_dir());
+    if fs::create_dir_all(&dir).is_ok() {
+        return dir;
     }
     std::env::temp_dir()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cache_linked_c_sources(
+    store_root: &Path,
+    cc_bin: &str,
+    is_msvc: bool,
+    is_windows: bool,
+    shared: bool,
+    portable: bool,
+    fast: bool,
+    links: &[String],
+) -> Vec<String> {
+    let mut include_dirs = Vec::new();
+    let mut pp_flags = Vec::new();
+    for link in links {
+        if let Some(rest) = link.strip_prefix("-I").or_else(|| link.strip_prefix("/I")) {
+            if !rest.is_empty() {
+                include_dirs.push(PathBuf::from(rest));
+            }
+            pp_flags.push(link.clone());
+        } else if link.starts_with("-D") || link.starts_with("/D") {
+            pp_flags.push(link.clone());
+        }
+    }
+
+    let obj_dir = store::store_obj_dir(store_root);
+    let obj_ext = if is_msvc { "obj" } else { "o" };
+
+    links
+        .iter()
+        .map(|link| {
+            let p = Path::new(link);
+            if !link.ends_with(".c") || !p.is_file() {
+                return link.clone();
+            }
+            let mut h = store::Sha256::new();
+            h.update_len_prefixed(b"mora-ext-c-obj-v1");
+            h.update_len_prefixed(cc_bin.as_bytes());
+            h.update(&[
+                u8::from(is_msvc),
+                u8::from(is_windows),
+                u8::from(shared),
+                u8::from(portable),
+                u8::from(fast),
+            ]);
+            for f in &pp_flags {
+                h.update_len_prefixed(f.as_bytes());
+            }
+            if store::hash_c_file_with_local_headers(p, &include_dirs, &mut h).is_err() {
+                return link.clone();
+            }
+            let digest = h.finalize_hex();
+            let obj_path = obj_dir.join(format!("extc_{}.{}", &digest[..32], obj_ext));
+            if obj_path.is_file() {
+                return obj_path.to_string_lossy().into_owned();
+            }
+
+            let seq = TMP_C_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let tmp_obj = obj_dir.join(format!(
+                "extc_tmp_{}_{}.{}",
+                std::process::id(),
+                seq,
+                obj_ext
+            ));
+            let mut cmd = Command::new(cc_bin);
+            if is_msvc {
+                cmd.arg("/nologo")
+                    .arg(if fast { "/O1" } else { "/O2" })
+                    .arg("/std:c11");
+                for f in &pp_flags {
+                    if let Some(r) = f.strip_prefix("-I").or_else(|| f.strip_prefix("/I")) {
+                        cmd.arg(format!("/I{}", r));
+                    } else if let Some(r) = f.strip_prefix("-D").or_else(|| f.strip_prefix("/D")) {
+                        cmd.arg(format!("/D{}", r));
+                    }
+                }
+                cmd.arg("/c")
+                    .arg(p)
+                    .arg(format!("/Fo:{}", tmp_obj.display()));
+            } else {
+                cmd.arg("-std=c99").arg(if fast { "-O1" } else { "-O3" });
+                if !is_windows {
+                    cmd.arg("-pthread");
+                }
+                if !portable {
+                    cmd.arg("-march=native");
+                }
+                if shared && !is_windows {
+                    cmd.arg("-fPIC");
+                }
+                for f in &pp_flags {
+                    if let Some(r) = f.strip_prefix("/I") {
+                        cmd.arg(format!("-I{}", r));
+                    } else if let Some(r) = f.strip_prefix("/D") {
+                        cmd.arg(format!("-D{}", r));
+                    } else {
+                        cmd.arg(f);
+                    }
+                }
+                cmd.arg("-c").arg(p).arg("-o").arg(&tmp_obj);
+            }
+
+            match cmd.output() {
+                Ok(out) if out.status.success() => {
+                    if finalize_cached_obj(&tmp_obj, &obj_path).is_ok() {
+                        obj_path.to_string_lossy().into_owned()
+                    } else {
+                        link.clone()
+                    }
+                }
+                _ => {
+                    let _ = fs::remove_file(&tmp_obj);
+                    link.clone()
+                }
+            }
+        })
+        .collect()
 }
 
 fn resolve_bundled_sqlite_dir() -> Option<std::path::PathBuf> {

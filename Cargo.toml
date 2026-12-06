@@ -24,6 +24,7 @@ default = ["cli", "tls", "sqlite"]
 cli = ["dep:clap"]
 tls = ["dep:reqwest"]
 sqlite = ["dep:rusqlite", "dep:libsqlite3-sys"]
+pure_std = []
 
 [dependencies]
 clap = { version = "4", features = ["derive"], optional = true }

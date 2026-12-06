@@ -57,7 +57,20 @@ struct Binding {
 }
 
 pub fn check(source: &SourceFile, program: Program) -> Result<CheckedProgram, Vec<Diagnostic>> {
-    let mut checker = Checker::new(source);
+    check_with_options(source, program, true)
+}
+
+/// Fast checker path skipping LSP-only `ident_types`/`ident_defs` SipHash tables (Amdahl #49).
+pub fn check_fast(source: &SourceFile, program: Program) -> Result<CheckedProgram, Vec<Diagnostic>> {
+    check_with_options(source, program, false)
+}
+
+fn check_with_options(
+    source: &SourceFile,
+    program: Program,
+    record_lsp_info: bool,
+) -> Result<CheckedProgram, Vec<Diagnostic>> {
+    let mut checker = Checker::new(source, record_lsp_info);
     checker.check_program(&program);
     if checker.errors.is_empty() {
         Ok(CheckedProgram {
@@ -77,6 +90,7 @@ pub fn check(source: &SourceFile, program: Program) -> Result<CheckedProgram, Ve
 
 struct Checker<'a> {
     source: &'a SourceFile,
+    record_lsp_info: bool,
     schemas: HashMap<String, SchemaDef>,
     enums: HashMap<String, EnumDef>,
     functions: HashMap<String, FnSig>,
@@ -90,9 +104,10 @@ struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
-    fn new(source: &'a SourceFile) -> Self {
+    fn new(source: &'a SourceFile, record_lsp_info: bool) -> Self {
         Self {
             source,
+            record_lsp_info,
             schemas: HashMap::new(),
             enums: HashMap::new(),
             functions: HashMap::new(),
@@ -103,6 +118,14 @@ impl<'a> Checker<'a> {
             ident_types: HashMap::new(),
             ident_defs: HashMap::new(),
             errors: Vec::new(),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn record_ident(&mut self, span: Span, ty: &Type, def_span: Span) {
+        if self.record_lsp_info {
+            self.ident_types.insert((span.line, span.col), ty.clone());
+            self.ident_defs.insert((span.line, span.col), def_span);
         }
     }
 
@@ -712,7 +735,7 @@ impl<'a> Checker<'a> {
                 },
                 sig_syms: HashSet::new(),
                 runtime_syms: HashSet::new(),
-                scopes: vec![HashMap::new()],
+                scopes: ScopeStack::new(),
                 loop_depth: 0,
             };
             self.check_block(&t.body, &mut ctx, false);
@@ -1747,21 +1770,66 @@ impl<'a> DimCtxKind<'a> {
     }
 }
 
+/// Contiguous O(1) bump scope stack (Models #17, #22): avoids per-block HashMap + CSPRNG overhead.
+struct ScopeStack {
+    entries: Vec<(String, Binding)>,
+    marks: Vec<usize>,
+}
+
+impl ScopeStack {
+    fn new() -> Self {
+        Self {
+            entries: Vec::with_capacity(16),
+            marks: Vec::with_capacity(8),
+        }
+    }
+
+    #[inline(always)]
+    fn push_scope(&mut self) {
+        self.marks.push(self.entries.len());
+    }
+
+    #[inline(always)]
+    fn pop_scope(&mut self) {
+        if let Some(mark) = self.marks.pop() {
+            self.entries.truncate(mark);
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, name: String, binding: Binding) {
+        let start = self.marks.last().copied().unwrap_or(0);
+        for (k, v) in &mut self.entries[start..] {
+            if k == &name {
+                *v = binding;
+                return;
+            }
+        }
+        self.entries.push((name, binding));
+    }
+
+    #[inline]
+    fn lookup(&self, name: &str) -> Option<&Binding> {
+        for (k, v) in self.entries.iter().rev() {
+            if k == name {
+                return Some(v);
+            }
+        }
+        None
+    }
+}
+
 struct FnCtx {
     sig: FnSig,
     sig_syms: HashSet<String>,
     runtime_syms: HashSet<String>,
-    scopes: Vec<HashMap<String, Binding>>,
+    scopes: ScopeStack,
     loop_depth: usize,
 }
 
 impl FnCtx {
+    #[inline]
     fn lookup(&self, name: &str) -> Option<&Binding> {
-        for scope in self.scopes.iter().rev() {
-            if let Some(b) = scope.get(name) {
-                return Some(b);
-            }
-        }
-        None
+        self.scopes.lookup(name)
     }
 }

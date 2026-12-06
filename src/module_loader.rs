@@ -13,8 +13,198 @@ use crate::span::{SourceFile, SourceSegment};
 
 struct LoadedUnit {
     display_name: String,
+    canon_path: PathBuf,
     content: String,
     import_lines: HashSet<usize>,
+}
+
+struct ScannedImport {
+    path: String,
+    span: crate::span::Span,
+}
+
+/// Fast single-pass scanner for top-level `import "..."` directives.
+/// Returns `None` if an `import` directive looks malformed so the caller
+/// falls back to the full lexer+parser for exact syntax diagnostics.
+fn scan_top_level_imports(content: &str) -> Option<Vec<ScannedImport>> {
+    if !content.contains("import") {
+        return Some(Vec::new());
+    }
+    let bytes = content.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut col = 1usize;
+    let mut brace_depth = 0usize;
+    let mut out = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+        match b {
+            b' ' | b'\t' | b'\r' => {
+                i += 1;
+                col += 1;
+            }
+            b'\n' => {
+                i += 1;
+                line += 1;
+                col = 1;
+            }
+            b'/' if i + 1 < len && bytes[i + 1] == b'/' => {
+                i += 2;
+                col += 2;
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
+                i += 2;
+                col += 2;
+                let mut depth = 1usize;
+                while i < len && depth > 0 {
+                    if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        i += 2;
+                        col += 2;
+                        depth += 1;
+                    } else if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        i += 2;
+                        col += 2;
+                        depth -= 1;
+                    } else if bytes[i] == b'\n' {
+                        i += 1;
+                        line += 1;
+                        col = 1;
+                    } else {
+                        i += 1;
+                        col += 1;
+                    }
+                }
+                if depth > 0 {
+                    return None;
+                }
+            }
+            b'"' => {
+                i += 1;
+                col += 1;
+                while i < len {
+                    match bytes[i] {
+                        b'"' => {
+                            i += 1;
+                            col += 1;
+                            break;
+                        }
+                        b'\\' if i + 1 < len => {
+                            i += 2;
+                            col += 2;
+                        }
+                        b'\n' => return None,
+                        _ => {
+                            i += 1;
+                            col += 1;
+                        }
+                    }
+                }
+            }
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
+                col += 1;
+            }
+            b'}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                i += 1;
+                col += 1;
+            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                let start = i;
+                let start_line = line;
+                let start_col = col;
+                i += 1;
+                col += 1;
+                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                    col += 1;
+                }
+                if brace_depth == 0 && &bytes[start..i] == b"import" {
+                    // Skip horizontal whitespace before string literal
+                    while i < len && matches!(bytes[i], b' ' | b'\t' | b'\r') {
+                        i += 1;
+                        col += 1;
+                    }
+                    if i >= len || bytes[i] != b'"' {
+                        return None;
+                    }
+                    i += 1;
+                    col += 1;
+                    let str_start = i;
+                    let mut path_buf: Option<String> = None;
+                    let mut closed = false;
+                    while i < len {
+                        match bytes[i] {
+                            b'"' => {
+                                let p = match path_buf.take() {
+                                    Some(buf) => buf,
+                                    None => content[str_start..i].to_owned(),
+                                };
+                                i += 1;
+                                col += 1;
+                                out.push(ScannedImport {
+                                    path: p,
+                                    span: crate::span::Span::new(start, i, start_line, start_col),
+                                });
+                                closed = true;
+                                break;
+                            }
+                            b'\\' => {
+                                let buf = path_buf
+                                    .get_or_insert_with(|| content[str_start..i].to_owned());
+                                i += 1;
+                                col += 1;
+                                if i >= len {
+                                    return None;
+                                }
+                                match bytes[i] {
+                                    b'"' => buf.push('"'),
+                                    b'\\' => buf.push('\\'),
+                                    b'n' => buf.push('\n'),
+                                    b't' => buf.push('\t'),
+                                    b'r' => buf.push('\r'),
+                                    b'0' => buf.push('\0'),
+                                    _ => return None,
+                                }
+                                i += 1;
+                                col += 1;
+                            }
+                            b'\n' => return None,
+                            _ => {
+                                if let Some(buf) = path_buf.as_mut() {
+                                    let ch = content[i..].chars().next()?;
+                                    buf.push(ch);
+                                    i += ch.len_utf8();
+                                    col += 1;
+                                } else if bytes[i] < 0x80 {
+                                    i += 1;
+                                    col += 1;
+                                } else {
+                                    let ch = content[i..].chars().next()?;
+                                    i += ch.len_utf8();
+                                    col += 1;
+                                }
+                            }
+                        }
+                    }
+                    if !closed {
+                        return None;
+                    }
+                }
+            }
+            _ => {
+                i += 1;
+                col += 1;
+            }
+        }
+    }
+    Some(out)
 }
 
 fn clean_display_path(path: &Path) -> String {
@@ -97,8 +287,10 @@ fn resolve_import_path(
     raw_spec: &str,
     overrides: &HashMap<PathBuf, String>,
     import_origin: Option<(&SourceFile, crate::span::Span)>,
+    pure_only: bool,
 ) -> Result<PathBuf, Vec<Diagnostic>> {
-    if !crate::manifest::is_path_import(raw_spec) {
+    #[cfg(not(feature = "pure_std"))]
+    if !pure_only && !crate::manifest::is_path_import(raw_spec) {
         match crate::manifest::resolve_package_import(from_dir, raw_spec) {
             Ok(Some(resolved)) => return Ok(resolved),
             Ok(None) => {}
@@ -108,6 +300,7 @@ fn resolve_import_path(
             }
         }
     }
+    let _ = (pure_only, import_origin);
     let exact = from_dir.join(raw_spec);
     if exact.exists()
         || lookup_override(&exact, None, overrides).is_some()
@@ -149,16 +342,57 @@ fn visit_module(
     display_path: &Path,
     import_origin: Option<(&SourceFile, crate::span::Span)>,
     overrides: &HashMap<PathBuf, String>,
+    pure_only: bool,
     visiting: &mut Vec<(PathBuf, String)>,
     visited: &mut HashSet<PathBuf>,
     ordered: &mut Vec<LoadedUnit>,
 ) -> Result<(), Vec<Diagnostic>> {
     let display_str = clean_display_path(display_path);
-    let canon_opt = fs::canonicalize(display_path).ok();
-    let override_content = lookup_override(display_path, canon_opt.as_deref(), overrides);
-    let canon = match canon_opt {
-        Some(c) => c,
-        None if override_content.is_some() => PathBuf::from(&display_str),
+    let canon_opt = if pure_only && overrides.is_empty() {
+        None
+    } else {
+        fs::canonicalize(display_path).ok()
+    };
+    let override_content = if overrides.is_empty() {
+        None
+    } else {
+        lookup_override(display_path, canon_opt.as_deref(), overrides)
+    };
+    let (canon, prefetched_content) = match canon_opt {
+        Some(c) => (c, None),
+        None if override_content.is_some() => (PathBuf::from(&display_str), None),
+        None if pure_only => {
+            // Pure-include fast path: avoid slow Win32 `fs::canonicalize` syscall;
+            // normalize lexically and read directly in a single syscall.
+            let norm = PathBuf::from(&display_str);
+            if let Some(pos) = visiting.iter().position(|(p, _)| p == &norm) {
+                let mut chain: Vec<String> =
+                    visiting[pos..].iter().map(|(_, d)| d.clone()).collect();
+                chain.push(display_str);
+                return Err(io_error_diag(
+                    &chain[0],
+                    format!("siklus import modul terdeteksi: {}", chain.join(" -> ")),
+                    import_origin,
+                ));
+            }
+            if visited.contains(&norm) {
+                return Ok(());
+            }
+            match fs::read_to_string(display_path) {
+                Ok(text) => (norm, Some(text)),
+                Err(err) => {
+                    let msg = if let Some((orig, _)) = import_origin {
+                        format!(
+                            "gagal memuat modul '{}' yang di-import dari '{}': {}",
+                            display_str, orig.name, err
+                        )
+                    } else {
+                        format!("gagal membaca file '{}': {}", display_str, err)
+                    };
+                    return Err(io_error_diag(&display_str, msg, import_origin));
+                }
+            }
+        }
         None => {
             let err = fs::canonicalize(display_path).unwrap_err();
             let msg = if let Some((orig, _)) = import_origin {
@@ -187,7 +421,9 @@ fn visit_module(
         return Ok(());
     }
 
-    let content = if let Some(over) = override_content {
+    let content = if let Some(text) = prefetched_content {
+        text
+    } else if let Some(over) = override_content {
         over.to_string()
     } else {
         fs::read_to_string(&canon).map_err(|e| {
@@ -199,23 +435,47 @@ fn visit_module(
         })?
     };
 
-    let mod_source = SourceFile::new(&display_str, &content);
-    let tokens = lex(&mod_source)?;
-    let program = parse(&mod_source, &tokens)?;
+    let imports: Vec<ScannedImport> = match scan_top_level_imports(&content) {
+        Some(list) => list,
+        None => {
+            // Fallback to full lex+parse only when import syntax looks invalid
+            let mod_source = SourceFile::new(&display_str, &content);
+            let tokens = lex(&mod_source)?;
+            let program = parse(&mod_source, &tokens)?;
+            program
+                .items
+                .into_iter()
+                .filter_map(|item| match item {
+                    Item::Import(imp) => Some(ScannedImport {
+                        path: imp.path,
+                        span: imp.span,
+                    }),
+                    _ => None,
+                })
+                .collect()
+        }
+    };
 
     let mut import_lines = HashSet::new();
-    let base_dir = display_path.parent().unwrap_or_else(|| Path::new("."));
+    if !imports.is_empty() {
+        let mod_source = SourceFile::new(&display_str, &content);
+        let base_dir = display_path.parent().unwrap_or_else(|| Path::new("."));
 
-    visiting.push((canon.clone(), display_str.clone()));
-    for item in &program.items {
-        if let Item::Import(imp) = item {
+        visiting.push((canon.clone(), display_str.clone()));
+        for imp in &imports {
             import_lines.insert(imp.span.line);
-            let target_path =
-                resolve_import_path(base_dir, &imp.path, overrides, Some((&mod_source, imp.span)))?;
+            let target_path = resolve_import_path(
+                base_dir,
+                &imp.path,
+                overrides,
+                Some((&mod_source, imp.span)),
+                pure_only,
+            )?;
             let res = visit_module(
                 &target_path,
                 Some((&mod_source, imp.span)),
                 overrides,
+                pure_only,
                 visiting,
                 visited,
                 ordered,
@@ -225,12 +485,13 @@ fn visit_module(
                 return Err(e);
             }
         }
+        visiting.pop();
     }
-    visiting.pop();
-    visited.insert(canon);
+    visited.insert(canon.clone());
 
     ordered.push(LoadedUnit {
         display_name: display_str,
+        canon_path: canon,
         content,
         import_lines,
     });
@@ -241,10 +502,35 @@ pub fn load_source_from_path(entry_path: &Path) -> Result<SourceFile, Vec<Diagno
     load_source_from_path_with_overrides(entry_path, &HashMap::new())
 }
 
+/// Pure-include loader: resolves ONLY local `.mr` imports (no `mora.toml` / registry lookups)
+/// and returns both the flattened `SourceFile` and the ordered list of canonical `.mr` files.
+pub fn load_source_pure_with_files(
+    entry_path: &Path,
+) -> Result<(SourceFile, Vec<PathBuf>), Vec<Diagnostic>> {
+    load_source_internal(entry_path, &HashMap::new(), true)
+}
+
+/// Standard loader that also returns the canonical list of loaded `.mr` files for cache keying / watch mode.
+pub fn load_source_with_files(
+    entry_path: &Path,
+    pure_only: bool,
+) -> Result<(SourceFile, Vec<PathBuf>), Vec<Diagnostic>> {
+    load_source_internal(entry_path, &HashMap::new(), pure_only)
+}
+
 pub fn load_source_from_path_with_overrides(
     entry_path: &Path,
     overrides: &HashMap<PathBuf, String>,
 ) -> Result<SourceFile, Vec<Diagnostic>> {
+    let (src, _) = load_source_internal(entry_path, overrides, false)?;
+    Ok(src)
+}
+
+fn load_source_internal(
+    entry_path: &Path,
+    overrides: &HashMap<PathBuf, String>,
+    pure_only: bool,
+) -> Result<(SourceFile, Vec<PathBuf>), Vec<Diagnostic>> {
     let entry_display = entry_path.to_string_lossy().into_owned();
     let mut visiting = Vec::new();
     let mut visited = HashSet::new();
@@ -254,18 +540,22 @@ pub fn load_source_from_path_with_overrides(
         entry_path,
         None,
         overrides,
+        pure_only,
         &mut visiting,
         &mut visited,
         &mut ordered,
     )?;
 
+    let loaded_files: Vec<PathBuf> = ordered.iter().map(|u| u.canon_path.clone()).collect();
+
     if ordered.len() == 1 && ordered[0].import_lines.is_empty() {
         if let Some(unit) = ordered.pop() {
-            return Ok(SourceFile::new(entry_display, unit.content));
+            return Ok((SourceFile::new(entry_display, unit.content), loaded_files));
         }
     }
 
-    let mut merged = String::new();
+    let est_bytes: usize = ordered.iter().map(|u| u.content.len() + 16).sum();
+    let mut merged = String::with_capacity(est_bytes);
     let mut segments = Vec::with_capacity(ordered.len());
     let mut next_line = 1usize;
 
@@ -281,16 +571,8 @@ pub fn load_source_from_path_with_overrides(
             .strip_suffix("\r\n")
             .or_else(|| unit.content.strip_suffix('\n'))
             .unwrap_or(&unit.content);
-        let raw_lines: Vec<&str> = trimmed.split('\n').collect();
-        let line_count = raw_lines.len().max(1);
-
-        segments.push(SourceSegment {
-            file: name,
-            merged_start_line: next_line,
-            line_count,
-        });
-
-        for (offset, line) in raw_lines.iter().enumerate() {
+        let mut line_count = 0usize;
+        for (offset, line) in trimmed.split('\n').enumerate() {
             let line_no = offset + 1;
             if unit.import_lines.contains(&line_no) {
                 merged.push_str("// [mora-import]");
@@ -298,11 +580,22 @@ pub fn load_source_from_path_with_overrides(
                 merged.push_str(line.strip_suffix('\r').unwrap_or(line));
             }
             merged.push('\n');
+            line_count += 1;
         }
+        let line_count = line_count.max(1);
+
+        segments.push(SourceSegment {
+            file: name,
+            merged_start_line: next_line,
+            line_count,
+        });
         next_line += line_count;
     }
 
-    Ok(SourceFile::with_segments(entry_display, merged, segments))
+    Ok((
+        SourceFile::with_segments(entry_display, merged, segments),
+        loaded_files,
+    ))
 }
 
 #[cfg(test)]
