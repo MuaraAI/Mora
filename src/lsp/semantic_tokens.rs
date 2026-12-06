@@ -344,6 +344,7 @@ impl LspServer {
                     | TokenKind::Schema
                     | TokenKind::Enum
                     | TokenKind::Impl
+                    | TokenKind::Trait
                     | TokenKind::Match
                     | TokenKind::Try
                     | TokenKind::Catch

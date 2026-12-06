@@ -563,6 +563,136 @@ pub(super) fn emit_stdlib_and_server_op(
                 FsOpKind::Rename => {
                     let _ = writeln!(out, "    mora_fs_rename(r{}, r{});", args[0].0, args[1].0);
                 }
+                FsOpKind::Watch => {
+                    let _ = writeln!(out, "    r{} = mora_fs_watch(r{});", dst.0, args[0].0);
+                }
+                FsOpKind::WalkParallel => {
+                    let threads_expr = if args.len() >= 2 {
+                        format!("r{}", args[1].0)
+                    } else {
+                        "4LL".to_string()
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_fs_walk_parallel(&g_mora_sys_arena, r{}, {});",
+                        dst.0, args[0].0, threads_expr
+                    );
+                }
+                FsOpKind::Mmap => {
+                    let _ = writeln!(out, "    r{} = mora_fs_mmap(r{});", dst.0, args[0].0);
+                }
+            },
+            IrInstr::TermOp {
+                dst,
+                op,
+                args,
+                out_ty,
+                ..
+            } => match op {
+                crate::ir::TermOpKind::IsTty => {
+                    let _ = writeln!(out, "    r{} = mora_term_is_tty();", dst.0);
+                }
+                crate::ir::TermOpKind::Size => {
+                    let _ = writeln!(out, "    r{} = mora_term_size();", dst.0);
+                }
+                crate::ir::TermOpKind::EnableRaw => {
+                    let _ = writeln!(out, "    r{} = mora_term_enable_raw();", dst.0);
+                }
+                crate::ir::TermOpKind::DisableRaw => {
+                    let _ = writeln!(out, "    mora_term_disable_raw();");
+                }
+                crate::ir::TermOpKind::EnterAltScreen => {
+                    let _ = writeln!(out, "    mora_term_enter_alt_screen();");
+                }
+                crate::ir::TermOpKind::LeaveAltScreen => {
+                    let _ = writeln!(out, "    mora_term_leave_alt_screen();");
+                }
+                crate::ir::TermOpKind::ReadEvent => {
+                    let opt_ct = c_type_mode(out_ty, uses_autograd);
+                    let _ = writeln!(
+                        out,
+                        "    {{ {} _opt = {{0}}; MoraMap _ev = {{NULL}}; if (mora_term_read_event_raw(&g_mora_sys_arena, r{}, &_ev)) {{ _opt.tag = 1u; _opt.val = _ev; }} else {{ _opt.tag = 0u; }} r{} = _opt; }}",
+                        opt_ct, args[0].0, dst.0
+                    );
+                }
+            },
+            IrInstr::PtyOp {
+                dst,
+                op,
+                args,
+                out_ty,
+                ..
+            } => match op {
+                crate::ir::PtyOpKind::Spawn => {
+                    let cols_e = if args.len() >= 3 { format!("r{}", args[2].0) } else { "80LL".to_string() };
+                    let rows_e = if args.len() == 4 { format!("r{}", args[3].0) } else { "24LL".to_string() };
+                    let _ = writeln!(out, "    r{} = mora_pty_spawn(r{}, r{}, {}, {});", dst.0, args[0].0, args[1].0, cols_e, rows_e);
+                }
+                crate::ir::PtyOpKind::Read => {
+                    let opt_ct = c_type_mode(out_ty, uses_autograd);
+                    let to_e = if args.len() == 3 { format!("r{}", args[2].0) } else { "0LL".to_string() };
+                    let _ = writeln!(
+                        out,
+                        "    {{ {} _opt = {{0}}; MoraBytes _b = {{0}}; if (mora_pty_read_raw(r{}, r{}, {}, &_b)) {{ _opt.tag = 1u; _opt.val = _b; }} else {{ _opt.tag = 0u; }} r{} = _opt; }}",
+                        opt_ct, args[0].0, args[1].0, to_e, dst.0
+                    );
+                }
+                crate::ir::PtyOpKind::Write => {
+                    let _ = writeln!(out, "    r{} = mora_pty_write(r{}, r{});", dst.0, args[0].0, args[1].0);
+                }
+                crate::ir::PtyOpKind::WriteStr => {
+                    let _ = writeln!(out, "    r{} = mora_pty_write_str(r{}, r{});", dst.0, args[0].0, args[1].0);
+                }
+                crate::ir::PtyOpKind::Output => {
+                    let _ = writeln!(out, "    r{} = mora_pty_output(r{});", dst.0, args[0].0);
+                }
+                crate::ir::PtyOpKind::Resize => {
+                    let _ = writeln!(out, "    r{} = mora_pty_resize(r{}, r{}, r{});", dst.0, args[0].0, args[1].0, args[2].0);
+                }
+                crate::ir::PtyOpKind::Pid => {
+                    let _ = writeln!(out, "    r{} = mora_pty_pid(r{});", dst.0, args[0].0);
+                }
+                crate::ir::PtyOpKind::IsAlive => {
+                    let _ = writeln!(out, "    r{} = mora_pty_is_alive(r{});", dst.0, args[0].0);
+                }
+                crate::ir::PtyOpKind::ChildPids => {
+                    let _ = writeln!(out, "    r{} = mora_pty_child_pids(r{});", dst.0, args[0].0);
+                }
+                crate::ir::PtyOpKind::Wait => {
+                    let (has_to, to_e) = if args.len() == 2 { ("true", format!("r{}", args[1].0)) } else { ("false", "0LL".to_string()) };
+                    let _ = writeln!(out, "    r{} = mora_pty_wait(r{}, {}, {});", dst.0, args[0].0, has_to, to_e);
+                }
+                crate::ir::PtyOpKind::Kill => {
+                    let _ = writeln!(out, "    mora_pty_kill(r{});", args[0].0);
+                }
+                crate::ir::PtyOpKind::Close => {
+                    let _ = writeln!(out, "    mora_pty_close(r{});", args[0].0);
+                }
+            },
+            IrInstr::SysAiOp {
+                dst,
+                op,
+                args,
+                ..
+            } => match op {
+                crate::ir::SysAiOpKind::Hardware => {
+                    let _ = writeln!(out, "    r{} = mora_sys_hardware(&g_mora_sys_arena);", dst.0);
+                }
+                crate::ir::SysAiOpKind::SafetensorsReadHeader => {
+                    let _ = writeln!(out, "    r{} = mora_safetensors_read_header(&g_mora_sys_arena, r{});", dst.0, args[0].0);
+                }
+                crate::ir::SysAiOpKind::SafetensorsLoadBytes => {
+                    let _ = writeln!(out, "    r{} = mora_safetensors_load_bytes(r{}, r{});", dst.0, args[0].0, args[1].0);
+                }
+                crate::ir::SysAiOpKind::SafetensorsSave => {
+                    let _ = writeln!(out, "    mora_safetensors_save(r{}, r{}, r{}, r{});", args[0].0, args[1].0, args[2].0, args[3].0);
+                }
+                crate::ir::SysAiOpKind::TokEncode => {
+                    let _ = writeln!(out, "    r{} = mora_tok_encode(r{}, r{}, r{});", dst.0, args[0].0, args[1].0, args[2].0);
+                }
+                crate::ir::SysAiOpKind::TokDecode => {
+                    let _ = writeln!(out, "    r{} = mora_tok_decode(&g_mora_sys_arena, r{}, r{});", dst.0, args[0].0, args[1].0);
+                }
             },
             IrInstr::OsArgs { dst } => {
                 let _ = writeln!(out, "    r{} = mora_os_args();", dst.0);
@@ -874,6 +1004,41 @@ pub(super) fn emit_stdlib_and_server_op(
                         dst.0, args[0].0, args[1].0, args[2].0, args[3].0, args[4].0, args[5].0
                     );
                 }
+                crate::ir::CryptoOpKind::Argon2id => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_argon2id(r{}, r{}, r{}, r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0, args[3].0, args[4].0, args[5].0
+                    );
+                }
+                crate::ir::CryptoOpKind::P256Keypair => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_p256_keypair(&g_mora_sys_arena);",
+                        dst.0
+                    );
+                }
+                crate::ir::CryptoOpKind::P256Sign => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_p256_sign(r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                crate::ir::CryptoOpKind::P256Verify => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_p256_verify(r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0
+                    );
+                }
+                crate::ir::CryptoOpKind::P256Ecdh => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_p256_ecdh(r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
                 crate::ir::CryptoOpKind::CtEq => {
                     let _ = writeln!(
                         out,
@@ -968,7 +1133,7 @@ pub(super) fn emit_stdlib_and_server_op(
                     );
                 }
             },
-            IrInstr::FfiOp { dst, op, arg } => match op {
+            IrInstr::FfiOp { dst, op, arg, arg2 } => match op {
                 crate::ir::FfiOpKind::Null => {
                     let _ = writeln!(out, "    r{} = NULL;", dst.0);
                 }
@@ -983,6 +1148,28 @@ pub(super) fn emit_stdlib_and_server_op(
                 crate::ir::FfiOpKind::FromInt => {
                     let r = arg.expect("ffi.from_int arg");
                     let _ = writeln!(out, "    r{} = (void *)(intptr_t)(r{});", dst.0, r.0);
+                }
+                crate::ir::FfiOpKind::DlOpen => {
+                    let r = arg.expect("ffi.dlopen arg");
+                    let _ = writeln!(out, "    r{} = mora_ffi_dlopen(r{});", dst.0, r.0);
+                }
+                crate::ir::FfiOpKind::DlSym => {
+                    let r1 = arg.expect("ffi.dlsym arg1");
+                    let r2 = arg2.expect("ffi.dlsym arg2");
+                    let _ = writeln!(out, "    r{} = mora_ffi_dlsym(r{}, r{});", dst.0, r1.0, r2.0);
+                }
+                crate::ir::FfiOpKind::DlClose => {
+                    let r = arg.expect("ffi.dlclose arg");
+                    let _ = writeln!(out, "    mora_ffi_dlclose(r{});", r.0);
+                }
+                crate::ir::FfiOpKind::BytesPtr => {
+                    let r = arg.expect("ffi.bytes_ptr arg");
+                    let _ = writeln!(out, "    r{} = mora_ffi_bytes_ptr(r{});", dst.0, r.0);
+                }
+                crate::ir::FfiOpKind::BytesFromPtr => {
+                    let r1 = arg.expect("ffi.bytes_from_ptr arg1");
+                    let r2 = arg2.expect("ffi.bytes_from_ptr arg2");
+                    let _ = writeln!(out, "    r{} = mora_ffi_bytes_from_ptr(r{}, r{});", dst.0, r1.0, r2.0);
                 }
             },
             IrInstr::FfiCallback {
@@ -1301,6 +1488,27 @@ pub(super) fn emit_stdlib_and_server_op(
                         dst.0, status.0, ct_expr, body.0, hdr_expr, has_hdr
                     );
                 }
+            }
+            IrInstr::HttpSseResponse {
+                dst,
+                events,
+                status,
+                headers,
+                ..
+            } => {
+                let st_expr = status
+                    .map(|r| format!("r{}", r.0))
+                    .unwrap_or_else(|| "200".to_string());
+                let (hdr_expr, has_hdr) = if let Some(hr) = headers {
+                    (format!("r{}", hr.0), "true")
+                } else {
+                    ("(MoraMap){NULL}".to_string(), "false")
+                };
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_http_sse_response(&g_mora_sys_arena, r{}, {}, {}, {});",
+                    dst.0, events.0, st_expr, hdr_expr, has_hdr
+                );
             }
             IrInstr::HttpServe {
                 addr,

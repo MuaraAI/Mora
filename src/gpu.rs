@@ -268,7 +268,7 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                 bump(*list);
                 bump(*val);
             }
-            IrInstr::StrOp { args, .. } | IrInstr::FsOp { args, .. } => {
+            IrInstr::StrOp { args, .. } | IrInstr::FsOp { args, .. } | IrInstr::TermOp { args, .. } | IrInstr::PtyOp { args, .. } | IrInstr::SysAiOp { args, .. } => {
                 for r in args {
                     bump(*r);
                 }
@@ -377,6 +377,20 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                     bump(*h);
                 }
             }
+            IrInstr::HttpSseResponse {
+                events,
+                status,
+                headers,
+                ..
+            } => {
+                bump(*events);
+                if let Some(s) = status {
+                    bump(*s);
+                }
+                if let Some(h) = headers {
+                    bump(*h);
+                }
+            }
             IrInstr::HttpServe { addr, workers, .. } => {
                 bump(*addr);
                 if let Some(w) = workers {
@@ -434,9 +448,12 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                     bump(*r);
                 }
             }
-            IrInstr::FfiOp { arg, .. } => {
+            IrInstr::FfiOp { arg, arg2, .. } => {
                 if let Some(r) = arg {
                     bump(*r);
+                }
+                if let Some(r2) = arg2 {
+                    bump(*r2);
                 }
             }
             IrInstr::FfiCallback { .. } => {}

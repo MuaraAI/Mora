@@ -92,16 +92,18 @@ Menyatukan Mora menjadi bahasa AI-native sekaligus general-purpose systems yang 
 7. **Prioritas 5 (Selesai): Kripto Produksi, Regex, Format & `proc.spawn` / Sinyal AOT Native:**
    - **Kripto Produksi, Regex & Format Konfigurasi:** `crypto.{hmac_sha256, aes_gcm_encrypt, aes_gcm_decrypt, jwt_sign, jwt_verify, sha1}`, `regex.*` (`is_match`, `match`, `find`, `find_all`, `replace`, `captures`) di Interpreter & AOT Native, paritas `toml.parse` AOT Native, `yaml.parse`, serta utilitas arsip `gzip`/`zip`.
    - **Sinyal & Subproses Streaming AOT Native:** Paritas `os.signal_chan` AOT Native (`SIGWINCH`, `SIGINT`, `SIGTERM`, `SIGUSR1`, `SIGUSR2`, `SIGHUP`, `SIGCHLD`) dan paritas `proc.spawn` / `ChildProc` non-blocking AOT Native (baca stdout/stderr per baris, `select`, `.wait()`, dan `.kill()`).
-8. **Prioritas 6 (Berikutnya - Sedang): Download HTTP Streaming, Soket Mentah (`net.*`) & WebSocket (`ws.*`):**
-   - **HTTP Streaming, Biner/Multipart & Soket Mentah (`net.*`):** Download langsung ke disk dengan progress hook + HTTP `Range` resume (untuk unduhan `.part`), `http.sse` AOT Native, `http.serve` streaming respons & SSE passthrough non-blocking, body `Bytes` mentah + builder/parser `multipart/form-data`, soket TCP/UDP mentah (`net.*`), serta custom CA / HTTP proxy / `CONNECT` tunneling.
-   - **WebSocket Client & Server (`ws.*`):** Frame text dan biner RFC 6455, ping/pong, dan integrasi `select` untuk driver browser CDP/BiDi, CLI interaktif realtime, serta streaming audio/log dua arah.
-9. **Prioritas 7 (Sedang-Sulit): Terminal, PTY & File Watcher OS Native:**
-   - **Terminal & PTY:** `term.*` raw terminal mode (`termios` / Win32 Console VT, alternate screen, ukuran terminal, event keyboard/mouse mentah) dan `pty.*` pseudo-terminal (`openpty`/`forkpty` POSIX + ConPTY Windows terintegrasi penuh ke `select`, plus inspeksi child process per PTY).
-   - **File Watcher OS Native:** `fs.watch` lintas platform dan `mora watch` non-polling lewat `inotify` / `FSEvents` / `ReadDirectoryChangesW`.
-10. **Prioritas 8 (Sulit): Generics & Interface/Trait, Telemetri AI & Paket Ekosistem:**
-    - **Generics & Interface/Trait:** Polimorfisme parametrik dan kontrak perilaku melengkapi `impl`, `Option[T]`, `Result[T, E]`, dan `?` agar struktur data, parser, dan TUI renderer reusable nyaman ditulis murni dalam Mora.
-    - **Jembatan AI/Sistem:** Telemetri `sys.hardware()` (CPU, RAM, VRAM, CUDA/Metal/Vulkan), `fs.mmap` + I/O checkpoint `safetensors`, dan tokenizer BPE cepat (`tok.*` / kompatibel `tiktoken`).
-    - **Paket Starter C-FFI Resmi:** Binding referensi siap pakai untuk `libtree-sitter`, `libghostty-vt`, `whisper.cpp`, dan `ffmpeg`.
+8. **Prioritas 6 (Selesai - Batch 1–7, PR #47–#52+): Streaming HTTP, Kripto Lanjutan, Binary Stdio, Soket Mentah (`net.*`) & WebSocket (`ws.*`):**
+   - **HTTP Streaming, Biner/Multipart & SSE Native:** `http.download` dengan HTTP `Range` pause/resume, `http.get_bytes` / `http.post_bytes`, `http.multipart_encode` / `http.multipart_parse`, dan paritas klien streaming `http.sse` AOT Native terintegrasi ke `select`.
+   - **HTTP Stateful, Binary Stdio & Kripto Lanjutan:** `http.serve` streaming respons & SSE passthrough non-blocking (`http.sse_response`), `http.request_ex` (`follow_redirects`, proxy HTTP `CONNECT` & `socks5://`, `ca_bundle`, `timeout_ms`) + `http.parse_cookies` / `http.cookie_header`, `io.read_exact` / `io.write_bytes`, serta `crypto.{hkdf_sha256, pbkdf2_sha256, scrypt, argon2id, aes_cbc_encrypt, aes_cbc_decrypt, p256_keypair, p256_sign, p256_verify, p256_ecdh}`.
+   - **Soket Mentah (`net.*`) & WebSocket Client/Server (`ws.*`):** Soket TCP/UDP mentah (`net.*`) serta WebSocket RFC 6455 client/server full-duplex (`ws.*`) terintegrasi penuh dengan `select`.
+9. **Prioritas 7 (Selesai): Terminal, PTY & File Watcher OS Native:**
+   - **Terminal & PTY:** `term.*` raw terminal mode (`termios`, alternate screen, ukuran terminal, event keyboard/mouse mentah) dan `pty.*` pseudo-terminal (`posix_openpt` terintegrasi ke `select` lewat `pty.output`, plus `pty.resize`, inspeksi `pty.child_pids`, `pty.wait`, dan `pty.kill`).
+   - **File Watcher OS Native & Traversal Paralel:** `fs.watch` lintas platform, `mora watch` non-polling lewat `inotify` Linux (dengan backoff fallback di OS lain), dan `fs.walk_parallel` multi-thread.
+10. **Prioritas 8 (Selesai): Generics & Interface/Trait, FFI C-ABI Lanjutan, Telemetri AI & Paket Ekosistem:**
+    - **Generics & Interface/Trait:** Deklarasi `trait`, verifikasi kesesuaian `impl Trait for Type`, `schema`/`fn`/`impl` generik (`schema Box[T]`, `impl[T] Box[T]`, `fn id[T]`) dengan trait bound (`[T: Trait]`), serta monomorphization AST waktu-kompilasi dengan paritas penuh Interpreter dan AOT Native C99.
+    - **FFI C-ABI Lanjutan & Ekspor Static Library:** `mora build --staticlib` (ekspor `.a` + `.h` untuk embedding Mora in-process ke host Rust/C), `ffi.dlopen` / `ffi.dlsym` / `ffi.dlclose`, dan marshaling pointer `Bytes` zero-copy (`ffi.bytes_ptr` / `ffi.bytes_from_ptr`).
+    - **Jembatan AI/Sistem:** Telemetri `sys.hardware()` (CPU, RAM, VRAM, CUDA/Metal/Vulkan), `fs.mmap` + I/O checkpoint `safetensors` (`safetensors.{read_header, load_bytes, save}`), dan tokenizer BPE cepat (`tok.{encode, decode}`).
+    - **Paket Starter C-FFI & Wire-Protocol Resmi:** Paket referensi di `examples/packages/` untuk `redis`, `postgres`, `treesitter` (`libtree-sitter`), `ghostty_vt` (`libghostty-vt`), `whisper` (`whisper.cpp`), dan `ffmpeg`.
 
 ---
 

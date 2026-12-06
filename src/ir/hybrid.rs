@@ -30,6 +30,9 @@ fn instr_is_hybrid_pure(instr: &IrInstr) -> bool {
             | IrInstr::IoReadExact { .. }
             | IrInstr::IoWriteBytes { .. }
             | IrInstr::FsOp { .. }
+            | IrInstr::TermOp { .. }
+            | IrInstr::PtyOp { .. }
+            | IrInstr::SysAiOp { .. }
             | IrInstr::OsArgs { .. }
             | IrInstr::OsExit { .. }
             | IrInstr::OsPid { .. }
@@ -59,6 +62,7 @@ fn instr_is_hybrid_pure(instr: &IrInstr) -> bool {
             | IrInstr::DbOp { .. }
             | IrInstr::HttpHeaderGet { .. }
             | IrInstr::HttpMakeResponse { .. }
+            | IrInstr::HttpSseResponse { .. }
             | IrInstr::HttpServe { .. }
             | IrInstr::McpRegisterTool { .. }
             | IrInstr::McpDispatchJsonrpc { .. }

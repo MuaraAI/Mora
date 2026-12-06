@@ -6,7 +6,7 @@
 //! - RFC 6070 / RFC 8018 PBKDF2-HMAC-SHA256
 //! - RFC 7914 scrypt
 
-fn sha256_raw(data: &[u8]) -> [u8; 32] {
+pub fn sha256_raw(data: &[u8]) -> [u8; 32] {
     let hex = crate::manifest::sha256_hex(data);
     let b = hex.as_bytes();
     let mut out = [0u8; 32];
@@ -214,6 +214,349 @@ pub fn scrypt(
     pbkdf2_sha256(password, &final_salt, 1, out_len)
 }
 
+const BLAKE2B_IV: [u64; 8] = [
+    0x6a09e667f3bcc908,
+    0xbb67ae8584caa73b,
+    0x3c6ef372fe94f82b,
+    0xa54ff53a5f1d36f1,
+    0x510e527fade682d1,
+    0x9b05688c2b3e6c1f,
+    0x1f83d9abfb41bd6b,
+    0x5be0cd19137e2179,
+];
+
+const BLAKE2B_SIGMA: [[usize; 16]; 10] = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+    [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+    [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+    [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+    [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+    [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+    [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+    [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+    [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
+];
+
+fn blake2b_g(v: &mut [u64; 16], a: usize, b: usize, c: usize, d: usize, x: u64, y: u64) {
+    v[a] = v[a].wrapping_add(v[b]).wrapping_add(x);
+    v[d] = (v[d] ^ v[a]).rotate_right(32);
+    v[c] = v[c].wrapping_add(v[d]);
+    v[b] = (v[b] ^ v[c]).rotate_right(24);
+    v[a] = v[a].wrapping_add(v[b]).wrapping_add(y);
+    v[d] = (v[d] ^ v[a]).rotate_right(16);
+    v[c] = v[c].wrapping_add(v[d]);
+    v[b] = (v[b] ^ v[c]).rotate_right(63);
+}
+
+fn blake2b_compress(h: &mut [u64; 8], block: &[u8; 128], t: u128, last: bool) {
+    let mut m = [0u64; 16];
+    for (i, w) in m.iter_mut().enumerate() {
+        *w = u64::from_le_bytes(block[i * 8..(i + 1) * 8].try_into().unwrap());
+    }
+    let mut v = [0u64; 16];
+    v[..8].copy_from_slice(h);
+    v[8..16].copy_from_slice(&BLAKE2B_IV);
+    v[12] ^= t as u64;
+    v[13] ^= (t >> 64) as u64;
+    if last {
+        v[14] = !v[14];
+    }
+    for r in 0..12 {
+        let s = &BLAKE2B_SIGMA[r % 10];
+        blake2b_g(&mut v, 0, 4, 8, 12, m[s[0]], m[s[1]]);
+        blake2b_g(&mut v, 1, 5, 9, 13, m[s[2]], m[s[3]]);
+        blake2b_g(&mut v, 2, 6, 10, 14, m[s[4]], m[s[5]]);
+        blake2b_g(&mut v, 3, 7, 11, 15, m[s[6]], m[s[7]]);
+        blake2b_g(&mut v, 0, 5, 10, 15, m[s[8]], m[s[9]]);
+        blake2b_g(&mut v, 1, 6, 11, 12, m[s[10]], m[s[11]]);
+        blake2b_g(&mut v, 2, 7, 8, 13, m[s[12]], m[s[13]]);
+        blake2b_g(&mut v, 3, 4, 9, 14, m[s[14]], m[s[15]]);
+    }
+    for i in 0..8 {
+        h[i] ^= v[i] ^ v[i + 8];
+    }
+}
+
+pub fn blake2b(data: &[u8], out_len: usize) -> Vec<u8> {
+    let mut h = BLAKE2B_IV;
+    h[0] ^= 0x0101_0000 ^ (out_len as u64);
+    let mut offset = 0usize;
+    let mut t: u128 = 0;
+    while data.len().saturating_sub(offset) > 128 {
+        let mut blk = [0u8; 128];
+        blk.copy_from_slice(&data[offset..offset + 128]);
+        offset += 128;
+        t += 128;
+        blake2b_compress(&mut h, &blk, t, false);
+    }
+    let rem = data.len() - offset;
+    let mut last_blk = [0u8; 128];
+    if rem > 0 {
+        last_blk[..rem].copy_from_slice(&data[offset..]);
+    }
+    t += rem as u128;
+    blake2b_compress(&mut h, &last_blk, t, true);
+
+    let mut out = Vec::with_capacity(64);
+    for w in h {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    out.truncate(out_len);
+    out
+}
+
+fn argon2_h_prime(input: &[u8], out_len: usize) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(4 + input.len());
+    buf.extend_from_slice(&(out_len as u32).to_le_bytes());
+    buf.extend_from_slice(input);
+    if out_len <= 64 {
+        return blake2b(&buf, out_len);
+    }
+    let r = out_len.div_ceil(32) - 2;
+    let mut out = Vec::with_capacity(out_len);
+    let mut vi = blake2b(&buf, 64);
+    out.extend_from_slice(&vi[..32]);
+    for _ in 2..=r {
+        vi = blake2b(&vi, 64);
+        out.extend_from_slice(&vi[..32]);
+    }
+    let tail_len = out_len - 32 * r;
+    let v_last = blake2b(&vi, tail_len);
+    out.extend_from_slice(&v_last);
+    out
+}
+
+#[inline]
+fn argon2_gb(v: &mut [u64], a: usize, b: usize, c: usize, d: usize) {
+    let f = |x: u64, y: u64| -> u64 {
+        x.wrapping_add(y)
+            .wrapping_add(2u64.wrapping_mul((x & 0xffff_ffff).wrapping_mul(y & 0xffff_ffff)))
+    };
+    v[a] = f(v[a], v[b]);
+    v[d] = (v[d] ^ v[a]).rotate_right(32);
+    v[c] = f(v[c], v[d]);
+    v[b] = (v[b] ^ v[c]).rotate_right(24);
+    v[a] = f(v[a], v[b]);
+    v[d] = (v[d] ^ v[a]).rotate_right(16);
+    v[c] = f(v[c], v[d]);
+    v[b] = (v[b] ^ v[c]).rotate_right(63);
+}
+
+fn argon2_p(v: &mut [u64; 16]) {
+    argon2_gb(v, 0, 4, 8, 12);
+    argon2_gb(v, 1, 5, 9, 13);
+    argon2_gb(v, 2, 6, 10, 14);
+    argon2_gb(v, 3, 7, 11, 15);
+    argon2_gb(v, 0, 5, 10, 15);
+    argon2_gb(v, 1, 6, 11, 12);
+    argon2_gb(v, 2, 7, 8, 13);
+    argon2_gb(v, 3, 4, 9, 14);
+}
+
+fn argon2_g(x: &[u64; 128], y: &[u64; 128]) -> [u64; 128] {
+    let mut r = [0u64; 128];
+    for i in 0..128 {
+        r[i] = x[i] ^ y[i];
+    }
+    let mut z = r;
+    for row in 0..8 {
+        let base = row * 16;
+        let mut tmp = [0u64; 16];
+        tmp.copy_from_slice(&z[base..base + 16]);
+        argon2_p(&mut tmp);
+        z[base..base + 16].copy_from_slice(&tmp);
+    }
+    for col in 0..8 {
+        let mut tmp = [0u64; 16];
+        for row in 0..8 {
+            tmp[row * 2] = z[row * 16 + col * 2];
+            tmp[row * 2 + 1] = z[row * 16 + col * 2 + 1];
+        }
+        argon2_p(&mut tmp);
+        for row in 0..8 {
+            z[row * 16 + col * 2] = tmp[row * 2];
+            z[row * 16 + col * 2 + 1] = tmp[row * 2 + 1];
+        }
+    }
+    for i in 0..128 {
+        z[i] ^= r[i];
+    }
+    z
+}
+
+fn bytes_to_argon2_block(b: &[u8]) -> [u64; 128] {
+    let mut out = [0u64; 128];
+    for (i, w) in out.iter_mut().enumerate() {
+        *w = u64::from_le_bytes(b[i * 8..(i + 1) * 8].try_into().unwrap());
+    }
+    out
+}
+
+/// RFC 9106 Argon2id with optional secret and associated data.
+#[allow(clippy::too_many_arguments)]
+pub fn argon2id_raw(
+    password: &[u8],
+    salt: &[u8],
+    secret: &[u8],
+    ad: &[u8],
+    mem_kib: usize,
+    iterations: usize,
+    parallelism: usize,
+    out_len: usize,
+) -> Result<Vec<u8>, String> {
+    if parallelism == 0 || iterations == 0 {
+        return Err("parameter iterations dan parallelism 'crypto.argon2id' harus >= 1".to_string());
+    }
+    if mem_kib < 8 * parallelism {
+        return Err(format!(
+            "mem_kib 'crypto.argon2id' harus >= 8 * parallelism ({}), ditemukan {}",
+            8 * parallelism,
+            mem_kib
+        ));
+    }
+    if mem_kib > 262_144 {
+        return Err("mem_kib 'crypto.argon2id' melebihi batas 256 MiB (262144 KiB)".to_string());
+    }
+    if !(4..=1024).contains(&out_len) {
+        return Err("out_len 'crypto.argon2id' harus antara 4 dan 1024".to_string());
+    }
+
+    let m_prime = 4 * parallelism * (mem_kib / (4 * parallelism));
+    let q = m_prime / parallelism;
+    let seg_len = q / 4;
+
+    let mut h0_in = Vec::with_capacity(40 + password.len() + salt.len() + secret.len() + ad.len());
+    h0_in.extend_from_slice(&(parallelism as u32).to_le_bytes());
+    h0_in.extend_from_slice(&(out_len as u32).to_le_bytes());
+    h0_in.extend_from_slice(&(mem_kib as u32).to_le_bytes());
+    h0_in.extend_from_slice(&(iterations as u32).to_le_bytes());
+    h0_in.extend_from_slice(&0x13u32.to_le_bytes());
+    h0_in.extend_from_slice(&2u32.to_le_bytes());
+    for slice in [password, salt, secret, ad] {
+        h0_in.extend_from_slice(&(slice.len() as u32).to_le_bytes());
+        h0_in.extend_from_slice(slice);
+    }
+    let h0 = blake2b(&h0_in, 64);
+
+    let mut blocks = vec![[0u64; 128]; m_prime];
+    for lane in 0..parallelism {
+        for idx in 0..2u32 {
+            let mut seed = Vec::with_capacity(72);
+            seed.extend_from_slice(&h0);
+            seed.extend_from_slice(&idx.to_le_bytes());
+            seed.extend_from_slice(&(lane as u32).to_le_bytes());
+            let b_bytes = argon2_h_prime(&seed, 1024);
+            blocks[lane * q + idx as usize] = bytes_to_argon2_block(&b_bytes);
+        }
+    }
+
+    let zero_block = [0u64; 128];
+    for pass in 0..iterations {
+        for slice in 0..4 {
+            let data_indep = pass == 0 && slice < 2;
+            for lane in 0..parallelism {
+                let mut addr_counter = 0u64;
+                let mut addr_block = [0u64; 128];
+                let start_idx = if pass == 0 && slice == 0 { 2 } else { 0 };
+                for index in start_idx..seg_len {
+                    let cur_col = slice * seg_len + index;
+                    let prev_col = if cur_col == 0 { q - 1 } else { cur_col - 1 };
+
+                    let (j1, j2) = if data_indep {
+                        let slot = index % 128;
+                        if slot == 0 || (pass == 0 && slice == 0 && index == 2) {
+                            addr_counter += 1;
+                            let mut inp = [0u64; 128];
+                            inp[0] = pass as u64;
+                            inp[1] = lane as u64;
+                            inp[2] = slice as u64;
+                            inp[3] = m_prime as u64;
+                            inp[4] = iterations as u64;
+                            inp[5] = 2u64;
+                            inp[6] = addr_counter;
+                            let t1 = argon2_g(&zero_block, &inp);
+                            addr_block = argon2_g(&zero_block, &t1);
+                        }
+                        let w = addr_block[slot];
+                        (w & 0xffff_ffff, w >> 32)
+                    } else {
+                        let w = blocks[lane * q + prev_col][0];
+                        (w & 0xffff_ffff, w >> 32)
+                    };
+
+                    let ref_lane = if pass == 0 && slice == 0 {
+                        lane
+                    } else {
+                        (j2 as usize) % parallelism
+                    };
+
+                    let w_area = if pass == 0 {
+                        if slice == 0 {
+                            index - 1
+                        } else if ref_lane == lane {
+                            slice * seg_len + index - 1
+                        } else {
+                            slice * seg_len - usize::from(index == 0)
+                        }
+                    } else if ref_lane == lane {
+                        q - seg_len + index - 1
+                    } else {
+                        q - seg_len - usize::from(index == 0)
+                    };
+
+                    let x = (j1 * j1) >> 32;
+                    let y = ((w_area as u64) * x) >> 32;
+                    let zz = w_area - 1 - (y as usize);
+                    let start_pos = if pass == 0 || slice == 3 {
+                        0
+                    } else {
+                        (slice + 1) * seg_len
+                    };
+                    let ref_col = (start_pos + zz) % q;
+
+                    let next_blk = argon2_g(
+                        &blocks[lane * q + prev_col],
+                        &blocks[ref_lane * q + ref_col],
+                    );
+                    if pass == 0 {
+                        blocks[lane * q + cur_col] = next_blk;
+                    } else {
+                        for k in 0..128 {
+                            blocks[lane * q + cur_col][k] ^= next_blk[k];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut acc = blocks[q - 1];
+    for lane in 1..parallelism {
+        let last = &blocks[lane * q + (q - 1)];
+        for k in 0..128 {
+            acc[k] ^= last[k];
+        }
+    }
+    let mut final_bytes = Vec::with_capacity(1024);
+    for w in acc {
+        final_bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    Ok(argon2_h_prime(&final_bytes, out_len))
+}
+
+/// RFC 9106 Argon2id key derivation.
+pub fn argon2id(
+    password: &[u8],
+    salt: &[u8],
+    mem_kib: usize,
+    iterations: usize,
+    parallelism: usize,
+    out_len: usize,
+) -> Result<Vec<u8>, String> {
+    argon2id_raw(password, salt, &[], &[], mem_kib, iterations, parallelism, out_len)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,5 +603,20 @@ mod tests {
             to_hex(&s2),
             "fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640"
         );
+    }
+
+    #[test]
+    fn rfc_9106_argon2id_vector() {
+        let pw = [0x01u8; 32];
+        let salt = [0x02u8; 16];
+        let secret = [0x03u8; 8];
+        let ad = [0x04u8; 12];
+        let tag = argon2id_raw(&pw, &salt, &secret, &ad, 32, 3, 4, 32).unwrap();
+        assert_eq!(
+            to_hex(&tag),
+            "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"
+        );
+        let simple = argon2id(b"password", b"somesalt", 32, 2, 1, 32).unwrap();
+        assert_eq!(simple.len(), 32);
     }
 }

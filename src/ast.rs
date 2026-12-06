@@ -13,10 +13,37 @@ pub enum Item {
     Import(ImportDecl),
     Schema(SchemaDecl),
     Enum(EnumDecl),
+    Trait(TraitDecl),
     Impl(ImplDecl),
     Fn(FnDecl),
     ExternFn(ExternFnDecl),
     Test(TestDecl),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeParam {
+    pub name: String,
+    pub name_span: Span,
+    pub bounds: Vec<(String, Span)>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitMethod {
+    pub self_kind: SelfKind,
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<Param>,
+    pub return_type: Option<TypeAnn>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub methods: Vec<TraitMethod>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +73,7 @@ pub struct ExternFnDecl {
 pub struct SchemaDecl {
     pub name: String,
     pub name_span: Span,
+    pub type_params: Vec<TypeParam>,
     pub fields: Vec<SchemaField>,
     pub span: Span,
 }
@@ -89,8 +117,12 @@ pub struct ImplMethod {
 
 #[derive(Debug, Clone)]
 pub struct ImplDecl {
+    pub trait_name: Option<String>,
+    pub trait_span: Option<Span>,
+    pub type_params: Vec<TypeParam>,
     pub target: String,
     pub target_span: Span,
+    pub target_type_args: Vec<TypeAnn>,
     pub methods: Vec<ImplMethod>,
     pub span: Span,
 }
@@ -103,6 +135,7 @@ pub fn impl_method_key(target: &str, method: &str) -> String {
 pub struct FnDecl {
     pub name: String,
     pub name_span: Span,
+    pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub return_type: Option<TypeAnn>,
     pub body: Block,
@@ -144,6 +177,7 @@ pub enum TypeAnn {
     Chan(Box<TypeAnn>, Span),
     Mutex(Box<TypeAnn>, Span),
     Tensor(Vec<DimAnn>, Span),
+    Generic(String, Vec<TypeAnn>, Span),
     Named(String, Span),
 }
 
@@ -175,6 +209,7 @@ impl TypeAnn {
             | TypeAnn::Chan(_, s)
             | TypeAnn::Mutex(_, s)
             | TypeAnn::Tensor(_, s)
+            | TypeAnn::Generic(_, _, s)
             | TypeAnn::Named(_, s) => *s,
         }
     }
@@ -326,6 +361,7 @@ pub enum ExprKind {
     StructLit {
         name: String,
         name_span: Span,
+        type_args: Vec<TypeAnn>,
         fields: Vec<(String, Span, Expr)>,
     },
     TypeArg(TypeAnn),
@@ -340,6 +376,7 @@ pub enum ExprKind {
     },
     Call {
         callee: Box<Expr>,
+        type_args: Vec<TypeAnn>,
         args: Vec<Expr>,
     },
     Field {
@@ -354,6 +391,7 @@ pub enum ExprKind {
     EnumCtor {
         enum_name: String,
         enum_span: Span,
+        type_args: Vec<TypeAnn>,
         variant: String,
         variant_span: Span,
         args: Vec<Expr>,

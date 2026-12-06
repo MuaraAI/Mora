@@ -453,6 +453,66 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Response)
             }
+            ("http", "sse_response") => {
+                if !(1..=3).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'http.sse_response' membutuhkan 1 sampai 3 argumen (events: chan[map[str, str]], [status: i64], [headers: map[str, str]]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                let ev_ty = Type::Chan(Box::new(Type::Map(
+                    Box::new(Type::Str),
+                    Box::new(Type::Str),
+                )));
+                if let Some(et) = self.check_expr(&args[0], Some(&ev_ty), ctx) {
+                    if et != ev_ty {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            args[0].span,
+                            format!(
+                                "argumen events 'http.sse_response' harus bertipe 'chan[map[str, str]]', ditemukan {}",
+                                et
+                            ),
+                            None,
+                        );
+                    }
+                }
+                if args.len() >= 2 {
+                    if let Some(st) = self.check_expr(&args[1], Some(&Type::I64), ctx) {
+                        if st != Type::I64 {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[1].span,
+                                format!("status 'http.sse_response' harus bertipe 'i64', ditemukan {}", st),
+                                None,
+                            );
+                        }
+                    }
+                }
+                if args.len() == 3 {
+                    let hmap = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                    if let Some(ht) = self.check_expr(&args[2], Some(&hmap), ctx) {
+                        if ht != hmap {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                args[2].span,
+                                format!(
+                                    "headers 'http.sse_response' harus bertipe 'map[str, str]', ditemukan {}",
+                                    ht
+                                ),
+                                None,
+                            );
+                        }
+                    }
+                }
+                Some(Type::Response)
+            }
             ("http", "response") => {
                 if !(3..=4).contains(&args.len()) {
                     self.error(
@@ -1284,6 +1344,348 @@ impl<'a> Checker<'a> {
                 }
                 self.expect_arg_type(&args[0], &Type::Str, "src 'fs.rename'", ctx);
                 self.expect_arg_type(&args[1], &Type::Str, "dst 'fs.rename'", ctx);
+                Some(Type::Void)
+            }
+            ("fs", "watch") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'fs.watch' membutuhkan 1 argumen (path: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'fs.watch'", ctx);
+                Some(Type::Chan(Box::new(Type::Map(
+                    Box::new(Type::Str),
+                    Box::new(Type::Str),
+                ))))
+            }
+            ("fs", "walk_parallel") => {
+                if !(1..=2).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'fs.walk_parallel' membutuhkan 1 atau 2 argumen (root: str, [threads: i64]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "root 'fs.walk_parallel'", ctx);
+                if args.len() == 2 {
+                    self.expect_arg_type(&args[1], &Type::I64, "threads 'fs.walk_parallel'", ctx);
+                }
+                Some(Type::List(Box::new(Type::Str)))
+            }
+            ("fs", "mmap") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'fs.mmap' membutuhkan 1 argumen (path: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'fs.mmap'", ctx);
+                Some(Type::Bytes)
+            }
+            ("sys", "hardware") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'sys.hardware' tidak membutuhkan argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Map(Box::new(Type::Str), Box::new(Type::Str)))
+            }
+            ("safetensors", "read_header") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'safetensors.read_header' membutuhkan 1 argumen (path: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'safetensors.read_header'", ctx);
+                Some(Type::Str)
+            }
+            ("safetensors", "load_bytes") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'safetensors.load_bytes' membutuhkan 2 argumen (path: str, name: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'safetensors.load_bytes'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "name 'safetensors.load_bytes'", ctx);
+                Some(Type::Bytes)
+            }
+            ("safetensors", "save") => {
+                if args.len() != 4 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'safetensors.save' membutuhkan 4 argumen (path, dtypes, shapes, tensors), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'safetensors.save'", ctx);
+                self.expect_arg_type(&args[1], &Type::Map(Box::new(Type::Str), Box::new(Type::Str)), "dtypes 'safetensors.save'", ctx);
+                self.expect_arg_type(&args[2], &Type::Map(Box::new(Type::Str), Box::new(Type::List(Box::new(Type::I64)))), "shapes 'safetensors.save'", ctx);
+                self.expect_arg_type(&args[3], &Type::Map(Box::new(Type::Str), Box::new(Type::Bytes)), "tensors 'safetensors.save'", ctx);
+                Some(Type::Void)
+            }
+            ("tok", "encode") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'tok.encode' membutuhkan 3 argumen (text: str, vocab: map[str, i64], merges: list[str]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "text 'tok.encode'", ctx);
+                self.expect_arg_type(&args[1], &Type::Map(Box::new(Type::Str), Box::new(Type::I64)), "vocab 'tok.encode'", ctx);
+                self.expect_arg_type(&args[2], &Type::List(Box::new(Type::Str)), "merges 'tok.encode'", ctx);
+                Some(Type::List(Box::new(Type::I64)))
+            }
+            ("tok", "decode") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'tok.decode' membutuhkan 2 argumen (ids: list[i64], vocab: map[str, i64]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::List(Box::new(Type::I64)), "ids 'tok.decode'", ctx);
+                self.expect_arg_type(&args[1], &Type::Map(Box::new(Type::Str), Box::new(Type::I64)), "vocab 'tok.decode'", ctx);
+                Some(Type::Str)
+            }
+            ("term", "is_tty" | "enable_raw") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'term.{}' tidak membutuhkan argumen, ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Bool)
+            }
+            ("term", "size") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'term.size' tidak membutuhkan argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::List(Box::new(Type::I64)))
+            }
+            ("term", "disable_raw" | "enter_alt_screen" | "leave_alt_screen") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'term.{}' tidak membutuhkan argumen, ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Void)
+            }
+            ("term", "read_event") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'term.read_event' membutuhkan 1 argumen (timeout_ms: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "timeout_ms 'term.read_event'", ctx);
+                Some(Type::Option(Box::new(Type::Map(
+                    Box::new(Type::Str),
+                    Box::new(Type::Str),
+                ))))
+            }
+            ("pty", "spawn") => {
+                if !(2..=4).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'pty.spawn' membutuhkan 2 sampai 4 argumen (cmd: str, args: list[str], [cols: i64], [rows: i64]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "cmd 'pty.spawn'", ctx);
+                self.expect_arg_type(&args[1], &Type::List(Box::new(Type::Str)), "args 'pty.spawn'", ctx);
+                if args.len() >= 3 {
+                    self.expect_arg_type(&args[2], &Type::I64, "cols 'pty.spawn'", ctx);
+                }
+                if args.len() == 4 {
+                    self.expect_arg_type(&args[3], &Type::I64, "rows 'pty.spawn'", ctx);
+                }
+                Some(Type::I64)
+            }
+            ("pty", "read") => {
+                if !(2..=3).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'pty.read' membutuhkan 2 atau 3 argumen (id: i64, max_bytes: i64, [timeout_ms: i64]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "id 'pty.read'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "max_bytes 'pty.read'", ctx);
+                if args.len() == 3 {
+                    self.expect_arg_type(&args[2], &Type::I64, "timeout_ms 'pty.read'", ctx);
+                }
+                Some(Type::Option(Box::new(Type::Bytes)))
+            }
+            ("pty", "write") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'pty.write' membutuhkan 2 argumen (id: i64, data: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "id 'pty.write'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "data 'pty.write'", ctx);
+                Some(Type::I64)
+            }
+            ("pty", "write_str") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'pty.write_str' membutuhkan 2 argumen (id: i64, text: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "id 'pty.write_str'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "text 'pty.write_str'", ctx);
+                Some(Type::I64)
+            }
+            ("pty", "output") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'pty.output' membutuhkan 1 argumen (id: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "id 'pty.output'", ctx);
+                Some(Type::Chan(Box::new(Type::Bytes)))
+            }
+            ("pty", "resize") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'pty.resize' membutuhkan 3 argumen (id: i64, cols: i64, rows: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "id 'pty.resize'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "cols 'pty.resize'", ctx);
+                self.expect_arg_type(&args[2], &Type::I64, "rows 'pty.resize'", ctx);
+                Some(Type::Bool)
+            }
+            ("pty", "pid") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'pty.pid' membutuhkan 1 argumen (id: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "id 'pty.pid'", ctx);
+                Some(Type::I64)
+            }
+            ("pty", "is_alive") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'pty.is_alive' membutuhkan 1 argumen (id: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "id 'pty.is_alive'", ctx);
+                Some(Type::Bool)
+            }
+            ("pty", "child_pids") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'pty.child_pids' membutuhkan 1 argumen (id: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "id 'pty.child_pids'", ctx);
+                Some(Type::List(Box::new(Type::I64)))
+            }
+            ("pty", "wait") => {
+                if !(1..=2).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'pty.wait' membutuhkan 1 atau 2 argumen (id: i64, [timeout_ms: i64]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "id 'pty.wait'", ctx);
+                if args.len() == 2 {
+                    self.expect_arg_type(&args[1], &Type::I64, "timeout_ms 'pty.wait'", ctx);
+                }
+                Some(Type::I64)
+            }
+            ("pty", "kill" | "close") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'pty.{}' membutuhkan 1 argumen (id: i64), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, &format!("id 'pty.{}'", method), ctx);
                 Some(Type::Void)
             }
             ("str", "split") => {
@@ -2222,6 +2624,79 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[5], &Type::I64, "length 'crypto.scrypt'", ctx);
                 Some(Type::Bytes)
             }
+            ("crypto", "argon2id") => {
+                if args.len() != 6 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.argon2id' membutuhkan 6 argumen (password: Bytes, salt: Bytes, mem_kib: i64, iterations: i64, parallelism: i64, length: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "password 'crypto.argon2id'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "salt 'crypto.argon2id'", ctx);
+                self.expect_arg_type(&args[2], &Type::I64, "mem_kib 'crypto.argon2id'", ctx);
+                self.expect_arg_type(&args[3], &Type::I64, "iterations 'crypto.argon2id'", ctx);
+                self.expect_arg_type(&args[4], &Type::I64, "parallelism 'crypto.argon2id'", ctx);
+                self.expect_arg_type(&args[5], &Type::I64, "length 'crypto.argon2id'", ctx);
+                Some(Type::Bytes)
+            }
+            ("crypto", "p256_keypair") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.p256_keypair' tidak membutuhkan argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Map(Box::new(Type::Str), Box::new(Type::Str)))
+            }
+            ("crypto", "p256_sign") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.p256_sign' membutuhkan 2 argumen (priv_hex: str, msg: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "priv_hex 'crypto.p256_sign'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "msg 'crypto.p256_sign'", ctx);
+                Some(Type::Bytes)
+            }
+            ("crypto", "p256_verify") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.p256_verify' membutuhkan 3 argumen (pub_hex: str, msg: Bytes, sig: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "pub_hex 'crypto.p256_verify'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "msg 'crypto.p256_verify'", ctx);
+                self.expect_arg_type(&args[2], &Type::Bytes, "sig 'crypto.p256_verify'", ctx);
+                Some(Type::Bool)
+            }
+            ("crypto", "p256_ecdh") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.p256_ecdh' membutuhkan 2 argumen (priv_hex: str, peer_pub_hex: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "priv_hex 'crypto.p256_ecdh'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "peer_pub_hex 'crypto.p256_ecdh'", ctx);
+                Some(Type::Bytes)
+            }
             ("crypto", "aes_cbc_encrypt") => {
                 if args.len() != 3 {
                     self.error(
@@ -2442,6 +2917,73 @@ impl<'a> Checker<'a> {
                 }
                 self.expect_arg_type(&args[0], &Type::I64, "alamat 'ffi.from_int'", ctx);
                 Some(Type::Ptr)
+            }
+            ("ffi", "dlopen") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.dlopen' membutuhkan 1 argumen (path: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'ffi.dlopen'", ctx);
+                Some(Type::Ptr)
+            }
+            ("ffi", "dlsym") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.dlsym' membutuhkan 2 argumen (handle: Ptr, symbol: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Ptr, "handle 'ffi.dlsym'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "symbol 'ffi.dlsym'", ctx);
+                Some(Type::Ptr)
+            }
+            ("ffi", "dlclose") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.dlclose' membutuhkan 1 argumen (handle: Ptr), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Ptr, "handle 'ffi.dlclose'", ctx);
+                Some(Type::Void)
+            }
+            ("ffi", "bytes_ptr") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.bytes_ptr' membutuhkan 1 argumen (data: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "data 'ffi.bytes_ptr'", ctx);
+                Some(Type::Ptr)
+            }
+            ("ffi", "bytes_from_ptr") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.bytes_from_ptr' membutuhkan 2 argumen (ptr: Ptr, len: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Ptr, "ptr 'ffi.bytes_from_ptr'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "len 'ffi.bytes_from_ptr'", ctx);
+                Some(Type::Bytes)
             }
             ("ffi", "callback") => {
                 if args.len() != 1 {

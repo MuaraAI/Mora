@@ -104,6 +104,9 @@ pub enum Command {
         /// Compile as a position-independent C ABI shared library (-shared -fPIC)
         #[arg(long)]
         shared: bool,
+        /// Compile as a C ABI static library (.a / .lib) via ar/lib
+        #[arg(long, conflicts_with_all = ["shared", "emit_c"])]
+        staticlib: bool,
         /// Omit -march=native for portable binaries across CPUs
         #[arg(long)]
         portable: bool,
@@ -803,6 +806,7 @@ fn execute_clap_cli() -> ExitCode {
             native,
             emit_c,
             shared,
+            staticlib,
             portable,
             fast,
             pure,
@@ -831,6 +835,7 @@ fn execute_clap_cli() -> ExitCode {
                     || direct_x64
                     || emit_c
                     || shared
+                    || staticlib
                     || emit_header.is_some()
                     || !link.is_empty()
                     || gpu.is_some()
@@ -867,6 +872,7 @@ fn execute_clap_cli() -> ExitCode {
                         let opts = NativeBuildOptions {
                             emit_c_only: emit_c,
                             shared,
+                            staticlib,
                             portable,
                             fast,
                             pure_imports: pure,
@@ -912,6 +918,8 @@ fn execute_clap_cli() -> ExitCode {
                             println!("Emitted C99{}: {}", gpu_tag, output.display());
                         } else if shared {
                             println!("Built shared library{}{}: {}", gpu_tag, cache_tag, output.display());
+                        } else if staticlib {
+                            println!("Built static library{}{}: {}", gpu_tag, cache_tag, output.display());
                         } else if use_native {
                             println!("Built native{}{}: {}", gpu_tag, cache_tag, output.display());
                         } else if hybrid {
@@ -1392,15 +1400,30 @@ fn execute_clap_cli() -> ExitCode {
             let base_ms = interval_ms.max(10);
             let max_ms = base_ms.max(250);
             let mut cur_ms = base_ms;
-            println!(
-                "[watch] watching {} (backoff={}..{} ms, Ctrl+C to stop)",
-                file.display(),
-                base_ms,
-                max_ms
-            );
+            if cfg!(target_os = "linux") {
+                println!(
+                    "[watch] watching {} (native inotify, Ctrl+C to stop)",
+                    file.display()
+                );
+            } else {
+                println!(
+                    "[watch] watching {} (backoff={}..{} ms, Ctrl+C to stop)",
+                    file.display(),
+                    base_ms,
+                    max_ms
+                );
+            }
             let mut watched = run_once();
             let mut snap = snap_of(&watched);
             loop {
+                if matches!(crate::fs_ops::wait_for_paths_change(&watched), Ok(true)) {
+                    let next = snap_of(&watched);
+                    if next != snap {
+                        watched = run_once();
+                        snap = snap_of(&watched);
+                    }
+                    continue;
+                }
                 std::thread::sleep(std::time::Duration::from_millis(cur_ms));
                 let next = snap_of(&watched);
                 if next != snap {

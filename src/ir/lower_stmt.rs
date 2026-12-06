@@ -272,6 +272,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 let d = dims.iter().map(dim_ann_to_dim).collect();
                 Type::Tensor(d)
             }
+            TypeAnn::Generic(_, _, _) => Type::Void,
         }
     }
 

@@ -24,7 +24,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
         (ns, method),
         ("toml" | "yaml", "parse")
             | ("json", "parse" | "stringify")
-            | ("http", "text" | "json" | "response" | "query_param" | "multipart_encode" | "multipart_parse" | "parse_cookies" | "cookie_header")
+            | ("http", "text" | "json" | "response" | "sse_response" | "query_param" | "multipart_encode" | "multipart_parse" | "parse_cookies" | "cookie_header")
             | ("env", "get" | "get_or")
             | ("gguf", "meta" | "tensors" | "load" | "set_meta" | "save")
             | (
@@ -40,6 +40,35 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "is_dir"
                     | "file_size"
                     | "rename"
+                    | "walk_parallel"
+                    | "mmap"
+            )
+            | ("sys", "hardware")
+            | ("safetensors", "read_header" | "load_bytes" | "save")
+            | ("tok", "encode" | "decode")
+            | (
+                "term",
+                "is_tty"
+                    | "size"
+                    | "enable_raw"
+                    | "disable_raw"
+                    | "enter_alt_screen"
+                    | "leave_alt_screen"
+                    | "read_event"
+            )
+            | (
+                "pty",
+                "spawn"
+                    | "read"
+                    | "write"
+                    | "write_str"
+                    | "resize"
+                    | "pid"
+                    | "is_alive"
+                    | "child_pids"
+                    | "wait"
+                    | "kill"
+                    | "close"
             )
             | (
                 "bytes",
@@ -79,11 +108,11 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "vec_keys"
                     | "delete_vec"
             )
-            | ("crypto", "sha256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "aes_cbc_encrypt" | "aes_cbc_decrypt" | "hkdf_sha256" | "pbkdf2_sha256" | "scrypt" | "ct_eq" | "random_hex" | "uuid4")
+            | ("crypto", "sha256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "aes_cbc_encrypt" | "aes_cbc_decrypt" | "hkdf_sha256" | "pbkdf2_sha256" | "scrypt" | "argon2id" | "p256_keypair" | "p256_sign" | "p256_verify" | "p256_ecdh" | "ct_eq" | "random_hex" | "uuid4")
             | ("regex", "is_match" | "match" | "find" | "find_all" | "replace" | "captures")
             | ("gzip", "compress" | "decompress")
             | ("zip", "create" | "extract" | "list")
-            | ("ffi", "null" | "is_null" | "to_int" | "from_int" | "callback")
+            | ("ffi", "null" | "is_null" | "to_int" | "from_int" | "dlopen" | "dlsym" | "dlclose" | "bytes_ptr" | "bytes_from_ptr" | "callback")
             | ("autograd", "reset" | "track" | "detach" | "backward" | "grad")
             | ("py", "eval" | "call")
     )
@@ -250,6 +279,45 @@ pub(super) fn call_namespace_sync(
                 status: *status,
                 content_type: content_type.as_str().to_string(),
                 body: body.as_str().to_string(),
+                headers,
+            }))))
+        }
+        ("http", "sse_response") => {
+            let Value::Chan(ch) = &args[0] else {
+                return Some(Err(RuntimeError::new(
+                    "http",
+                    "argumen events 'http.sse_response' harus chan[map[str, str]]",
+                )
+                .with_span(span)));
+            };
+            let status = if args.len() >= 2 {
+                let Value::Int(st) = &args[1] else {
+                    return Some(Err(RuntimeError::new(
+                        "http",
+                        "status 'http.sse_response' harus i64",
+                    )
+                    .with_span(span)));
+                };
+                *st
+            } else {
+                200
+            };
+            let mut headers = BTreeMap::new();
+            if args.len() == 3 {
+                let hdrs = match parse_http_headers_arg(&args[2], "http.sse_response", span) {
+                    Ok(h) => h,
+                    Err(e) => return Some(Err(e)),
+                };
+                for (k, v) in hdrs {
+                    headers.insert(k.to_ascii_lowercase(), v);
+                }
+            }
+            let sid = super::server::register_sse_response_stream(ch.clone());
+            headers.insert("__mora_sse_stream_id".to_string(), sid.to_string());
+            Some(Ok(Value::Response(Rc::new(HttpResponse {
+                status,
+                content_type: "text/event-stream".to_string(),
+                body: String::new(),
                 headers,
             }))))
         }
@@ -760,6 +828,327 @@ pub(super) fn call_namespace_sync(
                         )
                         .with_span(span)
                     }),
+            )
+        }
+        ("fs", "walk_parallel") => {
+            let Value::Str(root) = &args[0] else {
+                return Some(Err(
+                    RuntimeError::new("runtime", "argumen root fs.walk_parallel harus str")
+                        .with_span(span),
+                ));
+            };
+            let threads = if args.len() == 2 {
+                let Value::Int(t) = &args[1] else {
+                    return Some(Err(
+                        RuntimeError::new("runtime", "argumen threads fs.walk_parallel harus i64")
+                            .with_span(span),
+                    ));
+                };
+                (*t).clamp(1, 16) as usize
+            } else {
+                4usize
+            };
+            Some(
+                crate::fs_ops::walk_parallel(root.as_str(), threads)
+                    .map(|xs| Value::List(Rc::new(xs.into_iter().map(|s| Value::Str(Rc::new(s))).collect())))
+                    .map_err(|e| RuntimeError::new("runtime", e).with_span(span)),
+            )
+        }
+        ("fs", "mmap") => {
+            let Value::Str(path) = &args[0] else {
+                return Some(Err(RuntimeError::new("runtime", "argumen fs.mmap harus str").with_span(span)));
+            };
+            Some(
+                crate::fs_ops::mmap_read(path.as_str())
+                    .map(|b| Value::Bytes(Rc::new(b)))
+                    .map_err(|e| RuntimeError::new("runtime", e).with_span(span)),
+            )
+        }
+        ("sys", "hardware") => {
+            let hw = crate::sys_ai::hardware_info();
+            let btm: BTreeMap<MapKey, Value> = hw
+                .into_iter()
+                .map(|(k, v)| (MapKey::Str(k), Value::Str(Rc::new(v))))
+                .collect();
+            Some(Ok(Value::Map(Rc::new(btm))))
+        }
+        ("safetensors", "read_header") => {
+            let Value::Str(path) = &args[0] else {
+                return Some(Err(RuntimeError::new("safetensors", "argumen path harus str").with_span(span)));
+            };
+            Some(
+                crate::sys_ai::safetensors_read_header(path.as_str())
+                    .map(|s| Value::Str(Rc::new(s)))
+                    .map_err(|e| RuntimeError::new("safetensors", e).with_span(span)),
+            )
+        }
+        ("safetensors", "load_bytes") => {
+            let (Value::Str(path), Value::Str(name)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("safetensors", "argumen load_bytes harus (str, str)").with_span(span)));
+            };
+            Some(
+                crate::sys_ai::safetensors_load_bytes(path.as_str(), name.as_str())
+                    .map(|b| Value::Bytes(Rc::new(b)))
+                    .map_err(|e| RuntimeError::new("safetensors", e).with_span(span)),
+            )
+        }
+        ("safetensors", "save") => {
+            let (Value::Str(path), Value::Map(dt_m), Value::Map(sh_m), Value::Map(t_m)) =
+                (&args[0], &args[1], &args[2], &args[3])
+            else {
+                return Some(Err(RuntimeError::new("safetensors", "argumen save tidak valid").with_span(span)));
+            };
+            let mut dtypes = BTreeMap::new();
+            for (k, v) in dt_m.iter() {
+                if let (MapKey::Str(ks), Value::Str(vs)) = (k, v) {
+                    dtypes.insert(ks.clone(), vs.as_str().to_string());
+                }
+            }
+            let mut shapes = BTreeMap::new();
+            for (k, v) in sh_m.iter() {
+                if let (MapKey::Str(ks), Value::List(lst)) = (k, v) {
+                    let mut dims = Vec::with_capacity(lst.len());
+                    for d in lst.iter() {
+                        if let Value::Int(iv) = d {
+                            dims.push(*iv);
+                        }
+                    }
+                    shapes.insert(ks.clone(), dims);
+                }
+            }
+            let mut tensors = BTreeMap::new();
+            for (k, v) in t_m.iter() {
+                if let (MapKey::Str(ks), Value::Bytes(bs)) = (k, v) {
+                    tensors.insert(ks.clone(), bs.as_ref().clone());
+                }
+            }
+            Some(
+                crate::sys_ai::safetensors_save(path.as_str(), &dtypes, &shapes, &tensors)
+                    .map(|()| Value::Void)
+                    .map_err(|e| RuntimeError::new("safetensors", e).with_span(span)),
+            )
+        }
+        ("tok", "encode") => {
+            let (Value::Str(text), Value::Map(v_m), Value::List(m_l)) = (&args[0], &args[1], &args[2]) else {
+                return Some(Err(RuntimeError::new("tok", "argumen tok.encode tidak valid").with_span(span)));
+            };
+            let mut vocab = BTreeMap::new();
+            for (k, v) in v_m.iter() {
+                if let (MapKey::Str(ks), Value::Int(iv)) = (k, v) {
+                    vocab.insert(ks.clone(), *iv);
+                }
+            }
+            let mut merges = Vec::with_capacity(m_l.len());
+            for item in m_l.iter() {
+                if let Value::Str(ms) = item {
+                    merges.push(ms.as_str().to_string());
+                }
+            }
+            let ids = crate::sys_ai::tok_encode(text.as_str(), &vocab, &merges);
+            Some(Ok(Value::List(Rc::new(ids.into_iter().map(Value::Int).collect()))))
+        }
+        ("tok", "decode") => {
+            let (Value::List(id_l), Value::Map(v_m)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("tok", "argumen tok.decode tidak valid").with_span(span)));
+            };
+            let mut ids = Vec::with_capacity(id_l.len());
+            for item in id_l.iter() {
+                if let Value::Int(iv) = item {
+                    ids.push(*iv);
+                }
+            }
+            let mut vocab = BTreeMap::new();
+            for (k, v) in v_m.iter() {
+                if let (MapKey::Str(ks), Value::Int(iv)) = (k, v) {
+                    vocab.insert(ks.clone(), *iv);
+                }
+            }
+            Some(Ok(Value::Str(Rc::new(crate::sys_ai::tok_decode(&ids, &vocab)))))
+        }
+        ("term", "is_tty") => Some(Ok(Value::Bool(crate::term::is_tty()))),
+        ("term", "size") => {
+            let (cols, rows) = crate::term::term_size();
+            Some(Ok(Value::List(Rc::new(vec![
+                Value::Int(cols),
+                Value::Int(rows),
+            ]))))
+        }
+        ("term", "enable_raw") => Some(Ok(Value::Bool(crate::term::enable_raw()))),
+        ("term", "disable_raw") => {
+            crate::term::disable_raw();
+            Some(Ok(Value::Void))
+        }
+        ("term", "enter_alt_screen") => {
+            crate::term::enter_alt_screen();
+            Some(Ok(Value::Void))
+        }
+        ("term", "leave_alt_screen") => {
+            crate::term::leave_alt_screen();
+            Some(Ok(Value::Void))
+        }
+        ("term", "read_event") => {
+            let Value::Int(timeout_ms) = &args[0] else {
+                return Some(Err(
+                    RuntimeError::new("term", "timeout_ms 'term.read_event' harus i64")
+                        .with_span(span),
+                ));
+            };
+            let ev_opt = crate::term::read_event(*timeout_ms).map(|m| {
+                let btm: BTreeMap<MapKey, Value> = m
+                    .into_iter()
+                    .map(|(k, v)| (MapKey::Str(k), Value::Str(Rc::new(v))))
+                    .collect();
+                Box::new(Value::Map(Rc::new(btm)))
+            });
+            Some(Ok(Value::Option(ev_opt)))
+        }
+        ("pty", "spawn") => {
+            let (Value::Str(cmd), Value::List(raw_args)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("pty", "argumen pty.spawn harus (str, list[str], ...)").with_span(span)));
+            };
+            let mut argv = Vec::with_capacity(raw_args.len());
+            for item in raw_args.iter() {
+                let Value::Str(s) = item else {
+                    return Some(Err(RuntimeError::new("pty", "elemen args pty.spawn harus str").with_span(span)));
+                };
+                argv.push(s.as_str().to_string());
+            }
+            let cols = if args.len() >= 3 {
+                let Value::Int(c) = &args[2] else {
+                    return Some(Err(RuntimeError::new("pty", "cols pty.spawn harus i64").with_span(span)));
+                };
+                *c
+            } else {
+                80
+            };
+            let rows = if args.len() == 4 {
+                let Value::Int(r) = &args[3] else {
+                    return Some(Err(RuntimeError::new("pty", "rows pty.spawn harus i64").with_span(span)));
+                };
+                *r
+            } else {
+                24
+            };
+            Some(
+                crate::pty::pty_spawn(cmd.as_str(), &argv, cols, rows)
+                    .map(Value::Int)
+                    .map_err(|e| RuntimeError::new("pty", e).with_span(span)),
+            )
+        }
+        ("pty", "read") => {
+            let (Value::Int(id), Value::Int(max_bytes)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("pty", "argumen pty.read harus (i64, i64, [i64])").with_span(span)));
+            };
+            let timeout_ms = if args.len() == 3 {
+                let Value::Int(t) = &args[2] else {
+                    return Some(Err(RuntimeError::new("pty", "timeout_ms pty.read harus i64").with_span(span)));
+                };
+                *t
+            } else {
+                0
+            };
+            Some(
+                crate::pty::pty_read(*id, (*max_bytes).max(1) as usize, timeout_ms)
+                    .map(|opt| Value::Option(opt.map(|b| Box::new(Value::Bytes(Rc::new(b))))))
+                    .map_err(|e| RuntimeError::new("pty", e).with_span(span)),
+            )
+        }
+        ("pty", "write") => {
+            let (Value::Int(id), Value::Bytes(data)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("pty", "argumen pty.write harus (i64, Bytes)").with_span(span)));
+            };
+            Some(
+                crate::pty::pty_write(*id, data)
+                    .map(Value::Int)
+                    .map_err(|e| RuntimeError::new("pty", e).with_span(span)),
+            )
+        }
+        ("pty", "write_str") => {
+            let (Value::Int(id), Value::Str(text)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("pty", "argumen pty.write_str harus (i64, str)").with_span(span)));
+            };
+            Some(
+                crate::pty::pty_write(*id, text.as_bytes())
+                    .map(Value::Int)
+                    .map_err(|e| RuntimeError::new("pty", e).with_span(span)),
+            )
+        }
+        ("pty", "resize") => {
+            let (Value::Int(id), Value::Int(cols), Value::Int(rows)) = (&args[0], &args[1], &args[2]) else {
+                return Some(Err(RuntimeError::new("pty", "argumen pty.resize harus (i64, i64, i64)").with_span(span)));
+            };
+            Some(
+                crate::pty::pty_resize(*id, *cols, *rows)
+                    .map(Value::Bool)
+                    .map_err(|e| RuntimeError::new("pty", e).with_span(span)),
+            )
+        }
+        ("pty", "pid") => {
+            let Value::Int(id) = &args[0] else {
+                return Some(Err(RuntimeError::new("pty", "argumen pty.pid harus i64").with_span(span)));
+            };
+            Some(
+                crate::pty::pty_pid(*id)
+                    .map(Value::Int)
+                    .map_err(|e| RuntimeError::new("pty", e).with_span(span)),
+            )
+        }
+        ("pty", "is_alive") => {
+            let Value::Int(id) = &args[0] else {
+                return Some(Err(RuntimeError::new("pty", "argumen pty.is_alive harus i64").with_span(span)));
+            };
+            Some(
+                crate::pty::pty_is_alive(*id)
+                    .map(Value::Bool)
+                    .map_err(|e| RuntimeError::new("pty", e).with_span(span)),
+            )
+        }
+        ("pty", "child_pids") => {
+            let Value::Int(id) = &args[0] else {
+                return Some(Err(RuntimeError::new("pty", "argumen pty.child_pids harus i64").with_span(span)));
+            };
+            Some(
+                crate::pty::pty_child_pids(*id)
+                    .map(|pids| Value::List(Rc::new(pids.into_iter().map(Value::Int).collect())))
+                    .map_err(|e| RuntimeError::new("pty", e).with_span(span)),
+            )
+        }
+        ("pty", "wait") => {
+            let Value::Int(id) = &args[0] else {
+                return Some(Err(RuntimeError::new("pty", "argumen pty.wait harus i64").with_span(span)));
+            };
+            let to = if args.len() == 2 {
+                let Value::Int(ms) = &args[1] else {
+                    return Some(Err(RuntimeError::new("pty", "timeout_ms pty.wait harus i64").with_span(span)));
+                };
+                Some(*ms)
+            } else {
+                None
+            };
+            Some(
+                crate::pty::pty_wait(*id, to)
+                    .map(Value::Int)
+                    .map_err(|e| RuntimeError::new("pty", e).with_span(span)),
+            )
+        }
+        ("pty", "kill") => {
+            let Value::Int(id) = &args[0] else {
+                return Some(Err(RuntimeError::new("pty", "argumen pty.kill harus i64").with_span(span)));
+            };
+            Some(
+                crate::pty::pty_kill(*id)
+                    .map(|()| Value::Void)
+                    .map_err(|e| RuntimeError::new("pty", e).with_span(span)),
+            )
+        }
+        ("pty", "close") => {
+            let Value::Int(id) = &args[0] else {
+                return Some(Err(RuntimeError::new("pty", "argumen pty.close harus i64").with_span(span)));
+            };
+            Some(
+                crate::pty::pty_close(*id)
+                    .map(|()| Value::Void)
+                    .map_err(|e| RuntimeError::new("pty", e).with_span(span)),
             )
         }
         ("str", "split") => {
@@ -1576,6 +1965,84 @@ pub(super) fn call_namespace_sync(
                     .map_err(|msg| RuntimeError::new("crypto", msg).with_span(span)),
             )
         }
+        ("crypto", "argon2id") => {
+            let (Value::Bytes(pw), Value::Bytes(salt), Value::Int(mem_kib), Value::Int(iters), Value::Int(par), Value::Int(out_len)) =
+                (&args[0], &args[1], &args[2], &args[3], &args[4], &args[5])
+            else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.argon2id harus (Bytes, Bytes, i64, i64, i64, i64)",
+                )
+                .with_span(span)));
+            };
+            if *mem_kib <= 0 || *iters <= 0 || *par <= 0 || *out_len < 0 {
+                return Some(Err(RuntimeError::new("crypto", "parameter crypto.argon2id tidak valid").with_span(span)));
+            }
+            Some(
+                crate::kdf::argon2id(pw, salt, *mem_kib as usize, *iters as usize, *par as usize, *out_len as usize)
+                    .map(|out| Value::Bytes(Rc::new(out)))
+                    .map_err(|msg| RuntimeError::new("crypto", msg).with_span(span)),
+            )
+        }
+        ("crypto", "p256_keypair") => {
+            match crate::p256::p256_keypair() {
+                Ok((priv_hex, pub_hex)) => {
+                    let mut m = std::collections::BTreeMap::new();
+                    m.insert(
+                        crate::value::MapKey::Str("private".to_string()),
+                        Value::Str(Rc::new(priv_hex)),
+                    );
+                    m.insert(
+                        crate::value::MapKey::Str("public".to_string()),
+                        Value::Str(Rc::new(pub_hex)),
+                    );
+                    Some(Ok(Value::Map(Rc::new(m))))
+                }
+                Err(msg) => Some(Err(RuntimeError::new("crypto", msg).with_span(span))),
+            }
+        }
+        ("crypto", "p256_sign") => {
+            let (Value::Str(priv_hex), Value::Bytes(msg)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.p256_sign harus (str, Bytes)",
+                )
+                .with_span(span)));
+            };
+            Some(
+                crate::p256::p256_sign(priv_hex.as_str(), msg)
+                    .map(|sig| Value::Bytes(Rc::new(sig)))
+                    .map_err(|e| RuntimeError::new("crypto", e).with_span(span)),
+            )
+        }
+        ("crypto", "p256_verify") => {
+            let (Value::Str(pub_hex), Value::Bytes(msg), Value::Bytes(sig)) = (&args[0], &args[1], &args[2]) else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.p256_verify harus (str, Bytes, Bytes)",
+                )
+                .with_span(span)));
+            };
+            Some(
+                crate::p256::p256_verify(pub_hex.as_str(), msg, sig)
+                    .map(Value::Bool)
+                    .map_err(|e| RuntimeError::new("crypto", e).with_span(span)),
+            )
+        }
+        ("crypto", "p256_ecdh") => {
+            let (Value::Str(priv_hex), Value::Str(peer_pub_hex)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.p256_ecdh harus (str, str)",
+                )
+                .with_span(span)));
+            };
+            Some(
+                crate::p256::p256_ecdh(priv_hex.as_str(), peer_pub_hex.as_str())
+                    .map(|sec| Value::Bytes(Rc::new(sec)))
+                    .map_err(|e| RuntimeError::new("crypto", e).with_span(span)),
+            )
+        }
         ("regex", "is_match" | "match") => {
             let (Value::Str(pat), Value::Str(text)) = (&args[0], &args[1]) else {
                 return Some(Err(RuntimeError::new(
@@ -1739,6 +2206,94 @@ pub(super) fn call_namespace_sync(
                     .with_span(span),
             )),
         },
+        ("ffi", "dlopen") => {
+            let Value::Str(path) = &args[0] else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.dlopen harus str").with_span(span)));
+            };
+            #[cfg(unix)]
+            {
+                extern "C" {
+                    fn dlopen(filename: *const std::ffi::c_char, flags: i32) -> *mut std::ffi::c_void;
+                }
+                const RTLD_LAZY: i32 = 1;
+                let p_str = path.as_str();
+                let ptr = if p_str.is_empty() {
+                    unsafe { dlopen(std::ptr::null(), RTLD_LAZY) }
+                } else {
+                    let Ok(cpath) = std::ffi::CString::new(p_str) else {
+                        return Some(Err(RuntimeError::new("ffi", "path ffi.dlopen mengandung NUL").with_span(span)));
+                    };
+                    unsafe { dlopen(cpath.as_ptr(), RTLD_LAZY) }
+                };
+                Some(Ok(Value::Ptr(ptr as usize)))
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = path;
+                Some(Ok(Value::Ptr(0)))
+            }
+        }
+        ("ffi", "dlsym") => {
+            let (Value::Ptr(handle), Value::Str(sym)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.dlsym harus (Ptr, str)").with_span(span)));
+            };
+            #[cfg(unix)]
+            {
+                extern "C" {
+                    fn dlsym(handle: *mut std::ffi::c_void, symbol: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+                }
+                let Ok(csym) = std::ffi::CString::new(sym.as_str()) else {
+                    return Some(Err(RuntimeError::new("ffi", "simbol ffi.dlsym mengandung NUL").with_span(span)));
+                };
+                let h = if *handle == 0 {
+                    std::ptr::null_mut()
+                } else {
+                    *handle as *mut std::ffi::c_void
+                };
+                let ptr = unsafe { dlsym(h, csym.as_ptr()) };
+                Some(Ok(Value::Ptr(ptr as usize)))
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (handle, sym);
+                Some(Ok(Value::Ptr(0)))
+            }
+        }
+        ("ffi", "dlclose") => {
+            let Value::Ptr(handle) = &args[0] else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.dlclose harus Ptr").with_span(span)));
+            };
+            #[cfg(unix)]
+            if *handle != 0 {
+                extern "C" {
+                    fn dlclose(handle: *mut std::ffi::c_void) -> i32;
+                }
+                unsafe {
+                    let _ = dlclose(*handle as *mut std::ffi::c_void);
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = handle;
+            Some(Ok(Value::Void))
+        }
+        ("ffi", "bytes_ptr") => {
+            let Value::Bytes(b) = &args[0] else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.bytes_ptr harus Bytes").with_span(span)));
+            };
+            let addr = if b.is_empty() { 0 } else { b.as_ptr() as usize };
+            Some(Ok(Value::Ptr(addr)))
+        }
+        ("ffi", "bytes_from_ptr") => {
+            let (Value::Ptr(ptr), Value::Int(len)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.bytes_from_ptr harus (Ptr, i64)").with_span(span)));
+            };
+            if *ptr == 0 || *len <= 0 {
+                Some(Ok(Value::Bytes(Rc::new(Vec::new()))))
+            } else {
+                let slice = unsafe { std::slice::from_raw_parts(*ptr as *const u8, *len as usize) };
+                Some(Ok(Value::Bytes(Rc::new(slice.to_vec()))))
+            }
+        }
         ("ffi", "callback") => Some(Err(RuntimeError::new(
             "native_only",
             "'ffi.callback' hanya didukung oleh `mora build --native`",
@@ -2168,6 +2723,7 @@ pub(super) async fn call_namespace_eval(
             let mut follow_redirects = true;
             let mut proxy: Option<String> = None;
             let mut timeout_ms: Option<u64> = None;
+            let mut ca_bundle: Option<String> = None;
             for (k, v) in opts {
                 if k.eq_ignore_ascii_case("follow_redirects") {
                     follow_redirects = v != "false" && v != "0";
@@ -2177,6 +2733,8 @@ pub(super) async fn call_namespace_eval(
                     if let Ok(ms) = v.parse::<u64>() {
                         timeout_ms = Some(ms);
                     }
+                } else if k.eq_ignore_ascii_case("ca_bundle") && !v.is_empty() {
+                    ca_bundle = Some(v);
                 }
             }
             let body_opt = if body.is_empty() { None } else { Some(body.as_str()) };
@@ -2190,6 +2748,7 @@ pub(super) async fn call_namespace_eval(
                     follow_redirects,
                     proxy.as_deref(),
                     timeout_ms,
+                    ca_bundle.as_deref(),
                 )
                 .await
                 .map_err(|e| e.with_span(span))?;
@@ -2314,6 +2873,73 @@ pub(super) async fn call_namespace_eval(
                 }
             });
 
+            Ok(Value::Chan(ch))
+        }
+        ("pty", "output") => {
+            let Value::Int(id) = &args[0] else {
+                return Err(RuntimeError::new("pty", "argumen 'pty.output' harus i64").with_span(span));
+            };
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            crate::pty::pty_spawn_reader(*id, tx, stop.clone())
+                .map_err(|e| RuntimeError::new("pty", e).with_span(span))?;
+
+            let ch = ChanInner::new(Some(64));
+            let weak_ch = Rc::downgrade(&ch);
+            tokio::task::spawn_local(async move {
+                while let Some(chunk) = rx.recv().await {
+                    let Some(strong) = weak_ch.upgrade() else {
+                        break;
+                    };
+                    if strong.state.borrow().closed {
+                        break;
+                    }
+                    if !super::calls::chan_send_wait(&strong, Value::Bytes(Rc::new(chunk))).await {
+                        break;
+                    }
+                }
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                if let Some(strong) = weak_ch.upgrade() {
+                    strong.state.borrow_mut().closed = true;
+                    strong.recv_notify.notify_waiters();
+                    strong.send_notify.notify_waiters();
+                }
+            });
+            Ok(Value::Chan(ch))
+        }
+        ("fs", "watch") => {
+            let Value::Str(path) = &args[0] else {
+                return Err(RuntimeError::new("runtime", "argumen 'fs.watch' harus str").with_span(span));
+            };
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            crate::fs_ops::spawn_fs_watch(path.as_str(), tx, stop.clone())
+                .map_err(|e| RuntimeError::new("runtime", e).with_span(span))?;
+
+            let ch = ChanInner::new(Some(64));
+            let weak_ch = Rc::downgrade(&ch);
+            tokio::task::spawn_local(async move {
+                while let Some((kind, ev_path)) = rx.recv().await {
+                    let Some(strong) = weak_ch.upgrade() else {
+                        break;
+                    };
+                    if strong.state.borrow().closed {
+                        break;
+                    }
+                    let mut m = BTreeMap::new();
+                    m.insert(MapKey::Str("kind".to_string()), Value::Str(Rc::new(kind)));
+                    m.insert(MapKey::Str("path".to_string()), Value::Str(Rc::new(ev_path)));
+                    if !super::calls::chan_send_wait(&strong, Value::Map(Rc::new(m))).await {
+                        break;
+                    }
+                }
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                if let Some(strong) = weak_ch.upgrade() {
+                    strong.state.borrow_mut().closed = true;
+                    strong.recv_notify.notify_waiters();
+                    strong.send_notify.notify_waiters();
+                }
+            });
             Ok(Value::Chan(ch))
         }
         ("os", "signal_chan") => {

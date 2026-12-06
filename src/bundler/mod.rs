@@ -85,7 +85,7 @@ fn expr_uses_db(expr: &Expr) -> bool {
         ExprKind::Field { object, .. } => {
             matches!(&object.kind, ExprKind::Ident(ns) if ns == "db") || expr_uses_db(object)
         }
-        ExprKind::Call { callee, args } => {
+        ExprKind::Call { callee, args, .. } => {
             expr_uses_db(callee) || args.iter().any(expr_uses_db)
         }
         ExprKind::Unary { expr, .. } | ExprKind::Spawn(expr) | ExprKind::TryOp(expr) => {
@@ -186,7 +186,7 @@ fn expr_uses_https(expr: &Expr) -> bool {
             expr_uses_https(expr)
         }
         ExprKind::Binary { left, right, .. } => expr_uses_https(left) || expr_uses_https(right),
-        ExprKind::Call { callee, args } => expr_uses_https(callee) || args.iter().any(expr_uses_https),
+        ExprKind::Call { callee, args, .. } => expr_uses_https(callee) || args.iter().any(expr_uses_https),
         ExprKind::Field { object, .. } => expr_uses_https(object),
         ExprKind::Index { object, index } => expr_uses_https(object) || expr_uses_https(index),
         ExprKind::ListLit(items) => items.iter().any(expr_uses_https),

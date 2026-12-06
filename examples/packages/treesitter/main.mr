@@ -1,0 +1,14 @@
+// Official Mora Starter Package: libtree-sitter C-ABI FFI Bindings
+
+extern fn ts_parser_new() -> Ptr
+extern fn ts_parser_delete(parser: Ptr)
+extern fn ts_parser_set_language(parser: Ptr, lang: Ptr) -> bool
+
+fn is_valid_parser(p: Ptr) -> bool {
+    return !ffi.is_null(p)
+}
+
+fn main() {
+    let p = ffi.null()
+    print("ts_null=" + str(!is_valid_parser(p)))
+}

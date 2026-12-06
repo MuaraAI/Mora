@@ -722,7 +722,7 @@ pub(super) fn eval_expr<'a>(
                 eval_index_access(obj, idx_val, expr.span)
             }
             ExprKind::Spawn(inner) => match &inner.kind {
-                ExprKind::Call { callee, args } => {
+                ExprKind::Call { callee, args, .. } => {
                     eval_spawn_call(shared, callee, args, env, inner.span).await
                 }
                 ExprKind::EnumCtor { .. } => {
@@ -778,7 +778,7 @@ pub(super) fn eval_expr<'a>(
                 let val = eval_expr(shared, inner, env).await?;
                 apply_try_op(val, env, expr.span)
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 eval_call(shared, callee, args, env, expr.span).await
             }
         }

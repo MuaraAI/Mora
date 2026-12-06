@@ -158,6 +158,7 @@ impl<'a> Checker<'a> {
                 name,
                 name_span,
                 fields,
+                ..
             } => {
                 let target_name = if name == "Self" {
                     if let Some(ref target) = self.current_impl_target {
@@ -579,6 +580,7 @@ impl<'a> Checker<'a> {
                 variant_span,
                 args,
                 has_parens,
+                ..
             } => {
                 let target_name = if enum_name == "Self" {
                     if let Some(ref target) = self.current_impl_target {
@@ -727,7 +729,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 self.check_call(callee, args, expr.span, expected, ctx)
             }
         }

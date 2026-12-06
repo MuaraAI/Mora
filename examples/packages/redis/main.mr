@@ -1,0 +1,22 @@
+// Official Mora Starter Package: Redis RESP2/RESP3 Wire-Protocol Client
+
+fn resp_encode_command(parts: list[str]) -> Bytes {
+    var frame = "*" + str(len(parts)) + "\r\n"
+    for p in parts {
+        frame = frame + "$" + str(len(p)) + "\r\n" + p + "\r\n"
+    }
+    return bytes.from_str(frame)
+}
+
+fn redis_ping(addr: str) -> str {
+    let conn = net.tcp_connect(addr)
+    let _ = conn.write_bytes(resp_encode_command(["PING"]))
+    let rep = conn.read_line().unwrap_or("")
+    conn.close()
+    return rep
+}
+
+fn main() {
+    let cmd = resp_encode_command(["SET", "mora:k", "v1"])
+    print("redis_resp_len=" + str(len(cmd)))
+}

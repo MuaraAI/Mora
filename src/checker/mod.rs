@@ -70,8 +70,9 @@ fn check_with_options(
     program: Program,
     record_lsp_info: bool,
 ) -> Result<CheckedProgram, Vec<Diagnostic>> {
+    let (program, bound_checks) = crate::monomorph::monomorphize_program(source, program)?;
     let mut checker = Checker::new(source, record_lsp_info);
-    checker.check_program(&program);
+    checker.check_program(&program, &bound_checks);
     if checker.errors.is_empty() {
         Ok(CheckedProgram {
             program,
@@ -93,6 +94,8 @@ struct Checker<'a> {
     record_lsp_info: bool,
     schemas: HashMap<String, SchemaDef>,
     enums: HashMap<String, EnumDef>,
+    traits: HashMap<String, TraitDecl>,
+    trait_impls: HashSet<(String, String)>,
     functions: HashMap<String, FnSig>,
     method_receivers: HashMap<String, SelfKind>,
     fn_sig_syms: HashMap<String, HashSet<String>>,
@@ -111,6 +114,8 @@ impl<'a> Checker<'a> {
             record_lsp_info,
             schemas: HashMap::new(),
             enums: HashMap::new(),
+            traits: HashMap::new(),
+            trait_impls: HashSet::new(),
             functions: HashMap::new(),
             method_receivers: HashMap::new(),
             fn_sig_syms: HashMap::new(),
@@ -270,7 +275,11 @@ impl<'a> Checker<'a> {
         )
     }
 
-    fn check_program(&mut self, program: &Program) {
+    fn check_program(
+        &mut self,
+        program: &Program,
+        bound_checks: &[crate::monomorph::TraitBoundCheck],
+    ) {
         // Register schema and enum names first so mutual and forward references can resolve.
         let mut schema_decls = Vec::new();
         let mut enum_decls = Vec::new();
@@ -354,6 +363,30 @@ impl<'a> Checker<'a> {
                         },
                     );
                     enum_decls.push(e);
+                }
+                Item::Trait(tr) => {
+                    if Self::is_reserved_builtin(&tr.name) {
+                        self.error(
+                            codes::E0309_DUPLICATE_DECL,
+                            tr.name_span,
+                            format!("nama trait '{}' bentrok dengan nama bawaan bahasa", tr.name),
+                            None,
+                        );
+                        continue;
+                    }
+                    if self.schemas.contains_key(&tr.name)
+                        || self.enums.contains_key(&tr.name)
+                        || self.traits.contains_key(&tr.name)
+                    {
+                        self.error(
+                            codes::E0309_DUPLICATE_DECL,
+                            tr.name_span,
+                            format!("nama '{}' sudah dideklarasikan sebelumnya", tr.name),
+                            None,
+                        );
+                        continue;
+                    }
+                    self.traits.insert(tr.name.clone(), tr.clone());
                 }
                 Item::Impl(imp) => impl_decls.push(imp),
                 Item::Fn(f) => fn_decls.push(f),
@@ -701,8 +734,92 @@ impl<'a> Checker<'a> {
                     },
                 );
             }
+            if let Some(ref trait_name) = imp.trait_name {
+                let trait_span = imp.trait_span.unwrap_or(imp.span);
+                if let Some(tr) = self.traits.get(trait_name).cloned() {
+                    let mut all_ok = true;
+                    for req_m in &tr.methods {
+                        let mkey = impl_method_key(&imp.target, &req_m.name);
+                        let Some(impl_sig) = self.functions.get(&mkey).cloned() else {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                imp.span,
+                                format!(
+                                    "impl '{}' untuk '{}' tidak mengimplementasikan method '{}' dari trait '{}'",
+                                    trait_name, imp.target, req_m.name, trait_name
+                                ),
+                                None,
+                            );
+                            all_ok = false;
+                            continue;
+                        };
+                        let impl_self = self
+                            .method_receivers
+                            .get(&mkey)
+                            .copied()
+                            .unwrap_or(SelfKind::None);
+                        if impl_self != req_m.self_kind {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                imp.span,
+                                format!(
+                                    "method '{}::{}' memiliki modifier 'self' yang tidak cocok dengan trait '{}'",
+                                    imp.target, req_m.name, trait_name
+                                ),
+                                None,
+                            );
+                            all_ok = false;
+                        }
+                        let mut req_sig_syms = HashSet::new();
+                        let mut req_params = Vec::new();
+                        for p in &req_m.params {
+                            if let Some(ty) = self.resolve_sig_param_type(&p.ty, &mut req_sig_syms) {
+                                req_params.push(ty);
+                            }
+                        }
+                        let req_ret = match &req_m.return_type {
+                            Some(rt) => self
+                                .resolve_sig_return_type(rt, &req_sig_syms)
+                                .unwrap_or(Type::Void),
+                            None => Type::Void,
+                        };
+                        if impl_sig.params.len() != req_params.len()
+                            || impl_sig
+                                .params
+                                .iter()
+                                .zip(req_params.iter())
+                                .any(|((_, a), b)| a != b)
+                            || impl_sig.return_type != req_ret
+                        {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                imp.span,
+                                format!(
+                                    "signature method '{}::{}' tidak sesuai dengan deklarasi di trait '{}'",
+                                    imp.target, req_m.name, trait_name
+                                ),
+                                None,
+                            );
+                            all_ok = false;
+                        }
+                    }
+                    if all_ok {
+                        self.trait_impls
+                            .insert((imp.target.clone(), trait_name.clone()));
+                    }
+                } else {
+                    self.error(
+                        codes::E0307_UNDEFINED_SYMBOL,
+                        trait_span,
+                        format!("trait '{}' tidak ditemukan", trait_name),
+                        None,
+                    );
+                }
+            }
             self.current_impl_target = None;
         }
+
+        self.check_trait_bounds(bound_checks);
 
         for f in fn_decls {
             if let (Some(sig), Some(sig_syms)) = (
@@ -752,6 +869,40 @@ impl<'a> Checker<'a> {
                 loop_depth: 0,
             };
             self.check_block(&t.body, &mut ctx, false);
+        }
+    }
+
+    fn check_trait_bounds(&mut self, bound_checks: &[crate::monomorph::TraitBoundCheck]) {
+        for bc in bound_checks {
+            if !self.traits.contains_key(&bc.trait_name) {
+                self.error(
+                    codes::E0307_UNDEFINED_SYMBOL,
+                    bc.span,
+                    format!("trait '{}' pada trait bound tidak ditemukan", bc.trait_name),
+                    None,
+                );
+                continue;
+            }
+            if let Some(ty) = self.resolve_schema_type(&bc.concrete_ty) {
+                let type_name = match &ty {
+                    Type::Schema(n) | Type::Enum(n) => n.clone(),
+                    other => other.to_string(),
+                };
+                if !self
+                    .trait_impls
+                    .contains(&(type_name.clone(), bc.trait_name.clone()))
+                {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        bc.span,
+                        format!(
+                            "tipe '{}' tidak mengimplementasikan trait '{}'",
+                            type_name, bc.trait_name
+                        ),
+                        None,
+                    );
+                }
+            }
         }
     }
 
@@ -959,6 +1110,15 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Tensor(out))
             }
+            TypeAnn::Generic(name, _, sp) => {
+                self.error(
+                    codes::E0307_UNDEFINED_SYMBOL,
+                    *sp,
+                    format!("tipe generik '{}' belum terspesialisasi", name),
+                    None,
+                );
+                None
+            }
             TypeAnn::Named(name, sp) => self.resolve_named_type(name, *sp),
         }
     }
@@ -1019,6 +1179,15 @@ impl<'a> Checker<'a> {
                     out.push(self.resolve_sig_param_dim(d, sig_syms)?);
                 }
                 Some(Type::Tensor(out))
+            }
+            TypeAnn::Generic(name, _, sp) => {
+                self.error(
+                    codes::E0307_UNDEFINED_SYMBOL,
+                    *sp,
+                    format!("tipe generik '{}' belum terspesialisasi", name),
+                    None,
+                );
+                None
             }
             TypeAnn::Named(name, sp) => self.resolve_named_type(name, *sp),
         }
@@ -1081,6 +1250,15 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Tensor(out))
             }
+            TypeAnn::Generic(name, _, sp) => {
+                self.error(
+                    codes::E0307_UNDEFINED_SYMBOL,
+                    *sp,
+                    format!("tipe generik '{}' belum terspesialisasi", name),
+                    None,
+                );
+                None
+            }
             TypeAnn::Named(name, sp) => self.resolve_named_type(name, *sp),
         }
     }
@@ -1142,6 +1320,15 @@ impl<'a> Checker<'a> {
                     out.push(self.resolve_body_dim(d, sig_syms, runtime_syms)?);
                 }
                 Some(Type::Tensor(out))
+            }
+            TypeAnn::Generic(name, _, sp) => {
+                self.error(
+                    codes::E0307_UNDEFINED_SYMBOL,
+                    *sp,
+                    format!("tipe generik '{}' belum terspesialisasi", name),
+                    None,
+                );
+                None
             }
             TypeAnn::Named(name, sp) => self.resolve_named_type(name, *sp),
         }

@@ -504,6 +504,36 @@ impl fmt::Display for IrInstr {
                 let a: Vec<String> = args.iter().map(|r| r.to_string()).collect();
                 write!(f, "{} = FS_{}({}) [{}]", dst, op, a.join(", "), region)
             }
+            IrInstr::TermOp {
+                dst,
+                op,
+                args,
+                region,
+                ..
+            } => {
+                let a: Vec<String> = args.iter().map(|r| r.to_string()).collect();
+                write!(f, "{} = TERM_{}({}) [{}]", dst, op, a.join(", "), region)
+            }
+            IrInstr::PtyOp {
+                dst,
+                op,
+                args,
+                region,
+                ..
+            } => {
+                let a: Vec<String> = args.iter().map(|r| r.to_string()).collect();
+                write!(f, "{} = PTY_{}({}) [{}]", dst, op, a.join(", "), region)
+            }
+            IrInstr::SysAiOp {
+                dst,
+                op,
+                args,
+                region,
+                ..
+            } => {
+                let a: Vec<String> = args.iter().map(|r| r.to_string()).collect();
+                write!(f, "{} = {}({}) [{}]", dst, op, a.join(", "), region)
+            }
             IrInstr::OsArgs { dst } => write!(f, "{} = OS_ARGS()", dst),
             IrInstr::OsExit { code } => write!(f, "OS_EXIT {}", code),
             IrInstr::OsPid { dst } => write!(f, "{} = OS_PID()", dst),
@@ -654,6 +684,12 @@ impl fmt::Display for IrInstr {
                 region,
                 ..
             } => write!(f, "{} = HTTP_MAKE_RESPONSE({}, {}) [{}]", dst, status, body, region),
+            IrInstr::HttpSseResponse {
+                dst,
+                events,
+                region,
+                ..
+            } => write!(f, "{} = HTTP_SSE_RESPONSE({}) [{}]", dst, events, region),
             IrInstr::HttpServe {
                 addr, handler_fn, ..
             } => write!(f, "HTTP_SERVE({}, {})", addr, handler_fn),
@@ -779,9 +815,10 @@ impl fmt::Display for IrInstr {
                 let a: Vec<String> = args.iter().map(|(r, _)| r.to_string()).collect();
                 write!(f, "{} = EXTERN_CALL {}({}) -> {}", dst, func, a.join(", "), ret_ty)
             }
-            IrInstr::FfiOp { dst, op, arg } => match arg {
-                Some(r) => write!(f, "{} = FFI_{}({})", dst, op, r),
-                None => write!(f, "{} = FFI_{}()", dst, op),
+            IrInstr::FfiOp { dst, op, arg, arg2 } => match (arg, arg2) {
+                (Some(r1), Some(r2)) => write!(f, "{} = FFI_{}({}, {})", dst, op, r1, r2),
+                (Some(r1), None) => write!(f, "{} = FFI_{}({})", dst, op, r1),
+                _ => write!(f, "{} = FFI_{}()", dst, op),
             },
             IrInstr::FfiCallback { dst, func, ret_ty, .. } => {
                 write!(f, "{} = FFI_CALLBACK({}) -> {}", dst, func, ret_ty)

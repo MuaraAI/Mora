@@ -380,6 +380,15 @@ impl Encoder {
                 self.write_u8(20);
                 self.write_span(*sp);
             }
+            TypeAnn::Generic(name, args, sp) => {
+                self.write_u8(26);
+                self.write_str(name)?;
+                self.write_usize(args.len());
+                for a in args {
+                    self.write_type_ann(a)?;
+                }
+                self.write_span(*sp);
+            }
         }
         Ok(())
     }
@@ -620,6 +629,7 @@ impl Encoder {
                 name,
                 name_span,
                 fields,
+                ..
             } => {
                 self.write_u8(7);
                 self.write_str(name)?;
@@ -670,7 +680,7 @@ impl Encoder {
                 self.write_expr(left)?;
                 self.write_expr(right)?;
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 self.write_u8(11);
                 self.write_expr(callee)?;
                 self.write_usize(args.len());
@@ -704,6 +714,7 @@ impl Encoder {
                 variant_span,
                 args,
                 has_parens,
+                ..
             } => {
                 self.write_u8(15);
                 self.write_str(enum_name)?;
@@ -922,6 +933,12 @@ impl Encoder {
                     self.write_span(v.span);
                 }
                 self.write_span(en.span);
+            }
+            Item::Trait(tr) => {
+                self.write_u8(7);
+                self.write_str(&tr.name)?;
+                self.write_span(tr.name_span);
+                self.write_span(tr.span);
             }
             Item::Impl(imp) => {
                 self.write_u8(6);
@@ -1266,6 +1283,15 @@ impl<'a> Decoder<'a> {
             23 => Ok(TypeAnn::UdpSocket(self.read_span()?)),
             24 => Ok(TypeAnn::WsListener(self.read_span()?)),
             25 => Ok(TypeAnn::WsConn(self.read_span()?)),
+            26 => {
+                let name = self.read_str()?;
+                let count = self.read_count()?;
+                let mut args = Vec::with_capacity(count.min(256));
+                for _ in 0..count {
+                    args.push(self.read_type_ann(depth + 1)?);
+                }
+                Ok(TypeAnn::Generic(name, args, self.read_span()?))
+            }
             tag => Err(format!("tag TypeAnn bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1453,6 +1479,7 @@ impl<'a> Decoder<'a> {
                 ExprKind::StructLit {
                     name,
                     name_span,
+                    type_args: Vec::new(),
                     fields,
                 }
             }
@@ -1505,7 +1532,7 @@ impl<'a> Decoder<'a> {
                 for _ in 0..count {
                     args.push(self.read_expr(depth + 1)?);
                 }
-                ExprKind::Call { callee, args }
+                ExprKind::Call { callee, type_args: Vec::new(), args }
             }
             12 => ExprKind::Field {
                 object: Box::new(self.read_expr(depth + 1)?),
@@ -1531,6 +1558,7 @@ impl<'a> Decoder<'a> {
                 ExprKind::EnumCtor {
                     enum_name,
                     enum_span,
+                    type_args: Vec::new(),
                     variant,
                     variant_span,
                     args,
@@ -1655,6 +1683,7 @@ impl<'a> Decoder<'a> {
                 Ok(Item::Schema(SchemaDecl {
                     name,
                     name_span,
+                    type_params: Vec::new(),
                     fields,
                     span,
                 }))
@@ -1677,6 +1706,7 @@ impl<'a> Decoder<'a> {
                 Ok(Item::Fn(FnDecl {
                     name,
                     name_span,
+                    type_params: Vec::new(),
                     params,
                     return_type,
                     body,
@@ -1771,6 +1801,7 @@ impl<'a> Decoder<'a> {
                         func: FnDecl {
                             name,
                             name_span,
+                            type_params: Vec::new(),
                             params,
                             return_type,
                             body,
@@ -1780,12 +1811,22 @@ impl<'a> Decoder<'a> {
                 }
                 let span = self.read_span()?;
                 Ok(Item::Impl(ImplDecl {
+                    trait_name: None,
+                    trait_span: None,
+                    type_params: Vec::new(),
                     target,
                     target_span,
+                    target_type_args: Vec::new(),
                     methods,
                     span,
                 }))
             }
+            7 => Ok(Item::Trait(crate::ast::TraitDecl {
+                name: self.read_str()?,
+                name_span: self.read_span()?,
+                methods: Vec::new(),
+                span: self.read_span()?,
+            })),
             tag => Err(format!("tag Item bundle V2 tidak valid: {}", tag)),
         }
     }

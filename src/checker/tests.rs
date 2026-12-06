@@ -2140,3 +2140,302 @@ fn main() {
             codes::E0306_TYPE_MISMATCH
         );
     }
+
+    #[test]
+    fn http_sse_response_typecheck() {
+        let src = r#"
+fn handler(req: Request) -> Response {
+    let ch: chan[map[str, str]] = chan(4)
+    if req.path == "/a" {
+        return http.sse_response(ch)
+    }
+    if req.path == "/b" {
+        return http.sse_response(ch, 200)
+    }
+    return http.sse_response(ch, 200, {"X-Stream": "1"})
+}
+
+fn main() {
+    http.serve("127.0.0.1:0", handler)
+}
+"#;
+        assert!(check_code(src).is_ok(), "http.sse_response should typecheck");
+
+        let bad_arity = "fn main() { let _x = http.sse_response() }\n";
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_chan = "fn main() { let _x = http.sse_response(\"not-chan\") }\n";
+        assert_eq!(
+            check_code(bad_chan).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }
+
+    #[test]
+    fn argon2id_and_p256_typecheck() {
+        let src = r#"
+fn main() {
+    let dk: Bytes = crypto.argon2id(bytes.from_str("pw"), bytes.from_str("salt"), 32, 2, 1, 32)
+    let kp: map[str, str] = crypto.p256_keypair()
+    let sig: Bytes = crypto.p256_sign(kp["private"], dk)
+    let ok: bool = crypto.p256_verify(kp["public"], dk, sig)
+    let sec: Bytes = crypto.p256_ecdh(kp["private"], kp["public"])
+    print(str(ok) + ":" + str(len(sec)))
+}
+"#;
+        assert!(check_code(src).is_ok(), "argon2id and p256 should typecheck");
+
+        let bad_arity = "fn main() { let _x = crypto.p256_keypair(1) }\n";
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_type = "fn main() { let _x = crypto.p256_sign(123, bytes.from_str(\"hi\")) }\n";
+        assert_eq!(
+            check_code(bad_type).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }
+
+    #[test]
+    fn term_and_fs_watch_walk_typecheck() {
+        let src = r#"
+fn main() {
+    let tty: bool = term.is_tty()
+    let sz: list[i64] = term.size()
+    let raw_ok: bool = term.enable_raw()
+    term.disable_raw()
+    term.enter_alt_screen()
+    term.leave_alt_screen()
+    let ev: Option[map[str, str]] = term.read_event(5)
+    let files1: list[str] = fs.walk_parallel(".")
+    let files2: list[str] = fs.walk_parallel(".", 2)
+    let w: chan[map[str, str]] = fs.watch(".")
+    w.close()
+    print(str(tty) + str(len(sz)) + str(raw_ok) + str(ev.is_none()) + str(len(files1)) + str(len(files2)))
+}
+"#;
+        assert!(check_code(src).is_ok(), "term and fs.watch/walk_parallel should typecheck");
+
+        let bad_arity = "fn main() { let _x = fs.watch() }\n";
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_type = "fn main() { let _x = term.read_event(\"5\") }\n";
+        assert_eq!(
+            check_code(bad_type).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }
+
+    #[test]
+    fn pty_namespace_typecheck() {
+        let src = r#"
+fn main() {
+    let p: i64 = pty.spawn("sh", ["-c", "echo hi"], 80, 24)
+    let _pid: i64 = pty.pid(p)
+    let _alive: bool = pty.is_alive(p)
+    let _kids: list[i64] = pty.child_pids(p)
+    let _ok: bool = pty.resize(p, 100, 30)
+    let _n1: i64 = pty.write(p, bytes.from_str("a"))
+    let _n2: i64 = pty.write_str(p, "b\n")
+    let _r: Option[Bytes] = pty.read(p, 64, 10)
+    let _ch: chan[Bytes] = pty.output(p)
+    let _ec: i64 = pty.wait(p, 1000)
+    pty.kill(p)
+    pty.close(p)
+}
+"#;
+        assert!(check_code(src).is_ok(), "pty namespace should typecheck");
+
+        let bad_arity = "fn main() { let _x = pty.spawn(\"sh\") }\n";
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_type = "fn main() { let _x = pty.pid(\"bad\") }\n";
+        assert_eq!(
+            check_code(bad_type).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }
+
+    #[test]
+    fn sys_ai_mmap_safetensors_tok_typecheck() {
+        let src = r#"
+fn main() {
+    let hw: map[str, str] = sys.hardware()
+    let raw: Bytes = fs.mmap("model.safetensors")
+    safetensors.save("m.safetensors", {"w": "U8"}, {"w": [2]}, {"w": bytes.from_list([1, 2])})
+    let hdr: str = safetensors.read_header("m.safetensors")
+    let wb: Bytes = safetensors.load_bytes("m.safetensors", "w")
+    let vocab: map[str, i64] = {"h": 0, "i": 1, "hi": 2}
+    let ids: list[i64] = tok.encode("hi", vocab, ["h i"])
+    let dec: str = tok.decode(ids, vocab)
+    print(hw["os"] + hdr + dec + str(len(raw)) + str(len(wb)))
+}
+"#;
+        assert!(check_code(src).is_ok(), "sys, mmap, safetensors, tok should typecheck");
+
+        let bad_arity = "fn main() { let _x = sys.hardware(1) }\n";
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_type = "fn main() { let _x = fs.mmap(123) }\n";
+        assert_eq!(
+            check_code(bad_type).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }
+
+    #[test]
+    fn ffi_dlopen_and_bytes_ptr_typecheck() {
+        let src = r#"
+fn main() {
+    let h: Ptr = ffi.dlopen("")
+    let s: Ptr = ffi.dlsym(h, "strlen")
+    let b: Bytes = bytes.from_str("hello")
+    let p: Ptr = ffi.bytes_ptr(b)
+    let b2: Bytes = ffi.bytes_from_ptr(p, len(b))
+    ffi.dlclose(h)
+    print(str(!ffi.is_null(s)) + "|" + b2.to_str())
+}
+"#;
+        assert!(check_code(src).is_ok(), "ffi.dlopen and bytes_ptr should typecheck");
+
+        let bad_arity = "fn main() { let _x = ffi.dlopen() }\n";
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_type = "fn main() { let _x = ffi.bytes_ptr(\"not-bytes\") }\n";
+        assert_eq!(
+            check_code(bad_type).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }
+
+    #[test]
+    fn traits_and_generics_typecheck() {
+        let valid_src = r#"
+trait Printable {
+    fn render(self) -> str
+}
+
+schema User {
+    name: str,
+}
+
+impl Printable for User {
+    fn render(self) -> str {
+        return "User(" + self.name + ")"
+    }
+}
+
+schema Box[T] {
+    value: T,
+}
+
+impl[T] Box[T] {
+    fn new(v: T) -> Box[T] {
+        return Box[T] { value: v }
+    }
+    fn get(self) -> T {
+        return self.value
+    }
+}
+
+impl[T: Printable] Printable for Box[T] {
+    fn render(self) -> str {
+        return "Box[" + self.value.render() + "]"
+    }
+}
+
+fn identity[T](x: T) -> T {
+    return x
+}
+
+fn render_twice[T: Printable](x: T) -> str {
+    return x.render() + "|" + x.render()
+}
+
+fn main() {
+    let u = User { name: "Ada" }
+    let b1: Box[i64] = Box[i64]::new(42)
+    let b2: Box[User] = Box[User] { value: u }
+    let n: i64 = identity[i64](b1.get())
+    print(str(n) + "|" + b2.render() + "|" + render_twice[User](u))
+}
+"#;
+        assert!(check_code(valid_src).is_ok(), "traits and generics should typecheck");
+
+        let missing_method = r#"
+trait Printable {
+    fn render(self) -> str
+    fn tag(self) -> str
+}
+schema S { x: i64 }
+impl Printable for S {
+    fn render(self) -> str { return "s" }
+}
+fn main() {}
+"#;
+        assert_eq!(
+            check_code(missing_method).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let mismatch_sig = r#"
+trait Printable {
+    fn render(self) -> str
+}
+schema S { x: i64 }
+impl Printable for S {
+    fn render(self) -> i64 { return self.x }
+}
+fn main() {}
+"#;
+        assert_eq!(
+            check_code(mismatch_sig).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let unsatisfied_bound = r#"
+trait Printable {
+    fn render(self) -> str
+}
+schema Plain { x: i64 }
+fn show[T: Printable](v: T) -> str {
+    return v.render()
+}
+fn main() {
+    let p = Plain { x: 1 }
+    print(show[Plain](p))
+}
+"#;
+        assert_eq!(
+            check_code(unsatisfied_bound).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let bad_arity = r#"
+schema Box[T] { value: T }
+fn main() {
+    let _b = Box[i64, str] { value: 1 }
+}
+"#;
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }

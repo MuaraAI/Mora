@@ -51,6 +51,7 @@ pub fn compile_native_with_report(
     let use_store = !opts.no_cache
         && !store::cache_disabled_by_env()
         && !opts.emit_c_only
+        && !opts.staticlib
         && opts.emit_header.is_none()
         && opts.emit_gpu.is_none()
         && !opts.gpu.is_enabled();
@@ -96,7 +97,8 @@ pub fn compile_native_with_report(
     let checked = crate::check_loaded_fast(&src_file).map_err(BuildError::Diagnostics)?;
     let check_ms = t_check.elapsed().as_secs_f64() * 1000.0;
 
-    if !opts.shared && !checked.functions.contains_key("main") {
+    let is_lib = opts.shared || opts.staticlib;
+    if !is_lib && !checked.functions.contains_key("main") {
         return Err(BuildError::Diagnostics(vec![Diagnostic {
             code: codes::E0307_UNDEFINED_SYMBOL.to_string(),
             severity: Severity::Error,
@@ -108,7 +110,7 @@ pub fn compile_native_with_report(
             end_col: 1,
             snippet: String::new(),
             help: Some(
-                "tambahkan `fn main() { ... }` atau gunakan flag `--shared` untuk library C"
+                "tambahkan `fn main() { ... }` atau gunakan flag `--shared` / `--staticlib` untuk library C"
                     .to_string(),
             ),
         }]));
@@ -133,6 +135,8 @@ pub fn compile_native_with_report(
         }
         let unsupported_reason = if opts.shared {
             Some("--shared")
+        } else if opts.staticlib {
+            Some("--staticlib")
         } else if !opts.links.is_empty() {
             Some("--link eksternal")
         } else if opts.gpu.is_enabled() {
@@ -260,7 +264,7 @@ pub fn compile_native_with_report(
         if needs_http && !has_link_named(&effective_links, "winhttp") {
             effective_links.push("winhttp".to_string());
         }
-    } else if needs_http && !has_link_named(&effective_links, "dl") {
+    } else if (needs_http || super::sys_types::program_uses_dl(&ir)) && !has_link_named(&effective_links, "dl") {
         effective_links.push("-ldl".to_string());
     }
     if needs_sqlite {
@@ -293,7 +297,7 @@ pub fn compile_native_with_report(
         );
     }
 
-    if !opts.gpu.is_enabled() {
+    if !opts.gpu.is_enabled() && !opts.staticlib {
         let rt_obj =
             ensure_cached_runtime_obj(&cc_bin, is_msvc, is_windows, opts.shared, opts.portable)?;
         let t_emit = std::time::Instant::now();
@@ -336,23 +340,27 @@ pub fn compile_native_with_report(
     }
 
     let t_emit = std::time::Instant::now();
-    let c_code = emit_c99_with_options(&ir, opts.shared, opts.gpu);
+    let c_code = emit_c99_with_options(&ir, is_lib, opts.gpu);
     let emit_ms = t_emit.elapsed().as_secs_f64() * 1000.0;
 
     let t_cc = std::time::Instant::now();
-    invoke_c_compiler_with(
-        &cc_bin,
-        is_msvc,
-        is_windows,
-        &c_code,
-        output_path,
-        opts.shared,
-        opts.portable,
-        opts.fast,
-        opts.gui,
-        &effective_links,
-        opts.gpu,
-    )?;
+    if opts.staticlib {
+        compile_staticlib(&cc_bin, is_msvc, is_windows, &c_code, output_path)?;
+    } else {
+        invoke_c_compiler_with(
+            &cc_bin,
+            is_msvc,
+            is_windows,
+            &c_code,
+            output_path,
+            opts.shared,
+            opts.portable,
+            opts.fast,
+            opts.gui,
+            &effective_links,
+            opts.gpu,
+        )?;
+    }
     if opts.timings {
         eprintln!(
             "timings: load={:.2}ms check={:.2}ms ir={:.2}ms arena={:.2}ms emit_c={:.2}ms cc={:.2}ms total={:.2}ms",
@@ -1029,5 +1037,74 @@ pub(super) fn invoke_c_compiler(
         links,
         gpu,
     )
+}
+
+fn compile_staticlib(
+    cc_bin: &str,
+    is_msvc: bool,
+    is_windows: bool,
+    c_code: &str,
+    output_path: &Path,
+) -> Result<(), BuildError> {
+    let seq = TMP_C_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let tmp_c = std::env::temp_dir().join(format!("mora_staticlib_{}_{}.c", pid, seq));
+    let obj_ext = if is_msvc { "obj" } else { "o" };
+    let tmp_obj = std::env::temp_dir().join(format!("mora_staticlib_{}_{}.{}", pid, seq, obj_ext));
+    std::fs::write(&tmp_c, c_code)
+        .map_err(|e| BuildError::Io(format!("gagal menulis C99 sementara: {}", e)))?;
+
+    let mut cc_cmd = std::process::Command::new(cc_bin);
+    if is_msvc {
+        cc_cmd
+            .arg("/nologo")
+            .arg("/O2")
+            .arg("/c")
+            .arg(&tmp_c)
+            .arg(format!("/Fo:{}", tmp_obj.display()));
+    } else {
+        cc_cmd.arg("-O2").arg("-std=c99").arg("-c");
+        if !is_windows {
+            cc_cmd.arg("-fPIC");
+        }
+        cc_cmd.arg(&tmp_c).arg("-o").arg(&tmp_obj);
+    }
+    let cc_out = cc_cmd.output().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_c);
+        BuildError::Io(format!("gagal menjalankan compiler C '{}': {}", cc_bin, e))
+    })?;
+    let _ = std::fs::remove_file(&tmp_c);
+    if !cc_out.status.success() {
+        let _ = std::fs::remove_file(&tmp_obj);
+        return Err(BuildError::Io(format!(
+            "kompilasi objek staticlib gagal: {}",
+            String::from_utf8_lossy(&cc_out.stderr)
+        )));
+    }
+
+    let _ = std::fs::remove_file(output_path);
+    let mut ar_cmd = if is_msvc {
+        let mut c = std::process::Command::new("lib");
+        c.arg("/NOLOGO")
+            .arg(format!("/OUT:{}", output_path.display()))
+            .arg(&tmp_obj);
+        c
+    } else {
+        let mut c = std::process::Command::new("ar");
+        c.arg("rcs").arg(output_path).arg(&tmp_obj);
+        c
+    };
+    let ar_out = ar_cmd.output().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_obj);
+        BuildError::Io(format!("gagal menjalankan archiver staticlib: {}", e))
+    })?;
+    let _ = std::fs::remove_file(&tmp_obj);
+    if !ar_out.status.success() {
+        return Err(BuildError::Io(format!(
+            "pengarsipan staticlib gagal: {}",
+            String::from_utf8_lossy(&ar_out.stderr)
+        )));
+    }
+    Ok(())
 }
 

@@ -112,6 +112,7 @@ impl<'a> Parser<'a> {
                 TokenKind::Fn
                     | TokenKind::Schema
                     | TokenKind::Enum
+                    | TokenKind::Trait
                     | TokenKind::Impl
                     | TokenKind::Extern
                     | TokenKind::Import
@@ -207,6 +208,13 @@ impl<'a> Parser<'a> {
                         self.synchronize_top_level();
                     }
                 }
+                TokenKind::Trait => {
+                    if let Some(tr) = self.parse_trait() {
+                        items.push(Item::Trait(tr));
+                    } else {
+                        self.synchronize_top_level();
+                    }
+                }
                 TokenKind::Impl => {
                     if let Some(imp) = self.parse_impl() {
                         items.push(Item::Impl(imp));
@@ -241,7 +249,7 @@ impl<'a> Parser<'a> {
                         codes::E0201_SYNTAX_ERROR,
                         tok.span,
                         format!(
-                            "di level top-level hanya boleh 'import', 'fn', 'extern fn', 'schema', 'enum', 'impl', atau 'test', ditemukan {}",
+                            "di level top-level hanya boleh 'import', 'fn', 'extern fn', 'schema', 'enum', 'trait', 'impl', atau 'test', ditemukan {}",
                             tok.kind.describe()
                         ),
                         Some("bungkus kode eksekusi di dalam `fn main() { ... }` atau `test \"nama\" { ... }`"),
@@ -280,9 +288,118 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_type_params(&mut self) -> Option<Vec<TypeParam>> {
+        if self.current().kind != TokenKind::LBracket {
+            return Some(Vec::new());
+        }
+        let open = self.bump(); // '['
+        let mut params = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.current().kind == TokenKind::RBracket {
+                let close = self.bump();
+                if params.is_empty() {
+                    self.error(
+                        codes::E0202_EXPECTED_ELEMENT,
+                        open.span.merge(close.span),
+                        "daftar parameter tipe generik '[...]' tidak boleh kosong",
+                        None,
+                    );
+                    return None;
+                }
+                return Some(params);
+            }
+            let (name, name_span) = self.expect_ident("nama parameter tipe generik")?;
+            let mut bounds = Vec::new();
+            let mut end_span = name_span;
+            if self.current().kind == TokenKind::Colon {
+                self.bump(); // ':'
+                loop {
+                    let (bname, bspan) = self.expect_ident("nama trait bound")?;
+                    bounds.push((bname, bspan));
+                    end_span = bspan;
+                    if self.current().kind == TokenKind::Plus {
+                        self.bump();
+                        continue;
+                    }
+                    break;
+                }
+            }
+            params.push(TypeParam {
+                name,
+                name_span,
+                bounds,
+                span: name_span.merge(end_span),
+            });
+            self.skip_newlines();
+            if self.current().kind == TokenKind::Comma {
+                self.bump();
+                continue;
+            } else if self.current().kind == TokenKind::RBracket {
+                self.bump();
+                return Some(params);
+            } else {
+                let tok = self.current().clone();
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!(
+                        "mengharapkan ',' atau ']' pada parameter tipe generik, ditemukan {}",
+                        tok.kind.describe()
+                    ),
+                    None,
+                );
+                return None;
+            }
+        }
+    }
+
+    fn parse_type_args_list(&mut self) -> Option<(Vec<TypeAnn>, Span)> {
+        let open = self.expect_kind(TokenKind::LBracket, "'['", false)?;
+        let mut args = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.current().kind == TokenKind::RBracket {
+                let close = self.bump();
+                if args.is_empty() {
+                    self.error(
+                        codes::E0202_EXPECTED_ELEMENT,
+                        open.span.merge(close.span),
+                        "daftar argumen tipe '[...]' tidak boleh kosong",
+                        None,
+                    );
+                    return None;
+                }
+                return Some((args, close.span));
+            }
+            args.push(self.parse_type_ann()?);
+            self.skip_newlines();
+            if self.current().kind == TokenKind::Comma {
+                self.bump();
+                continue;
+            } else if self.current().kind == TokenKind::RBracket {
+                let close = self.bump();
+                return Some((args, close.span));
+            } else {
+                let tok = self.current().clone();
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!(
+                        "mengharapkan ',' atau ']' pada argumen tipe, ditemukan {}",
+                        tok.kind.describe()
+                    ),
+                    None,
+                );
+                return None;
+            }
+        }
+    }
+
     fn parse_schema(&mut self) -> Option<SchemaDecl> {
         let kw = self.bump(); // 'schema'
         let (name, name_span) = self.expect_ident("nama schema")?;
+        let type_params = self.parse_type_params()?;
         self.expect_kind(TokenKind::LBrace, "'{'", true)?;
         let mut fields = Vec::new();
         loop {
@@ -297,6 +414,7 @@ impl<'a> Parser<'a> {
                 return Some(SchemaDecl {
                     name,
                     name_span,
+                    type_params,
                     fields,
                     span: kw.span.merge(close.span),
                 });
@@ -431,9 +549,90 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_trait(&mut self) -> Option<TraitDecl> {
+        let kw = self.bump(); // 'trait'
+        let (name, name_span) = self.expect_ident("nama trait")?;
+        self.expect_kind(TokenKind::LBrace, "'{'", true)?;
+        let mut methods = Vec::new();
+        loop {
+            while matches!(
+                self.current().kind,
+                TokenKind::Newline | TokenKind::Semicolon
+            ) {
+                self.bump();
+            }
+            if self.current().kind == TokenKind::RBrace {
+                let close = self.bump();
+                return Some(TraitDecl {
+                    name,
+                    name_span,
+                    methods,
+                    span: kw.span.merge(close.span),
+                });
+            }
+            if self.at_eof() {
+                let sp = self.current().span;
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    sp,
+                    format!("blok trait '{}' tidak ditutup dengan '}}'", name),
+                    None,
+                );
+                return None;
+            }
+            if self.current().kind != TokenKind::Fn {
+                let tok = self.current().clone();
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    tok.span,
+                    format!(
+                        "di dalam blok trait '{}' hanya boleh deklarasi 'fn', ditemukan {}",
+                        name,
+                        tok.kind.describe()
+                    ),
+                    None,
+                );
+                return None;
+            }
+            let fn_kw = self.bump(); // 'fn'
+            let ((mname, mname_span, params, return_type, sig_end), type_params, self_kind) =
+                self.parse_fn_signature(Some(("Self", &[])))?;
+            if !type_params.is_empty() {
+                self.error(
+                    codes::E0201_SYNTAX_ERROR,
+                    type_params[0].span,
+                    "parameter tipe generik pada method trait belum didukung",
+                    None,
+                );
+                return None;
+            }
+            methods.push(TraitMethod {
+                self_kind,
+                name: mname,
+                name_span: mname_span,
+                params,
+                return_type,
+                span: fn_kw.span.merge(sig_end),
+            });
+        }
+    }
+
     fn parse_impl(&mut self) -> Option<ImplDecl> {
         let kw = self.bump(); // 'impl'
-        let (target, target_span) = self.expect_ident("nama schema atau enum target impl")?;
+        let type_params = self.parse_type_params()?;
+        let (first_name, first_span) = self.expect_ident("nama trait atau target impl")?;
+        let (trait_name, trait_span, target, target_span) = if self.current().kind == TokenKind::For {
+            self.bump(); // 'for'
+            let (tname, tspan) = self.expect_ident("nama schema atau enum target impl")?;
+            (Some(first_name), Some(first_span), tname, tspan)
+        } else {
+            (None, None, first_name, first_span)
+        };
+        let target_type_args = if self.current().kind == TokenKind::LBracket {
+            self.parse_type_args_list()?.0
+        } else {
+            Vec::new()
+        };
         self.expect_kind(TokenKind::LBrace, "'{'", true)?;
         let mut methods = Vec::new();
         loop {
@@ -446,8 +645,12 @@ impl<'a> Parser<'a> {
             if self.current().kind == TokenKind::RBrace {
                 let close = self.bump();
                 return Some(ImplDecl {
+                    trait_name,
+                    trait_span,
+                    type_params,
                     target,
                     target_span,
+                    target_type_args,
                     methods,
                     span: kw.span.merge(close.span),
                 });
@@ -476,14 +679,23 @@ impl<'a> Parser<'a> {
                 );
                 return None;
             }
-            methods.push(self.parse_impl_method(&target)?);
+            methods.push(self.parse_impl_method(&target, &target_type_args)?);
         }
     }
 
-    fn parse_impl_method(&mut self, target: &str) -> Option<ImplMethod> {
+    fn parse_impl_method(&mut self, target: &str, target_type_args: &[TypeAnn]) -> Option<ImplMethod> {
         let kw = self.bump(); // 'fn'
-        let ((name, name_span, params, return_type, _), self_kind) =
-            self.parse_fn_signature(Some(target))?;
+        let ((name, name_span, params, return_type, _), type_params, self_kind) =
+            self.parse_fn_signature(Some((target, target_type_args)))?;
+        if !type_params.is_empty() {
+            self.error(
+                codes::E0201_SYNTAX_ERROR,
+                type_params[0].span,
+                "parameter tipe generik pada method impl belum didukung (deklarasikan di 'impl[T]')",
+                None,
+            );
+            return None;
+        }
         let body = self.parse_block()?;
         let span = kw.span.merge(body.span);
         Some(ImplMethod {
@@ -491,6 +703,7 @@ impl<'a> Parser<'a> {
             func: FnDecl {
                 name,
                 name_span,
+                type_params: Vec::new(),
                 params,
                 return_type,
                 body,
@@ -501,9 +714,10 @@ impl<'a> Parser<'a> {
 
     fn parse_fn_signature(
         &mut self,
-        impl_target: Option<&str>,
-    ) -> Option<(ParsedSignature, SelfKind)> {
+        impl_target: Option<(&str, &[TypeAnn])>,
+    ) -> Option<(ParsedSignature, Vec<TypeParam>, SelfKind)> {
         let (name, name_span) = self.expect_ident("nama fungsi")?;
+        let type_params = self.parse_type_params()?;
         self.expect_kind(TokenKind::LParen, "'('", true)?;
         let mut params = Vec::new();
         let mut self_kind = SelfKind::None;
@@ -534,12 +748,17 @@ impl<'a> Parser<'a> {
                     return None;
                 }
                 self_kind = SelfKind::MutValue;
-                let target_name = impl_target.unwrap().to_string();
+                let (target_name, target_targs) = impl_target.unwrap();
                 let sp = var_tok.span.merge(pspan);
+                let self_ty = if target_targs.is_empty() {
+                    TypeAnn::Named(target_name.to_string(), sp)
+                } else {
+                    TypeAnn::Generic(target_name.to_string(), target_targs.to_vec(), sp)
+                };
                 params.push(Param {
                     name: "self".to_string(),
                     name_span: pspan,
-                    ty: TypeAnn::Named(target_name, sp),
+                    ty: self_ty,
                     span: sp,
                 });
             } else if matches!(&self.current().kind, TokenKind::Ident(s) if s == "self") {
@@ -563,11 +782,16 @@ impl<'a> Parser<'a> {
                     return None;
                 }
                 self_kind = SelfKind::Value;
-                let target_name = impl_target.unwrap().to_string();
+                let (target_name, target_targs) = impl_target.unwrap();
+                let self_ty = if target_targs.is_empty() {
+                    TypeAnn::Named(target_name.to_string(), self_tok.span)
+                } else {
+                    TypeAnn::Generic(target_name.to_string(), target_targs.to_vec(), self_tok.span)
+                };
                 params.push(Param {
                     name: "self".to_string(),
                     name_span: self_tok.span,
-                    ty: TypeAnn::Named(target_name, self_tok.span),
+                    ty: self_ty,
                     span: self_tok.span,
                 });
             } else {
@@ -614,17 +838,19 @@ impl<'a> Parser<'a> {
             .as_ref()
             .map(|r| r.span())
             .unwrap_or(rparen_span);
-        Some(((name, name_span, params, return_type, sig_end), self_kind))
+        Some(((name, name_span, params, return_type, sig_end), type_params, self_kind))
     }
 
     fn parse_fn(&mut self) -> Option<FnDecl> {
         let kw = self.bump(); // 'fn'
-        let ((name, name_span, params, return_type, _), _) = self.parse_fn_signature(None)?;
+        let ((name, name_span, params, return_type, _), type_params, _) =
+            self.parse_fn_signature(None)?;
         let body = self.parse_block()?;
         let span = kw.span.merge(body.span);
         Some(FnDecl {
             name,
             name_span,
+            type_params,
             params,
             return_type,
             body,
@@ -635,8 +861,17 @@ impl<'a> Parser<'a> {
     fn parse_extern_fn(&mut self) -> Option<ExternFnDecl> {
         let kw = self.bump(); // 'extern'
         self.expect_kind(TokenKind::Fn, "'fn' setelah 'extern'", false)?;
-        let ((name, name_span, params, return_type, sig_end), _) =
+        let ((name, name_span, params, return_type, sig_end), type_params, _) =
             self.parse_fn_signature(None)?;
+        if !type_params.is_empty() {
+            self.error(
+                codes::E0201_SYNTAX_ERROR,
+                type_params[0].span,
+                "extern fn tidak mendukung parameter tipe generik",
+                None,
+            );
+            return None;
+        }
         Some(ExternFnDecl {
             name,
             name_span,
@@ -805,7 +1040,14 @@ impl<'a> Parser<'a> {
                     span.merge(close.span),
                 ))
             }
-            _ => Some(TypeAnn::Named(name, span)),
+            _ => {
+                if self.current().kind == TokenKind::LBracket {
+                    let (args, close_sp) = self.parse_type_args_list()?;
+                    Some(TypeAnn::Generic(name, args, span.merge(close_sp)))
+                } else {
+                    Some(TypeAnn::Named(name, span))
+                }
+            }
         }
     }
 
@@ -1366,6 +1608,32 @@ impl<'a> Parser<'a> {
                 }
 
                 self.bump();
+                let mut type_args = Vec::new();
+                if self.current().kind == TokenKind::LBracket {
+                    let saved_pos = self.pos;
+                    let saved_errs = self.errors.len();
+                    if let Some((targs, _)) = self.parse_type_args_list() {
+                        if self.errors.len() == saved_errs
+                            && (self.current().kind == TokenKind::LParen
+                                || self.current().kind == TokenKind::ColonColon
+                                || (allow_struct_lit && self.current().kind == TokenKind::LBrace))
+                        {
+                            if self.current().kind == TokenKind::LParen {
+                                return self.parse_call_postfix_with_type_args(
+                                    Expr::new(ExprKind::Ident(name), tok.span),
+                                    targs,
+                                );
+                            }
+                            type_args = targs;
+                        } else {
+                            self.pos = saved_pos;
+                            self.errors.truncate(saved_errs);
+                        }
+                    } else {
+                        self.pos = saved_pos;
+                        self.errors.truncate(saved_errs);
+                    }
+                }
                 if self.current().kind == TokenKind::ColonColon {
                     self.bump(); // '::'
                     let (variant, variant_span) = self.expect_ident("nama varian enum")?;
@@ -1410,6 +1678,7 @@ impl<'a> Parser<'a> {
                         ExprKind::EnumCtor {
                             enum_name: name,
                             enum_span: tok.span,
+                            type_args,
                             variant,
                             variant_span,
                             args,
@@ -1418,7 +1687,7 @@ impl<'a> Parser<'a> {
                         tok.span.merge(end_span),
                     ))
                 } else if allow_struct_lit && self.current().kind == TokenKind::LBrace {
-                    self.parse_struct_lit(name, tok.span)
+                    self.parse_struct_lit(name, tok.span, type_args)
                 } else {
                     Some(Expr::new(ExprKind::Ident(name), tok.span))
                 }
@@ -1518,7 +1787,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_struct_lit(&mut self, name: String, name_span: Span) -> Option<Expr> {
+    fn parse_struct_lit(&mut self, name: String, name_span: Span, type_args: Vec<TypeAnn>) -> Option<Expr> {
         self.bump(); // '{'
         let mut fields = Vec::new();
         loop {
@@ -1529,6 +1798,7 @@ impl<'a> Parser<'a> {
                     ExprKind::StructLit {
                         name,
                         name_span,
+                        type_args,
                         fields,
                     },
                     name_span.merge(close.span),
@@ -1549,6 +1819,7 @@ impl<'a> Parser<'a> {
                     ExprKind::StructLit {
                         name,
                         name_span,
+                        type_args,
                         fields,
                     },
                     name_span.merge(close.span),
@@ -1570,6 +1841,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_call_postfix(&mut self, callee: Expr) -> Option<Expr> {
+        self.parse_call_postfix_with_type_args(callee, Vec::new())
+    }
+
+    fn parse_call_postfix_with_type_args(&mut self, callee: Expr, type_args: Vec<TypeAnn>) -> Option<Expr> {
         self.bump(); // '('
         let mut args = Vec::new();
         loop {
@@ -1580,6 +1855,7 @@ impl<'a> Parser<'a> {
                 return Some(Expr::new(
                     ExprKind::Call {
                         callee: Box::new(callee),
+                        type_args,
                         args,
                     },
                     span,
@@ -1596,6 +1872,7 @@ impl<'a> Parser<'a> {
                 return Some(Expr::new(
                     ExprKind::Call {
                         callee: Box::new(callee),
+                        type_args,
                         args,
                     },
                     span,
@@ -1813,7 +2090,7 @@ impl<'a> Parser<'a> {
             let src_span = src_expr.span;
             let source = match src_expr.kind {
                 ExprKind::Ident(ref name) if name == "default" => SelectSource::Default(src_span),
-                ExprKind::Call { callee, mut args }
+                ExprKind::Call { callee, mut args, .. }
                     if matches!(&callee.kind, ExprKind::Ident(name) if name == "timeout") =>
                 {
                     if args.len() != 1 {
@@ -1827,7 +2104,7 @@ impl<'a> Parser<'a> {
                     }
                     SelectSource::Timeout(Box::new(args.remove(0)))
                 }
-                ExprKind::Call { callee, args }
+                ExprKind::Call { callee, args, .. }
                     if matches!(
                         &callee.kind,
                         ExprKind::Field { field, .. }

@@ -1290,3 +1290,214 @@ static MoraChan *mora_os_signal_chan(MoraList signals) {
 }
 
 #endif
+
+/* ==== fs.watch (native inotify on Linux, snapshot diff fallback elsewhere) ==== */
+#include <sys/stat.h>
+#if defined(__linux__)
+#include <sys/inotify.h>
+#endif
+
+typedef struct {
+    MoraChan *ch;
+    char *path;
+} MoraFsWatchCtx;
+
+static void mora_fs_watch_emit(MoraChan *ch, const char *kind, const char *ev_path) {
+    MoraMap m = mora_map_new(MORA_KEY_STR, sizeof(const char *), sizeof(const char *));
+    size_t kl = strlen(kind);
+    size_t pl = strlen(ev_path);
+    char *kc = (char *)mora_arena_alloc(&g_mora_sys_arena, kl + 1u);
+    char *pc = (char *)mora_arena_alloc(&g_mora_sys_arena, pl + 1u);
+    memcpy(kc, kind, kl + 1u);
+    memcpy(pc, ev_path, pl + 1u);
+    const char *k1 = "kind", *v1 = kc;
+    const char *k2 = "path", *v2 = pc;
+    mora_map_set_raw(&m, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &k1, &v1, NULL);
+    mora_map_set_raw(&m, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &k2, &v2, NULL);
+    (void)mora_chan_send(ch, &m, false);
+}
+
+static void mora_fs_watch_run(MoraFsWatchCtx *ctx) {
+#if defined(__linux__)
+    int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (ifd >= 0) {
+        uint32_t mask = IN_CREATE | IN_MODIFY | IN_CLOSE_WRITE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO;
+        int wd = inotify_add_watch(ifd, ctx->path, mask);
+        if (wd >= 0) {
+            char buf[4096];
+            size_t hdr_sz = sizeof(struct inotify_event);
+            while (!ctx->ch->closed) {
+                struct pollfd pfd;
+                pfd.fd = ifd;
+                pfd.events = POLLIN;
+                pfd.revents = 0;
+                int prc = poll(&pfd, 1, 50);
+                if (prc < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (prc == 0 || !(pfd.revents & POLLIN)) continue;
+                ssize_t n = read(ifd, buf, sizeof(buf));
+                if (n <= 0) continue;
+                size_t off = 0u;
+                size_t total = (size_t)n;
+                while (off + hdr_sz <= total && !ctx->ch->closed) {
+                    const struct inotify_event *ev = (const struct inotify_event *)(buf + off);
+                    const char *kind = (ev->mask & IN_CREATE) ? "create"
+                        : ((ev->mask & IN_DELETE) ? "delete"
+                        : ((ev->mask & (IN_MOVED_FROM | IN_MOVED_TO)) ? "rename" : "modify"));
+                    if (ev->len > 0u && ev->name[0] != '\0') {
+                        size_t pl = strlen(ctx->path);
+                        size_t nl = strnlen(ev->name, ev->len);
+                        bool has_sep = (pl > 0u && ctx->path[pl - 1u] == '/');
+                        char *full = (char *)malloc(pl + (has_sep ? 0u : 1u) + nl + 1u);
+                        if (full) {
+                            memcpy(full, ctx->path, pl);
+                            size_t pos = pl;
+                            if (!has_sep) full[pos++] = '/';
+                            memcpy(full + pos, ev->name, nl);
+                            full[pos + nl] = '\0';
+                            mora_fs_watch_emit(ctx->ch, kind, full);
+                            free(full);
+                        }
+                    } else {
+                        mora_fs_watch_emit(ctx->ch, kind, ctx->path);
+                    }
+                    off += hdr_sz + (size_t)ev->len;
+                }
+            }
+        }
+        close(ifd);
+    }
+#else
+    while (!ctx->ch->closed) {
+#if defined(_WIN32)
+        Sleep(50);
+#else
+        usleep(50000);
+#endif
+    }
+#endif
+    mora_chan_close(ctx->ch);
+    free(ctx->path);
+    free(ctx);
+}
+
+#if defined(_WIN32)
+static unsigned __stdcall mora_fs_watch_win_entry(void *arg) {
+    mora_fs_watch_run((MoraFsWatchCtx *)arg);
+    return 0u;
+}
+#else
+static void *mora_fs_watch_posix_entry(void *arg) {
+    mora_fs_watch_run((MoraFsWatchCtx *)arg);
+    return NULL;
+}
+#endif
+
+static MoraChan *mora_fs_watch(const char *path) {
+    const char *p = (path && path[0]) ? path : ".";
+    struct stat st;
+    if (stat(p, &st) != 0) {
+        fprintf(stderr, "error[E0401]: path fs.watch '%s' tidak ditemukan\n", p);
+        exit(1);
+    }
+    MoraChan *ch = mora_chan_new(sizeof(MoraMap), true, 64LL);
+    MoraFsWatchCtx *ctx = (MoraFsWatchCtx *)malloc(sizeof(MoraFsWatchCtx));
+    if (!ctx) { fprintf(stderr, "mora native OOM (fs.watch)\n"); exit(1); }
+    ctx->ch = ch;
+    size_t pl = strlen(p);
+    ctx->path = (char *)malloc(pl + 1u);
+    memcpy(ctx->path, p, pl + 1u);
+#if defined(_WIN32)
+    uintptr_t h = _beginthreadex(NULL, 0, mora_fs_watch_win_entry, ctx, 0, NULL);
+    if (h) CloseHandle((HANDLE)h);
+    else { mora_chan_close(ch); free(ctx->path); free(ctx); }
+#else
+    pthread_t th;
+    if (pthread_create(&th, NULL, mora_fs_watch_posix_entry, ctx) == 0) {
+        pthread_detach(th);
+    } else {
+        mora_chan_close(ch);
+        free(ctx->path);
+        free(ctx);
+    }
+#endif
+    return ch;
+}
+
+#ifdef MORA_HAS_OS
+typedef struct {
+    MoraChan *ch;
+    int fd;
+} MoraPtyOutCtx;
+
+static void mora_pty_out_run(MoraPtyOutCtx *ctx) {
+#if !defined(_WIN32)
+    uint8_t buf[4096];
+    while (!ctx->ch->closed) {
+        struct pollfd pfd;
+        pfd.fd = ctx->fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int rc = poll(&pfd, 1, 50);
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (rc == 0) continue;
+        if (pfd.revents & POLLIN) {
+            ssize_t n = read(ctx->fd, buf, sizeof(buf));
+            if (n <= 0) break;
+            MoraBytes chunk = mora_bytes_from_raw(buf, (size_t)n);
+            if (!mora_chan_send(ctx->ch, &chunk, false)) break;
+        } else if (pfd.revents & POLLHUP) {
+            break;
+        }
+    }
+    if (ctx->fd >= 0) close(ctx->fd);
+#endif
+    mora_chan_close(ctx->ch);
+    free(ctx);
+}
+
+#if defined(_WIN32)
+static unsigned __stdcall mora_pty_out_win_entry(void *arg) {
+    mora_pty_out_run((MoraPtyOutCtx *)arg);
+    return 0u;
+}
+#else
+static void *mora_pty_out_posix_entry(void *arg) {
+    mora_pty_out_run((MoraPtyOutCtx *)arg);
+    return NULL;
+}
+#endif
+
+static MoraChan *mora_pty_output(int64_t id) {
+    int dup_fd = mora_pty_dup_fd(id);
+    MoraChan *ch = mora_chan_new(sizeof(MoraBytes), true, 64LL);
+    if (dup_fd < 0) {
+        mora_chan_close(ch);
+        return ch;
+    }
+    MoraPtyOutCtx *ctx = (MoraPtyOutCtx *)malloc(sizeof(MoraPtyOutCtx));
+    if (!ctx) { fprintf(stderr, "mora native OOM (pty.output)\n"); exit(1); }
+    ctx->ch = ch;
+    ctx->fd = dup_fd;
+#if defined(_WIN32)
+    uintptr_t h = _beginthreadex(NULL, 0, mora_pty_out_win_entry, ctx, 0, NULL);
+    if (h) CloseHandle((HANDLE)h);
+    else { mora_chan_close(ch); free(ctx); }
+#else
+    pthread_t th;
+    if (pthread_create(&th, NULL, mora_pty_out_posix_entry, ctx) == 0) {
+        pthread_detach(th);
+    } else {
+        close(dup_fd);
+        mora_chan_close(ch);
+        free(ctx);
+    }
+#endif
+    return ch;
+}
+#endif

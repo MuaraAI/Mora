@@ -475,7 +475,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 self.parent.unsupported(expr.span, "indexing non-list/non-map");
                 (self.alloc_reg(), Type::Void)
             }
-            ExprKind::Call { callee, args } => self.lower_call(callee, args, expr.span, expected),
+            ExprKind::Call { callee, args, .. } => self.lower_call(callee, args, expr.span, expected),
         }
     }
 
@@ -1026,7 +1026,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
     }
 
     fn lower_spawn(&mut self, inner: &Expr, span: Span) -> (Reg, Type) {
-        if let ExprKind::Call { callee, args } = &inner.kind {
+        if let ExprKind::Call { callee, args, .. } = &inner.kind {
             if let ExprKind::Ident(fn_name) = &callee.kind {
                 if let Some(sig) = self
                     .parent
@@ -1092,7 +1092,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         let mut captured_regs: Vec<Reg> = Vec::new();
         let mut captured_params: Vec<(String, IrType, Type)> = Vec::new();
         let synthetic_expr = match &inner.kind {
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 let mut idx_counter = 0usize;
                 let new_callee = match &callee.kind {
                     ExprKind::Field {
@@ -1168,6 +1168,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 Expr {
                     kind: ExprKind::Call {
                         callee: Box::new(new_callee),
+                        type_args: Vec::new(),
                         args: new_args,
                     },
                     span: inner.span,
@@ -1180,6 +1181,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 variant_span,
                 args,
                 has_parens,
+                ..
             } => {
                 let target_name = self.resolve_target_name(enum_name).to_string();
                 let mut new_args = Vec::with_capacity(args.len());
@@ -1199,6 +1201,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     kind: ExprKind::EnumCtor {
                         enum_name: target_name,
                         enum_span: *enum_span,
+                        type_args: Vec::new(),
                         variant: variant.clone(),
                         variant_span: *variant_span,
                         args: new_args,

@@ -185,6 +185,9 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             }
             IrInstr::StrOp { dst, out_ty, .. }
             | IrInstr::FsOp { dst, out_ty, .. }
+            | IrInstr::TermOp { dst, out_ty, .. }
+            | IrInstr::PtyOp { dst, out_ty, .. }
+            | IrInstr::SysAiOp { dst, out_ty, .. }
             | IrInstr::BytesOp { dst, out_ty, .. } => {
                 types[dst.0] = out_ty.clone();
             }
@@ -307,9 +310,15 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             }
             IrInstr::FfiOp { dst, op, .. } => {
                 types[dst.0] = match op {
-                    crate::ir::FfiOpKind::Null | crate::ir::FfiOpKind::FromInt => IrType::Ptr,
+                    crate::ir::FfiOpKind::Null
+                    | crate::ir::FfiOpKind::FromInt
+                    | crate::ir::FfiOpKind::DlOpen
+                    | crate::ir::FfiOpKind::DlSym
+                    | crate::ir::FfiOpKind::BytesPtr => IrType::Ptr,
                     crate::ir::FfiOpKind::IsNull => IrType::Bool,
                     crate::ir::FfiOpKind::ToInt => IrType::I64,
+                    crate::ir::FfiOpKind::DlClose => IrType::Void,
+                    crate::ir::FfiOpKind::BytesFromPtr => IrType::Bytes,
                 };
             }
             IrInstr::FfiCallback { dst, .. } => {
@@ -332,7 +341,7 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::TensorIndex { dst, .. } => {
                 types[dst.0] = IrType::F32;
             }
-            IrInstr::HttpMakeResponse { dst, .. } => {
+            IrInstr::HttpMakeResponse { dst, .. } | IrInstr::HttpSseResponse { dst, .. } => {
                 types[dst.0] = IrType::Response;
             }
             IrInstr::ConfigToJson { dst, .. } => {
@@ -617,6 +626,8 @@ pub(super) fn program_uses_os(program: &IrProgram) -> bool {
         for instr in &func.instrs {
             match instr {
                 IrInstr::FsOp { .. }
+                | IrInstr::TermOp { .. }
+                | IrInstr::PtyOp { .. }
                 | IrInstr::OsArgs { .. }
                 | IrInstr::OsExit { .. }
                 | IrInstr::OsPid { .. }
@@ -700,6 +711,15 @@ pub(super) fn program_uses_conc(program: &IrProgram) -> bool {
                     | IrInstr::ChildProcOp { .. }
                     | IrInstr::HttpBinaryOp {
                         op: crate::ir::HttpBinaryOpKind::Sse,
+                        ..
+                    }
+                    | IrInstr::HttpSseResponse { .. }
+                    | IrInstr::FsOp {
+                        op: crate::ir::FsOpKind::Watch,
+                        ..
+                    }
+                    | IrInstr::PtyOp {
+                        op: crate::ir::PtyOpKind::Output,
                         ..
                     }
             ) {
@@ -827,6 +847,15 @@ pub(super) fn program_uses_http(program: &IrProgram) -> bool {
                 instr,
                 IrInstr::HttpHeaderGet { .. }
                     | IrInstr::HttpMakeResponse { .. }
+                    | IrInstr::HttpSseResponse { .. }
+                    | IrInstr::FsOp {
+                        op: crate::ir::FsOpKind::Watch,
+                        ..
+                    }
+                    | IrInstr::PtyOp {
+                        op: crate::ir::PtyOpKind::Output,
+                        ..
+                    }
                     | IrInstr::HttpServe { .. }
                     | IrInstr::HttpClientRequest { .. }
                     | IrInstr::HttpBinaryOp { .. }
@@ -871,6 +900,7 @@ pub(super) fn program_uses_prod(program: &IrProgram) -> bool {
                 instr,
                 IrInstr::TimeOp { .. }
                     | IrInstr::CryptoOp { .. }
+                    | IrInstr::SysAiOp { .. }
                     | IrInstr::RegexOp { .. }
                     | IrInstr::ArchiveOp { .. }
                     | IrInstr::HttpQueryParam { .. }
@@ -886,6 +916,22 @@ pub(super) fn program_uses_prod(program: &IrProgram) -> bool {
                     | IrInstr::ConfigToJson { .. }
                     | IrInstr::JsonParse { .. }
                     | IrInstr::DbOp { .. }
+            )
+        })
+    })
+}
+
+pub(super) fn program_uses_dl(program: &IrProgram) -> bool {
+    program.functions.iter().any(|func| {
+        func.instrs.iter().any(|instr| {
+            matches!(
+                instr,
+                IrInstr::FfiOp {
+                    op: crate::ir::FfiOpKind::DlOpen
+                        | crate::ir::FfiOpKind::DlSym
+                        | crate::ir::FfiOpKind::DlClose,
+                    ..
+                }
             )
         })
     })
@@ -1052,6 +1098,9 @@ pub(super) fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
                 }
                 IrInstr::StrOp { out_ty, .. }
                 | IrInstr::FsOp { out_ty, .. }
+                | IrInstr::TermOp { out_ty, .. }
+                | IrInstr::PtyOp { out_ty, .. }
+                | IrInstr::SysAiOp { out_ty, .. }
                 | IrInstr::BytesOp { out_ty, .. } => {
                     roots.push(out_ty.clone());
                 }

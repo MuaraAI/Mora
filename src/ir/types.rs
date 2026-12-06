@@ -343,6 +343,9 @@ pub enum FsOpKind {
     IsDir,
     FileSize,
     Rename,
+    Watch,
+    WalkParallel,
+    Mmap,
 }
 
 impl fmt::Display for FsOpKind {
@@ -359,6 +362,92 @@ impl fmt::Display for FsOpKind {
             FsOpKind::IsDir => write!(f, "IS_DIR"),
             FsOpKind::FileSize => write!(f, "FILE_SIZE"),
             FsOpKind::Rename => write!(f, "RENAME"),
+            FsOpKind::Watch => write!(f, "WATCH"),
+            FsOpKind::WalkParallel => write!(f, "WALK_PARALLEL"),
+            FsOpKind::Mmap => write!(f, "MMAP"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SysAiOpKind {
+    Hardware,
+    SafetensorsReadHeader,
+    SafetensorsLoadBytes,
+    SafetensorsSave,
+    TokEncode,
+    TokDecode,
+}
+
+impl fmt::Display for SysAiOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SysAiOpKind::Hardware => write!(f, "SYS_HARDWARE"),
+            SysAiOpKind::SafetensorsReadHeader => write!(f, "SAFETENSORS_READ_HEADER"),
+            SysAiOpKind::SafetensorsLoadBytes => write!(f, "SAFETENSORS_LOAD_BYTES"),
+            SysAiOpKind::SafetensorsSave => write!(f, "SAFETENSORS_SAVE"),
+            SysAiOpKind::TokEncode => write!(f, "TOK_ENCODE"),
+            SysAiOpKind::TokDecode => write!(f, "TOK_DECODE"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TermOpKind {
+    IsTty,
+    Size,
+    EnableRaw,
+    DisableRaw,
+    EnterAltScreen,
+    LeaveAltScreen,
+    ReadEvent,
+}
+
+impl fmt::Display for TermOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TermOpKind::IsTty => write!(f, "IS_TTY"),
+            TermOpKind::Size => write!(f, "SIZE"),
+            TermOpKind::EnableRaw => write!(f, "ENABLE_RAW"),
+            TermOpKind::DisableRaw => write!(f, "DISABLE_RAW"),
+            TermOpKind::EnterAltScreen => write!(f, "ENTER_ALT_SCREEN"),
+            TermOpKind::LeaveAltScreen => write!(f, "LEAVE_ALT_SCREEN"),
+            TermOpKind::ReadEvent => write!(f, "READ_EVENT"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PtyOpKind {
+    Spawn,
+    Read,
+    Write,
+    WriteStr,
+    Output,
+    Resize,
+    Pid,
+    IsAlive,
+    ChildPids,
+    Wait,
+    Kill,
+    Close,
+}
+
+impl fmt::Display for PtyOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PtyOpKind::Spawn => write!(f, "SPAWN"),
+            PtyOpKind::Read => write!(f, "READ"),
+            PtyOpKind::Write => write!(f, "WRITE"),
+            PtyOpKind::WriteStr => write!(f, "WRITE_STR"),
+            PtyOpKind::Output => write!(f, "OUTPUT"),
+            PtyOpKind::Resize => write!(f, "RESIZE"),
+            PtyOpKind::Pid => write!(f, "PID"),
+            PtyOpKind::IsAlive => write!(f, "IS_ALIVE"),
+            PtyOpKind::ChildPids => write!(f, "CHILD_PIDS"),
+            PtyOpKind::Wait => write!(f, "WAIT"),
+            PtyOpKind::Kill => write!(f, "KILL"),
+            PtyOpKind::Close => write!(f, "CLOSE"),
         }
     }
 }
@@ -481,6 +570,11 @@ pub enum FfiOpKind {
     IsNull,
     ToInt,
     FromInt,
+    DlOpen,
+    DlSym,
+    DlClose,
+    BytesPtr,
+    BytesFromPtr,
 }
 
 impl fmt::Display for FfiOpKind {
@@ -490,6 +584,11 @@ impl fmt::Display for FfiOpKind {
             FfiOpKind::IsNull => write!(f, "IS_NULL"),
             FfiOpKind::ToInt => write!(f, "TO_INT"),
             FfiOpKind::FromInt => write!(f, "FROM_INT"),
+            FfiOpKind::DlOpen => write!(f, "DLOPEN"),
+            FfiOpKind::DlSym => write!(f, "DLSYM"),
+            FfiOpKind::DlClose => write!(f, "DLCLOSE"),
+            FfiOpKind::BytesPtr => write!(f, "BYTES_PTR"),
+            FfiOpKind::BytesFromPtr => write!(f, "BYTES_FROM_PTR"),
         }
     }
 }
@@ -508,6 +607,11 @@ pub enum CryptoOpKind {
     HkdfSha256,
     Pbkdf2Sha256,
     Scrypt,
+    Argon2id,
+    P256Keypair,
+    P256Sign,
+    P256Verify,
+    P256Ecdh,
     CtEq,
     RandomHex,
     Uuid4,
@@ -528,6 +632,11 @@ impl fmt::Display for CryptoOpKind {
             CryptoOpKind::HkdfSha256 => write!(f, "HKDF_SHA256"),
             CryptoOpKind::Pbkdf2Sha256 => write!(f, "PBKDF2_SHA256"),
             CryptoOpKind::Scrypt => write!(f, "SCRYPT"),
+            CryptoOpKind::Argon2id => write!(f, "ARGON2ID"),
+            CryptoOpKind::P256Keypair => write!(f, "P256_KEYPAIR"),
+            CryptoOpKind::P256Sign => write!(f, "P256_SIGN"),
+            CryptoOpKind::P256Verify => write!(f, "P256_VERIFY"),
+            CryptoOpKind::P256Ecdh => write!(f, "P256_ECDH"),
             CryptoOpKind::CtEq => write!(f, "CT_EQ"),
             CryptoOpKind::RandomHex => write!(f, "RANDOM_HEX"),
             CryptoOpKind::Uuid4 => write!(f, "UUID4"),
@@ -1129,6 +1238,27 @@ pub enum IrInstr {
         out_ty: IrType,
         region: ArenaRegion,
     },
+    TermOp {
+        dst: Reg,
+        op: TermOpKind,
+        args: Vec<Reg>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    PtyOp {
+        dst: Reg,
+        op: PtyOpKind,
+        args: Vec<Reg>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    SysAiOp {
+        dst: Reg,
+        op: SysAiOpKind,
+        args: Vec<Reg>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
     OsArgs {
         dst: Reg,
     },
@@ -1253,6 +1383,7 @@ pub enum IrInstr {
         dst: Reg,
         op: FfiOpKind,
         arg: Option<Reg>,
+        arg2: Option<Reg>,
     },
     FfiCallback {
         dst: Reg,
@@ -1365,6 +1496,13 @@ pub enum IrInstr {
         content_type: Option<Reg>,
         body: Reg,
         body_json_ty: Option<IrType>,
+        headers: Option<Reg>,
+        region: ArenaRegion,
+    },
+    HttpSseResponse {
+        dst: Reg,
+        events: Reg,
+        status: Option<Reg>,
         headers: Option<Reg>,
         region: ArenaRegion,
     },
