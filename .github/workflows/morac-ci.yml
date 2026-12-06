@@ -1,0 +1,41 @@
+name: morac Self-Hosting CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'compiler/**'
+      - 'scripts/bootstrap-morac.sh'
+      - '.github/workflows/morac-ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'compiler/**'
+      - 'scripts/bootstrap-morac.sh'
+      - '.github/workflows/morac-ci.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: morac-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  morac-bootstrap:
+    name: Stage 3 Fixed-Point Bootstrap (Zero Rust)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Download Stage 0 Mora (v0.5.0)
+        run: |
+          mkdir -p /tmp/stage0
+          curl -fsSL "https://github.com/MuaraAI/Mora/releases/download/v0.5.0/mora-0.5.0-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/stage0/mora.tar.gz
+          tar -xzf /tmp/stage0/mora.tar.gz -C /tmp/stage0
+          chmod +x /tmp/stage0/mora
+
+      - name: Run 3-stage morac bootstrap & fixed-point check
+        run: STAGE0_MORA=/tmp/stage0/mora ./scripts/bootstrap-morac.sh
