@@ -108,6 +108,8 @@ pub enum IrType {
     TcpListener,
     TcpStream,
     UdpSocket,
+    WsListener,
+    WsConn,
     ChildProc,
 }
 
@@ -140,6 +142,8 @@ impl fmt::Display for IrType {
             IrType::TcpListener => write!(f, "tcp_listener"),
             IrType::TcpStream => write!(f, "tcp_stream"),
             IrType::UdpSocket => write!(f, "udp_socket"),
+            IrType::WsListener => write!(f, "ws_listener"),
+            IrType::WsConn => write!(f, "ws_conn"),
             IrType::ChildProc => write!(f, "child_proc"),
         }
     }
@@ -216,6 +220,17 @@ pub enum NetOpKind {
     UdpLastPeer,
     UdpLocalAddr,
     UdpClose,
+    WsListen,
+    WsConnect,
+    WsAccept,
+    WsCloseListener,
+    WsListenerLocalAddr,
+    WsSendText,
+    WsSendBytes,
+    WsRecv,
+    WsRecvText,
+    WsPing,
+    WsCloseConn,
 }
 
 impl fmt::Display for NetOpKind {
@@ -240,6 +255,17 @@ impl fmt::Display for NetOpKind {
             NetOpKind::UdpLastPeer => "UDP_LAST_PEER",
             NetOpKind::UdpLocalAddr => "UDP_LOCAL_ADDR",
             NetOpKind::UdpClose => "UDP_CLOSE",
+            NetOpKind::WsListen => "WS_LISTEN",
+            NetOpKind::WsConnect => "WS_CONNECT",
+            NetOpKind::WsAccept => "WS_ACCEPT",
+            NetOpKind::WsCloseListener => "WS_CLOSE_LISTENER",
+            NetOpKind::WsListenerLocalAddr => "WS_LISTENER_LOCAL_ADDR",
+            NetOpKind::WsSendText => "WS_SEND_TEXT",
+            NetOpKind::WsSendBytes => "WS_SEND_BYTES",
+            NetOpKind::WsRecv => "WS_RECV",
+            NetOpKind::WsRecvText => "WS_RECV_TEXT",
+            NetOpKind::WsPing => "WS_PING",
+            NetOpKind::WsCloseConn => "WS_CLOSE_CONN",
         };
         write!(f, "{}", name)
     }
@@ -266,6 +292,14 @@ pub enum IrSelectArm {
     },
     TcpReadLine {
         stream: Reg,
+        out_dst: Reg,
+    },
+    WsAccept {
+        listener: Reg,
+        out_dst: Reg,
+    },
+    WsRecv {
+        conn: Reg,
         out_dst: Reg,
     },
     ChildReadLine {

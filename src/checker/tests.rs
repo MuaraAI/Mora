@@ -2052,3 +2052,50 @@ fn main() {
             codes::E0306_TYPE_MISMATCH
         );
     }
+
+    #[test]
+    fn ws_client_server_and_select_typecheck() {
+        let src = r#"
+fn main() {
+    let srv: WsListener = ws.listen("127.0.0.1:0")
+    let cli: WsConn = ws.connect("ws://" + srv.local_addr() + "/chat", {"X-Auth": "1"})
+    cli.send_text("hello")
+    cli.send_bytes(bytes.from_str("bin"))
+    cli.ping()
+    select {
+        srv.accept() => c_opt {
+            match c_opt {
+                Some(conn) => {
+                    select {
+                        conn.recv() => msg {
+                            match msg {
+                                Some(b) => print(b.to_str()),
+                                None => {},
+                            }
+                        }
+                    }
+                    conn.close()
+                },
+                None => {},
+            }
+        }
+    }
+    let _rt: Option[str] = cli.recv_text(100)
+    cli.close()
+    srv.close()
+}
+"#;
+        assert!(check_code(src).is_ok(), "unexpected errors: {:?}", check_code(src));
+
+        let bad_arity = "fn main() { let _x = ws.listen() }\n";
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_type = "fn main() { let _x = ws.connect(123) }\n";
+        assert_eq!(
+            check_code(bad_type).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }

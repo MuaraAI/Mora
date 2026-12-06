@@ -12,7 +12,7 @@ use crate::tensor::{MatmulOut, Tensor};
 use crate::types::Type;
 use crate::value::{
     ChanHandle, ChanInner, MutexHandle, TcpListenerHandle, TcpStreamHandle, UnixListenerHandle,
-    UnixStreamHandle, Value,
+    UnixStreamHandle, Value, WsConnHandle, WsListenerHandle,
 };
 
 use super::eval::{collect_lvalue_path, eval_expr, map_key_to_value, navigate_mut, value_to_map_key};
@@ -719,6 +719,7 @@ pub(super) async fn eval_call(
                 Value::TcpListener(tl) => return Ok(Value::Str(Rc::new(tl.local_addr.clone()))),
                 Value::TcpStream(ts) => return Ok(Value::Str(Rc::new(ts.local_addr.clone()))),
                 Value::UdpSocket(us) => return Ok(Value::Str(Rc::new(us.local_addr.clone()))),
+                Value::WsListener(wl) => return Ok(Value::Str(Rc::new(wl.local_addr.clone()))),
                 _ => {
                     return Err(RuntimeError::new("net", "method '.local_addr()' tidak didukung untuk tipe ini").with_span(span));
                 }
@@ -850,6 +851,29 @@ pub(super) async fn eval_call(
                     };
                     return Ok(Value::Option(acc_opt.map(Box::new)));
                 }
+                Value::WsListener(wl) => {
+                    let timeout_ms =
+                        eval_optional_timeout_ms(shared, args, "accept", "ws", span, env).await?;
+                    let acc_opt = match timeout_ms {
+                        Some(ms) => match tokio::time::timeout(
+                            std::time::Duration::from_millis(ms as u64),
+                            ws_accept_wait(&wl, span),
+                        )
+                        .await
+                        {
+                            Ok(res) => res?,
+                            Err(_) => {
+                                return Err(RuntimeError::new(
+                                    "ws",
+                                    format!("timeout pada '.accept()' setelah {} ms", ms),
+                                )
+                                .with_span(span));
+                            }
+                        },
+                        None => ws_accept_wait(&wl, span).await?,
+                    };
+                    return Ok(Value::Option(acc_opt.map(Box::new)));
+                }
                 _ => {
                     return Err(RuntimeError::new(
                         "runtime",
@@ -877,7 +901,96 @@ pub(super) async fn eval_call(
                 };
                 return Ok(Value::Bool(chan_send_wait(&ch, val).await));
             }
+            "send_text" => {
+                let val = eval_expr(shared, &args[0], env).await?;
+                let Value::Str(msg) = val else {
+                    return Err(RuntimeError::new("ws", "argumen '.send_text()' harus str").with_span(span));
+                };
+                let Value::WsConn(wc) = obj_val else {
+                    return Err(RuntimeError::new("ws", "method '.send_text()' hanya untuk WsConn").with_span(span));
+                };
+                ws_send_frame(&wc, crate::ws::WsOpcode::Text, msg.as_bytes(), span).await?;
+                return Ok(Value::Void);
+            }
+            "send_bytes" => {
+                let val = eval_expr(shared, &args[0], env).await?;
+                let Value::Bytes(data) = val else {
+                    return Err(RuntimeError::new("ws", "argumen '.send_bytes()' harus Bytes").with_span(span));
+                };
+                let Value::WsConn(wc) = obj_val else {
+                    return Err(RuntimeError::new("ws", "method '.send_bytes()' hanya untuk WsConn").with_span(span));
+                };
+                ws_send_frame(&wc, crate::ws::WsOpcode::Binary, data.as_slice(), span).await?;
+                return Ok(Value::Void);
+            }
+            "ping" => {
+                let payload = if args.len() == 1 {
+                    let val = eval_expr(shared, &args[0], env).await?;
+                    let Value::Bytes(b) = val else {
+                        return Err(RuntimeError::new("ws", "argumen '.ping()' harus Bytes").with_span(span));
+                    };
+                    b.as_ref().clone()
+                } else {
+                    Vec::new()
+                };
+                let Value::WsConn(wc) = obj_val else {
+                    return Err(RuntimeError::new("ws", "method '.ping()' hanya untuk WsConn").with_span(span));
+                };
+                ws_send_frame(&wc, crate::ws::WsOpcode::Ping, &payload, span).await?;
+                return Ok(Value::Void);
+            }
+            "recv_text" => {
+                let timeout_ms =
+                    eval_optional_timeout_ms(shared, args, "recv_text", "ws", span, env).await?;
+                let Value::WsConn(wc) = obj_val else {
+                    return Err(RuntimeError::new("ws", "method '.recv_text()' hanya untuk WsConn").with_span(span));
+                };
+                let got = match timeout_ms {
+                    Some(ms) => match tokio::time::timeout(
+                        std::time::Duration::from_millis(ms as u64),
+                        ws_recv_wait(&wc, span),
+                    )
+                    .await
+                    {
+                        Ok(res) => res?,
+                        Err(_) => {
+                            return Err(RuntimeError::new(
+                                "ws",
+                                format!("timeout pada '.recv_text()' setelah {} ms", ms),
+                            )
+                            .with_span(span));
+                        }
+                    },
+                    None => ws_recv_wait(&wc, span).await?,
+                };
+                return Ok(Value::Option(got.map(|b| {
+                    Box::new(Value::Str(Rc::new(String::from_utf8_lossy(&b).to_string())))
+                })));
+            }
             "recv" => {
+                if let Value::WsConn(wc) = obj_val {
+                    let timeout_ms =
+                        eval_optional_timeout_ms(shared, args, "recv", "ws", span, env).await?;
+                    let got = match timeout_ms {
+                        Some(ms) => match tokio::time::timeout(
+                            std::time::Duration::from_millis(ms as u64),
+                            ws_recv_wait(&wc, span),
+                        )
+                        .await
+                        {
+                            Ok(res) => res?,
+                            Err(_) => {
+                                return Err(RuntimeError::new(
+                                    "ws",
+                                    format!("timeout pada '.recv()' setelah {} ms", ms),
+                                )
+                                .with_span(span));
+                            }
+                        },
+                        None => ws_recv_wait(&wc, span).await?,
+                    };
+                    return Ok(Value::Option(got.map(|b| Box::new(Value::Bytes(Rc::new(b))))));
+                }
                 if let Value::UdpSocket(us) = obj_val {
                     let val = eval_expr(shared, &args[0], env).await?;
                     let Value::Int(max_bytes) = val else {
@@ -956,6 +1069,19 @@ pub(super) async fn eval_call(
                     }
                     Value::UdpSocket(us) => {
                         let _ = us.socket.borrow_mut().take();
+                        return Ok(Value::Void);
+                    }
+                    Value::WsListener(wl) => {
+                        wl.close();
+                        return Ok(Value::Void);
+                    }
+                    Value::WsConn(wc) => {
+                        if !wc.closed.get() {
+                            let _ = ws_send_frame(&wc, crate::ws::WsOpcode::Close, &[], span).await;
+                            wc.closed.set(true);
+                        }
+                        *wc.reader.lock().await = None;
+                        *wc.writer.lock().await = None;
                         return Ok(Value::Void);
                     }
                     _ => {
@@ -2552,4 +2678,104 @@ async fn write_tcp_stream(
             .with_span(span)
     })?;
     Ok(data.len())
+}
+
+pub(super) async fn ws_accept_wait(
+    wl: &WsListenerHandle,
+    span: Span,
+) -> Result<Option<Value>, RuntimeError> {
+    let notified = wl.closed_notify.notified();
+    let mut notified = std::pin::pin!(notified);
+    notified.as_mut().enable();
+    if wl.closed.get() {
+        return Ok(None);
+    }
+    let listener_opt = wl.listener.borrow().clone();
+    let Some(listener) = listener_opt else {
+        return Ok(None);
+    };
+    tokio::select! {
+        biased;
+        _ = &mut notified => Ok(None),
+        res = listener.accept() => match res {
+            Ok((mut stream, peer)) => {
+                crate::ws::server_handshake(&mut stream)
+                    .await
+                    .map_err(|msg| RuntimeError::new("ws", msg).with_span(span))?;
+                let (rd, wr) = stream.into_split();
+                Ok(Some(Value::WsConn(Rc::new(crate::value::WsConnInner {
+                    peer_addr: peer.to_string(),
+                    is_client: false,
+                    closed: std::cell::Cell::new(false),
+                    reader: tokio::sync::Mutex::new(Some(tokio::io::BufReader::new(rd))),
+                    writer: tokio::sync::Mutex::new(Some(wr)),
+                }))))
+            }
+            Err(e) => Err(RuntimeError::new(
+                "ws",
+                format!("gagal menerima koneksi WS '{}': {}", wl.local_addr, e),
+            )
+            .with_span(span)),
+        }
+    }
+}
+
+async fn ws_send_frame(
+    wc: &WsConnHandle,
+    opcode: crate::ws::WsOpcode,
+    payload: &[u8],
+    span: Span,
+) -> Result<(), RuntimeError> {
+    use tokio::io::AsyncWriteExt;
+    let mask_key = [0x11u8, 0x22u8, 0x33u8, 0x44u8];
+    let frame = crate::ws::encode_frame(opcode, payload, wc.is_client, mask_key);
+    let mut guard = wc.writer.lock().await;
+    let Some(wr) = guard.as_mut() else {
+        return Err(RuntimeError::new("ws", "WsConn sudah ditutup").with_span(span));
+    };
+    wr.write_all(&frame).await.map_err(|e| {
+        RuntimeError::new("ws", format!("gagal mengirim frame WS '{}': {}", wc.peer_addr, e))
+            .with_span(span)
+    })?;
+    wr.flush().await.map_err(|e| {
+        RuntimeError::new("ws", format!("gagal flush frame WS '{}': {}", wc.peer_addr, e))
+            .with_span(span)
+    })?;
+    Ok(())
+}
+
+pub(super) async fn ws_recv_wait(
+    wc: &WsConnHandle,
+    span: Span,
+) -> Result<Option<Vec<u8>>, RuntimeError> {
+    loop {
+        let mut guard = wc.reader.lock().await;
+        let Some(rd) = guard.as_mut() else {
+            return Ok(None);
+        };
+        let frame_opt = crate::ws::read_raw_frame(rd)
+            .await
+            .map_err(|msg| RuntimeError::new("ws", msg).with_span(span))?;
+        drop(guard);
+        let Some((_, opcode, payload)) = frame_opt else {
+            wc.closed.set(true);
+            return Ok(None);
+        };
+        match opcode {
+            crate::ws::WsOpcode::Text | crate::ws::WsOpcode::Binary | crate::ws::WsOpcode::Cont => {
+                return Ok(Some(payload));
+            }
+            crate::ws::WsOpcode::Ping => {
+                let _ = ws_send_frame(wc, crate::ws::WsOpcode::Pong, &payload, span).await;
+            }
+            crate::ws::WsOpcode::Pong => {}
+            crate::ws::WsOpcode::Close => {
+                if !wc.closed.get() {
+                    let _ = ws_send_frame(wc, crate::ws::WsOpcode::Close, &[], span).await;
+                    wc.closed.set(true);
+                }
+                return Ok(None);
+            }
+        }
+    }
 }

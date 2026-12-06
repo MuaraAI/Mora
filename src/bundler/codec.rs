@@ -226,6 +226,8 @@ impl Encoder {
             Type::TcpListener => self.write_u8(25),
             Type::TcpStream => self.write_u8(26),
             Type::UdpSocket => self.write_u8(27),
+            Type::WsListener => self.write_u8(28),
+            Type::WsConn => self.write_u8(29),
         }
         Ok(())
     }
@@ -355,6 +357,14 @@ impl Encoder {
             }
             TypeAnn::UdpSocket(sp) => {
                 self.write_u8(23);
+                self.write_span(*sp);
+            }
+            TypeAnn::WsListener(sp) => {
+                self.write_u8(24);
+                self.write_span(*sp);
+            }
+            TypeAnn::WsConn(sp) => {
+                self.write_u8(25);
                 self.write_span(*sp);
             }
             TypeAnn::Ptr(sp) => {
@@ -1171,6 +1181,8 @@ impl<'a> Decoder<'a> {
             25 => Ok(Type::TcpListener),
             26 => Ok(Type::TcpStream),
             27 => Ok(Type::UdpSocket),
+            28 => Ok(Type::WsListener),
+            29 => Ok(Type::WsConn),
             tag => Err(format!("tag Type bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1252,6 +1264,8 @@ impl<'a> Decoder<'a> {
             21 => Ok(TypeAnn::TcpListener(self.read_span()?)),
             22 => Ok(TypeAnn::TcpStream(self.read_span()?)),
             23 => Ok(TypeAnn::UdpSocket(self.read_span()?)),
+            24 => Ok(TypeAnn::WsListener(self.read_span()?)),
+            25 => Ok(TypeAnn::WsConn(self.read_span()?)),
             tag => Err(format!("tag TypeAnn bundle V2 tidak valid: {}", tag)),
         }
     }

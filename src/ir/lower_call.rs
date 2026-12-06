@@ -1243,6 +1243,43 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (dst, Type::UdpSocket);
                         }
+                        ("ws", "listen") => {
+                            let (addr, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::NetOp {
+                                dst,
+                                op: NetOpKind::WsListen,
+                                args: vec![addr],
+                                out_ty: IrType::WsListener,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::WsListener);
+                        }
+                        ("ws", "connect") => {
+                            let hdr_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                            let (url, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let headers = if args.len() == 2 {
+                                self.lower_expr_expected(&args[1], Some(&hdr_ty)).0
+                            } else {
+                                let r = self.alloc_reg();
+                                self.instrs.push(IrInstr::MapNew {
+                                    dst: r,
+                                    key_ty: IrType::Str,
+                                    val_ty: IrType::Str,
+                                    entries: Vec::new(),
+                                });
+                                r
+                            };
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::NetOp {
+                                dst,
+                                op: NetOpKind::WsConnect,
+                                args: vec![url, headers],
+                                out_ty: IrType::WsConn,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::WsConn);
+                        }
                         ("mcp", "tool") => {
                             let ExprKind::Ident(handler_fn) = &args[2].kind else {
                                 self.parent.unsupported(span, "mcp.tool()");
@@ -1706,6 +1743,10 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     | "peer_addr"
                     | "send_to"
                     | "last_peer"
+                    | "send_text"
+                    | "send_bytes"
+                    | "recv_text"
+                    | "ping"
                     | "pid"
                     | "is_alive"
                     | "close_stdin"
@@ -2151,6 +2192,149 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         self.instrs.push(IrInstr::NetOp {
                             dst,
                             op: NetOpKind::UdpClose,
+                            args: vec![obj_reg],
+                            out_ty: IrType::Void,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Void);
+                    }
+                    ("accept", Type::WsListener) => {
+                        let timeout_ms = if args.len() == 1 {
+                            self.lower_expr_expected(&args[0], Some(&Type::I64)).0
+                        } else {
+                            let r = self.alloc_reg();
+                            self.instrs.push(IrInstr::ConstInt { dst: r, val: -1 });
+                            r
+                        };
+                        let out_sem = Type::Option(Box::new(Type::WsConn));
+                        let out_ty = self.parent.type_to_ir(&out_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::WsAccept,
+                            args: vec![obj_reg, timeout_ms],
+                            out_ty,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, out_sem);
+                    }
+                    ("local_addr", Type::WsListener) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::WsListenerLocalAddr,
+                            args: vec![obj_reg],
+                            out_ty: IrType::Str,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Str);
+                    }
+                    ("close", Type::WsListener) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::WsCloseListener,
+                            args: vec![obj_reg],
+                            out_ty: IrType::Void,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Void);
+                    }
+                    ("send_text", Type::WsConn) => {
+                        let (msg_r, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::WsSendText,
+                            args: vec![obj_reg, msg_r],
+                            out_ty: IrType::Void,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Void);
+                    }
+                    ("send_bytes", Type::WsConn) => {
+                        let (data_r, _) = self.lower_expr_expected(&args[0], Some(&Type::Bytes));
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::WsSendBytes,
+                            args: vec![obj_reg, data_r],
+                            out_ty: IrType::Void,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Void);
+                    }
+                    ("recv", Type::WsConn) => {
+                        let timeout_ms = if args.len() == 1 {
+                            self.lower_expr_expected(&args[0], Some(&Type::I64)).0
+                        } else {
+                            let r = self.alloc_reg();
+                            self.instrs.push(IrInstr::ConstInt { dst: r, val: -1 });
+                            r
+                        };
+                        let out_sem = Type::Option(Box::new(Type::Bytes));
+                        let out_ty = self.parent.type_to_ir(&out_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::WsRecv,
+                            args: vec![obj_reg, timeout_ms],
+                            out_ty,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, out_sem);
+                    }
+                    ("recv_text", Type::WsConn) => {
+                        let timeout_ms = if args.len() == 1 {
+                            self.lower_expr_expected(&args[0], Some(&Type::I64)).0
+                        } else {
+                            let r = self.alloc_reg();
+                            self.instrs.push(IrInstr::ConstInt { dst: r, val: -1 });
+                            r
+                        };
+                        let out_sem = Type::Option(Box::new(Type::Str));
+                        let out_ty = self.parent.type_to_ir(&out_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::WsRecvText,
+                            args: vec![obj_reg, timeout_ms],
+                            out_ty,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, out_sem);
+                    }
+                    ("ping", Type::WsConn) => {
+                        let payload_r = if args.len() == 1 {
+                            self.lower_expr_expected(&args[0], Some(&Type::Bytes)).0
+                        } else {
+                            let r = self.alloc_reg();
+                            let empty = self.alloc_reg();
+                            self.instrs.push(IrInstr::ConstInt { dst: empty, val: 0 });
+                            self.instrs.push(IrInstr::BytesOp {
+                                dst: r,
+                                op: crate::ir::BytesOpKind::Alloc,
+                                args: vec![empty],
+                                out_ty: IrType::Bytes,
+                                region: ArenaRegion::Frame,
+                            });
+                            r
+                        };
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::WsPing,
+                            args: vec![obj_reg, payload_r],
+                            out_ty: IrType::Void,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Void);
+                    }
+                    ("close", Type::WsConn) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::WsCloseConn,
                             args: vec![obj_reg],
                             out_ty: IrType::Void,
                             region: ArenaRegion::Frame,

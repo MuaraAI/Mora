@@ -133,6 +133,8 @@ pub enum TypeAnn {
     TcpListener(Span),
     TcpStream(Span),
     UdpSocket(Span),
+    WsListener(Span),
+    WsConn(Span),
     Ptr(Span),
     List(Box<TypeAnn>, Span),
     Map(Box<TypeAnn>, Box<TypeAnn>, Span),
@@ -162,6 +164,8 @@ impl TypeAnn {
             | TypeAnn::TcpListener(s)
             | TypeAnn::TcpStream(s)
             | TypeAnn::UdpSocket(s)
+            | TypeAnn::WsListener(s)
+            | TypeAnn::WsConn(s)
             | TypeAnn::Ptr(s)
             | TypeAnn::List(_, s)
             | TypeAnn::Map(_, _, s)

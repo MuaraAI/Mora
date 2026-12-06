@@ -2547,6 +2547,60 @@ pub(super) async fn call_namespace_eval(
                 socket: RefCell::new(Some(Rc::new(sock))),
             })))
         }
+        ("ws", "listen") => {
+            let Value::Str(addr) = &args[0] else {
+                return Err(RuntimeError::new("ws", "argumen addr 'ws.listen' harus str").with_span(span));
+            };
+            let listener = tokio::net::TcpListener::bind(addr.as_str())
+                .await
+                .map_err(|e| {
+                    RuntimeError::new("ws", format!("gagal bind WebSocket '{}': {}", addr, e))
+                        .with_span(span)
+                })?;
+            let local_addr = listener
+                .local_addr()
+                .map(|a| a.to_string())
+                .unwrap_or_else(|_| addr.as_ref().clone());
+            Ok(Value::WsListener(Rc::new(crate::value::WsListenerInner {
+                local_addr,
+                closed: Cell::new(false),
+                closed_notify: tokio::sync::Notify::new(),
+                listener: RefCell::new(Some(Rc::new(listener))),
+            })))
+        }
+        ("ws", "connect") => {
+            let Value::Str(url) = &args[0] else {
+                return Err(RuntimeError::new("ws", "argumen url 'ws.connect' harus str").with_span(span));
+            };
+            let headers = if args.len() == 2 {
+                parse_http_headers_arg(&args[1], "ws.connect", span)?
+            } else {
+                Vec::new()
+            };
+            let (addr, path) = crate::ws::parse_ws_url(url.as_str())
+                .map_err(|msg| RuntimeError::new("ws", msg).with_span(span))?;
+            let mut stream = tokio::net::TcpStream::connect(&addr)
+                .await
+                .map_err(|e| {
+                    RuntimeError::new("ws", format!("gagal terhubung WS '{}': {}", url, e))
+                        .with_span(span)
+                })?;
+            crate::ws::client_handshake(&mut stream, &addr, &path, &headers)
+                .await
+                .map_err(|msg| RuntimeError::new("ws", msg).with_span(span))?;
+            let peer_addr = stream
+                .peer_addr()
+                .map(|a| a.to_string())
+                .unwrap_or(addr);
+            let (rd, wr) = stream.into_split();
+            Ok(Value::WsConn(Rc::new(crate::value::WsConnInner {
+                peer_addr,
+                is_client: true,
+                closed: Cell::new(false),
+                reader: tokio::sync::Mutex::new(Some(tokio::io::BufReader::new(rd))),
+                writer: tokio::sync::Mutex::new(Some(wr)),
+            })))
+        }
         ("proc", "spawn") => {
             let mut command = build_proc_command(&args, "proc.spawn", span)?;
             command
