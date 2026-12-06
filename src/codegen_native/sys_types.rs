@@ -265,6 +265,11 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
                 out_ty: ret_ty,
                 ..
             }
+            | IrInstr::ArchiveOp {
+                dst,
+                out_ty: ret_ty,
+                ..
+            }
             | IrInstr::TensorCosineSim {
                 dst,
                 out_ty: ret_ty,
@@ -749,6 +754,7 @@ pub(super) fn program_uses_prod(program: &IrProgram) -> bool {
                 IrInstr::TimeOp { .. }
                     | IrInstr::CryptoOp { .. }
                     | IrInstr::RegexOp { .. }
+                    | IrInstr::ArchiveOp { .. }
                     | IrInstr::HttpQueryParam { .. }
                     | IrInstr::HttpMakeResponse {
                         body_json_ty: Some(_),
@@ -1040,6 +1046,7 @@ pub(super) fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
                 IrInstr::TimeOp { out_ty, .. }
                 | IrInstr::CryptoOp { out_ty, .. }
                 | IrInstr::RegexOp { out_ty, .. }
+                | IrInstr::ArchiveOp { out_ty, .. }
                 | IrInstr::TensorCosineSim { out_ty, .. }
                 | IrInstr::TensorL2Norm { out_ty, .. }
                 | IrInstr::DbOp { out_ty, .. }

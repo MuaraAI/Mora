@@ -2981,3 +2981,624 @@ static const char *mora_yaml_to_json(MoraArena *a, const char *raw) {
     mora_cfg_free(root);
     return mora_sb_finish(a, &sb);
 }
+
+/* ==== Pure-C99 RFC 1951 DEFLATE, RFC 1952 Gzip & PKZIP ==== */
+
+static uint32_t mora_crc32_raw(const uint8_t *data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0u; i < len; i++) {
+        crc ^= (uint32_t)data[i];
+        for (int b = 0; b < 8; b++) {
+            uint32_t mask = (uint32_t)(-(int32_t)(crc & 1u));
+            crc = (crc >> 1) ^ (0xEDB88320u & mask);
+        }
+    }
+    return ~crc;
+}
+
+typedef struct {
+    uint8_t *data;
+    size_t len;
+    size_t cap;
+} MoraByteVec;
+
+static void mora_bv_reserve(MoraByteVec *v, size_t extra) {
+    if (v->len + extra <= v->cap) return;
+    size_t nc = v->cap ? v->cap : 64u;
+    while (nc < v->len + extra) nc *= 2u;
+    uint8_t *nb = (uint8_t *)realloc(v->data, nc);
+    if (!nb) { fprintf(stderr, "mora native OOM (archive)\n"); exit(1); }
+    v->data = nb;
+    v->cap = nc;
+}
+
+static void mora_bv_push(MoraByteVec *v, uint8_t b) {
+    mora_bv_reserve(v, 1u);
+    v->data[v->len++] = b;
+}
+
+static void mora_bv_push_bytes(MoraByteVec *v, const uint8_t *src, size_t n) {
+    if (n == 0u || !src) return;
+    mora_bv_reserve(v, n);
+    memcpy(v->data + v->len, src, n);
+    v->len += n;
+}
+
+static void mora_bv_push_u16le(MoraByteVec *v, uint16_t val) {
+    uint8_t b[2] = { (uint8_t)(val & 0xFFu), (uint8_t)((val >> 8) & 0xFFu) };
+    mora_bv_push_bytes(v, b, 2u);
+}
+
+static void mora_bv_push_u32le(MoraByteVec *v, uint32_t val) {
+    uint8_t b[4] = {
+        (uint8_t)(val & 0xFFu),
+        (uint8_t)((val >> 8) & 0xFFu),
+        (uint8_t)((val >> 16) & 0xFFu),
+        (uint8_t)((val >> 24) & 0xFFu)
+    };
+    mora_bv_push_bytes(v, b, 4u);
+}
+
+typedef struct {
+    MoraByteVec bv;
+    uint64_t bit_buf;
+    uint32_t bit_cnt;
+} MoraBitW;
+
+static void mora_bw_write(MoraBitW *bw, uint32_t val, uint32_t n) {
+    bw->bit_buf |= ((uint64_t)val) << bw->bit_cnt;
+    bw->bit_cnt += n;
+    while (bw->bit_cnt >= 8u) {
+        mora_bv_push(&bw->bv, (uint8_t)(bw->bit_buf & 0xFFu));
+        bw->bit_buf >>= 8;
+        bw->bit_cnt -= 8u;
+    }
+}
+
+static void mora_bw_write_msb(MoraBitW *bw, uint32_t code, uint32_t len) {
+    uint32_t rev = 0u;
+    for (uint32_t i = 0u; i < len; i++) {
+        if ((code >> (len - 1u - i)) & 1u) rev |= (1u << i);
+    }
+    mora_bw_write(bw, rev, len);
+}
+
+static void mora_bw_finish(MoraBitW *bw) {
+    if (bw->bit_cnt > 0u) {
+        mora_bv_push(&bw->bv, (uint8_t)(bw->bit_buf & 0xFFu));
+        bw->bit_buf = 0u;
+        bw->bit_cnt = 0u;
+    }
+}
+
+static const uint16_t MORA_DEF_LEN_BASE[29] = {
+    3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258
+};
+static const uint8_t MORA_DEF_LEN_EXTRA[29] = {
+    0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0
+};
+static const uint16_t MORA_DEF_DIST_BASE[30] = {
+    1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577
+};
+static const uint8_t MORA_DEF_DIST_EXTRA[30] = {
+    0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13
+};
+
+static void mora_emit_fixed_lit(MoraBitW *bw, uint32_t sym) {
+    if (sym <= 143u) mora_bw_write_msb(bw, 0x30u + sym, 8u);
+    else if (sym <= 255u) mora_bw_write_msb(bw, 0x190u + (sym - 144u), 9u);
+    else if (sym <= 279u) mora_bw_write_msb(bw, sym - 256u, 7u);
+    else mora_bw_write_msb(bw, 0xC0u + (sym - 280u), 8u);
+}
+
+static void mora_emit_fixed_match(MoraBitW *bw, size_t length, size_t distance) {
+    size_t lidx = 0u;
+    while (lidx + 1u < 29u && (size_t)MORA_DEF_LEN_BASE[lidx + 1u] <= length) lidx++;
+    mora_emit_fixed_lit(bw, 257u + (uint32_t)lidx);
+    uint32_t lex = (uint32_t)MORA_DEF_LEN_EXTRA[lidx];
+    if (lex > 0u) mora_bw_write(bw, (uint32_t)(length - (size_t)MORA_DEF_LEN_BASE[lidx]), lex);
+
+    size_t didx = 0u;
+    while (didx + 1u < 30u && (size_t)MORA_DEF_DIST_BASE[didx + 1u] <= distance) didx++;
+    mora_bw_write_msb(bw, (uint32_t)didx, 5u);
+    uint32_t dex = (uint32_t)MORA_DEF_DIST_EXTRA[didx];
+    if (dex > 0u) mora_bw_write(bw, (uint32_t)(distance - (size_t)MORA_DEF_DIST_BASE[didx]), dex);
+}
+
+static MoraByteVec mora_deflate_stored(const uint8_t *data, size_t len) {
+    MoraByteVec out = {0};
+    if (len == 0u) {
+        const uint8_t empty_blk[5] = { 0x01u, 0x00u, 0x00u, 0xFFu, 0xFFu };
+        mora_bv_push_bytes(&out, empty_blk, 5u);
+        return out;
+    }
+    size_t off = 0u;
+    while (off < len) {
+        size_t chunk = (len - off > 65535u) ? 65535u : (len - off);
+        uint8_t bfinal = (off + chunk == len) ? 1u : 0u;
+        mora_bv_push(&out, bfinal);
+        uint16_t l16 = (uint16_t)chunk;
+        mora_bv_push_u16le(&out, l16);
+        mora_bv_push_u16le(&out, (uint16_t)(~l16));
+        mora_bv_push_bytes(&out, data + off, chunk);
+        off += chunk;
+    }
+    return out;
+}
+
+static MoraByteVec mora_deflate_compress_raw(const uint8_t *data, size_t len) {
+    if (len == 0u || !data) return mora_deflate_stored(NULL, 0u);
+    MoraBitW bw = {0};
+    mora_bw_write(&bw, 1u, 1u);
+    mora_bw_write(&bw, 1u, 2u);
+
+    const size_t HASH_SIZE = 1u << 15;
+    int32_t *head = (int32_t *)malloc(HASH_SIZE * sizeof(int32_t));
+    int32_t *prev = (int32_t *)malloc(len * sizeof(int32_t));
+    if (!head || !prev) { fprintf(stderr, "mora native OOM (deflate)\n"); exit(1); }
+    for (size_t i = 0u; i < HASH_SIZE; i++) head[i] = -1;
+    for (size_t i = 0u; i < len; i++) prev[i] = -1;
+
+    size_t pos = 0u;
+    while (pos < len) {
+        size_t best_len = 0u, best_dist = 0u;
+        if (pos + 3u <= len) {
+            size_t h = ((((size_t)data[pos] << 10) ^ ((size_t)data[pos + 1u] << 5) ^ (size_t)data[pos + 2u])) & (HASH_SIZE - 1u);
+            int32_t cur = head[h];
+            prev[pos] = cur;
+            head[h] = (int32_t)pos;
+
+            size_t steps = 0u;
+            while (cur >= 0 && steps < 32u) {
+                size_t cpos = (size_t)cur;
+                size_t dist = pos - cpos;
+                if (dist == 0u || dist > 32768u) break;
+                size_t max_l = (len - pos < 258u) ? (len - pos) : 258u;
+                size_t probe = (best_len < max_l) ? best_len : (max_l - 1u);
+                if (max_l >= 3u && (best_len < 3u || data[cpos + probe] == data[pos + probe])) {
+                    size_t mlen = 0u;
+                    while (mlen < max_l && data[cpos + mlen] == data[pos + mlen]) mlen++;
+                    if (mlen >= 3u && mlen > best_len) {
+                        best_len = mlen;
+                        best_dist = dist;
+                        if (mlen == 258u) break;
+                    }
+                }
+                cur = prev[cpos];
+                steps++;
+            }
+        }
+        if (best_len >= 3u) {
+            mora_emit_fixed_match(&bw, best_len, best_dist);
+            size_t end = (pos + best_len < len) ? (pos + best_len) : len;
+            for (size_t p = pos + 1u; p < end; p++) {
+                if (p + 3u <= len) {
+                    size_t h = ((((size_t)data[p] << 10) ^ ((size_t)data[p + 1u] << 5) ^ (size_t)data[p + 2u])) & (HASH_SIZE - 1u);
+                    prev[p] = head[h];
+                    head[h] = (int32_t)p;
+                }
+            }
+            pos += best_len;
+        } else {
+            mora_emit_fixed_lit(&bw, (uint32_t)data[pos]);
+            pos++;
+        }
+    }
+    mora_emit_fixed_lit(&bw, 256u);
+    free(head);
+    free(prev);
+    mora_bw_finish(&bw);
+
+    MoraByteVec stored = mora_deflate_stored(data, len);
+    if (stored.len < bw.bv.len) {
+        free(bw.bv.data);
+        return stored;
+    }
+    free(stored.data);
+    return bw.bv;
+}
+
+typedef struct {
+    const uint8_t *data;
+    size_t len;
+    size_t byte_pos;
+    uint64_t bit_buf;
+    uint32_t bit_cnt;
+} MoraBitR;
+
+static void mora_arch_fail(const char *kind, const char *msg) {
+    fprintf(stderr, "mora native %s error: %s\n", kind, msg);
+    exit(1);
+}
+
+static uint32_t mora_br_read(MoraBitR *br, uint32_t n) {
+    if (n == 0u) return 0u;
+    while (br->bit_cnt < n) {
+        if (br->byte_pos >= br->len) mora_arch_fail("deflate", "data terpotong");
+        br->bit_buf |= ((uint64_t)br->data[br->byte_pos++]) << br->bit_cnt;
+        br->bit_cnt += 8u;
+    }
+    uint32_t v = (uint32_t)(br->bit_buf & ((1ULL << n) - 1ULL));
+    br->bit_buf >>= n;
+    br->bit_cnt -= n;
+    return v;
+}
+
+static void mora_br_align(MoraBitR *br) {
+    uint32_t drop = br->bit_cnt % 8u;
+    br->bit_buf >>= drop;
+    br->bit_cnt -= drop;
+    size_t whole = (size_t)(br->bit_cnt / 8u);
+    br->byte_pos -= whole;
+    br->bit_buf = 0u;
+    br->bit_cnt = 0u;
+}
+
+static uint16_t mora_br_u16le(MoraBitR *br) {
+    if (br->byte_pos + 2u > br->len) mora_arch_fail("deflate", "stored block terpotong");
+    uint16_t v = (uint16_t)br->data[br->byte_pos] | ((uint16_t)br->data[br->byte_pos + 1u] << 8);
+    br->byte_pos += 2u;
+    return v;
+}
+
+typedef struct {
+    uint16_t counts[16];
+    uint16_t syms[320];
+} MoraHuffTbl;
+
+static void mora_huff_build(MoraHuffTbl *t, const uint8_t *lens, size_t n) {
+    memset(t->counts, 0, sizeof(t->counts));
+    for (size_t i = 0u; i < n; i++) {
+        if (lens[i] > 15u) mora_arch_fail("deflate", "panjang kode Huffman > 15");
+        if (lens[i] > 0u) t->counts[lens[i]]++;
+    }
+    uint16_t offs[16];
+    uint16_t total = 0u;
+    for (int b = 1; b <= 15; b++) { offs[b] = total; total += t->counts[b]; }
+    for (size_t i = 0u; i < n; i++) {
+        if (lens[i] > 0u) t->syms[offs[lens[i]]++] = (uint16_t)i;
+    }
+}
+
+static uint16_t mora_huff_decode(const MoraHuffTbl *t, MoraBitR *br) {
+    int32_t code = 0, first = 0, idx = 0;
+    for (int len = 1; len <= 15; len++) {
+        code |= (int32_t)mora_br_read(br, 1u);
+        int32_t cnt = (int32_t)t->counts[len];
+        if (code - cnt < first) return t->syms[idx + (code - first)];
+        idx += cnt;
+        first += cnt;
+        first <<= 1;
+        code <<= 1;
+    }
+    mora_arch_fail("deflate", "kode Huffman tidak valid");
+    return 0u;
+}
+
+static MoraByteVec mora_deflate_decompress_raw(const uint8_t *data, size_t len) {
+    MoraBitR br = { data, len, 0u, 0u, 0u };
+    MoraByteVec out = {0};
+    for (;;) {
+        uint32_t bfinal = mora_br_read(&br, 1u);
+        uint32_t btype = mora_br_read(&br, 2u);
+        if (btype == 0u) {
+            mora_br_align(&br);
+            uint16_t blen = mora_br_u16le(&br);
+            uint16_t nlen = mora_br_u16le(&br);
+            if (blen != (uint16_t)(~nlen)) mora_arch_fail("deflate", "LEN/NLEN tidak cocok");
+            if (br.byte_pos + (size_t)blen > br.len) mora_arch_fail("deflate", "stored block keluar batas");
+            mora_bv_push_bytes(&out, br.data + br.byte_pos, (size_t)blen);
+            br.byte_pos += (size_t)blen;
+        } else if (btype == 1u || btype == 2u) {
+            MoraHuffTbl lit_t, dist_t;
+            if (btype == 1u) {
+                uint8_t ll[288], dl[32];
+                for (size_t i = 0u; i <= 143u; i++) ll[i] = 8u;
+                for (size_t i = 144u; i <= 255u; i++) ll[i] = 9u;
+                for (size_t i = 256u; i <= 279u; i++) ll[i] = 7u;
+                for (size_t i = 280u; i <= 287u; i++) ll[i] = 8u;
+                memset(dl, 5, 32u);
+                mora_huff_build(&lit_t, ll, 288u);
+                mora_huff_build(&dist_t, dl, 32u);
+            } else {
+                static const size_t CL_ORD[19] = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15};
+                size_t hlit = (size_t)mora_br_read(&br, 5u) + 257u;
+                size_t hdist = (size_t)mora_br_read(&br, 5u) + 1u;
+                size_t hclen = (size_t)mora_br_read(&br, 4u) + 4u;
+                uint8_t cl[19] = {0};
+                for (size_t i = 0u; i < hclen; i++) cl[CL_ORD[i]] = (uint8_t)mora_br_read(&br, 3u);
+                MoraHuffTbl cl_t;
+                mora_huff_build(&cl_t, cl, 19u);
+                size_t total = hlit + hdist;
+                if (total > 320u) mora_arch_fail("deflate", "tabel dinamis terlalu besar");
+                uint8_t lens[320];
+                size_t li = 0u;
+                while (li < total) {
+                    uint16_t sym = mora_huff_decode(&cl_t, &br);
+                    if (sym <= 15u) {
+                        lens[li++] = (uint8_t)sym;
+                    } else if (sym == 16u) {
+                        if (li == 0u) mora_arch_fail("deflate", "RLE 16 invalid");
+                        uint8_t prev_l = lens[li - 1u];
+                        size_t rep = (size_t)mora_br_read(&br, 2u) + 3u;
+                        for (size_t r = 0u; r < rep && li < total; r++) lens[li++] = prev_l;
+                    } else if (sym == 17u) {
+                        size_t rep = (size_t)mora_br_read(&br, 3u) + 3u;
+                        for (size_t r = 0u; r < rep && li < total; r++) lens[li++] = 0u;
+                    } else if (sym == 18u) {
+                        size_t rep = (size_t)mora_br_read(&br, 7u) + 11u;
+                        for (size_t r = 0u; r < rep && li < total; r++) lens[li++] = 0u;
+                    } else {
+                        mora_arch_fail("deflate", "kode panjang dinamis tidak valid");
+                    }
+                }
+                mora_huff_build(&lit_t, lens, hlit);
+                mora_huff_build(&dist_t, lens + hlit, hdist);
+            }
+            for (;;) {
+                uint16_t sym = mora_huff_decode(&lit_t, &br);
+                if (sym < 256u) {
+                    mora_bv_push(&out, (uint8_t)sym);
+                } else if (sym == 256u) {
+                    break;
+                } else {
+                    size_t lidx = (size_t)sym - 257u;
+                    if (lidx >= 29u) mora_arch_fail("deflate", "kode panjang LZ77 invalid");
+                    size_t mlen = (size_t)MORA_DEF_LEN_BASE[lidx] + (size_t)mora_br_read(&br, MORA_DEF_LEN_EXTRA[lidx]);
+                    uint16_t dsym = mora_huff_decode(&dist_t, &br);
+                    if (dsym >= 30u) mora_arch_fail("deflate", "kode jarak LZ77 invalid");
+                    size_t dist = (size_t)MORA_DEF_DIST_BASE[dsym] + (size_t)mora_br_read(&br, MORA_DEF_DIST_EXTRA[dsym]);
+                    if (dist == 0u || dist > out.len) mora_arch_fail("deflate", "jarak LZ77 keluar batas");
+                    for (size_t k = 0u; k < mlen; k++) {
+                        uint8_t b = out.data[out.len - dist];
+                        mora_bv_push(&out, b);
+                    }
+                }
+            }
+        } else {
+            mora_arch_fail("deflate", "BTYPE=3 tidak valid");
+        }
+        if (bfinal == 1u) break;
+    }
+    return out;
+}
+
+static MoraBytes mora_gzip_compress(MoraBytes data) {
+    const uint8_t *ptr = (data.buf && data.len > 0u) ? (data.buf->data + data.off) : NULL;
+    MoraByteVec def = mora_deflate_compress_raw(ptr, data.len);
+    MoraByteVec gz = {0};
+    const uint8_t hdr[10] = { 0x1Fu, 0x8Bu, 0x08u, 0x00u, 0u, 0u, 0u, 0u, 0x00u, 0xFFu };
+    mora_bv_push_bytes(&gz, hdr, 10u);
+    mora_bv_push_bytes(&gz, def.data, def.len);
+    free(def.data);
+    mora_bv_push_u32le(&gz, mora_crc32_raw(ptr ? ptr : (const uint8_t *)"", data.len));
+    mora_bv_push_u32le(&gz, (uint32_t)data.len);
+    MoraBytes res = mora_bytes_from_raw(gz.data, gz.len);
+    free(gz.data);
+    return res;
+}
+
+static MoraBytes mora_gzip_decompress(MoraBytes data) {
+    const uint8_t *ptr = (data.buf && data.len > 0u) ? (data.buf->data + data.off) : NULL;
+    if (!ptr || data.len < 18u) mora_arch_fail("gzip", "data terlalu pendek");
+    if (ptr[0] != 0x1Fu || ptr[1] != 0x8Bu || ptr[2] != 0x08u) mora_arch_fail("gzip", "header gzip tidak valid");
+    uint8_t flg = ptr[3];
+    size_t pos = 10u;
+    if (flg & 0x04u) {
+        if (pos + 2u > data.len) mora_arch_fail("gzip", "FEXTRA terpotong");
+        size_t xlen = (size_t)ptr[pos] | ((size_t)ptr[pos + 1u] << 8);
+        pos += 2u + xlen;
+    }
+    if (flg & 0x08u) { while (pos < data.len && ptr[pos] != 0u) pos++; pos++; }
+    if (flg & 0x10u) { while (pos < data.len && ptr[pos] != 0u) pos++; pos++; }
+    if (flg & 0x02u) pos += 2u;
+    if (pos + 8u > data.len) mora_arch_fail("gzip", "header atau trailer terpotong");
+
+    MoraByteVec out = mora_deflate_decompress_raw(ptr + pos, data.len - pos - 8u);
+    const uint8_t *tr = ptr + data.len - 8u;
+    uint32_t exp_crc = (uint32_t)tr[0] | ((uint32_t)tr[1] << 8) | ((uint32_t)tr[2] << 16) | ((uint32_t)tr[3] << 24);
+    uint32_t exp_len = (uint32_t)tr[4] | ((uint32_t)tr[5] << 8) | ((uint32_t)tr[6] << 16) | ((uint32_t)tr[7] << 24);
+    if (mora_crc32_raw(out.data ? out.data : (const uint8_t *)"", out.len) != exp_crc || (uint32_t)out.len != exp_len) {
+        free(out.data);
+        mora_arch_fail("gzip", "CRC32 atau ISIZE tidak cocok");
+    }
+    MoraBytes res = mora_bytes_from_raw(out.data, out.len);
+    free(out.data);
+    return res;
+}
+
+static uint16_t mora_zip_rd16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
+static uint32_t mora_zip_rd32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void mora_zip_validate_name(const char *name, size_t nlen) {
+    if (nlen > 0u && (name[0] == '/' || name[0] == '\\')) mora_arch_fail("zip", "path absolut ditolak");
+    for (size_t i = 0u; i < nlen; i++) {
+        if (name[i] == '.' && i + 1u < nlen && name[i + 1u] == '.' &&
+            (i == 0u || name[i - 1u] == '/' || name[i - 1u] == '\\') &&
+            (i + 2u == nlen || name[i + 2u] == '/' || name[i + 2u] == '\\')) {
+            mora_arch_fail("zip", "path traversal ditolak");
+        }
+    }
+}
+
+typedef struct {
+    const char *name;
+    size_t name_len;
+    uint16_t method;
+    uint32_t crc;
+    uint32_t comp_size;
+    uint32_t uncomp_size;
+    uint32_t local_off;
+} MoraZipCdRec;
+
+static MoraBytes mora_zip_create(MoraMap entries) {
+    size_t count = entries.buf ? entries.buf->len : 0u;
+    MoraByteVec out = {0};
+    MoraZipCdRec *recs = count ? (MoraZipCdRec *)calloc(count, sizeof(MoraZipCdRec)) : NULL;
+
+    for (size_t i = 0u; i < count; i++) {
+        const char *name = ((const char **)entries.buf->keys)[i];
+        MoraBytes val = ((const MoraBytes *)entries.buf->vals)[i];
+        size_t nlen = name ? strlen(name) : 0u;
+        const uint8_t *vptr = (val.buf && val.len > 0u) ? (val.buf->data + val.off) : NULL;
+        uint32_t crc = mora_crc32_raw(vptr ? vptr : (const uint8_t *)"", val.len);
+        MoraByteVec def = mora_deflate_compress_raw(vptr, val.len);
+        bool use_def = (def.len < val.len);
+        uint16_t method = use_def ? 8u : 0u;
+        const uint8_t *comp = use_def ? def.data : vptr;
+        uint32_t comp_sz = (uint32_t)(use_def ? def.len : val.len);
+        uint32_t local_off = (uint32_t)out.len;
+
+        mora_bv_push_u32le(&out, 0x04034B50u);
+        mora_bv_push_u16le(&out, 20u);
+        mora_bv_push_u16le(&out, 0u);
+        mora_bv_push_u16le(&out, method);
+        mora_bv_push_u16le(&out, 0u);
+        mora_bv_push_u16le(&out, 0x5421u);
+        mora_bv_push_u32le(&out, crc);
+        mora_bv_push_u32le(&out, comp_sz);
+        mora_bv_push_u32le(&out, (uint32_t)val.len);
+        mora_bv_push_u16le(&out, (uint16_t)nlen);
+        mora_bv_push_u16le(&out, 0u);
+        if (nlen > 0u) mora_bv_push_bytes(&out, (const uint8_t *)name, nlen);
+        if (comp_sz > 0u && comp) mora_bv_push_bytes(&out, comp, comp_sz);
+        free(def.data);
+
+        recs[i].name = name ? name : "";
+        recs[i].name_len = nlen;
+        recs[i].method = method;
+        recs[i].crc = crc;
+        recs[i].comp_size = comp_sz;
+        recs[i].uncomp_size = (uint32_t)val.len;
+        recs[i].local_off = local_off;
+    }
+
+    uint32_t cd_off = (uint32_t)out.len;
+    for (size_t i = 0u; i < count; i++) {
+        mora_bv_push_u32le(&out, 0x02014B50u);
+        mora_bv_push_u16le(&out, 20u);
+        mora_bv_push_u16le(&out, 20u);
+        mora_bv_push_u16le(&out, 0u);
+        mora_bv_push_u16le(&out, recs[i].method);
+        mora_bv_push_u16le(&out, 0u);
+        mora_bv_push_u16le(&out, 0x5421u);
+        mora_bv_push_u32le(&out, recs[i].crc);
+        mora_bv_push_u32le(&out, recs[i].comp_size);
+        mora_bv_push_u32le(&out, recs[i].uncomp_size);
+        mora_bv_push_u16le(&out, (uint16_t)recs[i].name_len);
+        mora_bv_push_u16le(&out, 0u);
+        mora_bv_push_u16le(&out, 0u);
+        mora_bv_push_u16le(&out, 0u);
+        mora_bv_push_u16le(&out, 0u);
+        mora_bv_push_u32le(&out, 0u);
+        mora_bv_push_u32le(&out, recs[i].local_off);
+        if (recs[i].name_len > 0u) mora_bv_push_bytes(&out, (const uint8_t *)recs[i].name, recs[i].name_len);
+    }
+    uint32_t cd_sz = (uint32_t)out.len - cd_off;
+    mora_bv_push_u32le(&out, 0x06054B50u);
+    mora_bv_push_u16le(&out, 0u);
+    mora_bv_push_u16le(&out, 0u);
+    mora_bv_push_u16le(&out, (uint16_t)count);
+    mora_bv_push_u16le(&out, (uint16_t)count);
+    mora_bv_push_u32le(&out, cd_sz);
+    mora_bv_push_u32le(&out, cd_off);
+    mora_bv_push_u16le(&out, 0u);
+    free(recs);
+
+    MoraBytes res = mora_bytes_from_raw(out.data, out.len);
+    free(out.data);
+    return res;
+}
+
+static size_t mora_zip_find_eocd(const uint8_t *p, size_t len) {
+    if (!p || len < 22u) mora_arch_fail("zip", "arsip terlalu pendek");
+    size_t min_off = (len > 22u + 65535u) ? (len - 22u - 65535u) : 0u;
+    for (size_t i = len - 22u + 1u; i > min_off; i--) {
+        size_t idx = i - 1u;
+        if (mora_zip_rd32(p + idx) == 0x06054B50u) return idx;
+    }
+    mora_arch_fail("zip", "EOCD tidak ditemukan");
+    return 0u;
+}
+
+static MoraList mora_zip_list(MoraArena *a, MoraBytes archive) {
+    const uint8_t *p = (archive.buf && archive.len > 0u) ? (archive.buf->data + archive.off) : NULL;
+    size_t eocd = mora_zip_find_eocd(p, archive.len);
+    uint16_t total = mora_zip_rd16(p + eocd + 10u);
+    uint32_t cd_sz = mora_zip_rd32(p + eocd + 12u);
+    uint32_t cd_off = mora_zip_rd32(p + eocd + 16u);
+    if ((size_t)cd_off + (size_t)cd_sz > archive.len) mora_arch_fail("zip", "CD keluar batas");
+
+    MoraList out = mora_list_new(sizeof(const char *), (size_t)total);
+    const char **arr = (const char **)out.buf->data;
+    size_t pos = (size_t)cd_off;
+    for (uint16_t i = 0u; i < total; i++) {
+        if (pos + 46u > archive.len || mora_zip_rd32(p + pos) != 0x02014B50u) mora_arch_fail("zip", "CD header invalid");
+        size_t nlen = (size_t)mora_zip_rd16(p + pos + 28u);
+        size_t xlen = (size_t)mora_zip_rd16(p + pos + 30u);
+        size_t clen = (size_t)mora_zip_rd16(p + pos + 32u);
+        if (pos + 46u + nlen + xlen + clen > archive.len) mora_arch_fail("zip", "CD entry terpotong");
+        mora_zip_validate_name((const char *)(p + pos + 46u), nlen);
+        char *nm = (char *)mora_arena_alloc(a, nlen + 1u);
+        if (nlen > 0u) memcpy(nm, p + pos + 46u, nlen);
+        nm[nlen] = '\0';
+        arr[i] = nm;
+        pos += 46u + nlen + xlen + clen;
+    }
+    return out;
+}
+
+static MoraMap mora_zip_extract(MoraArena *a, MoraBytes archive) {
+    const uint8_t *p = (archive.buf && archive.len > 0u) ? (archive.buf->data + archive.off) : NULL;
+    size_t eocd = mora_zip_find_eocd(p, archive.len);
+    uint16_t total = mora_zip_rd16(p + eocd + 10u);
+    uint32_t cd_sz = mora_zip_rd32(p + eocd + 12u);
+    uint32_t cd_off = mora_zip_rd32(p + eocd + 16u);
+    if ((size_t)cd_off + (size_t)cd_sz > archive.len) mora_arch_fail("zip", "CD keluar batas");
+
+    MoraMap out = mora_map_new(MORA_KEY_STR, sizeof(const char *), sizeof(MoraBytes));
+    size_t pos = (size_t)cd_off;
+    for (uint16_t i = 0u; i < total; i++) {
+        if (pos + 46u > archive.len || mora_zip_rd32(p + pos) != 0x02014B50u) mora_arch_fail("zip", "CD header invalid");
+        uint16_t method = mora_zip_rd16(p + pos + 10u);
+        uint32_t crc = mora_zip_rd32(p + pos + 16u);
+        size_t comp_sz = (size_t)mora_zip_rd32(p + pos + 20u);
+        size_t uncomp_sz = (size_t)mora_zip_rd32(p + pos + 24u);
+        size_t nlen = (size_t)mora_zip_rd16(p + pos + 28u);
+        size_t xlen = (size_t)mora_zip_rd16(p + pos + 30u);
+        size_t clen = (size_t)mora_zip_rd16(p + pos + 32u);
+        size_t lo = (size_t)mora_zip_rd32(p + pos + 42u);
+        if (pos + 46u + nlen + xlen + clen > archive.len) mora_arch_fail("zip", "CD entry terpotong");
+        mora_zip_validate_name((const char *)(p + pos + 46u), nlen);
+        char *nm = (char *)mora_arena_alloc(a, nlen + 1u);
+        if (nlen > 0u) memcpy(nm, p + pos + 46u, nlen);
+        nm[nlen] = '\0';
+
+        if (lo + 30u > archive.len || mora_zip_rd32(p + lo) != 0x04034B50u) mora_arch_fail("zip", "LFH invalid");
+        size_t lnlen = (size_t)mora_zip_rd16(p + lo + 26u);
+        size_t lxlen = (size_t)mora_zip_rd16(p + lo + 28u);
+        size_t doff = lo + 30u + lnlen + lxlen;
+        if (doff + comp_sz > archive.len) mora_arch_fail("zip", "payload terpotong");
+
+        MoraBytes val;
+        if (method == 0u) {
+            if (comp_sz != uncomp_sz || mora_crc32_raw(p + doff, comp_sz) != crc) mora_arch_fail("zip", "CRC32 tidak cocok");
+            val = mora_bytes_from_raw(p + doff, comp_sz);
+        } else if (method == 8u) {
+            MoraByteVec raw = mora_deflate_decompress_raw(p + doff, comp_sz);
+            if (raw.len != uncomp_sz || mora_crc32_raw(raw.data ? raw.data : (const uint8_t *)"", raw.len) != crc) {
+                free(raw.data);
+                mora_arch_fail("zip", "CRC32 tidak cocok");
+            }
+            val = mora_bytes_from_raw(raw.data, raw.len);
+            free(raw.data);
+        } else {
+            mora_arch_fail("zip", "metode kompresi tidak didukung");
+        }
+        mora_map_set_raw(&out, MORA_KEY_STR, sizeof(const char *), sizeof(MoraBytes), &nm, &val, NULL);
+        pos += 46u + nlen + xlen + clen;
+    }
+    return out;
+}

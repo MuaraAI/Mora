@@ -3107,3 +3107,77 @@ fn main() {
         "mora-toml|true|b|web:9090|present|none\nmora-yaml|false|x|api:3001|none|ok\n"
     );
 }
+
+#[test]
+fn p45_native_aot_gzip_and_zip_parity() {
+    let dir = TempDirGuard::new("p45_gzip_zip_parity");
+    let src_path = dir.file("gzip_zip_parity.mr");
+    let bin_path = exe_file(&dir, "gzip_zip_parity_bin");
+
+    let src = r#"fn main() {
+    let raw = bytes.from_str("Mora fast systems + AI language! Mora fast systems + AI language! Mora fast systems + AI language!")
+    let gz = gzip.compress(raw)
+    let back = gzip.decompress(gz)
+    print(str(gz.len() < raw.len()) + "|" + str(back == raw))
+
+    // Standard RFC 1952 gzip of "hello" (stored/fixed/dynamic interop check)
+    let std_gz = bytes.from_hex("1f8b0800000000000203cb48cdc9c9070086a6103605000000")
+    print(gzip.decompress(std_gz).to_str())
+
+    var entries: map[str, Bytes] = {
+        "a.txt": bytes.from_str("hello zip world hello zip world hello zip world"),
+        "sub/b.bin": bytes.from_hex("000102feff"),
+    }
+    let z = zip.create(entries)
+    let names = zip.list(z)
+    let ext = zip.extract(z)
+    print(str(names.len()) + "|" + names[0] + "|" + names[1] + "|" + ext["a.txt"].to_str() + "|" + ext["sub/b.bin"].to_hex())
+}
+"#;
+    fs::write(&src_path, src).expect("write gzip_zip_parity.mr");
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "true|true\nhello\n2|a.txt|sub/b.bin|hello zip world hello zip world hello zip world|000102feff\n"
+    );
+}

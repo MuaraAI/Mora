@@ -812,6 +812,31 @@ pub(super) fn emit_stdlib_and_server_op(
                     );
                 }
             },
+            IrInstr::ArchiveOp { dst, op, arg, .. } => match op {
+                crate::ir::ArchiveOpKind::GzipCompress => {
+                    let _ = writeln!(out, "    r{} = mora_gzip_compress(r{});", dst.0, arg.0);
+                }
+                crate::ir::ArchiveOpKind::GzipDecompress => {
+                    let _ = writeln!(out, "    r{} = mora_gzip_decompress(r{});", dst.0, arg.0);
+                }
+                crate::ir::ArchiveOpKind::ZipCreate => {
+                    let _ = writeln!(out, "    r{} = mora_zip_create(r{});", dst.0, arg.0);
+                }
+                crate::ir::ArchiveOpKind::ZipExtract => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_zip_extract(&g_mora_sys_arena, r{});",
+                        dst.0, arg.0
+                    );
+                }
+                crate::ir::ArchiveOpKind::ZipList => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_zip_list(&g_mora_sys_arena, r{});",
+                        dst.0, arg.0
+                    );
+                }
+            },
             IrInstr::FfiOp { dst, op, arg } => match op {
                 crate::ir::FfiOpKind::Null => {
                     let _ = writeln!(out, "    r{} = NULL;", dst.0);

@@ -2015,6 +2015,59 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[1], &Type::Str, "text 'regex.captures'", ctx);
                 Some(Type::Option(Box::new(Type::List(Box::new(Type::Str)))))
             }
+            ("gzip", "compress" | "decompress") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'gzip.{}' membutuhkan 1 argumen (data: Bytes), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "data 'gzip'", ctx);
+                Some(Type::Bytes)
+            }
+            ("zip", "create") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'zip.create' membutuhkan 1 argumen (entries: map[str, Bytes]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let expected = Type::Map(Box::new(Type::Str), Box::new(Type::Bytes));
+                self.expect_arg_type(&args[0], &expected, "entries 'zip.create'", ctx);
+                Some(Type::Bytes)
+            }
+            ("zip", "extract") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'zip.extract' membutuhkan 1 argumen (archive: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "archive 'zip.extract'", ctx);
+                Some(Type::Map(Box::new(Type::Str), Box::new(Type::Bytes)))
+            }
+            ("zip", "list") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'zip.list' membutuhkan 1 argumen (archive: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "archive 'zip.list'", ctx);
+                Some(Type::List(Box::new(Type::Str)))
+            }
             ("ffi", "null") => {
                 if !args.is_empty() {
                     self.error(

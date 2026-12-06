@@ -555,6 +555,13 @@ impl fmt::Display for IrInstr {
                 let a: Vec<String> = args.iter().map(|r| r.to_string()).collect();
                 write!(f, "{} = REGEX_{}({}) [{}]", dst, op, a.join(", "), region)
             }
+            IrInstr::ArchiveOp {
+                dst,
+                op,
+                arg,
+                region,
+                ..
+            } => write!(f, "{} = {}({}) [{}]", dst, op, arg, region),
             IrInstr::HttpQueryParam {
                 dst,
                 query,

@@ -232,6 +232,8 @@ impl<'a> Checker<'a> {
                 | "time"
                 | "crypto"
                 | "regex"
+                | "gzip"
+                | "zip"
                 | "os"
                 | "proc"
                 | "chan"

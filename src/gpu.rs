@@ -326,7 +326,7 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                     bump(*e);
                 }
             }
-            IrInstr::Eprint { src, .. } => bump(*src),
+            IrInstr::Eprint { src, .. } | IrInstr::ArchiveOp { arg: src, .. } => bump(*src),
             IrInstr::TimeOp { args, .. }
             | IrInstr::CryptoOp { args, .. }
             | IrInstr::RegexOp { args, .. }

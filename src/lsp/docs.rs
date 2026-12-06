@@ -62,6 +62,8 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "time" => Some("`time` namespace: `time.now_ms`, `time.now_iso`, `time.sleep_ms`."),
         "crypto" => Some("`crypto` namespace: `crypto.sha256`, `crypto.sha1`, `crypto.hmac_sha256`, `crypto.jwt_sign`, `crypto.jwt_verify`, `crypto.aes_gcm_encrypt`, `crypto.aes_gcm_decrypt`, `crypto.ct_eq`, `crypto.random_hex`, `crypto.uuid4`."),
         "regex" => Some("`regex` namespace: `regex.is_match`, `regex.match`, `regex.find`, `regex.find_all`, `regex.replace`, `regex.captures` (O(nm) Thompson NFA)."),
+        "gzip" => Some("`gzip` namespace: `gzip.compress(data)`, `gzip.decompress(data)`."),
+        "zip" => Some("`zip` namespace: `zip.create(entries)`, `zip.extract(archive)`, `zip.list(archive)`."),
         "io" => Some("`io` namespace: `io.eprint`, `io.read_line`."),
         "os" => Some("`os` namespace: `os.args`, `os.exit`, `os.pid`, `os.chmod`, `os.signal_chan`."),
         "proc" => Some("`proc` namespace: `proc.run`, `proc.spawn`."),
@@ -140,6 +142,11 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("regex", "find_all") => Some("```mora\nregex.find_all(pattern: str, text: str) -> list[str]\n```"),
         ("regex", "replace") => Some("```mora\nregex.replace(pattern: str, text: str, repl: str) -> str\n```"),
         ("regex", "captures") => Some("```mora\nregex.captures(pattern: str, text: str) -> Option[list[str]]\n```"),
+        ("gzip", "compress") => Some("```mora\ngzip.compress(data: Bytes) -> Bytes\n```"),
+        ("gzip", "decompress") => Some("```mora\ngzip.decompress(data: Bytes) -> Bytes\n```"),
+        ("zip", "create") => Some("```mora\nzip.create(entries: map[str, Bytes]) -> Bytes\n```"),
+        ("zip", "extract") => Some("```mora\nzip.extract(archive: Bytes) -> map[str, Bytes]\n```"),
+        ("zip", "list") => Some("```mora\nzip.list(archive: Bytes) -> list[str]\n```"),
         ("ffi", "null") => Some("```mora\nffi.null() -> Ptr\n```"),
         ("ffi", "is_null") => Some("```mora\nffi.is_null(p: Ptr) -> bool\n```"),
         ("ffi", "to_int") => Some("```mora\nffi.to_int(p: Ptr) -> i64\n```"),
@@ -348,6 +355,15 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
         "yaml" => vec![
             ("parse", "yaml.parse(raw, TargetType) -> TargetType"),
         ],
+        "gzip" => vec![
+            ("compress", "gzip.compress(data) -> Bytes"),
+            ("decompress", "gzip.decompress(data) -> Bytes"),
+        ],
+        "zip" => vec![
+            ("create", "zip.create(entries) -> Bytes"),
+            ("extract", "zip.extract(archive) -> map[str, Bytes]"),
+            ("list", "zip.list(archive) -> list[str]"),
+        ],
         _ => return None,
     };
     Some(
@@ -427,6 +443,8 @@ pub(super) fn is_builtin_namespace(name: &str) -> bool {
             | "json"
             | "toml"
             | "yaml"
+            | "gzip"
+            | "zip"
             | "fs"
             | "bytes"
             | "env"

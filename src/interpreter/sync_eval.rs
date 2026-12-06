@@ -224,6 +224,8 @@ fn is_builtin_namespace(ns: &str) -> bool {
             | "time"
             | "crypto"
             | "regex"
+            | "gzip"
+            | "zip"
             | "os"
             | "proc"
             | "chan"

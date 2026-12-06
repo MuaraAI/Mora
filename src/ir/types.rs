@@ -457,6 +457,27 @@ impl fmt::Display for RegexOpKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveOpKind {
+    GzipCompress,
+    GzipDecompress,
+    ZipCreate,
+    ZipExtract,
+    ZipList,
+}
+
+impl fmt::Display for ArchiveOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ArchiveOpKind::GzipCompress => write!(f, "GZIP_COMPRESS"),
+            ArchiveOpKind::GzipDecompress => write!(f, "GZIP_DECOMPRESS"),
+            ArchiveOpKind::ZipCreate => write!(f, "ZIP_CREATE"),
+            ArchiveOpKind::ZipExtract => write!(f, "ZIP_EXTRACT"),
+            ArchiveOpKind::ZipList => write!(f, "ZIP_LIST"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DbOpKind {
     Exec,
     ExecParams,
@@ -1053,6 +1074,13 @@ pub enum IrInstr {
         dst: Reg,
         op: RegexOpKind,
         args: Vec<Reg>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    ArchiveOp {
+        dst: Reg,
+        op: ArchiveOpKind,
+        arg: Reg,
         out_ty: IrType,
         region: ArenaRegion,
     },

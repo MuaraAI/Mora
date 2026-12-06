@@ -559,6 +559,47 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (dst, out_sem);
                         }
+                        ("gzip" | "zip", member) => {
+                            let (op, out_sem, arg_exp) = match (ns.as_str(), member) {
+                                ("gzip", "compress") => {
+                                    (ArchiveOpKind::GzipCompress, Type::Bytes, Type::Bytes)
+                                }
+                                ("gzip", "decompress") => {
+                                    (ArchiveOpKind::GzipDecompress, Type::Bytes, Type::Bytes)
+                                }
+                                ("zip", "create") => (
+                                    ArchiveOpKind::ZipCreate,
+                                    Type::Bytes,
+                                    Type::Map(Box::new(Type::Str), Box::new(Type::Bytes)),
+                                ),
+                                ("zip", "extract") => (
+                                    ArchiveOpKind::ZipExtract,
+                                    Type::Map(Box::new(Type::Str), Box::new(Type::Bytes)),
+                                    Type::Bytes,
+                                ),
+                                ("zip", "list") => (
+                                    ArchiveOpKind::ZipList,
+                                    Type::List(Box::new(Type::Str)),
+                                    Type::Bytes,
+                                ),
+                                _ => {
+                                    self.parent
+                                        .unsupported(span, &format!("{}.{}()", ns, member));
+                                    return (self.alloc_reg(), Type::Void);
+                                }
+                            };
+                            let (arg, _) = self.lower_expr_expected(&args[0], Some(&arg_exp));
+                            let dst = self.alloc_reg();
+                            let out_ty = self.parent.type_to_ir(&out_sem, span);
+                            self.instrs.push(IrInstr::ArchiveOp {
+                                dst,
+                                op,
+                                arg,
+                                out_ty,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
                         ("regex", member) => {
                             let (op, out_sem, arg_expected): (RegexOpKind, Type, Vec<Option<Type>>) =
                                 match member {
@@ -1216,6 +1257,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 | "http"
                                 | "toml"
                                 | "yaml"
+                                | "gzip"
+                                | "zip"
                                 | "env"
                                 | "fs"
                                 | "gguf"

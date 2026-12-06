@@ -81,6 +81,8 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
             )
             | ("crypto", "sha256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "ct_eq" | "random_hex" | "uuid4")
             | ("regex", "is_match" | "match" | "find" | "find_all" | "replace" | "captures")
+            | ("gzip", "compress" | "decompress")
+            | ("zip", "create" | "extract" | "list")
             | ("ffi", "null" | "is_null" | "to_int" | "from_int" | "callback")
             | ("autograd", "reset" | "track" | "detach" | "backward" | "grad")
             | ("py", "eval" | "call")
@@ -1454,6 +1456,65 @@ pub(super) fn call_namespace_sync(
                         }))
                     })
                     .map_err(|e| RuntimeError::new("regex", e).with_span(span)),
+            )
+        }
+        ("gzip", "compress") => {
+            let Value::Bytes(data) = &args[0] else {
+                return Some(Err(RuntimeError::new("gzip", "argumen gzip.compress harus Bytes").with_span(span)));
+            };
+            Some(Ok(Value::Bytes(Rc::new(crate::archive::gzip_compress(data)))))
+        }
+        ("gzip", "decompress") => {
+            let Value::Bytes(data) = &args[0] else {
+                return Some(Err(RuntimeError::new("gzip", "argumen gzip.decompress harus Bytes").with_span(span)));
+            };
+            Some(
+                crate::archive::gzip_decompress(data)
+                    .map(|v| Value::Bytes(Rc::new(v)))
+                    .map_err(|e| RuntimeError::new("gzip", e).with_span(span)),
+            )
+        }
+        ("zip", "create") => {
+            let Value::Map(entries_map) = &args[0] else {
+                return Some(Err(RuntimeError::new("zip", "argumen zip.create harus map[str, Bytes]").with_span(span)));
+            };
+            let mut entries = Vec::with_capacity(entries_map.len());
+            for (k, v) in entries_map.iter() {
+                let (MapKey::Str(name), Value::Bytes(data)) = (k, v) else {
+                    return Some(Err(RuntimeError::new("zip", "entri zip.create harus (str, Bytes)").with_span(span)));
+                };
+                entries.push((name.clone(), data.as_ref().clone()));
+            }
+            Some(Ok(Value::Bytes(Rc::new(crate::archive::zip_create(&entries)))))
+        }
+        ("zip", "extract") => {
+            let Value::Bytes(data) = &args[0] else {
+                return Some(Err(RuntimeError::new("zip", "argumen zip.extract harus Bytes").with_span(span)));
+            };
+            Some(
+                crate::archive::zip_extract(data)
+                    .map(|items| {
+                        let mut m = BTreeMap::new();
+                        for (k, v) in items {
+                            m.insert(MapKey::Str(k), Value::Bytes(Rc::new(v)));
+                        }
+                        Value::Map(Rc::new(m))
+                    })
+                    .map_err(|e| RuntimeError::new("zip", e).with_span(span)),
+            )
+        }
+        ("zip", "list") => {
+            let Value::Bytes(data) = &args[0] else {
+                return Some(Err(RuntimeError::new("zip", "argumen zip.list harus Bytes").with_span(span)));
+            };
+            Some(
+                crate::archive::zip_list(data)
+                    .map(|names| {
+                        Value::List(Rc::new(
+                            names.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
+                        ))
+                    })
+                    .map_err(|e| RuntimeError::new("zip", e).with_span(span)),
             )
         }
         ("ffi", "null") => Some(Ok(Value::Ptr(0))),

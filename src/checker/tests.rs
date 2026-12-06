@@ -1910,3 +1910,32 @@ fn main() {
             codes::E0306_TYPE_MISMATCH
         );
     }
+
+    #[test]
+    fn gzip_and_zip_typecheck() {
+        let src = r#"
+fn main() {
+    let raw = bytes.from_str("hello mora")
+    let gz: Bytes = gzip.compress(raw)
+    let back: Bytes = gzip.decompress(gz)
+    var entries: map[str, Bytes] = {"a.txt": raw, "b.bin": back}
+    let z: Bytes = zip.create(entries)
+    let names: list[str] = zip.list(z)
+    let out: map[str, Bytes] = zip.extract(z)
+    print(str(names.len()) + out["a.txt"].to_str())
+}
+"#;
+        assert!(check_code(src).is_ok(), "unexpected errors: {:?}", check_code(src));
+
+        let bad_arity = "fn main() { let _x = gzip.compress() }\n";
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_type = "fn main() { let _x = zip.list(\"not-bytes\") }\n";
+        assert_eq!(
+            check_code(bad_type).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }

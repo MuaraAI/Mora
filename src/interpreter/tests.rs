@@ -1754,3 +1754,32 @@ fn main() {
         let err = eval_code("schema S { a: i64 }\nfn main() { let _x = yaml.parse(\"a: [1, 2\", S) }\n");
         assert!(err.is_err());
     }
+
+    #[test]
+    fn eval_gzip_and_zip_full() {
+        let src = r#"
+fn main() {
+    let raw = bytes.from_str("Mora fast systems + AI language! Mora fast systems + AI language! Mora fast systems + AI language!")
+    let gz = gzip.compress(raw)
+    let back = gzip.decompress(gz)
+    let ratio_ok = gz.len() < raw.len()
+
+    var entries: map[str, Bytes] = {
+        "hello.txt": bytes.from_str("hello zip world hello zip world hello zip world"),
+        "bin/data.bin": bytes.from_hex("000102feff"),
+    }
+    let z = zip.create(entries)
+    let names = zip.list(z)
+    let ext = zip.extract(z)
+    print(str(ratio_ok) + "|" + str(back == raw) + "|" + str(names.len()) + "|" + names[0] + "|" + ext["hello.txt"].to_str() + "|" + ext["bin/data.bin"].to_hex())
+}
+"#;
+        let out = eval_code(src).expect("eval_gzip_and_zip_full");
+        assert_eq!(
+            out,
+            vec!["true|true|2|bin/data.bin|hello zip world hello zip world hello zip world|000102feff"]
+        );
+
+        let err = eval_code("fn main() { let _x = gzip.decompress(bytes.from_hex(\"00112233\")) }\n");
+        assert!(err.is_err());
+    }

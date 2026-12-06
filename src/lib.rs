@@ -4,6 +4,7 @@
 #[cfg(feature = "cli")]
 pub mod arena_planner;
 pub mod aes_gcm;
+pub mod archive;
 pub mod ast;
 pub mod autograd;
 pub mod bundler;
