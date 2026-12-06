@@ -160,6 +160,7 @@ fn c_resolve_type_ctx(ann: TypeAnn, ctx_kind: str, schemas: map[str, SchemaInfo]
             }
             return Err("unknown type '" + name + "'")
         }
+        TypeAnn::TGeneric(n, _) => Err("unmonomorphized generic type '" + n + "'")
     }
 }
 
@@ -2736,6 +2737,9 @@ fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Resul
             }
         }
         Expr::TypeArg(_) => Err("type annotation argument only allowed in json.parse")
+        Expr::GenericCall(_, _, _) => Err("unmonomorphized generic call")
+        Expr::GenericStructLit(_, _, _, _) => Err("unmonomorphized generic struct literal")
+        Expr::GenericAssocCall(_, _, _, _) => Err("unmonomorphized generic assoc call")
     }
 }
 

@@ -1,0 +1,627 @@
+import "./parser.mr"
+schema MmState {
+    traits: map[str, TraitDecl]
+    gen_schemas: map[str, SchemaDecl]
+    gen_fns: map[str, FnDecl]
+    gen_impls: list[ImplDecl]
+    trait_impls: map[str, bool]
+    inst_schemas: map[str, bool]
+    inst_fns: map[str, bool]
+    out_schemas: list[SchemaDecl]
+    out_impls: list[ImplDecl]
+    out_fns: list[FnDecl]
+}
+
+schema MmTypeRes {
+    ty: TypeAnn
+    st: MmState
+}
+
+schema MmExprRes {
+    expr: Expr
+    st: MmState
+}
+
+schema MmExprListRes {
+    exprs: list[Expr]
+    st: MmState
+}
+
+schema MmStmtRes {
+    stmt: Stmt
+    st: MmState
+}
+
+schema MmStmtListRes {
+    stmts: list[Stmt]
+    st: MmState
+}
+
+fn mm_mangle_type(t: TypeAnn) -> str {
+    return match t {
+        TypeAnn::TI64 => "i64"
+        TypeAnn::TF32 => "f32"
+        TypeAnn::TBool => "bool"
+        TypeAnn::TStr => "str"
+        TypeAnn::TVoid => "void"
+        TypeAnn::TProcResult => "ProcResult"
+        TypeAnn::TBytes => "Bytes"
+        TypeAnn::TPtr => "Ptr"
+        TypeAnn::TTensor(_) => "tensor"
+        TypeAnn::TNamed(n) => n
+        TypeAnn::TGeneric(n, args) => mm_mangle_name(n, args)
+        TypeAnn::TList(xs) => "list_" + mm_mangle_type(xs[0])
+        TypeAnn::TOption(xs) => "Option_" + mm_mangle_type(xs[0])
+        TypeAnn::TMap(kv) => "map_" + mm_mangle_type(kv[0]) + "_" + mm_mangle_type(kv[1])
+        TypeAnn::TResult(kv) => "Result_" + mm_mangle_type(kv[0]) + "_" + mm_mangle_type(kv[1])
+    }
+}
+
+fn mm_mangle_name(base: str, targs: list[TypeAnn]) -> str {
+    var parts: list[str] = []
+    for a in targs {
+        parts.push(mm_mangle_type(a))
+    }
+    return base + "__" + str.join(parts, "_")
+}
+
+fn mm_sub_type(t: TypeAnn, subst: map[str, TypeAnn]) -> TypeAnn {
+    return match t {
+        TypeAnn::TNamed(n) => {
+            if subst.has(n) {
+                return subst.get(n, t)
+            }
+            return t
+        }
+        TypeAnn::TGeneric(n, args) => {
+            var na: list[TypeAnn] = []
+            for a in args {
+                na.push(mm_sub_type(a, subst))
+            }
+            return TypeAnn::TGeneric(n, na)
+        }
+        TypeAnn::TList(xs) => {
+            let nl: list[TypeAnn] = [mm_sub_type(xs[0], subst)]
+            return TypeAnn::TList(nl)
+        }
+        TypeAnn::TOption(xs) => {
+            let nl: list[TypeAnn] = [mm_sub_type(xs[0], subst)]
+            return TypeAnn::TOption(nl)
+        }
+        TypeAnn::TMap(kv) => {
+            let nl: list[TypeAnn] = [mm_sub_type(kv[0], subst), mm_sub_type(kv[1], subst)]
+            return TypeAnn::TMap(nl)
+        }
+        TypeAnn::TResult(kv) => {
+            let nl: list[TypeAnn] = [mm_sub_type(kv[0], subst), mm_sub_type(kv[1], subst)]
+            return TypeAnn::TResult(nl)
+        }
+        _ => t
+    }
+}
+
+fn mm_validate_trait_impl(trait_decl: TraitDecl, methods: list[ImplMethod], tname: str) -> Result[bool, str] {
+    var m_map: map[str, ImplMethod] = {}
+    for m in methods {
+        m_map[m.func.name] = m
+    }
+    for tm in trait_decl.methods {
+        if !m_map.has(tm.name) {
+            return Err("impl " + trait_decl.name + " for " + tname + " is missing method '" + tm.name + "'")
+        }
+        let empty_tp: list[TypeParam] = []
+        let empty_ps: list[ParamDecl] = []
+        let empty_bs: list[Stmt] = []
+        let dummy = ImplMethod { has_self: false, mut_self: false, func: FnDecl { name: "", type_params: empty_tp, params: empty_ps, ret_ty: TypeAnn::TVoid, body: empty_bs, is_extern: false } }
+        let im = m_map.get(tm.name, dummy)
+        if im.func.params.len() != tm.params.len() {
+            return Err("method '" + tm.name + "' on " + tname + " has wrong parameter count for trait " + trait_decl.name)
+        }
+    }
+    return Ok(true)
+}
+
+fn mm_lower_type(t: TypeAnn, subst: map[str, TypeAnn], st: MmState) -> Result[MmTypeRes, str] {
+    let sub = mm_sub_type(t, subst)
+    return match sub {
+        TypeAnn::TGeneric(gn, args) => {
+            var cur = st
+            var low_args: list[TypeAnn] = []
+            for a in args {
+                let ar = mm_lower_type(a, subst, cur)?
+                low_args.push(ar.ty)
+                cur = ar.st
+            }
+            let mangled = mm_mangle_name(gn, low_args)
+            cur = mm_instantiate_schema(gn, low_args, cur)?
+            return Ok(MmTypeRes { ty: TypeAnn::TNamed(mangled), st: cur })
+        }
+        TypeAnn::TList(xs) => {
+            let ar = mm_lower_type(xs[0], subst, st)?
+            let nl: list[TypeAnn] = [ar.ty]
+            return Ok(MmTypeRes { ty: TypeAnn::TList(nl), st: ar.st })
+        }
+        TypeAnn::TOption(xs) => {
+            let ar = mm_lower_type(xs[0], subst, st)?
+            let nl: list[TypeAnn] = [ar.ty]
+            return Ok(MmTypeRes { ty: TypeAnn::TOption(nl), st: ar.st })
+        }
+        TypeAnn::TMap(kv) => {
+            let kr = mm_lower_type(kv[0], subst, st)?
+            let vr = mm_lower_type(kv[1], subst, kr.st)?
+            let nl: list[TypeAnn] = [kr.ty, vr.ty]
+            return Ok(MmTypeRes { ty: TypeAnn::TMap(nl), st: vr.st })
+        }
+        TypeAnn::TResult(kv) => {
+            let okr = mm_lower_type(kv[0], subst, st)?
+            let errr = mm_lower_type(kv[1], subst, okr.st)?
+            let nl: list[TypeAnn] = [okr.ty, errr.ty]
+            return Ok(MmTypeRes { ty: TypeAnn::TResult(nl), st: errr.st })
+        }
+        _ => Ok(MmTypeRes { ty: sub, st: st })
+    }
+}
+
+fn mm_lower_expr_list(es: list[Expr], subst: map[str, TypeAnn], st: MmState) -> Result[MmExprListRes, str] {
+    var cur = st
+    var out: list[Expr] = []
+    for e in es {
+        let er = mm_lower_expr(e, subst, cur)?
+        out.push(er.expr)
+        cur = er.st
+    }
+    return Ok(MmExprListRes { exprs: out, st: cur })
+}
+
+fn mm_lower_expr(e: Expr, subst: map[str, TypeAnn], st: MmState) -> Result[MmExprRes, str] {
+    return match e {
+        Expr::ListLit(xs) => {
+            let xr = mm_lower_expr_list(xs, subst, st)?
+            return Ok(MmExprRes { expr: Expr::ListLit(xr.exprs), st: xr.st })
+        }
+        Expr::MapLit(ks, vs) => {
+            let kr = mm_lower_expr_list(ks, subst, st)?
+            let vr = mm_lower_expr_list(vs, subst, kr.st)?
+            return Ok(MmExprRes { expr: Expr::MapLit(kr.exprs, vr.exprs), st: vr.st })
+        }
+        Expr::StructLit(sn, fns, fvs) => {
+            let fr = mm_lower_expr_list(fvs, subst, st)?
+            return Ok(MmExprRes { expr: Expr::StructLit(sn, fns, fr.exprs), st: fr.st })
+        }
+        Expr::GenericStructLit(sn, targs, fns, fvs) => {
+            var cur = st
+            var low_args: list[TypeAnn] = []
+            for a in targs {
+                let ar = mm_lower_type(a, subst, cur)?
+                low_args.push(ar.ty)
+                cur = ar.st
+            }
+            let mangled = mm_mangle_name(sn, low_args)
+            cur = mm_instantiate_schema(sn, low_args, cur)?
+            let fr = mm_lower_expr_list(fvs, subst, cur)?
+            return Ok(MmExprRes { expr: Expr::StructLit(mangled, fns, fr.exprs), st: fr.st })
+        }
+        Expr::GenericAssocCall(sn, targs, mn, args) => {
+            var cur = st
+            var low_args: list[TypeAnn] = []
+            for a in targs {
+                let ar = mm_lower_type(a, subst, cur)?
+                low_args.push(ar.ty)
+                cur = ar.st
+            }
+            let mangled = mm_mangle_name(sn, low_args)
+            cur = mm_instantiate_schema(sn, low_args, cur)?
+            let ar = mm_lower_expr_list(args, subst, cur)?
+            return Ok(MmExprRes { expr: Expr::EnumCtor(mangled, mn, ar.exprs, true), st: ar.st })
+        }
+        Expr::GenericCall(fn_name, targs, args) => {
+            var cur = st
+            var low_args: list[TypeAnn] = []
+            for a in targs {
+                let ar = mm_lower_type(a, subst, cur)?
+                low_args.push(ar.ty)
+                cur = ar.st
+            }
+            let mangled = mm_mangle_name(fn_name, low_args)
+            cur = mm_instantiate_fn(fn_name, low_args, cur)?
+            let ar = mm_lower_expr_list(args, subst, cur)?
+            let callees: list[Expr] = [Expr::Ident(mangled)]
+            return Ok(MmExprRes { expr: Expr::Call(callees, ar.exprs), st: ar.st })
+        }
+        Expr::Unary(op, xs) => {
+            let xr = mm_lower_expr_list(xs, subst, st)?
+            return Ok(MmExprRes { expr: Expr::Unary(op, xr.exprs), st: xr.st })
+        }
+        Expr::Binary(op, xs) => {
+            let xr = mm_lower_expr_list(xs, subst, st)?
+            return Ok(MmExprRes { expr: Expr::Binary(op, xr.exprs), st: xr.st })
+        }
+        Expr::Call(cs, args) => {
+            let cr = mm_lower_expr_list(cs, subst, st)?
+            let ar = mm_lower_expr_list(args, subst, cr.st)?
+            return Ok(MmExprRes { expr: Expr::Call(cr.exprs, ar.exprs), st: ar.st })
+        }
+        Expr::Field(objs, fld) => {
+            let or = mm_lower_expr_list(objs, subst, st)?
+            return Ok(MmExprRes { expr: Expr::Field(or.exprs, fld), st: or.st })
+        }
+        Expr::Index(objs, idxs) => {
+            let or = mm_lower_expr_list(objs, subst, st)?
+            let ir = mm_lower_expr_list(idxs, subst, or.st)?
+            return Ok(MmExprRes { expr: Expr::Index(or.exprs, ir.exprs), st: ir.st })
+        }
+        Expr::EnumCtor(en, vn, args, hp) => {
+            let ar = mm_lower_expr_list(args, subst, st)?
+            return Ok(MmExprRes { expr: Expr::EnumCtor(en, vn, ar.exprs, hp), st: ar.st })
+        }
+        Expr::Match(scrs, arms) => {
+            let sr = mm_lower_expr_list(scrs, subst, st)?
+            var cur = sr.st
+            var new_arms: list[MatchArm] = []
+            for arm in arms {
+                match arm {
+                    MatchArm::ArmExpr(pat, es) => {
+                        let er = mm_lower_expr_list(es, subst, cur)?
+                        new_arms.push(MatchArm::ArmExpr(pat, er.exprs))
+                        cur = er.st
+                    }
+                    MatchArm::ArmBlock(pat, blk) => {
+                        let br = mm_lower_stmts(blk, subst, cur)?
+                        new_arms.push(MatchArm::ArmBlock(pat, br.stmts))
+                        cur = br.st
+                    }
+                }
+            }
+            return Ok(MmExprRes { expr: Expr::Match(sr.exprs, new_arms), st: cur })
+        }
+        Expr::TryOp(xs) => {
+            let xr = mm_lower_expr_list(xs, subst, st)?
+            return Ok(MmExprRes { expr: Expr::TryOp(xr.exprs), st: xr.st })
+        }
+        Expr::TypeArg(ta) => {
+            let tr = mm_lower_type(ta, subst, st)?
+            return Ok(MmExprRes { expr: Expr::TypeArg(tr.ty), st: tr.st })
+        }
+        _ => Ok(MmExprRes { expr: e, st: st })
+    }
+}
+
+fn mm_lower_stmt(s: Stmt, subst: map[str, TypeAnn], st: MmState) -> Result[MmStmtRes, str] {
+    return match s {
+        Stmt::LetStmt(m, vn, ann_opt, ve) => {
+            var cur = st
+            var nann: Option[TypeAnn] = None
+            match ann_opt {
+                Some(ann) => {
+                    let tr = mm_lower_type(ann, subst, cur)?
+                    nann = Some(tr.ty)
+                    cur = tr.st
+                }
+                None => {}
+            }
+            let vr = mm_lower_expr(ve, subst, cur)?
+            return Ok(MmStmtRes { stmt: Stmt::LetStmt(m, vn, nann, vr.expr), st: vr.st })
+        }
+        Stmt::AssignVar(vn, ve) => {
+            let vr = mm_lower_expr(ve, subst, st)?
+            return Ok(MmStmtRes { stmt: Stmt::AssignVar(vn, vr.expr), st: vr.st })
+        }
+        Stmt::AssignPath(lhs, ve) => {
+            let lr = mm_lower_expr(lhs, subst, st)?
+            let vr = mm_lower_expr(ve, subst, lr.st)?
+            return Ok(MmStmtRes { stmt: Stmt::AssignPath(lr.expr, vr.expr), st: vr.st })
+        }
+        Stmt::IfStmt(ce, ts, es) => {
+            let cr = mm_lower_expr(ce, subst, st)?
+            let tr = mm_lower_stmts(ts, subst, cr.st)?
+            let er = mm_lower_stmts(es, subst, tr.st)?
+            return Ok(MmStmtRes { stmt: Stmt::IfStmt(cr.expr, tr.stmts, er.stmts), st: er.st })
+        }
+        Stmt::WhileStmt(ce, bs) => {
+            let cr = mm_lower_expr(ce, subst, st)?
+            let br = mm_lower_stmts(bs, subst, cr.st)?
+            return Ok(MmStmtRes { stmt: Stmt::WhileStmt(cr.expr, br.stmts), st: br.st })
+        }
+        Stmt::ForRangeStmt(vn, se, ee, bs) => {
+            let sr = mm_lower_expr(se, subst, st)?
+            let er = mm_lower_expr(ee, subst, sr.st)?
+            let br = mm_lower_stmts(bs, subst, er.st)?
+            return Ok(MmStmtRes { stmt: Stmt::ForRangeStmt(vn, sr.expr, er.expr, br.stmts), st: br.st })
+        }
+        Stmt::ForInStmt(vn, ie, bs) => {
+            let ir = mm_lower_expr(ie, subst, st)?
+            let br = mm_lower_stmts(bs, subst, ir.st)?
+            return Ok(MmStmtRes { stmt: Stmt::ForInStmt(vn, ir.expr, br.stmts), st: br.st })
+        }
+        Stmt::ReturnStmt(vo) => {
+            var cur = st
+            var nvo: Option[Expr] = None
+            match vo {
+                Some(ve) => {
+                    let vr = mm_lower_expr(ve, subst, cur)?
+                    nvo = Some(vr.expr)
+                    cur = vr.st
+                }
+                None => {}
+            }
+            return Ok(MmStmtRes { stmt: Stmt::ReturnStmt(nvo), st: cur })
+        }
+        Stmt::DeferStmt(ds) => {
+            let dr = mm_lower_stmts(ds, subst, st)?
+            return Ok(MmStmtRes { stmt: Stmt::DeferStmt(dr.stmts), st: dr.st })
+        }
+        Stmt::ExprStmt(e) => {
+            let er = mm_lower_expr(e, subst, st)?
+            return Ok(MmStmtRes { stmt: Stmt::ExprStmt(er.expr), st: er.st })
+        }
+        _ => Ok(MmStmtRes { stmt: s, st: st })
+    }
+}
+
+fn mm_lower_stmts(stmts: list[Stmt], subst: map[str, TypeAnn], st: MmState) -> Result[MmStmtListRes, str] {
+    var cur = st
+    var out: list[Stmt] = []
+    for s in stmts {
+        let sr = mm_lower_stmt(s, subst, cur)?
+        out.push(sr.stmt)
+        cur = sr.st
+    }
+    return Ok(MmStmtListRes { stmts: out, st: cur })
+}
+
+schema MmFnRes {
+    func: FnDecl
+    st: MmState
+}
+
+fn mm_lower_fn(f: FnDecl, new_name: str, subst: map[str, TypeAnn], st: MmState) -> Result[MmFnRes, str] {
+    var cur = st
+    var nparams: list[ParamDecl] = []
+    for p in f.params {
+        let pr = mm_lower_type(p.ty, subst, cur)?
+        nparams.push(ParamDecl { name: p.name, ty: pr.ty })
+        cur = pr.st
+    }
+    let rr = mm_lower_type(f.ret_ty, subst, cur)?
+    cur = rr.st
+    let br = mm_lower_stmts(f.body, subst, cur)?
+    cur = br.st
+    let empty_tp: list[TypeParam] = []
+    return Ok(MmFnRes { func: FnDecl { name: new_name, type_params: empty_tp, params: nparams, ret_ty: rr.ty, body: br.stmts, is_extern: f.is_extern }, st: cur })
+}
+
+fn mm_bounds_satisfied(tps: list[TypeParam], targs: list[TypeAnn], trait_impls: map[str, bool], strict: bool) -> Result[bool, str] {
+    for i in 0..tps.len() {
+        let tp = tps[i]
+        let tn = mm_mangle_type(targs[i])
+        for b in tp.bounds {
+            if !trait_impls.has(b + "::" + tn) {
+                if strict {
+                    return Err("type '" + tn + "' does not implement trait '" + b + "'")
+                }
+                return Ok(false)
+            }
+        }
+    }
+    return Ok(true)
+}
+
+fn mm_instantiate_schema(sname: str, targs: list[TypeAnn], st: MmState) -> Result[MmState, str] {
+    if !st.gen_schemas.has(sname) {
+        return Err("unknown generic schema '" + sname + "'")
+    }
+    let mangled = mm_mangle_name(sname, targs)
+    if st.inst_schemas.has(mangled) {
+        return Ok(st)
+    }
+    let empty_tp: list[TypeParam] = []
+    let empty_fs: list[FieldDecl] = []
+    let sd = st.gen_schemas.get(sname, SchemaDecl { name: sname, type_params: empty_tp, fields: empty_fs })
+    if sd.type_params.len() != targs.len() {
+        return Err("generic schema '" + sname + "' expects " + str(sd.type_params.len()) + " type args, found " + str(targs.len()))
+    }
+    var cur = st
+    cur.inst_schemas[mangled] = true
+    var subst: map[str, TypeAnn] = {}
+    for i in 0..sd.type_params.len() {
+        subst[sd.type_params[i].name] = targs[i]
+    }
+    var nfields: list[FieldDecl] = []
+    for fd in sd.fields {
+        let fr = mm_lower_type(fd.ty, subst, cur)?
+        nfields.push(FieldDecl { name: fd.name, ty: fr.ty })
+        cur = fr.st
+    }
+    cur.out_schemas.push(SchemaDecl { name: mangled, type_params: empty_tp, fields: nfields })
+
+    for imp in st.gen_impls {
+        if imp.target != sname {
+            continue
+        }
+        if imp.type_params.len() != targs.len() {
+            continue
+        }
+        let is_trait_impl = imp.trait_name != ""
+        let ok_bounds = mm_bounds_satisfied(imp.type_params, targs, cur.trait_impls, !is_trait_impl)?
+        if !ok_bounds {
+            continue
+        }
+        var isubst: map[str, TypeAnn] = {}
+        for i in 0..imp.type_params.len() {
+            isubst[imp.type_params[i].name] = targs[i]
+        }
+        var nmethods: list[ImplMethod] = []
+        for m in imp.methods {
+            let mr = mm_lower_fn(m.func, m.func.name, isubst, cur)?
+            cur = mr.st
+            nmethods.push(ImplMethod { has_self: m.has_self, mut_self: m.mut_self, func: mr.func })
+        }
+        if is_trait_impl {
+            if !cur.traits.has(imp.trait_name) {
+                return Err("unknown trait '" + imp.trait_name + "'")
+            }
+            let empty_ms: list[TraitMethodSig] = []
+            let td = cur.traits.get(imp.trait_name, TraitDecl { name: imp.trait_name, methods: empty_ms })
+            let _ = mm_validate_trait_impl(td, nmethods, mangled)?
+            cur.trait_impls[imp.trait_name + "::" + mangled] = true
+        }
+        let empty_ta: list[TypeAnn] = []
+        cur.out_impls.push(ImplDecl { type_params: empty_tp, trait_name: "", target: mangled, target_type_args: empty_ta, methods: nmethods })
+    }
+    return Ok(cur)
+}
+
+fn mm_instantiate_fn(fname: str, targs: list[TypeAnn], st: MmState) -> Result[MmState, str] {
+    if !st.gen_fns.has(fname) {
+        return Err("unknown generic function '" + fname + "'")
+    }
+    let mangled = mm_mangle_name(fname, targs)
+    if st.inst_fns.has(mangled) {
+        return Ok(st)
+    }
+    let empty_tp: list[TypeParam] = []
+    let empty_ps: list[ParamDecl] = []
+    let empty_bs: list[Stmt] = []
+    let fd = st.gen_fns.get(fname, FnDecl { name: fname, type_params: empty_tp, params: empty_ps, ret_ty: TypeAnn::TVoid, body: empty_bs, is_extern: false })
+    if fd.type_params.len() != targs.len() {
+        return Err("generic function '" + fname + "' expects " + str(fd.type_params.len()) + " type args, found " + str(targs.len()))
+    }
+    let _ = mm_bounds_satisfied(fd.type_params, targs, st.trait_impls, true)?
+    var cur = st
+    cur.inst_fns[mangled] = true
+    var subst: map[str, TypeAnn] = {}
+    for i in 0..fd.type_params.len() {
+        subst[fd.type_params[i].name] = targs[i]
+    }
+    let fr = mm_lower_fn(fd, mangled, subst, cur)?
+    cur = fr.st
+    cur.out_fns.push(fr.func)
+    return Ok(cur)
+}
+
+fn monomorphize_program(prog: Program) -> Result[Program, str] {
+    var traits: map[str, TraitDecl] = {}
+    for td in prog.traits {
+        if traits.has(td.name) {
+            return Err("duplicate trait '" + td.name + "'")
+        }
+        traits[td.name] = td
+    }
+    var gen_schemas: map[str, SchemaDecl] = {}
+    var concrete_schemas: list[SchemaDecl] = []
+    for sd in prog.schemas {
+        if sd.type_params.len() > 0 {
+            gen_schemas[sd.name] = sd
+        } else {
+            concrete_schemas.push(sd)
+        }
+    }
+    var gen_fns: map[str, FnDecl] = {}
+    var concrete_fns: list[FnDecl] = []
+    for fd in prog.fns {
+        if fd.type_params.len() > 0 {
+            gen_fns[fd.name] = fd
+        } else {
+            concrete_fns.push(fd)
+        }
+    }
+    var gen_impls: list[ImplDecl] = []
+    var concrete_impls: list[ImplDecl] = []
+    var trait_impls: map[str, bool] = {}
+    for imp in prog.impls {
+        if imp.type_params.len() > 0 || imp.target_type_args.len() > 0 {
+            gen_impls.push(imp)
+        } else {
+            if imp.trait_name != "" {
+                if !traits.has(imp.trait_name) {
+                    return Err("unknown trait '" + imp.trait_name + "'")
+                }
+                let empty_ms: list[TraitMethodSig] = []
+                let td = traits.get(imp.trait_name, TraitDecl { name: imp.trait_name, methods: empty_ms })
+                let _ = mm_validate_trait_impl(td, imp.methods, imp.target)?
+                trait_impls[imp.trait_name + "::" + imp.target] = true
+            }
+            concrete_impls.push(imp)
+        }
+    }
+
+    let empty_is: map[str, bool] = {}
+    let empty_if: map[str, bool] = {}
+    let empty_os: list[SchemaDecl] = []
+    let empty_oi: list[ImplDecl] = []
+    let empty_of: list[FnDecl] = []
+    var st = MmState {
+        traits: traits,
+        gen_schemas: gen_schemas,
+        gen_fns: gen_fns,
+        gen_impls: gen_impls,
+        trait_impls: trait_impls,
+        inst_schemas: empty_is,
+        inst_fns: empty_if,
+        out_schemas: empty_os,
+        out_impls: empty_oi,
+        out_fns: empty_of
+    }
+    let no_subst: map[str, TypeAnn] = {}
+    let empty_tp: list[TypeParam] = []
+    let empty_ta: list[TypeAnn] = []
+
+    for sd in concrete_schemas {
+        var nfields: list[FieldDecl] = []
+        for fd in sd.fields {
+            let fr = mm_lower_type(fd.ty, no_subst, st)?
+            nfields.push(FieldDecl { name: fd.name, ty: fr.ty })
+            st = fr.st
+        }
+        st.out_schemas.push(SchemaDecl { name: sd.name, type_params: empty_tp, fields: nfields })
+    }
+
+    var new_enums: list[EnumDecl] = []
+    for ed in prog.enums {
+        var nvs: list[VariantDecl] = []
+        for vd in ed.variants {
+            var nfs: list[TypeAnn] = []
+            for ft in vd.fields {
+                let fr = mm_lower_type(ft, no_subst, st)?
+                nfs.push(fr.ty)
+                st = fr.st
+            }
+            nvs.push(VariantDecl { name: vd.name, fields: nfs })
+        }
+        new_enums.push(EnumDecl { name: ed.name, type_params: empty_tp, variants: nvs })
+    }
+
+    for imp in concrete_impls {
+        var nmethods: list[ImplMethod] = []
+        for m in imp.methods {
+            let mr = mm_lower_fn(m.func, m.func.name, no_subst, st)?
+            st = mr.st
+            nmethods.push(ImplMethod { has_self: m.has_self, mut_self: m.mut_self, func: mr.func })
+        }
+        st.out_impls.push(ImplDecl { type_params: empty_tp, trait_name: "", target: imp.target, target_type_args: empty_ta, methods: nmethods })
+    }
+
+    for fd in concrete_fns {
+        let fr = mm_lower_fn(fd, fd.name, no_subst, st)?
+        st = fr.st
+        st.out_fns.push(fr.func)
+    }
+
+    var new_tests: list[TestDecl] = []
+    for td in prog.tests {
+        let br = mm_lower_stmts(td.body, no_subst, st)?
+        st = br.st
+        new_tests.push(TestDecl { file: td.file, name: td.name, body: br.stmts })
+    }
+
+    let empty_traits: list[TraitDecl] = []
+    return Ok(Program {
+        imports: prog.imports,
+        traits: empty_traits,
+        schemas: st.out_schemas,
+        enums: new_enums,
+        impls: st.out_impls,
+        fns: st.out_fns,
+        tests: new_tests
+    })
+}

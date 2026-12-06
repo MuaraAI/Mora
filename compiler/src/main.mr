@@ -1,4 +1,5 @@
 import "./loader.mr"
+import "./monomorph.mr"
 import "./checker.mr"
 import "./codegen_c.mr"
 import "./fmt.mr"
@@ -8,7 +9,8 @@ schema DiscoveredTestFile {
 }
 
 fn compile_to_c(entry_path: str) -> Result[str, str] {
-    let prog = load_program(entry_path)?
+    let raw_prog = load_program(entry_path)?
+    let prog = monomorphize_program(raw_prog)?
     let checked = check_program(prog)?
     return emit_c99(checked)
 }
@@ -237,7 +239,15 @@ fn cmd_test(args: list[str]) -> i64 {
             }
         }
 
-        let prog = match load_program(df.path) {
+        let raw_prog = match load_program(df.path) {
+            Ok(p) => p
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                had_error = true
+                continue
+            }
+        }
+        let prog = match monomorphize_program(raw_prog) {
             Ok(p) => p
             Err(msg) => {
                 io.eprint("error: " + msg)
@@ -413,7 +423,14 @@ fn run_cli(args: list[str]) -> i64 {
                 return 1
             }
         }
-        let prog = match load_program(path) {
+        let raw_prog = match load_program(path) {
+            Ok(p) => p
+            Err(msg) => {
+                io.eprint("error: " + msg)
+                return 1
+            }
+        }
+        let prog = match monomorphize_program(raw_prog) {
             Ok(p) => p
             Err(msg) => {
                 io.eprint("error: " + msg)

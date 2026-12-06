@@ -49,6 +49,7 @@ fn keyword_kind(word: str) -> TokKind {
         "schema" => TokKind::KwSchema
         "enum" => TokKind::KwEnum
         "impl" => TokKind::KwImpl
+        "trait" => TokKind::KwTrait
         "match" => TokKind::KwMatch
         "if" => TokKind::KwIf
         "else" => TokKind::KwElse

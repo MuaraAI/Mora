@@ -103,3 +103,53 @@ test "morac v0.5 C-ABI FFI extern fn and Ptr" {
     let p2 = ptr.offset(p, 2)
     assert_eq(ptr.addr(p2), addr + 2)
 }
+
+trait Printable {
+    fn render(self) -> str
+}
+
+schema User {
+    name: str
+}
+
+impl Printable for User {
+    fn render(self) -> str {
+        return "User(" + self.name + ")"
+    }
+}
+
+schema Box[T] {
+    value: T
+}
+
+impl[T] Box[T] {
+    fn new(v: T) -> Box[T] {
+        return Box[T] { value: v }
+    }
+    fn get(self) -> T {
+        return self.value
+    }
+}
+
+impl[T: Printable] Printable for Box[T] {
+    fn render(self) -> str {
+        return "Box[" + self.value.render() + "]"
+    }
+}
+
+fn identity[T](x: T) -> T {
+    return x
+}
+
+fn render_pair[T: Printable](a: T, b: T) -> str {
+    return a.render() + "&" + b.render()
+}
+
+test "morac v0.5 generics and traits" {
+    let u = User { name: "Mora" }
+    let bi: Box[i64] = Box[i64]::new(42)
+    let bu: Box[User] = Box[User] { value: u }
+    let n: i64 = identity[i64](bi.get())
+    let s: str = identity[str]("ok")
+    assert_eq(str(n) + "|" + s + "|" + bu.render() + "|" + render_pair[User](u, u), "42|ok|Box[User(Mora)]|User(Mora)&User(Mora)")
+}

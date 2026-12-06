@@ -3211,6 +3211,9 @@ fn cg_emit_expr(ctx: CgCtx, expr: Expr, expected: Option[MType], nt: i64, nv: i6
             }
         }
         Expr::TypeArg(_) => Err("codegen unexpected TypeArg")
+        Expr::GenericCall(_, _, _) => Err("codegen unexpected GenericCall")
+        Expr::GenericStructLit(_, _, _, _) => Err("codegen unexpected GenericStructLit")
+        Expr::GenericAssocCall(_, _, _, _) => Err("codegen unexpected GenericAssocCall")
     }
 }
 

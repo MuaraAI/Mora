@@ -20,6 +20,12 @@ enum TypeAnn {
     TOption(list[TypeAnn])
     TResult(list[TypeAnn])
     TNamed(str)
+    TGeneric(str, list[TypeAnn])
+}
+
+schema TypeParam {
+    name: str
+    bounds: list[str]
 }
 
 schema FieldDecl {
@@ -34,11 +40,13 @@ schema VariantDecl {
 
 schema SchemaDecl {
     name: str
+    type_params: list[TypeParam]
     fields: list[FieldDecl]
 }
 
 schema EnumDecl {
     name: str
+    type_params: list[TypeParam]
     variants: list[VariantDecl]
 }
 
@@ -78,6 +86,9 @@ enum Expr {
     Match(list[Expr], list[MatchArm])
     TryOp(list[Expr])
     TypeArg(TypeAnn)
+    GenericCall(str, list[TypeAnn], list[Expr])
+    GenericStructLit(str, list[TypeAnn], list[str], list[Expr])
+    GenericAssocCall(str, list[TypeAnn], str, list[Expr])
 }
 
 enum Stmt {
@@ -97,6 +108,7 @@ enum Stmt {
 
 schema FnDecl {
     name: str
+    type_params: list[TypeParam]
     params: list[ParamDecl]
     ret_ty: TypeAnn
     body: list[Stmt]
@@ -110,8 +122,24 @@ schema ImplMethod {
 }
 
 schema ImplDecl {
+    type_params: list[TypeParam]
+    trait_name: str
     target: str
+    target_type_args: list[TypeAnn]
     methods: list[ImplMethod]
+}
+
+schema TraitMethodSig {
+    name: str
+    has_self: bool
+    mut_self: bool
+    params: list[ParamDecl]
+    ret_ty: TypeAnn
+}
+
+schema TraitDecl {
+    name: str
+    methods: list[TraitMethodSig]
 }
 
 schema TestDecl {
@@ -122,6 +150,7 @@ schema TestDecl {
 
 schema Program {
     imports: list[str]
+    traits: list[TraitDecl]
     schemas: list[SchemaDecl]
     enums: list[EnumDecl]
     impls: list[ImplDecl]
