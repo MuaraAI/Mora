@@ -68,6 +68,7 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "os" => Some("`os` namespace: `os.args`, `os.exit`, `os.pid`, `os.chmod`, `os.signal_chan`."),
         "proc" => Some("`proc` namespace: `proc.run`, `proc.spawn`."),
         "unix" => Some("`unix` namespace: `unix.listen`, `unix.connect`."),
+        "net" => Some("`net` namespace: `net.tcp_listen`, `net.tcp_connect`, `net.udp_bind`."),
         "ffi" => Some("`ffi` namespace: `ffi.null`, `ffi.is_null`, `ffi.to_int`, `ffi.from_int`, `ffi.callback`."),
         _ => None,
     }
@@ -121,6 +122,9 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("os", "signal_chan") => Some("```mora\nos.signal_chan(signals: list[str]) -> chan[str]\n```"),
         ("unix", "listen") => Some("```mora\nunix.listen(path: str, [mode: i64 = 0o600]) -> UnixListener\n```"),
         ("unix", "connect") => Some("```mora\nunix.connect(path: str) -> UnixStream\n```"),
+        ("net", "tcp_listen") => Some("```mora\nnet.tcp_listen(addr: str) -> TcpListener\n```"),
+        ("net", "tcp_connect") => Some("```mora\nnet.tcp_connect(addr: str) -> TcpStream\n```"),
+        ("net", "udp_bind") => Some("```mora\nnet.udp_bind(addr: str) -> UdpSocket\n```"),
         ("proc", "run") => Some("```mora\nproc.run(cmd: str, args: list[str], [env: map[str, str]]) -> ProcResult\n```"),
         ("proc", "spawn") => Some("```mora\nproc.spawn(cmd: str, args: list[str], [env: map[str, str]]) -> ChildProc\n```"),
         ("chan", "new") => Some("```mora\nchan.new(T, [cap: i64]) -> chan[T]\n```"),
@@ -280,6 +284,11 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
         "unix" => vec![
             ("listen", "unix.listen(path, [mode]) -> UnixListener"),
             ("connect", "unix.connect(path) -> UnixStream"),
+        ],
+        "net" => vec![
+            ("tcp_listen", "net.tcp_listen(addr) -> TcpListener"),
+            ("tcp_connect", "net.tcp_connect(addr) -> TcpStream"),
+            ("udp_bind", "net.udp_bind(addr) -> UdpSocket"),
         ],
         "proc" => vec![
             ("run", "proc.run(cmd, args, [env]) -> ProcResult"),
@@ -482,6 +491,7 @@ pub(super) fn is_builtin_namespace(name: &str) -> bool {
             | "proc"
             | "chan"
             | "unix"
+            | "net"
             | "ffi"
     )
 }

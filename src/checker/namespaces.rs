@@ -435,6 +435,9 @@ impl<'a> Checker<'a> {
                             | Type::Mutex(_)
                             | Type::UnixListener
                             | Type::UnixStream
+                            | Type::TcpListener
+                            | Type::TcpStream
+                            | Type::UdpSocket
                             | Type::Bytes
                             | Type::UncheckedTensor { .. }
                     ) {
@@ -1460,6 +1463,54 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[0], &Type::Str, "path 'unix.connect'", ctx);
                 Some(Type::UnixStream)
             }
+            ("net", "tcp_listen") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'net.tcp_listen' membutuhkan 1 argumen (addr: str), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "addr 'net.tcp_listen'", ctx);
+                Some(Type::TcpListener)
+            }
+            ("net", "tcp_connect") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'net.tcp_connect' membutuhkan 1 argumen (addr: str), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "addr 'net.tcp_connect'", ctx);
+                Some(Type::TcpStream)
+            }
+            ("net", "udp_bind") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'net.udp_bind' membutuhkan 1 argumen (addr: str), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "addr 'net.udp_bind'", ctx);
+                Some(Type::UdpSocket)
+            }
             ("chan", "new") => {
                 if args.is_empty() || args.len() > 2 {
                     self.error(
@@ -2483,6 +2534,9 @@ impl<'a> Checker<'a> {
                                 | Type::Mutex(_)
                                 | Type::UnixListener
                                 | Type::UnixStream
+                                | Type::TcpListener
+                                | Type::TcpStream
+                                | Type::UdpSocket
                                 | Type::Bytes
                                 | Type::UncheckedTensor { .. }
                         ) {

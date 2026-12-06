@@ -1318,16 +1318,27 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     bound_regs.push(Some((out_dst, Type::Option(elem_sem))));
                 }
                 SelectSource::UnixAccept(srv_expr) => {
-                    let (ul_r, _) = self.lower_expr(srv_expr);
+                    let (srv_r, srv_ty) = self.lower_expr(srv_expr);
                     let out_dst = self.alloc_reg();
-                    ir_arms.push(IrSelectArm::UnixAccept {
-                        listener: ul_r,
-                        out_dst,
-                    });
-                    bound_regs.push(Some((
-                        out_dst,
-                        Type::Option(Box::new(Type::UnixStream)),
-                    )));
+                    if srv_ty == Type::TcpListener {
+                        ir_arms.push(IrSelectArm::TcpAccept {
+                            listener: srv_r,
+                            out_dst,
+                        });
+                        bound_regs.push(Some((
+                            out_dst,
+                            Type::Option(Box::new(Type::TcpStream)),
+                        )));
+                    } else {
+                        ir_arms.push(IrSelectArm::UnixAccept {
+                            listener: srv_r,
+                            out_dst,
+                        });
+                        bound_regs.push(Some((
+                            out_dst,
+                            Type::Option(Box::new(Type::UnixStream)),
+                        )));
+                    }
                 }
                 SelectSource::ReadLine(src_expr) => {
                     let (src_r, src_ty) = self.lower_expr(src_expr);
@@ -1340,6 +1351,11 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         });
                     } else if src_ty == Type::UnixStream {
                         ir_arms.push(IrSelectArm::UnixReadLine {
+                            stream: src_r,
+                            out_dst,
+                        });
+                    } else if src_ty == Type::TcpStream {
+                        ir_arms.push(IrSelectArm::TcpReadLine {
                             stream: src_r,
                             out_dst,
                         });

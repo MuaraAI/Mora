@@ -105,6 +105,9 @@ pub enum IrType {
     Mutex(Box<IrType>),
     UnixListener,
     UnixStream,
+    TcpListener,
+    TcpStream,
+    UdpSocket,
     ChildProc,
 }
 
@@ -134,6 +137,9 @@ impl fmt::Display for IrType {
             IrType::Mutex(inner) => write!(f, "mutex<{}>", inner),
             IrType::UnixListener => write!(f, "unix_listener"),
             IrType::UnixStream => write!(f, "unix_stream"),
+            IrType::TcpListener => write!(f, "tcp_listener"),
+            IrType::TcpStream => write!(f, "tcp_stream"),
+            IrType::UdpSocket => write!(f, "udp_socket"),
             IrType::ChildProc => write!(f, "child_proc"),
         }
     }
@@ -189,6 +195,56 @@ impl fmt::Display for UnixOpKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetOpKind {
+    TcpListen,
+    TcpConnect,
+    UdpBind,
+    TcpAccept,
+    TcpCloseListener,
+    TcpListenerLocalAddr,
+    TcpRead,
+    TcpReadExact,
+    TcpReadLine,
+    TcpWriteStr,
+    TcpWriteBytes,
+    TcpStreamLocalAddr,
+    TcpStreamPeerAddr,
+    TcpCloseStream,
+    UdpSendTo,
+    UdpRecv,
+    UdpLastPeer,
+    UdpLocalAddr,
+    UdpClose,
+}
+
+impl fmt::Display for NetOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            NetOpKind::TcpListen => "TCP_LISTEN",
+            NetOpKind::TcpConnect => "TCP_CONNECT",
+            NetOpKind::UdpBind => "UDP_BIND",
+            NetOpKind::TcpAccept => "TCP_ACCEPT",
+            NetOpKind::TcpCloseListener => "TCP_CLOSE_LISTENER",
+            NetOpKind::TcpListenerLocalAddr => "TCP_LISTENER_LOCAL_ADDR",
+            NetOpKind::TcpRead => "TCP_READ",
+            NetOpKind::TcpReadExact => "TCP_READ_EXACT",
+            NetOpKind::TcpReadLine => "TCP_READ_LINE",
+            NetOpKind::TcpWriteStr => "TCP_WRITE_STR",
+            NetOpKind::TcpWriteBytes => "TCP_WRITE_BYTES",
+            NetOpKind::TcpStreamLocalAddr => "TCP_STREAM_LOCAL_ADDR",
+            NetOpKind::TcpStreamPeerAddr => "TCP_STREAM_PEER_ADDR",
+            NetOpKind::TcpCloseStream => "TCP_CLOSE_STREAM",
+            NetOpKind::UdpSendTo => "UDP_SEND_TO",
+            NetOpKind::UdpRecv => "UDP_RECV",
+            NetOpKind::UdpLastPeer => "UDP_LAST_PEER",
+            NetOpKind::UdpLocalAddr => "UDP_LOCAL_ADDR",
+            NetOpKind::UdpClose => "UDP_CLOSE",
+        };
+        write!(f, "{}", name)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum IrSelectArm {
     ChanRecv {
@@ -201,6 +257,14 @@ pub enum IrSelectArm {
         out_dst: Reg,
     },
     UnixReadLine {
+        stream: Reg,
+        out_dst: Reg,
+    },
+    TcpAccept {
+        listener: Reg,
+        out_dst: Reg,
+    },
+    TcpReadLine {
         stream: Reg,
         out_dst: Reg,
     },
@@ -1362,6 +1426,13 @@ pub enum IrInstr {
         target: Reg,
         op: UnixOpKind,
         arg: Option<Reg>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    NetOp {
+        dst: Reg,
+        op: NetOpKind,
+        args: Vec<Reg>,
         out_ty: IrType,
         region: ArenaRegion,
     },

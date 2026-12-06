@@ -1207,6 +1207,42 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             self.instrs.push(IrInstr::UnixConnect { dst, path });
                             return (dst, Type::UnixStream);
                         }
+                        ("net", "tcp_listen") => {
+                            let (addr, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::NetOp {
+                                dst,
+                                op: NetOpKind::TcpListen,
+                                args: vec![addr],
+                                out_ty: IrType::TcpListener,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::TcpListener);
+                        }
+                        ("net", "tcp_connect") => {
+                            let (addr, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::NetOp {
+                                dst,
+                                op: NetOpKind::TcpConnect,
+                                args: vec![addr],
+                                out_ty: IrType::TcpStream,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::TcpStream);
+                        }
+                        ("net", "udp_bind") => {
+                            let (addr, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::NetOp {
+                                dst,
+                                op: NetOpKind::UdpBind,
+                                args: vec![addr],
+                                out_ty: IrType::UdpSocket,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::UdpSocket);
+                        }
                         ("mcp", "tool") => {
                             let ExprKind::Ident(handler_fn) = &args[2].kind else {
                                 self.parent.unsupported(span, "mcp.tool()");
@@ -1663,6 +1699,13 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     | "read_line"
                     | "write"
                     | "write_line"
+                    | "write_bytes"
+                    | "read"
+                    | "read_exact"
+                    | "local_addr"
+                    | "peer_addr"
+                    | "send_to"
+                    | "last_peer"
                     | "pid"
                     | "is_alive"
                     | "close_stdin"
@@ -1906,6 +1949,213 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             region: ArenaRegion::Frame,
                         });
                         return (dst, out_sem);
+                    }
+                    ("accept", Type::TcpListener) => {
+                        let timeout_ms = if args.len() == 1 {
+                            self.lower_expr_expected(&args[0], Some(&Type::I64)).0
+                        } else {
+                            let r = self.alloc_reg();
+                            self.instrs.push(IrInstr::ConstInt { dst: r, val: -1 });
+                            r
+                        };
+                        let out_sem = Type::Option(Box::new(Type::TcpStream));
+                        let out_ty = self.parent.type_to_ir(&out_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::TcpAccept,
+                            args: vec![obj_reg, timeout_ms],
+                            out_ty,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, out_sem);
+                    }
+                    ("close", Type::TcpListener) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::TcpCloseListener,
+                            args: vec![obj_reg],
+                            out_ty: IrType::Void,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Void);
+                    }
+                    ("local_addr", Type::TcpListener) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::TcpListenerLocalAddr,
+                            args: vec![obj_reg],
+                            out_ty: IrType::Str,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Str);
+                    }
+                    ("read", Type::TcpStream) => {
+                        let (max_b, _) = self.lower_expr_expected(&args[0], Some(&Type::I64));
+                        let out_sem = Type::Option(Box::new(Type::Bytes));
+                        let out_ty = self.parent.type_to_ir(&out_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::TcpRead,
+                            args: vec![obj_reg, max_b],
+                            out_ty,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, out_sem);
+                    }
+                    ("read_exact", Type::TcpStream) => {
+                        let (n_r, _) = self.lower_expr_expected(&args[0], Some(&Type::I64));
+                        let out_sem = Type::Option(Box::new(Type::Bytes));
+                        let out_ty = self.parent.type_to_ir(&out_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::TcpReadExact,
+                            args: vec![obj_reg, n_r],
+                            out_ty,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, out_sem);
+                    }
+                    ("read_line", Type::TcpStream) => {
+                        let timeout_ms = if args.len() == 1 {
+                            self.lower_expr_expected(&args[0], Some(&Type::I64)).0
+                        } else {
+                            let r = self.alloc_reg();
+                            self.instrs.push(IrInstr::ConstInt { dst: r, val: -1 });
+                            r
+                        };
+                        let out_sem = Type::Option(Box::new(Type::Str));
+                        let out_ty = self.parent.type_to_ir(&out_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::TcpReadLine,
+                            args: vec![obj_reg, timeout_ms],
+                            out_ty,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, out_sem);
+                    }
+                    ("write", Type::TcpStream) => {
+                        let (data_r, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::TcpWriteStr,
+                            args: vec![obj_reg, data_r],
+                            out_ty: IrType::I64,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::I64);
+                    }
+                    ("write_bytes", Type::TcpStream) => {
+                        let (data_r, _) = self.lower_expr_expected(&args[0], Some(&Type::Bytes));
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::TcpWriteBytes,
+                            args: vec![obj_reg, data_r],
+                            out_ty: IrType::I64,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::I64);
+                    }
+                    ("local_addr", Type::TcpStream) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::TcpStreamLocalAddr,
+                            args: vec![obj_reg],
+                            out_ty: IrType::Str,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Str);
+                    }
+                    ("peer_addr", Type::TcpStream) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::TcpStreamPeerAddr,
+                            args: vec![obj_reg],
+                            out_ty: IrType::Str,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Str);
+                    }
+                    ("close", Type::TcpStream) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::TcpCloseStream,
+                            args: vec![obj_reg],
+                            out_ty: IrType::Void,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Void);
+                    }
+                    ("send_to", Type::UdpSocket) => {
+                        let (data_r, _) = self.lower_expr_expected(&args[0], Some(&Type::Bytes));
+                        let (addr_r, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::UdpSendTo,
+                            args: vec![obj_reg, data_r, addr_r],
+                            out_ty: IrType::I64,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::I64);
+                    }
+                    ("recv", Type::UdpSocket) => {
+                        let (max_b, _) = self.lower_expr_expected(&args[0], Some(&Type::I64));
+                        let out_sem = Type::Option(Box::new(Type::Bytes));
+                        let out_ty = self.parent.type_to_ir(&out_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::UdpRecv,
+                            args: vec![obj_reg, max_b],
+                            out_ty,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, out_sem);
+                    }
+                    ("last_peer", Type::UdpSocket) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::UdpLastPeer,
+                            args: vec![obj_reg],
+                            out_ty: IrType::Str,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Str);
+                    }
+                    ("local_addr", Type::UdpSocket) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::UdpLocalAddr,
+                            args: vec![obj_reg],
+                            out_ty: IrType::Str,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Str);
+                    }
+                    ("close", Type::UdpSocket) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::NetOp {
+                            dst,
+                            op: NetOpKind::UdpClose,
+                            args: vec![obj_reg],
+                            out_ty: IrType::Void,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Void);
                     }
                     ("close", Type::UnixListener) => {
                         let dst = self.alloc_reg();

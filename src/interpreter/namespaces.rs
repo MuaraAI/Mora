@@ -2480,6 +2480,73 @@ pub(super) async fn call_namespace_eval(
                 .with_span(span))
             }
         }
+        ("net", "tcp_listen") => {
+            let Value::Str(addr) = &args[0] else {
+                return Err(RuntimeError::new("net", "argumen addr 'net.tcp_listen' harus str").with_span(span));
+            };
+            let listener = tokio::net::TcpListener::bind(addr.as_str())
+                .await
+                .map_err(|e| {
+                    RuntimeError::new("net", format!("gagal bind TCP '{}': {}", addr, e))
+                        .with_span(span)
+                })?;
+            let local_addr = listener
+                .local_addr()
+                .map(|a| a.to_string())
+                .unwrap_or_else(|_| addr.as_ref().clone());
+            Ok(Value::TcpListener(Rc::new(crate::value::TcpListenerInner {
+                local_addr,
+                closed: Cell::new(false),
+                closed_notify: tokio::sync::Notify::new(),
+                listener: RefCell::new(Some(Rc::new(listener))),
+            })))
+        }
+        ("net", "tcp_connect") => {
+            let Value::Str(addr) = &args[0] else {
+                return Err(RuntimeError::new("net", "argumen addr 'net.tcp_connect' harus str").with_span(span));
+            };
+            let stream = tokio::net::TcpStream::connect(addr.as_str())
+                .await
+                .map_err(|e| {
+                    RuntimeError::new("net", format!("gagal terhubung TCP '{}': {}", addr, e))
+                        .with_span(span)
+                })?;
+            let local_addr = stream.local_addr().map(|a| a.to_string()).unwrap_or_default();
+            let peer_addr = stream
+                .peer_addr()
+                .map(|a| a.to_string())
+                .unwrap_or_else(|_| addr.as_ref().clone());
+            let (rd, wr) = stream.into_split();
+            Ok(Value::TcpStream(Rc::new(crate::value::TcpStreamInner {
+                local_addr,
+                peer_addr,
+                reader: tokio::sync::Mutex::new(Some(crate::value::TcpReaderState {
+                    reader: tokio::io::BufReader::new(rd),
+                    buf: String::new(),
+                })),
+                writer: tokio::sync::Mutex::new(Some(wr)),
+            })))
+        }
+        ("net", "udp_bind") => {
+            let Value::Str(addr) = &args[0] else {
+                return Err(RuntimeError::new("net", "argumen addr 'net.udp_bind' harus str").with_span(span));
+            };
+            let sock = tokio::net::UdpSocket::bind(addr.as_str())
+                .await
+                .map_err(|e| {
+                    RuntimeError::new("net", format!("gagal bind UDP '{}': {}", addr, e))
+                        .with_span(span)
+                })?;
+            let local_addr = sock
+                .local_addr()
+                .map(|a| a.to_string())
+                .unwrap_or_else(|_| addr.as_ref().clone());
+            Ok(Value::UdpSocket(Rc::new(crate::value::UdpSocketInner {
+                local_addr,
+                last_peer: RefCell::new(String::new()),
+                socket: RefCell::new(Some(Rc::new(sock))),
+            })))
+        }
         ("proc", "spawn") => {
             let mut command = build_proc_command(&args, "proc.spawn", span)?;
             command

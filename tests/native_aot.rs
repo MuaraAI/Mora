@@ -3727,3 +3727,124 @@ fn p49_native_aot_kdf_and_binary_stdio_parity() {
     expected.extend_from_slice(expected_tail);
     assert_eq!(native.stdout, expected);
 }
+
+#[test]
+fn p50_native_aot_net_tcp_udp_and_select_parity() {
+    let dir = TempDirGuard::new("p50_net_parity");
+    let src_path = dir.file("net_parity.mr");
+    let bin_path = exe_file(&dir, "net_parity_bin");
+
+    let src = r#"fn tcp_client(addr: str) -> i64 {
+    let cli = net.tcp_connect(addr)
+    let _ = cli.write("hello tcp\n")
+    let reply = cli.read_line().unwrap_or("none")
+    let _ = cli.write_bytes(bytes.from_hex("00aabb"))
+    let echo = cli.read_exact(3)
+    let ok_bin = match echo {
+        Some(b) => b.to_hex(),
+        None => "none",
+    }
+    let has_addrs = (cli.local_addr().len() > 0) && (cli.peer_addr().len() > 0)
+    cli.close()
+    if reply == "ack:hello tcp" && ok_bin == "00aabb" && has_addrs {
+        return 1
+    }
+    return 0
+}
+
+fn main() {
+    let srv = net.tcp_listen("127.0.0.1:0")
+    let addr = srv.local_addr()
+    let t = spawn tcp_client(addr)
+
+    var srv_line = ""
+    var srv_bin = ""
+    select {
+        srv.accept() => c_opt {
+            match c_opt {
+                Some(conn) => {
+                    select {
+                        conn.read_line() => ln {
+                            srv_line = ln.unwrap_or("eof")
+                        }
+                    }
+                    let _ = conn.write("ack:" + srv_line + "\n")
+                    let b = conn.read_exact(3)
+                    match b {
+                        Some(raw) => {
+                            srv_bin = raw.to_hex()
+                            let _ = conn.write_bytes(raw)
+                        },
+                        None => { srv_bin = "none" },
+                    }
+                    conn.close()
+                },
+                None => {},
+            }
+        }
+    }
+    let cli_ok = join(t)
+    srv.close()
+
+    let u1 = net.udp_bind("127.0.0.1:0")
+    let u2 = net.udp_bind("127.0.0.1:0")
+    let sent = u1.send_to(bytes.from_str("udp-ping"), u2.local_addr())
+    let r = u2.recv(64)
+    let udp_msg = match r {
+        Some(b) => b.to_str(),
+        None => "none",
+    }
+    let peer_ok = u2.last_peer() == u1.local_addr()
+    u1.close()
+    u2.close()
+
+    print(str(cli_ok) + "|" + srv_line + "|" + srv_bin + "|" + str(sent) + "|" + udp_msg + "|" + str(peer_ok))
+}
+"#;
+    fs::write(&src_path, src).expect("write net_parity.mr");
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&interp.stdout),
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "1|hello tcp|00aabb|8|udp-ping|true\n"
+    );
+}

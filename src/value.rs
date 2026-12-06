@@ -177,6 +177,53 @@ pub struct UnixStreamInner {
 
 pub type UnixStreamHandle = Rc<UnixStreamInner>;
 
+pub struct TcpListenerInner {
+    pub local_addr: String,
+    pub closed: Cell<bool>,
+    pub closed_notify: tokio::sync::Notify,
+    pub listener: RefCell<Option<Rc<tokio::net::TcpListener>>>,
+}
+
+impl TcpListenerInner {
+    pub fn close(&self) {
+        self.closed.set(true);
+        if let Ok(mut g) = self.listener.try_borrow_mut() {
+            let _ = g.take();
+        }
+        self.closed_notify.notify_waiters();
+    }
+}
+
+impl Drop for TcpListenerInner {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+pub type TcpListenerHandle = Rc<TcpListenerInner>;
+
+pub struct TcpReaderState {
+    pub reader: tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
+    pub buf: String,
+}
+
+pub struct TcpStreamInner {
+    pub local_addr: String,
+    pub peer_addr: String,
+    pub reader: tokio::sync::Mutex<Option<TcpReaderState>>,
+    pub writer: tokio::sync::Mutex<Option<tokio::net::tcp::OwnedWriteHalf>>,
+}
+
+pub type TcpStreamHandle = Rc<TcpStreamInner>;
+
+pub struct UdpSocketInner {
+    pub local_addr: String,
+    pub last_peer: RefCell<String>,
+    pub socket: RefCell<Option<Rc<tokio::net::UdpSocket>>>,
+}
+
+pub type UdpSocketHandle = Rc<UdpSocketInner>;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MapKey {
     Str(String),
@@ -227,6 +274,9 @@ pub enum Value {
     Mutex(MutexHandle),
     UnixListener(UnixListenerHandle),
     UnixStream(UnixStreamHandle),
+    TcpListener(TcpListenerHandle),
+    TcpStream(TcpStreamHandle),
+    UdpSocket(UdpSocketHandle),
     Ptr(usize),
     Task(TaskHandle),
     Void,
@@ -270,6 +320,9 @@ impl fmt::Debug for Value {
             Value::Mutex(_) => write!(f, "<Mutex>"),
             Value::UnixListener(u) => write!(f, "UnixListener({})", u.path),
             Value::UnixStream(u) => write!(f, "UnixStream({})", u.path),
+            Value::TcpListener(t) => write!(f, "TcpListener({})", t.local_addr),
+            Value::TcpStream(t) => write!(f, "TcpStream({} -> {})", t.local_addr, t.peer_addr),
+            Value::UdpSocket(u) => write!(f, "UdpSocket({})", u.local_addr),
             Value::Ptr(addr) => {
                 if *addr == 0 {
                     write!(f, "null")
@@ -397,6 +450,9 @@ impl fmt::Display for Value {
             Value::Mutex(_) => write!(f, "<Mutex>"),
             Value::UnixListener(u) => write!(f, "UnixListener({})", u.path),
             Value::UnixStream(u) => write!(f, "UnixStream({})", u.path),
+            Value::TcpListener(t) => write!(f, "TcpListener({})", t.local_addr),
+            Value::TcpStream(t) => write!(f, "TcpStream({} -> {})", t.local_addr, t.peer_addr),
+            Value::UdpSocket(u) => write!(f, "UdpSocket({})", u.local_addr),
             Value::Ptr(addr) => {
                 if *addr == 0 {
                     write!(f, "null")
@@ -463,6 +519,9 @@ impl PartialEq for Value {
             (Value::Mutex(a), Value::Mutex(b)) => Rc::ptr_eq(a, b),
             (Value::UnixListener(a), Value::UnixListener(b)) => Rc::ptr_eq(a, b),
             (Value::UnixStream(a), Value::UnixStream(b)) => Rc::ptr_eq(a, b),
+            (Value::TcpListener(a), Value::TcpListener(b)) => Rc::ptr_eq(a, b),
+            (Value::TcpStream(a), Value::TcpStream(b)) => Rc::ptr_eq(a, b),
+            (Value::UdpSocket(a), Value::UdpSocket(b)) => Rc::ptr_eq(a, b),
             (Value::Ptr(a), Value::Ptr(b)) => a == b,
             (Value::Void, Value::Void) => true,
             _ => false,

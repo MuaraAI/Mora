@@ -997,6 +997,7 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::UnixListen { .. }
                 | IrInstr::UnixConnect { .. }
                 | IrInstr::UnixOp { .. }
+                | IrInstr::NetOp { .. }
                 | IrInstr::HttpClientRequest { .. }
                 | IrInstr::BytesOp { .. }
                 | IrInstr::BytesSet { .. }

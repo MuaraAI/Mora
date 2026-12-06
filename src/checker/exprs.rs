@@ -1603,7 +1603,7 @@ impl<'a> Checker<'a> {
                 }
                 SelectSource::ReadLine(src_expr) => {
                     match self.check_expr(src_expr, None, ctx) {
-                        Some(Type::ChildProc) | Some(Type::UnixStream) => {
+                        Some(Type::ChildProc) | Some(Type::UnixStream) | Some(Type::TcpStream) => {
                             Some(Type::Option(Box::new(Type::Str)))
                         }
                         Some(other) => {
@@ -1611,7 +1611,7 @@ impl<'a> Checker<'a> {
                                 codes::E0306_TYPE_MISMATCH,
                                 src_expr.span,
                                 format!(
-                                    "'.read_line()' pada select mengharapkan tipe 'ChildProc' atau 'UnixStream', ditemukan {}",
+                                    "'.read_line()' pada select mengharapkan tipe 'ChildProc', 'UnixStream', atau 'TcpStream', ditemukan {}",
                                     other
                                 ),
                                 None,
@@ -1644,12 +1644,15 @@ impl<'a> Checker<'a> {
                         Some(Type::UnixListener) => {
                             Some(Type::Option(Box::new(Type::UnixStream)))
                         }
+                        Some(Type::TcpListener) => {
+                            Some(Type::Option(Box::new(Type::TcpStream)))
+                        }
                         Some(other) => {
                             self.error(
                                 codes::E0306_TYPE_MISMATCH,
                                 srv_expr.span,
                                 format!(
-                                    "'.accept()' pada select mengharapkan tipe 'UnixListener', ditemukan {}",
+                                    "'.accept()' pada select mengharapkan tipe 'UnixListener' atau 'TcpListener', ditemukan {}",
                                     other
                                 ),
                                 None,

@@ -695,6 +695,156 @@ impl<'a> Checker<'a> {
                     self.expect_arg_type(&args[0], &Type::Str, &format!("data '.{}'", field), ctx);
                     return Some(Type::Void);
                 }
+                (Type::TcpListener, "accept") => {
+                    if args.len() > 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.accept()' menerima 0 atau 1 argumen ([timeout_ms: i64]), ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    if args.len() == 1 {
+                        self.expect_arg_type(&args[0], &Type::I64, "timeout_ms '.accept'", ctx);
+                    }
+                    return Some(Type::Option(Box::new(Type::TcpStream)));
+                }
+                (Type::TcpListener | Type::TcpStream | Type::UdpSocket, "close") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.close()' tidak menerima argumen, ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Void);
+                }
+                (Type::TcpListener | Type::TcpStream | Type::UdpSocket, "local_addr") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.local_addr()' tidak menerima argumen, ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Str);
+                }
+                (Type::TcpStream, "peer_addr") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.peer_addr()' tidak menerima argumen, ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Str);
+                }
+                (Type::UdpSocket, "last_peer") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.last_peer()' tidak menerima argumen, ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Str);
+                }
+                (Type::TcpStream, "read_line") => {
+                    if args.len() > 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.read_line()' menerima 0 atau 1 argumen ([timeout_ms: i64]), ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    if args.len() == 1 {
+                        self.expect_arg_type(&args[0], &Type::I64, "timeout_ms '.read_line'", ctx);
+                    }
+                    return Some(Type::Option(Box::new(Type::Str)));
+                }
+                (Type::TcpStream, "read" | "read_exact") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.{}()' membutuhkan 1 argumen (i64), ditemukan {}", field, args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::I64, &format!("n '.{}'", field), ctx);
+                    return Some(Type::Option(Box::new(Type::Bytes)));
+                }
+                (Type::TcpStream, "write") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.write()' membutuhkan 1 argumen (str), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::Str, "data '.write'", ctx);
+                    return Some(Type::I64);
+                }
+                (Type::TcpStream, "write_bytes") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.write_bytes()' membutuhkan 1 argumen (Bytes), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::Bytes, "data '.write_bytes'", ctx);
+                    return Some(Type::I64);
+                }
+                (Type::UdpSocket, "send_to") => {
+                    if args.len() != 2 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.send_to()' membutuhkan 2 argumen (data: Bytes, addr: str), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::Bytes, "data '.send_to'", ctx);
+                    self.expect_arg_type(&args[1], &Type::Str, "addr '.send_to'", ctx);
+                    return Some(Type::I64);
+                }
+                (Type::UdpSocket, "recv") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.recv()' membutuhkan 1 argumen (max_bytes: i64), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::I64, "max_bytes '.recv'", ctx);
+                    return Some(Type::Option(Box::new(Type::Bytes)));
+                }
                 (Type::Option(_), "is_some") | (Type::Option(_), "is_none") => {
                     if !args.is_empty() {
                         self.error(

@@ -426,6 +426,9 @@ pub(super) fn emit_fn(
                     | IrType::Mutex(_)
                     | IrType::UnixListener
                     | IrType::UnixStream
+                    | IrType::TcpListener
+                    | IrType::TcpStream
+                    | IrType::UdpSocket
                     | IrType::ChildProc => {
                         let m = ir_type_mangle(src_ty);
                         let _ = writeln!(
@@ -1341,6 +1344,9 @@ pub(super) fn emit_fn(
                 | IrType::Mutex(_)
                 | IrType::UnixListener
                 | IrType::UnixStream
+                | IrType::TcpListener
+                | IrType::TcpStream
+                | IrType::UdpSocket
                 | IrType::ChildProc => {
                     let m = ir_type_mangle(ty);
                     let _ = writeln!(
@@ -1648,6 +1654,20 @@ pub(super) fn emit_fn(
                                 out_dst.0, out_dst.0, i, i, stream.0, i, i, out_dst.0, i, out_dst.0
                             );
                         }
+                        crate::ir::IrSelectArm::TcpAccept { listener, out_dst } => {
+                            let _ = writeln!(
+                                out,
+                                "      memset(&r{}, 0, sizeof(r{})); _sc[{}].kind = MORA_SEL_TCP_ACCEPT; _sc[{}].handle = r{}; _sc[{}].timeout_ms = 0LL; _sc[{}].tag_out = &r{}.tag; _sc[{}].val_out = &r{}.val;",
+                                out_dst.0, out_dst.0, i, i, listener.0, i, i, out_dst.0, i, out_dst.0
+                            );
+                        }
+                        crate::ir::IrSelectArm::TcpReadLine { stream, out_dst } => {
+                            let _ = writeln!(
+                                out,
+                                "      memset(&r{}, 0, sizeof(r{})); _sc[{}].kind = MORA_SEL_TCP_READ_LINE; _sc[{}].handle = r{}; _sc[{}].timeout_ms = 0LL; _sc[{}].tag_out = &r{}.tag; _sc[{}].val_out = &r{}.val;",
+                                out_dst.0, out_dst.0, i, i, stream.0, i, i, out_dst.0, i, out_dst.0
+                            );
+                        }
                         crate::ir::IrSelectArm::ChildReadLine { proc, is_stderr, out_dst } => {
                             let kind = if *is_stderr { "MORA_SEL_CHILD_READ_STDERR" } else { "MORA_SEL_CHILD_READ_STDOUT" };
                             let _ = writeln!(
@@ -1691,6 +1711,99 @@ pub(super) fn emit_fn(
             }
             IrInstr::UnixConnect { dst, path } => {
                 let _ = writeln!(out, "    r{} = mora_unix_connect(r{});", dst.0, path.0);
+            }
+            IrInstr::NetOp {
+                dst,
+                op,
+                args,
+                out_ty,
+                ..
+            } => {
+                use crate::ir::NetOpKind;
+                match op {
+                    NetOpKind::TcpListen => {
+                        let _ = writeln!(out, "    r{} = mora_net_tcp_listen(r{});", dst.0, args[0].0);
+                    }
+                    NetOpKind::TcpConnect => {
+                        let _ = writeln!(out, "    r{} = mora_net_tcp_connect(r{});", dst.0, args[0].0);
+                    }
+                    NetOpKind::UdpBind => {
+                        let _ = writeln!(out, "    r{} = mora_net_udp_bind(r{});", dst.0, args[0].0);
+                    }
+                    NetOpKind::TcpAccept => {
+                        let opt_ct = c_type_mode(out_ty, uses_autograd);
+                        let _ = writeln!(
+                            out,
+                            "    {{ {} _opt = {{0}}; bool _ok = false; MoraTcpStream *_ts = mora_net_tcp_accept_raw(r{}, r{}, &_ok); if (_ok) {{ _opt.tag = 1u; _opt.val = _ts; }} r{} = _opt; }}",
+                            opt_ct, args[0].0, args[1].0, dst.0
+                        );
+                    }
+                    NetOpKind::TcpCloseListener => {
+                        let _ = writeln!(out, "    mora_net_tcp_close_listener(r{});", args[0].0);
+                    }
+                    NetOpKind::TcpListenerLocalAddr => {
+                        let _ = writeln!(out, "    r{} = mora_net_tcp_listener_local_addr(&g_mora_sys_arena, r{});", dst.0, args[0].0);
+                    }
+                    NetOpKind::TcpRead => {
+                        let opt_ct = c_type_mode(out_ty, uses_autograd);
+                        let _ = writeln!(
+                            out,
+                            "    {{ {} _opt = {{0}}; bool _ok = false; MoraBytes _b = mora_net_tcp_read_raw(r{}, r{}, &_ok); if (_ok) {{ _opt.tag = 1u; _opt.val = _b; }} r{} = _opt; }}",
+                            opt_ct, args[0].0, args[1].0, dst.0
+                        );
+                    }
+                    NetOpKind::TcpReadExact => {
+                        let opt_ct = c_type_mode(out_ty, uses_autograd);
+                        let _ = writeln!(
+                            out,
+                            "    {{ {} _opt = {{0}}; bool _ok = false; MoraBytes _b = mora_net_tcp_read_exact_raw(r{}, r{}, &_ok); if (_ok) {{ _opt.tag = 1u; _opt.val = _b; }} r{} = _opt; }}",
+                            opt_ct, args[0].0, args[1].0, dst.0
+                        );
+                    }
+                    NetOpKind::TcpReadLine => {
+                        let opt_ct = c_type_mode(out_ty, uses_autograd);
+                        let _ = writeln!(
+                            out,
+                            "    {{ {} _opt = {{0}}; bool _ok = false; const char *_ln = mora_net_tcp_read_line_raw(r{}, r{}, &_ok); if (_ok) {{ _opt.tag = 1u; _opt.val = _ln; }} r{} = _opt; }}",
+                            opt_ct, args[0].0, args[1].0, dst.0
+                        );
+                    }
+                    NetOpKind::TcpWriteStr => {
+                        let _ = writeln!(out, "    r{} = mora_net_tcp_write_str(r{}, r{});", dst.0, args[0].0, args[1].0);
+                    }
+                    NetOpKind::TcpWriteBytes => {
+                        let _ = writeln!(out, "    r{} = mora_net_tcp_write_bytes(r{}, r{});", dst.0, args[0].0, args[1].0);
+                    }
+                    NetOpKind::TcpStreamLocalAddr => {
+                        let _ = writeln!(out, "    r{} = mora_net_tcp_stream_local_addr(&g_mora_sys_arena, r{});", dst.0, args[0].0);
+                    }
+                    NetOpKind::TcpStreamPeerAddr => {
+                        let _ = writeln!(out, "    r{} = mora_net_tcp_stream_peer_addr(&g_mora_sys_arena, r{});", dst.0, args[0].0);
+                    }
+                    NetOpKind::TcpCloseStream => {
+                        let _ = writeln!(out, "    mora_net_tcp_close_stream(r{});", args[0].0);
+                    }
+                    NetOpKind::UdpSendTo => {
+                        let _ = writeln!(out, "    r{} = mora_net_udp_send_to(r{}, r{}, r{});", dst.0, args[0].0, args[1].0, args[2].0);
+                    }
+                    NetOpKind::UdpRecv => {
+                        let opt_ct = c_type_mode(out_ty, uses_autograd);
+                        let _ = writeln!(
+                            out,
+                            "    {{ {} _opt = {{0}}; bool _ok = false; MoraBytes _b = mora_net_udp_recv_raw(r{}, r{}, &_ok); if (_ok) {{ _opt.tag = 1u; _opt.val = _b; }} r{} = _opt; }}",
+                            opt_ct, args[0].0, args[1].0, dst.0
+                        );
+                    }
+                    NetOpKind::UdpLastPeer => {
+                        let _ = writeln!(out, "    r{} = mora_net_udp_last_peer(&g_mora_sys_arena, r{});", dst.0, args[0].0);
+                    }
+                    NetOpKind::UdpLocalAddr => {
+                        let _ = writeln!(out, "    r{} = mora_net_udp_local_addr(&g_mora_sys_arena, r{});", dst.0, args[0].0);
+                    }
+                    NetOpKind::UdpClose => {
+                        let _ = writeln!(out, "    mora_net_udp_close(r{});", args[0].0);
+                    }
+                }
             }
             IrInstr::UnixOp {
                 dst,
