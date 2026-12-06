@@ -145,10 +145,19 @@ MORA_RT_API MoraTensor mora_tensor_alloc(MoraArena *a, size_t rank, const int64_
             exit(1);
         }
         t.dims[i] = dims[i];
-        total *= (size_t)dims[i];
+        size_t d = (size_t)dims[i];
+        if (d != 0 && total > (SIZE_MAX / sizeof(float)) / d) {
+            fprintf(stderr, "error[E0402]: ukuran tensor overflow\n");
+            exit(1);
+        }
+        total *= d;
     }
     for (size_t i = rank; i < 8; i++) t.dims[i] = 0;
     t.len = total;
+    if (total > SIZE_MAX / sizeof(float)) {
+        fprintf(stderr, "error[E0402]: ukuran tensor overflow\n");
+        exit(1);
+    }
     t.data = (float *)mora_arena_alloc(a, total * sizeof(float));
     return t;
 }

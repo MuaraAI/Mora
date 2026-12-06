@@ -345,29 +345,47 @@ static MoraTensor mora_gguf_load(MoraArena *a, const char *path, const char *tar
     size_t numel = 1u;
     for (size_t d = 0; d < found_rank; d++) {
         if (found_dims[d] < 0) { free(fbuf); exit(1); }
-        numel *= (size_t)found_dims[d];
+        size_t dv = (size_t)found_dims[d];
+        if (dv != 0u && numel > SIZE_MAX / dv) {
+            free(fbuf);
+            fprintf(stderr, "error[E0401]: ukuran tensor GGUF '%s' overflow\n", target_name);
+            exit(1);
+        }
+        numel *= dv;
     }
     size_t raw_bytes = 0;
-    if (found_type == 0u) raw_bytes = numel * 4u;
-    else if (found_type == 1u || found_type == 30u) raw_bytes = numel * 2u;
-    else if (found_type == 8u) {
+    if (found_type == 0u) {
+        if (numel > SIZE_MAX / 4u) { free(fbuf); fprintf(stderr, "error[E0401]: ukuran GGUF F32 overflow\n"); exit(1); }
+        raw_bytes = numel * 4u;
+    } else if (found_type == 1u || found_type == 30u) {
+        if (numel > SIZE_MAX / 2u) { free(fbuf); fprintf(stderr, "error[E0401]: ukuran GGUF F16/BF16 overflow\n"); exit(1); }
+        raw_bytes = numel * 2u;
+    } else if (found_type == 8u) {
         if ((numel % 32u) != 0u) { free(fbuf); fprintf(stderr, "error[E0401]: Q8_0 butuh kelipatan 32 elemen\n"); exit(1); }
-        raw_bytes = (numel / 32u) * 34u;
+        size_t nb = numel / 32u;
+        if (nb > SIZE_MAX / 34u) { free(fbuf); fprintf(stderr, "error[E0401]: ukuran GGUF Q8_0 overflow\n"); exit(1); }
+        raw_bytes = nb * 34u;
     } else if (found_type == 2u) {
         if ((numel % 32u) != 0u) { free(fbuf); fprintf(stderr, "error[E0401]: Q4_0 butuh kelipatan 32 elemen\n"); exit(1); }
-        raw_bytes = (numel / 32u) * 18u;
+        size_t nb = numel / 32u;
+        if (nb > SIZE_MAX / 18u) { free(fbuf); fprintf(stderr, "error[E0401]: ukuran GGUF Q4_0 overflow\n"); exit(1); }
+        raw_bytes = nb * 18u;
     } else if (found_type == 12u) {
         if ((numel % 256u) != 0u) { free(fbuf); fprintf(stderr, "error[E0401]: Q4_K butuh kelipatan 256 elemen\n"); exit(1); }
-        raw_bytes = (numel / 256u) * 144u;
+        size_t nb = numel / 256u;
+        if (nb > SIZE_MAX / 144u) { free(fbuf); fprintf(stderr, "error[E0401]: ukuran GGUF Q4_K overflow\n"); exit(1); }
+        raw_bytes = nb * 144u;
     } else if (found_type == 14u) {
         if ((numel % 256u) != 0u) { free(fbuf); fprintf(stderr, "error[E0401]: Q6_K butuh kelipatan 256 elemen\n"); exit(1); }
-        raw_bytes = (numel / 256u) * 210u;
+        size_t nb = numel / 256u;
+        if (nb > SIZE_MAX / 210u) { free(fbuf); fprintf(stderr, "error[E0401]: ukuran GGUF Q6_K overflow\n"); exit(1); }
+        raw_bytes = nb * 210u;
     } else {
         free(fbuf);
         fprintf(stderr, "error[E0401]: tipe GGUF %u tidak didukung\n", found_type);
         exit(1);
     }
-    if (raw_bytes > flen - start) {
+    if (start > flen || raw_bytes > flen - start) {
         free(fbuf);
         fprintf(stderr, "error[E0401]: data tensor GGUF '%s' terpotong\n", target_name);
         exit(1);

@@ -227,7 +227,13 @@ impl<'a> Cursor<'a> {
             .map_err(|_| RuntimeError::new("runtime", "string GGUF bukan UTF-8 valid"))
     }
 
-    fn read_meta_value(&mut self, vtype: u32) -> Result<GgufMetaValue, RuntimeError> {
+    fn read_meta_value(&mut self, vtype: u32, depth: usize) -> Result<GgufMetaValue, RuntimeError> {
+        if depth > 8 {
+            return Err(RuntimeError::new(
+                "runtime",
+                "kedalaman array metadata GGUF melebihi batas (8)",
+            ));
+        }
         match vtype {
             0 => Ok(GgufMetaValue::U8(self.read_u8()?)),
             1 => Ok(GgufMetaValue::I8(self.read_i8()?)),
@@ -247,9 +253,9 @@ impl<'a> Cursor<'a> {
                         format!("array metadata GGUF terlalu besar: {}", count),
                     ));
                 }
-                let mut items = Vec::with_capacity(count as usize);
+                let mut items = Vec::with_capacity((count as usize).min(1024));
                 for _ in 0..count {
-                    items.push(self.read_meta_value(elem_type)?);
+                    items.push(self.read_meta_value(elem_type, depth + 1)?);
                 }
                 Ok(GgufMetaValue::Array(items))
             }
@@ -323,7 +329,7 @@ impl GgufFile {
         for _ in 0..kv_count {
             let key = cur.read_str()?;
             let vtype = cur.read_u32()?;
-            let val = cur.read_meta_value(vtype)?;
+            let val = cur.read_meta_value(vtype, 0)?;
             metadata.insert(key, val);
         }
 
@@ -332,8 +338,8 @@ impl GgufFile {
             .and_then(|v| v.as_alignment())
             .unwrap_or(DEFAULT_ALIGNMENT);
 
-        let mut tensors = Vec::with_capacity(tensor_count as usize);
-        let mut tensor_map = HashMap::with_capacity(tensor_count as usize);
+        let mut tensors = Vec::with_capacity((tensor_count as usize).min(1024));
+        let mut tensor_map = HashMap::with_capacity((tensor_count as usize).min(1024));
         for idx in 0..(tensor_count as usize) {
             let name = cur.read_str()?;
             let n_dims = cur.read_u32()?;
@@ -1358,5 +1364,26 @@ mod tests {
         assert!((out_q6k[176] - 12.0).abs() < 1e-4, "q2 got {}", out_q6k[176]);
         assert!((out_q6k[208] - 36.0).abs() < 1e-4, "q3 got {}", out_q6k[208]);
         assert!((out_q6k[240] - 10.0).abs() < 1e-4, "q4 got {}", out_q6k[240]);
+    }
+
+    #[test]
+    fn gguf_rejects_deeply_nested_array_metadata() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"GGUF");
+        buf.extend_from_slice(&3u32.to_le_bytes()); // version 3
+        buf.extend_from_slice(&0u64.to_le_bytes()); // tensor_count = 0
+        buf.extend_from_slice(&1u64.to_le_bytes()); // kv_count = 1
+        buf.extend_from_slice(&1u64.to_le_bytes()); // key len = 1
+        buf.push(b'k');
+        buf.extend_from_slice(&9u32.to_le_bytes()); // GGUF_TYPE_ARRAY
+        for _ in 0..10 {
+            buf.extend_from_slice(&9u32.to_le_bytes()); // elem_type = ARRAY
+            buf.extend_from_slice(&1u64.to_le_bytes()); // count = 1
+        }
+        buf.extend_from_slice(&4u32.to_le_bytes()); // U32
+        buf.extend_from_slice(&1u64.to_le_bytes());
+        buf.extend_from_slice(&42u32.to_le_bytes());
+        let err = GgufFile::from_bytes(buf).unwrap_err();
+        assert!(err.message.contains("kedalaman array metadata"), "got: {}", err.message);
     }
 }

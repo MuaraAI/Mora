@@ -567,6 +567,7 @@ pub async fn read_http_request_buffered(
 
     let mut headers = BTreeMap::new();
     let mut content_length = 0usize;
+    let mut has_content_length = false;
     let mut has_conn_close = false;
     let mut has_conn_keep_alive = false;
     for line in lines {
@@ -576,7 +577,13 @@ pub async fn read_http_request_buffered(
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim().to_string();
-            if key == "content-length" {
+            if key == "transfer-encoding" {
+                return Err("Transfer-Encoding pada request HTTP server tidak didukung".to_string());
+            } else if key == "content-length" {
+                if has_content_length {
+                    return Err("header Content-Length duplikat ditolak".to_string());
+                }
+                has_content_length = true;
                 content_length = val
                     .parse::<usize>()
                     .map_err(|_| format!("Content-Length tidak valid: '{}'", val))?;
@@ -671,12 +678,15 @@ pub async fn write_http_response_with_keep_alive(
     let mut wire = Vec::with_capacity(
         160 + resp.content_type.len() + resp.headers.len() * 32 + resp.body.len(),
     );
+    let safe_ct = validate_http_header_pair("content-type", &resp.content_type)
+        .map(|(_, v)| v)
+        .unwrap_or_else(|_| "text/plain; charset=utf-8".to_string());
     let _ = write!(
         &mut wire,
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
         resp.status,
         reason,
-        resp.content_type,
+        safe_ct,
         resp.body.len()
     );
     for (k, v) in &resp.headers {

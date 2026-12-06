@@ -161,10 +161,10 @@ async fn serve_http_connection(
                         }
                         (*resp).clone()
                     }
-                    Ok(other) => HttpResponse {
+                    Ok(_other) => HttpResponse {
                         status: 500,
                         content_type: "text/plain; charset=utf-8".to_string(),
-                        body: format!("handler mengembalikan nilai non-Response: {}", other),
+                        body: "Internal Server Error".to_string(),
                         headers: std::collections::BTreeMap::new(),
                     },
                     Err(err) => {
@@ -172,7 +172,7 @@ async fn serve_http_connection(
                         HttpResponse {
                             status: 500,
                             content_type: "text/plain; charset=utf-8".to_string(),
-                            body: format!("Internal Server Error: {}", err.message),
+                            body: "Internal Server Error".to_string(),
                             headers: std::collections::BTreeMap::new(),
                         }
                     }
@@ -296,7 +296,7 @@ pub(super) async fn serve_http(
 ) -> Result<Value, RuntimeError> {
     let worker_count = resolve_http_workers(workers, "http", span)?;
     let bind_addr = if addr.starts_with(':') {
-        format!("0.0.0.0{}", addr)
+        format!("127.0.0.1{}", addr)
     } else {
         addr.to_string()
     };

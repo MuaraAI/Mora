@@ -1,8 +1,27 @@
 # AGENT.md - Engineering Guide for AI Agents Working on Mora
 
-> Repository: `MuaraAI/Mora` (`mora` / `mora-rt`, Apache-2.0, Copyright 2026 MuaraAI)
-> Language reference for writing `.mr` programs lives in `SKILL.md` (must stay <= 400 lines).
-> This document defines the mandatory workflow, safety guardrails, architecture rules, and verification gates for AI coding agents modifying this repository.
+> Repository: `MuaraAI/Mora` (`mora` / `mora-rt`, `mora-fast`, Apache-2.0, Copyright 2026 MuaraAI)
+> Language reference for writing `.mr` programs lives in `SKILL.md` (must stay `<= 400` lines).
+> Modular agent skills (`npx skills add muaraai/mora`) live in `skills/`.
+> This document defines the onboarding CTAs, mandatory workflow, safety guardrails, architecture rules, and verification gates for AI coding agents modifying this repository.
+
+---
+
+## 0. Start Here: Required Reading & Navigation CTAs
+
+Before planning, writing `.mr` code, or editing the compiler, read the files matching your task (keep English `*.md` and Indonesian `*_ID.md` synchronized whenever updating docs):
+
+| Task Area | Read These Files First | What You Will Find |
+| --- | --- | --- |
+| **Roadmap & Scope** | `docs/roadmap.md`, `docs/roadmap_ID.md` | Phase 6 (`v0.5`) completed Priorities 1–8, Phase 7 (`v0.6`) tracks, Core Compiler Scope Boundaries |
+| **Onboarding & Docs Hub** | `docs/README.md`, `docs/getting-started.md` (`*_ID.md`) | Full bilingual documentation index, installation, quickstart, first project setup |
+| **Syntax, Types, Generics & Traits** | `docs/language-guide.md` (`*_ID.md`), `SKILL.md` | `{ }` syntax, `schema`, `enum`/`match`/`?`, `trait`, `impl`, generics `[T: Trait]`, `Bytes`, `defer`, mutability |
+| **Tensors, Shapes & Autograd** | `docs/tensors-and-autograd.md` (`*_ID.md`) | Symbolic dims (`Batch`, `?N`), `@` / broadcasting rules, Transformer ops, `autograd.*`, GGUF |
+| **Agents, HTTP/SSE, Net, PTY & Stdlib** | `docs/agents-and-stdlib.md` (`*_ID.md`), `examples/packages/` | `llm.*`, `chan`/`Mutex`/`select`, `http.*`, `net.*`, `ws.*`, `term.*`, `pty.*`, `fs.*`, `crypto.*`, `sys.hardware`, `safetensors.*`, `tok.*` |
+| **Native AOT, VM, GPU & C-FFI** | `docs/native-aot-and-vm.md` (`*_ID.md`), `skills/mora-native/SKILL.md` | `--native`, `--staticlib`, `--shared`, `--gui`, `--x64`, `--vm`, `--gpu`, `extern fn`, `ffi.*`, `mora-fast` |
+| **CLI, Errors & Benchmarks** | `docs/cli-and-diagnostics.md`, `docs/benchmarks.md` (`*_ID.md`) | CLI commands/flags, `E0101`-`E0501` error codes, verified speed/memory methodology |
+| **Agent Skills (`npx skills add muaraai/mora`)** | `SKILL.md` (`<= 400` lines), `skills/mora/SKILL.md` | Single-file reference & router to `mora-lang`, `mora-agents`, `mora-native`, `mora-compiler` |
+| **Agent Evals & CI Gates** | `evals/tasks.md` (`evals/tasks_ID.md`), `.github/workflows/ci.yml` | 12 Mora `v0.5` agent evaluation tasks, Linux/macOS/Windows Cross-OS CI workflows |
 
 ---
 
@@ -50,19 +69,21 @@ Every new `.rs` source file must start with:
 // Copyright 2026 MuaraAI
 ```
 
-### Source Map (`src/`)
-- **Frontend & Package Management:** `token.rs`, `span.rs`, `lexer.rs`, `ast.rs`, `parser.rs`, `module_loader.rs`, `manifest.rs`.
-- **Static Analysis & Diagnostics:** `types.rs`, `checker.rs`, `diagnostic.rs` (`E0101`..`E0501`).
-- **Interpreter & Runtime:** `value.rs`, `interpreter.rs`, `runtime.rs`, `tensor.rs`, `autograd.rs`, `db.rs`, `mcp.rs`, `gguf.rs`, `py_bridge.rs`.
-- **Bundler & Slim Stub:** `bundler.rs`, `bin/mora_rt.rs` (conditional stubs when `tls` or `sqlite` features are disabled).
-- **IR, VM, Native AOT & GPU:** `ir.rs`, `arena_planner.rs`, `vm.rs`, `codegen_native.rs`, `gpu.rs`.
-- **Developer Tooling:** `cli.rs`, `fmt.rs`, `lsp.rs` (LSP 3.17).
-- **Entry & Library Wiring:** `lib.rs`, `main.rs`.
+### Source Map (`src/` & `fast/`)
+- **Frontend & Package Management:** `token.rs`, `span.rs`, `lexer.rs`, `fast_lexer.rs`, `fast_hash.rs`, `ast.rs`, `parser.rs`, `monomorph.rs` (generics & trait-bound instantiation), `module_loader.rs`, `manifest.rs`, `store.rs`.
+- **Static Analysis & Diagnostics:** `types.rs`, `checker/` (`mod.rs`, `calls.rs`, `exprs.rs`, `namespaces.rs`, `stmts.rs`, `tests.rs`), `diagnostic.rs` (`E0101`..`E0501`).
+- **Interpreter & Runtime:** `value.rs`, `interpreter/` (`mod.rs`, `calls.rs`, `eval.rs`, `sync_eval.rs`, `namespaces.rs`, `server.rs`, `tests.rs`), `runtime/` (`mod.rs`, `client.rs`, `http_wire.rs`, `llm.rs`), `tensor.rs`, `autograd.rs`, `db.rs`, `mcp.rs`, `gguf.rs`, `py_bridge.rs`, `aes_gcm.rs`, `kdf.rs`, `p256.rs`, `regex_engine.rs`, `yaml.rs`, `archive.rs`, `ws.rs`, `term.rs`, `pty.rs`, `fs_ops.rs`, `sys_ai.rs`.
+- **Bundler & Slim Stub:** `bundler/` (`mod.rs`, `codec.rs`), `bin/mora_rt.rs` (conditional stubs when `tls` or `sqlite` features are disabled).
+- **IR, VM, Native AOT & GPU:** `ir/` (`mod.rs`, `types.rs`, `display.rs`, `hybrid.rs`, `lower_call.rs`, `lower_expr.rs`, `lower_stmt.rs`), `arena_planner.rs`, `vm.rs`, `hybrid.rs`, `codegen_native/` (`mod.rs`, `driver.rs`, `emit_ops.rs`, `sys_types.rs`, `runtime/*`), `codegen_x64.rs`, `gpu.rs`.
+- **Developer Tooling & Fast Compiler:** `cli.rs`, `fmt.rs`, `lsp/` (`mod.rs`, `actions.rs`, `docs.rs`, `index.rs`, `protocol.rs`, `semantic_tokens.rs`, `tests.rs`), `fast/` (`mora-fast` zero-dependency cached native compiler).
+- **Entry & Library Wiring:** `lib.rs`, `main.rs`, `fast/src/main.rs`.
 
 ### Cross-Cutting Engineering Rules
-- **Interpreter vs IR/VM/Native boundary (`E0501`):** Any feature that only runs in the Interpreter/Bundler must be rejected cleanly with `E0501` (`unsupported(...)`) in `src/ir.rs`, never silently ignored.
-- **LSP & Formatter parity:** Whenever adding syntax, types, builtins, namespaces, or CLI behavior, update `src/fmt.rs` and `src/lsp.rs` (keywords/types/namespaces, hover docs, completions, AST visitors, and semantic tokens) plus unit tests.
-- **Clean compilation:** Zero compiler warnings across all targets (`mora`, `mora-rt`, and `mora-rt --no-default-features`).
+- **Interpreter vs IR/VM/Native boundary (`E0501`):** Any feature that only runs in the Interpreter/Bundler must be rejected cleanly with `E0501` (`unsupported(...)`) in `src/ir/`, never silently ignored.
+- **LSP, Formatter & `mora-fast` parity:** Whenever adding syntax, types, builtins, namespaces, or modules, update `src/fmt.rs`, `src/lsp/` (keywords/types/namespaces, hover docs, completions, AST visitors, and semantic tokens), `src/bundler/codec.rs`, and `fast/src/main.rs` plus unit tests.
+- **C99 Runtime Include Order & Cross-OS Parity (`src/codegen_native/`):**
+  - Keep C99 runtime include ordering (`sys.c` -> `os.c` -> `prod.c` -> `db.c` -> `unix.c` -> `net.c` -> `conc.c` -> `http.c` -> `mcp.c`), keep `#define _DARWIN_C_SOURCE` at the top of `runtime/preamble_decl.h` for macOS, avoid POSIX-only `memmem`/`__int128` without `_WIN32` guards, and keep `--staticlib` self-contained without split runtime assumptions.
+- **Clean compilation:** Zero compiler warnings across all targets (`mora`, `mora-fast`, `mora-rt`, and `mora-rt --no-default-features`).
 
 ---
 
@@ -70,37 +91,29 @@ Every new `.rs` source file must start with:
 
 Run the checks matching your change after your **final** edit, and only report exact observed results:
 
-1. **Test suite (required for any code or test change):**
+1. **Full 6-Command Verification Suite (required for any compiler/runtime/test change):**
    ```bash
-   cargo test --offline --locked
+   cargo clippy --all-targets -- -D warnings
+   cargo test --manifest-path fast/Cargo.toml
+   cargo build --no-default-features --bin mora-rt
+   cargo test --lib -- --test-threads=4
+   cargo test --test native_aot -- --test-threads=4
+   cargo test --test net_and_agent -- --test-threads=1
    ```
-   Fallback if online crates are not yet cached: `cargo test`. All unit + integration tests must pass with 0 failures and 0 warnings.
+   All tests and clippy checks must pass with 0 failures and 0 warnings.
 
-2. **Minimal feature build check (required when touching runtime/bundler/AST/checker):**
+2. **CI Parity & Docs Checks (`.github/workflows/ci.yml`):**
    ```bash
-   cargo check --offline --locked --no-default-features --bin mora-rt
-   ```
-
-3. **Release builds & binary checks (required when changing CLI, bundler, runtime, or compiler backends):**
-   ```bash
-   cargo build --release --offline --locked --no-default-features --bin mora-rt
-   cargo build --release --offline --locked --bin mora --bin mora-rt
-   ```
-   Note: Build `--no-default-features --bin mora-rt` first if measuring slim size, then rebuild default `mora` and `mora-rt` so `target/release/mora-rt` retains full features.
-
-4. **CI Parity Checks (`.github/workflows/ci.yml`):**
-   ```bash
-   ./target/release/mora fmt --check examples/*.mr examples/tiny_llm/*.mr
-   ./target/release/mora test examples/tests_demo.mr
-   ./target/release/mora check examples/linear_relu.mr
+   cargo fmt --check
    test "$(wc -l < SKILL.md)" -le 400
    ```
+   When touching examples, CLI, or formatting, also run `mora fmt --check examples/*.mr examples/tiny_llm/*.mr`, `mora test examples/tests_demo.mr`, and `mora check examples/linear_relu.mr`.
 
 ---
 
 ## 5. Documentation & Reporting Rules
 
-1. **Bilingual Docs Sync:** User-facing changes in syntax, stdlib, CLI, diagnostics, roadmap, or release notes must stay synchronized between English (`README.md`, `CHANGELOG.md`, `docs/*.md`) and Indonesian (`README_ID.md`, `CHANGELOG_ID.md`, `docs/*_ID.md`).
-2. **`SKILL.md` Cap:** Always keep `SKILL.md` concise and strictly `<= 400` lines (enforced by CI).
+1. **Bilingual Docs Sync:** User-facing changes in syntax, stdlib, CLI, roadmap, evals, or release notes must stay synchronized between English (`README.md`, `CHANGELOG.md`, `docs/*.md`, `evals/tasks.md`) and Indonesian (`README_ID.md`, `CHANGELOG_ID.md`, `docs/*_ID.md`, `evals/tasks_ID.md`).
+2. **Skills Sync (`npx skills add muaraai/mora`):** Keep root `SKILL.md` (`<= 400` lines, enforced by CI) and modular `skills/*/SKILL.md` synchronized with shipped compiler/stdlib features.
 3. **Typography:** Avoid Unicode em dashes (`U+2014`) in new or edited markdown, comments, and prose; use commas, colons, parentheses, or ASCII hyphens instead.
 4. **Strict Factual Reporting:** Only report test counts, pass/fail statuses, benchmark numbers, binary byte sizes, commit hashes, and file symbols directly observed from tool outputs after the final edit. Never estimate, extrapolate, or modify historical baseline numbers without re-measuring.

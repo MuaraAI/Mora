@@ -869,9 +869,20 @@ static void mora_sb_init(MoraStrBuf *sb) {
 }
 
 static void mora_sb_reserve(MoraStrBuf *sb, size_t extra) {
-    if (sb->len + extra + 1 <= sb->cap) return;
+    if (extra > SIZE_MAX - sb->len - 1u) {
+        fprintf(stderr, "mora native OOM (sb overflow)\n");
+        exit(1);
+    }
+    size_t needed = sb->len + extra + 1u;
+    if (needed <= sb->cap) return;
     size_t nc = sb->cap;
-    while (nc < sb->len + extra + 1) nc *= 2;
+    while (nc < needed) {
+        if (nc > SIZE_MAX / 2u) {
+            nc = needed;
+            break;
+        }
+        nc *= 2u;
+    }
     char *nb = (char *)realloc(sb->buf, nc);
     if (!nb) { fprintf(stderr, "mora native OOM (sb grow)\n"); exit(1); }
     sb->buf = nb;

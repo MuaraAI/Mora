@@ -24,10 +24,10 @@ Engineering playbook for the **Mora** Rust compiler and runtime (no unnecessary 
 
 | Layer | Key Modules | Responsibility |
 | --- | --- | --- |
-| **Frontend & Packages** | `token.rs`, `lexer.rs`, `span.rs`, `ast.rs`, `parser.rs`, `module_loader.rs`, `manifest.rs`, `fmt.rs`, `diagnostic.rs` | Lexing (`0o`/`0x`, floats), multi-file `SourceSegment` mapping, `mora.toml`/`mora.lock` + `mora-pkg-v1` registry client + pure-Rust TOML 1.0 parser, canonical formatter |
-| **Type & Shape** | `types.rs`, `checker/` (`mod.rs`, `calls.rs`, `exprs.rs`, `namespaces.rs`, `stmts.rs`, `tests.rs`), `value.rs` | `Dim::{Lit, Sym, Runtime}` + symbolic dim algebra, call-site unification, `enum`/`match`/`?` exhaustiveness, `extern fn` ABI check, IDE metadata |
-| **Tensor, Storage & Runtime** | `tensor.rs`, `autograd.rs`, `gguf.rs`, `db.rs`, `mcp.rs`, `runtime.rs`, `py_bridge.rs`, `interpreter/` (`mod.rs`, `calls.rs`, `eval.rs`, `namespaces.rs`, `server.rs`, `tests.rs`), `bundler/` (`mod.rs`, `codec.rs`), `bin/mora_rt.rs` | Tensor + Transformer/retrieval kernels, `TapeOp`, GGUF v2/v3, WAL SQLite + `f32` BLOBs, stdio/HTTP MCP server, keep-alive HTTP/1.1 + SSE/requests + `llm.chat`, `chan`/`select`, `proc.spawn`, `unix.*`, `os.signal_chan`, `MORA_BUNDLE_V02!` codec, slim runtime stub |
-| **IR, VM, Native, GPU & DX** | `ir.rs`, `arena_planner.rs`, `gpu.rs`, `hybrid.rs`, `vm.rs`, `codegen_native/` (`mod.rs`, `driver.rs`, `emit_fn.rs`, `hybrid.rs`, `sys_types.rs`, `tests.rs`, `runtime/*.c`), `lsp/` (`mod.rs`, `actions.rs`, `docs.rs`, `index.rs`, `protocol.rs`, `semantic_tokens.rs`, `tests.rs`), `cli.rs`, `lib.rs`, `main.rs` | Register IR, `ARENA_MARK`/`PROMOTE_TO_CALLER`/`ARENA_RESET`, `--gpu` Vulkan/CUDA/Metal fusion, `--hybrid` offload, Bytecode VM, C99 AVX2/NEON/POSIX `pthread` + Win32 `_beginthreadex`/`cl`/`MORA_CC` (`C99_SYS_RUNTIME`/`C99_OS_RUNTIME`), `impl` methods (`var self` write-back), stdio LSP 3.17 (`mora lsp`) |
+| **Frontend & Packages** | `token.rs`, `lexer.rs`, `span.rs`, `ast.rs`, `parser.rs`, `monomorph.rs`, `module_loader.rs`, `manifest.rs`, `fmt.rs`, `diagnostic.rs`, `fast/` | Lexing (`0o`/`0x`, floats), `trait`/`impl Trait` & generics AST monomorphization, multi-file `SourceSegment` mapping, `mora.toml`/`mora.lock` + `mora-pkg-v1` registry, `mora-fast` & `~/.mora/store` |
+| **Type & Shape** | `types.rs`, `checker/` (`mod.rs`, `calls.rs`, `exprs.rs`, `namespaces.rs`, `stmts.rs`, `tests.rs`), `value.rs` | `Dim::{Lit, Sym, Runtime}` + symbolic dim algebra, trait conformance & bound checking, `enum`/`match`/`?` exhaustiveness, `extern fn` ABI check |
+| **Tensor, Storage & Runtime** | `tensor.rs`, `autograd.rs`, `gguf.rs`, `db.rs`, `mcp.rs`, `runtime/`, `aes_gcm.rs`, `kdf.rs`, `p256.rs`, `regex_engine.rs`, `yaml.rs`, `archive.rs`, `ws.rs`, `term.rs`, `pty.rs`, `fs_ops.rs`, `sys_ai.rs`, `py_bridge.rs`, `interpreter/`, `bundler/`, `bin/mora_rt.rs` | Tensor/Transformer/autograd kernels, GGUF + `safetensors` + `tok` + `sys.hardware`, SQLite, MCP, HTTP/SSE/SOCKS5, `net.*`/`ws.*`, `term.*`/`pty.*`, `fs.{watch, mmap, walk_parallel}`, extended crypto, `MORA_BUNDLE_V02!` |
+| **IR, VM, Native, GPU & DX** | `ir/` (`mod.rs`, `types.rs`, `display.rs`, `hybrid.rs`, `lower_call.rs`, `lower_expr.rs`, `lower_stmt.rs`), `arena_planner.rs`, `gpu.rs`, `hybrid.rs`, `vm.rs`, `codegen_native/` (`mod.rs`, `driver.rs`, `emit_ops.rs`, `sys_types.rs`, `runtime/*`), `codegen_x64.rs`, `lsp/`, `cli.rs` | Register IR, Arena Planner, `--gpu`, `--hybrid`, Bytecode VM, C99 Native AOT (`--native`/`--staticlib`/`--gui`/`--timings`), direct PE64 (`--x64`), `mora watch`/`doctor`/`size`/`store`/`self-update`, LSP 3.17 |
 | **Self-Hosting `morac`** | `compiler/mora.toml`, `compiler/src/` (`token`, `lexer`, `ast`, `parser`, `manifest`, `loader`, `shapes`, `checker`, `runtime_c`, `runtime_tensor_c`, `codegen_c`, `fmt`, `main`) | Stage 2c pure-Mora C99 compiler (`impl` methods, `0o`/`0x`, `mora-pkg-v1` registry) passing 3-stage fixed-point bootstrap (`stage2.c == stage3.c`) |
 
 ## Vertical Checklist for Adding a Builtin / Tensor Op
@@ -53,16 +53,16 @@ When adding a new language feature or compute kernel, complete the entire vertic
 - **Binary AST Codec Parity (`src/bundler/codec.rs`):** Keep `MORA_BUNDLE_V02!` binary type/AST/expression tags strictly synchronized across `encode_*` and `decode_*` whenever new `AST`, `Type`, or `SelectSource` variants are added.
 - **Multi-File Source Map (`span.rs` / `module_loader.rs`):** Every stripped `import` directive inside merged source MUST remain replaced by exactly 1 `// [mora-import]` line so `SourceFile::locate_line` maps accurately back to `(original_file, local_line)`.
 - **Loop Arena Safety (`arena_planner.rs`):** Parameter variables (`func.params`) reassigned inside loops (`k_cache = cache_write(k_cache, ...)`) MUST trigger `escapes_loop = true` so per-iteration arena resets never clobber live buffers.
-- **C99 Strict Aliasing & Memory Hygiene (`codegen_native/`):** Target builds invoke `cc -std=c99 -O3 -pthread`. Always use `memcpy` / bit shifts when decoding `f32`/`f64` from GGUF buffers, free temporary `malloc` scratch buffers (`scores`, `cos_tbl`, GGUF `fbuf`) before returning, and emit `C99_GGUF_RUNTIME` only when IR uses `GgufMeta` or `GgufLoad`.
+- **C99 Strict Aliasing, Runtime Include Order & Cross-OS Parity (`codegen_native/`):** Target builds invoke `cc -std=c99 -O3 -pthread` (or `cl` on Windows). Maintain C99 runtime include order (`sys.c` -> `os.c` -> `prod.c` -> `db.c` -> `unix.c` -> `net.c` -> `conc.c` -> `http.c` -> `mcp.c`), keep `_DARWIN_C_SOURCE` at the top of `preamble_decl.h`, avoid POSIX-only `memmem`/`__int128` without `_WIN32` guards, and verify `mora-rt --no-default-features`.
 
 ## Mandatory Verification Gate
 
 ```bash
-cargo clippy --offline --locked --all-targets -- -D warnings
-cargo check --offline --locked --no-default-features --bin mora-rt
-cargo test --offline --locked
-cargo build --release --offline --locked --bin mora --bin mora-rt
-./target/release/mora test examples/tests_demo.mr
-./target/release/mora fmt --check examples/*.mr examples/tiny_llm/*.mr
+cargo clippy --all-targets -- -D warnings
+cargo test --manifest-path fast/Cargo.toml
+cargo build --no-default-features --bin mora-rt
+cargo test --lib -- --test-threads=4
+cargo test --test native_aot -- --test-threads=4
+cargo test --test net_and_agent -- --test-threads=1
 wc -l SKILL.md
 ```
