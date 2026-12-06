@@ -117,7 +117,7 @@ struct PollFd {
 #[cfg(target_os = "linux")]
 extern "C" {
     fn inotify_init1(flags: i32) -> i32;
-    fn inotify_add_watch(fd: i32, pathname: *const i8, mask: u32) -> i32;
+    fn inotify_add_watch(fd: i32, pathname: *const std::ffi::c_char, mask: u32) -> i32;
     fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
     fn read(fd: i32, buf: *mut std::ffi::c_void, count: usize) -> isize;
     fn close(fd: i32) -> i32;
