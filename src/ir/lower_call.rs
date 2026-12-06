@@ -483,6 +483,22 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (dst, Type::Str);
                         }
+                        ("io", "read_exact") => {
+                            let (len, _) = self.lower_expr_expected(&args[0], Some(&Type::I64));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::IoReadExact {
+                                dst,
+                                len,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Option(Box::new(Type::Bytes)));
+                        }
+                        ("io", "write_bytes") => {
+                            let (data, _) = self.lower_expr_expected(&args[0], Some(&Type::Bytes));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::IoWriteBytes { dst, data });
+                            return (dst, Type::I64);
+                        }
                         ("time", member) => {
                             let (op, out_sem, arg_expected): (TimeOpKind, Type, Vec<Option<Type>>) =
                                 match member {
@@ -550,6 +566,38 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                             Some(Type::Bytes),
                                             Some(Type::Bytes),
                                             Some(Type::Bytes),
+                                        ],
+                                    ),
+                                    "hkdf_sha256" => (
+                                        CryptoOpKind::HkdfSha256,
+                                        Type::Bytes,
+                                        vec![
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                            Some(Type::I64),
+                                        ],
+                                    ),
+                                    "pbkdf2_sha256" => (
+                                        CryptoOpKind::Pbkdf2Sha256,
+                                        Type::Bytes,
+                                        vec![
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                            Some(Type::I64),
+                                            Some(Type::I64),
+                                        ],
+                                    ),
+                                    "scrypt" => (
+                                        CryptoOpKind::Scrypt,
+                                        Type::Bytes,
+                                        vec![
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                            Some(Type::I64),
+                                            Some(Type::I64),
+                                            Some(Type::I64),
+                                            Some(Type::I64),
                                         ],
                                     ),
                                     "ct_eq" => (

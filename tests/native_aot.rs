@@ -3626,3 +3626,104 @@ fn p48_native_aot_http_sse_streaming_parity() {
         "token:hello\nworld:42:1500;message:second:42:-;EOF\n"
     );
 }
+
+#[test]
+fn p49_native_aot_kdf_and_binary_stdio_parity() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = TempDirGuard::new("p49_kdf_stdio");
+    let src_path = dir.file("kdf_stdio_parity.mr");
+    let bin_path = exe_file(&dir, "kdf_stdio_parity_bin");
+
+    let src = r#"fn main() {
+    let frame1 = io.read_exact(6)
+    let frame2 = io.read_exact(4)
+    let eof_frame = io.read_exact(4)
+    match frame1 {
+        Some(b) => { let _ = io.write_bytes(b) },
+        None => {},
+    }
+    match frame2 {
+        Some(b) => { let _ = io.write_bytes(b) },
+        None => {},
+    }
+    let eof_ok = eof_frame.is_none()
+
+    let ikm = bytes.from_hex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    let salt = bytes.from_hex("000102030405060708090a0b0c")
+    let info = bytes.from_hex("f0f1f2f3f4f5f6f7f8f9")
+    let hk = crypto.hkdf_sha256(ikm, salt, info, 42)
+    let pb = crypto.pbkdf2_sha256(bytes.from_str("password"), bytes.from_str("salt"), 2, 32)
+    let sc = crypto.scrypt(bytes.from_str(""), bytes.from_str(""), 16, 1, 1, 64)
+
+    let meta = bytes.from_str("|" + str(eof_ok) + "|" + hk.to_hex() + "|" + pb.to_hex() + "|" + sc.to_hex() + "\n")
+    let _ = io.write_bytes(meta)
+}
+"#;
+    fs::write(&src_path, src).expect("write kdf_stdio_parity.mr");
+
+    let stdin_payload: &[u8] = b"\x01\x00\x02\x00\x03\xffABCD";
+
+    let mut interp_child = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mora interpreter");
+    interp_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin_payload)
+        .unwrap();
+    let interp = interp_child.wait_with_output().unwrap();
+    assert!(
+        interp.status.success(),
+        "interpreter failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let mut native_child = Command::new(&bin_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn native binary");
+    native_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin_payload)
+        .unwrap();
+    let native = native_child.wait_with_output().unwrap();
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+
+    assert_eq!(native.stdout, interp.stdout);
+    let expected_tail = b"|true|3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865|ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43|77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906\n";
+    let mut expected = Vec::from(stdin_payload);
+    expected.extend_from_slice(expected_tail);
+    assert_eq!(native.stdout, expected);
+}

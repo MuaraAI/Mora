@@ -405,6 +405,9 @@ pub enum CryptoOpKind {
     JwtVerify,
     AesGcmEncrypt,
     AesGcmDecrypt,
+    HkdfSha256,
+    Pbkdf2Sha256,
+    Scrypt,
     CtEq,
     RandomHex,
     Uuid4,
@@ -420,6 +423,9 @@ impl fmt::Display for CryptoOpKind {
             CryptoOpKind::JwtVerify => write!(f, "JWT_VERIFY"),
             CryptoOpKind::AesGcmEncrypt => write!(f, "AES_GCM_ENCRYPT"),
             CryptoOpKind::AesGcmDecrypt => write!(f, "AES_GCM_DECRYPT"),
+            CryptoOpKind::HkdfSha256 => write!(f, "HKDF_SHA256"),
+            CryptoOpKind::Pbkdf2Sha256 => write!(f, "PBKDF2_SHA256"),
+            CryptoOpKind::Scrypt => write!(f, "SCRYPT"),
             CryptoOpKind::CtEq => write!(f, "CT_EQ"),
             CryptoOpKind::RandomHex => write!(f, "RANDOM_HEX"),
             CryptoOpKind::Uuid4 => write!(f, "UUID4"),
@@ -1062,6 +1068,15 @@ pub enum IrInstr {
     IoReadLine {
         dst: Reg,
         region: ArenaRegion,
+    },
+    IoReadExact {
+        dst: Reg,
+        len: Reg,
+        region: ArenaRegion,
+    },
+    IoWriteBytes {
+        dst: Reg,
+        data: Reg,
     },
     OptionSome {
         dst: Reg,

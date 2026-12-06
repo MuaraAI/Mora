@@ -107,6 +107,61 @@ static const char *mora_io_read_line(MoraArena *a) {
     return mora_sb_finish(a, &sb);
 }
 
+static MoraBytes mora_io_read_exact(int64_t n, bool *out_ok) {
+    if (n < 0) {
+        fprintf(stderr, "error[E0401]: io.read_exact: n harus >= 0, ditemukan %lld\n", (long long)n);
+        exit(1);
+    }
+#if defined(_WIN32)
+    (void)_setmode(_fileno(stdin), _O_BINARY);
+#endif
+    size_t want = (size_t)n;
+    if (want == 0u) {
+        *out_ok = true;
+        return mora_bytes_from_raw(NULL, 0u);
+    }
+    uint8_t *buf = (uint8_t *)malloc(want);
+    if (!buf) {
+        fprintf(stderr, "mora native OOM (io.read_exact)\n");
+        exit(1);
+    }
+    size_t got = 0u;
+    while (got < want) {
+        size_t r = fread(buf + got, 1u, want - got, stdin);
+        if (r == 0u) {
+            if (ferror(stdin)) {
+                free(buf);
+                fprintf(stderr, "error[E0401]: gagal membaca stdin io.read_exact: %s\n", strerror(errno));
+                exit(1);
+            }
+            free(buf);
+            *out_ok = false;
+            return mora_bytes_from_raw(NULL, 0u);
+        }
+        got += r;
+    }
+    MoraBytes out = mora_bytes_from_raw(buf, want);
+    free(buf);
+    *out_ok = true;
+    return out;
+}
+
+static int64_t mora_io_write_bytes(MoraBytes b) {
+#if defined(_WIN32)
+    (void)_setmode(_fileno(stdout), _O_BINARY);
+#endif
+    const uint8_t *ptr = (b.buf && b.buf->data) ? (b.buf->data + b.off) : NULL;
+    if (b.len > 0u && ptr) {
+        size_t w = fwrite(ptr, 1u, b.len, stdout);
+        if (w != b.len) {
+            fprintf(stderr, "error[E0401]: gagal menulis stdout io.write_bytes: %s\n", strerror(errno));
+            exit(1);
+        }
+    }
+    fflush(stdout);
+    return (int64_t)b.len;
+}
+
 static int mora_mkdir_one(const char *path) {
 #if defined(_WIN32)
     return _mkdir(path);

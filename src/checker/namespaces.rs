@@ -1599,6 +1599,32 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Str)
             }
+            ("io", "read_exact") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'io.read_exact' membutuhkan 1 argumen (n: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "n 'io.read_exact'", ctx);
+                Some(Type::Option(Box::new(Type::Bytes)))
+            }
+            ("io", "write_bytes") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'io.write_bytes' membutuhkan 1 argumen (data: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "data 'io.write_bytes'", ctx);
+                Some(Type::I64)
+            }
             ("db", "exec") => {
                 if args.len() != 2 {
                     self.error(
@@ -2017,6 +2043,56 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[2], &Type::Bytes, "ciphertext_with_tag 'crypto.aes_gcm_decrypt'", ctx);
                 self.expect_arg_type(&args[3], &Type::Bytes, "aad 'crypto.aes_gcm_decrypt'", ctx);
                 Some(Type::Option(Box::new(Type::Bytes)))
+            }
+            ("crypto", "hkdf_sha256") => {
+                if args.len() != 4 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.hkdf_sha256' membutuhkan 4 argumen (ikm: Bytes, salt: Bytes, info: Bytes, length: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "ikm 'crypto.hkdf_sha256'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "salt 'crypto.hkdf_sha256'", ctx);
+                self.expect_arg_type(&args[2], &Type::Bytes, "info 'crypto.hkdf_sha256'", ctx);
+                self.expect_arg_type(&args[3], &Type::I64, "length 'crypto.hkdf_sha256'", ctx);
+                Some(Type::Bytes)
+            }
+            ("crypto", "pbkdf2_sha256") => {
+                if args.len() != 4 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.pbkdf2_sha256' membutuhkan 4 argumen (password: Bytes, salt: Bytes, iterations: i64, length: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "password 'crypto.pbkdf2_sha256'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "salt 'crypto.pbkdf2_sha256'", ctx);
+                self.expect_arg_type(&args[2], &Type::I64, "iterations 'crypto.pbkdf2_sha256'", ctx);
+                self.expect_arg_type(&args[3], &Type::I64, "length 'crypto.pbkdf2_sha256'", ctx);
+                Some(Type::Bytes)
+            }
+            ("crypto", "scrypt") => {
+                if args.len() != 6 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.scrypt' membutuhkan 6 argumen (password: Bytes, salt: Bytes, n: i64, r: i64, p: i64, length: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "password 'crypto.scrypt'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "salt 'crypto.scrypt'", ctx);
+                self.expect_arg_type(&args[2], &Type::I64, "n 'crypto.scrypt'", ctx);
+                self.expect_arg_type(&args[3], &Type::I64, "r 'crypto.scrypt'", ctx);
+                self.expect_arg_type(&args[4], &Type::I64, "p 'crypto.scrypt'", ctx);
+                self.expect_arg_type(&args[5], &Type::I64, "length 'crypto.scrypt'", ctx);
+                Some(Type::Bytes)
             }
             ("regex", "is_match" | "match") => {
                 if args.len() != 2 {
