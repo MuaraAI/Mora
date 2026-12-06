@@ -56,6 +56,9 @@ pub(super) fn emit_sys_type_helpers(
                 IrType::Map(_, _) => {
                     let _ = writeln!(out, "    if (v && v->buf) v->buf->shared = true;");
                 }
+                IrType::Bytes => {
+                    let _ = writeln!(out, "    if (v && v->buf) v->buf->shared = true;");
+                }
                 IrType::Request | IrType::Response => {
                     let _ = writeln!(
                         out,
@@ -288,6 +291,9 @@ pub(super) fn emit_sys_type_helpers(
             IrType::Void => {
                 let _ = writeln!(out, "    (void)a; (void)b; return true;");
             }
+            IrType::Bytes => {
+                let _ = writeln!(out, "    return mora_bytes_eq(a, b);");
+            }
         }
         let _ = writeln!(out, "}}\n");
 
@@ -477,6 +483,12 @@ pub(super) fn emit_sys_type_helpers(
                 }
             }
             IrType::Void => {}
+            IrType::Bytes => {
+                let _ = writeln!(
+                    out,
+                    "    char tmp[48]; snprintf(tmp, sizeof(tmp), \"Bytes(%zu)\", v.len); mora_sb_push_str(sb, tmp);"
+                );
+            }
         }
         let _ = writeln!(out, "}}\n");
     }
@@ -677,6 +689,12 @@ fn emit_json_and_db_helpers(
                 }
                 IrType::Void => {
                     let _ = writeln!(out, "    (void)v; mora_sb_push_str(sb, \"null\");");
+                }
+                IrType::Bytes => {
+                    let _ = writeln!(
+                        out,
+                        "    (void)sb; (void)v; fprintf(stderr, \"error[E0401]: Bytes tidak dapat diserialisasi ke JSON secara langsung; gunakan .to_base64() atau .to_hex()\\n\"); exit(1);"
+                    );
                 }
                 IrType::Ptr => {
                     let _ = writeln!(

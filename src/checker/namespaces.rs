@@ -435,6 +435,7 @@ impl<'a> Checker<'a> {
                             | Type::Mutex(_)
                             | Type::UnixListener
                             | Type::UnixStream
+                            | Type::Bytes
                             | Type::UncheckedTensor { .. }
                     ) {
                         self.error(
@@ -978,6 +979,93 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Some(Type::Void)
+            }
+            ("fs", "read_bytes") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'fs.read_bytes' membutuhkan 1 argumen path (str), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'fs.read_bytes'", ctx);
+                Some(Type::Bytes)
+            }
+            ("fs", "write_bytes") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'fs.write_bytes' membutuhkan 2 argumen (path: str, data: Bytes), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'fs.write_bytes'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "data 'fs.write_bytes'", ctx);
+                Some(Type::Void)
+            }
+            ("bytes", "alloc") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'bytes.alloc' membutuhkan 1 argumen ukuran (i64), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "ukuran 'bytes.alloc'", ctx);
+                Some(Type::Bytes)
+            }
+            ("bytes", "from_str") | ("bytes", "from_hex") | ("bytes", "from_base64") | ("bytes", "from_base64url") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'bytes.{}' membutuhkan 1 argumen (str), ditemukan {}",
+                            method,
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, &format!("argumen 'bytes.{}'", method), ctx);
+                Some(Type::Bytes)
+            }
+            ("bytes", "from_list") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'bytes.from_list' membutuhkan 1 argumen (list[i64]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(
+                    &args[0],
+                    &Type::List(Box::new(Type::I64)),
+                    "argumen 'bytes.from_list'",
+                    ctx,
+                );
+                Some(Type::Bytes)
             }
             ("fs", "exists") => {
                 if args.len() != 1 {
@@ -1975,6 +2063,7 @@ impl<'a> Checker<'a> {
                                 | Type::Mutex(_)
                                 | Type::UnixListener
                                 | Type::UnixStream
+                                | Type::Bytes
                                 | Type::UncheckedTensor { .. }
                         ) {
                             self.error(

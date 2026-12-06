@@ -86,6 +86,7 @@ pub enum IrType {
     F32,
     Bool,
     Str,
+    Bytes,
     Void,
     Ptr,
     Tensor { rank: usize },
@@ -113,6 +114,7 @@ impl fmt::Display for IrType {
             IrType::F32 => write!(f, "f32"),
             IrType::Bool => write!(f, "bool"),
             IrType::Str => write!(f, "str"),
+            IrType::Bytes => write!(f, "bytes"),
             IrType::Void => write!(f, "void"),
             IrType::Ptr => write!(f, "ptr"),
             IrType::Tensor { rank } => write!(f, "tensor<{}>", rank),
@@ -227,6 +229,8 @@ pub enum IrLValueStep {
 pub enum FsOpKind {
     Read,
     Write,
+    ReadBytes,
+    WriteBytes,
     Exists,
     ListDir,
     Mkdir,
@@ -239,11 +243,73 @@ impl fmt::Display for FsOpKind {
         match self {
             FsOpKind::Read => write!(f, "READ"),
             FsOpKind::Write => write!(f, "WRITE"),
+            FsOpKind::ReadBytes => write!(f, "READ_BYTES"),
+            FsOpKind::WriteBytes => write!(f, "WRITE_BYTES"),
             FsOpKind::Exists => write!(f, "EXISTS"),
             FsOpKind::ListDir => write!(f, "LIST_DIR"),
             FsOpKind::Mkdir => write!(f, "MKDIR"),
             FsOpKind::Remove => write!(f, "REMOVE"),
             FsOpKind::IsDir => write!(f, "IS_DIR"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BytesOpKind {
+    Alloc,
+    FromStr,
+    FromList,
+    FromHex,
+    FromBase64,
+    FromBase64Url,
+    Len,
+    Index,
+    Get,
+    Slice,
+    Concat,
+    ToStr,
+    ToHex,
+    ToBase64,
+    ToBase64Url,
+    ToList,
+}
+
+impl fmt::Display for BytesOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BytesOpKind::Alloc => write!(f, "ALLOC"),
+            BytesOpKind::FromStr => write!(f, "FROM_STR"),
+            BytesOpKind::FromList => write!(f, "FROM_LIST"),
+            BytesOpKind::FromHex => write!(f, "FROM_HEX"),
+            BytesOpKind::FromBase64 => write!(f, "FROM_BASE64"),
+            BytesOpKind::FromBase64Url => write!(f, "FROM_BASE64URL"),
+            BytesOpKind::Len => write!(f, "LEN"),
+            BytesOpKind::Index => write!(f, "INDEX"),
+            BytesOpKind::Get => write!(f, "GET"),
+            BytesOpKind::Slice => write!(f, "SLICE"),
+            BytesOpKind::Concat => write!(f, "CONCAT"),
+            BytesOpKind::ToStr => write!(f, "TO_STR"),
+            BytesOpKind::ToHex => write!(f, "TO_HEX"),
+            BytesOpKind::ToBase64 => write!(f, "TO_BASE64"),
+            BytesOpKind::ToBase64Url => write!(f, "TO_BASE64URL"),
+            BytesOpKind::ToList => write!(f, "TO_LIST"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BytesMutOpKind {
+    Push,
+    Append,
+    Clear,
+}
+
+impl fmt::Display for BytesMutOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BytesMutOpKind::Push => write!(f, "PUSH"),
+            BytesMutOpKind::Append => write!(f, "APPEND"),
+            BytesMutOpKind::Clear => write!(f, "CLEAR"),
         }
     }
 }
@@ -1114,6 +1180,25 @@ pub enum IrInstr {
         return_response: bool,
         auto_json_ct: bool,
         region: ArenaRegion,
+    },
+    BytesOp {
+        dst: Reg,
+        op: BytesOpKind,
+        args: Vec<Reg>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    BytesSet {
+        var: VarId,
+        path: Vec<IrLValueStep>,
+        idx: Reg,
+        val: Reg,
+    },
+    BytesMutOp {
+        var: VarId,
+        path: Vec<IrLValueStep>,
+        op: BytesMutOpKind,
+        arg: Option<Reg>,
     },
     Print {
         src: Reg,

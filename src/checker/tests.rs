@@ -1655,3 +1655,100 @@ fn main() {
             codes::E0311_INVALID_CALL
         );
     }
+
+    #[test]
+    fn bitwise_bytes_and_defer_typecheck() {
+        let ok = r#"
+schema Packet {
+    payload: Bytes
+}
+
+fn pipe(path: str, input: Bytes) -> Result[Bytes, str] {
+    var buf: Bytes = bytes.alloc(4)
+    defer buf.clear()
+    defer {
+        let _x = buf.len()
+    }
+    let ch: chan[Bytes] = chan.new(Bytes, 2)
+    ch.send(input)
+    let got = ch.recv().unwrap_or(buf)
+    buf[0] = (0xA5 & 0x0F) | (1 << 4) ^ 2
+    buf.push(0x7F)
+    buf.append(got.slice(0, 1))
+    let _inv: i64 = ~buf[0] >> 1
+    let _p = Packet { payload: bytes.from_base64url("SGVsbG8") }
+    fs.write_bytes(path, buf + bytes.from_hex("deadbeef"))
+    return Ok(fs.read_bytes(path))
+}
+
+fn main() {}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad_bit = "fn main() { let _x = 1.5 & 2.0 }\n";
+        assert_eq!(
+            check_code(bad_bit).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let bad_bytes_mut = r#"
+fn main() {
+    let b = bytes.from_str("ab")
+    b.push(65)
+}
+"#;
+        assert_eq!(
+            check_code(bad_bytes_mut).unwrap_err()[0].code,
+            codes::E0308_IMMUTABILITY
+        );
+
+        let bad_bytes_idx_mut = r#"
+fn main() {
+    let b = bytes.from_str("ab")
+    b[0] = 65
+}
+"#;
+        assert_eq!(
+            check_code(bad_bytes_idx_mut).unwrap_err()[0].code,
+            codes::E0308_IMMUTABILITY
+        );
+
+        let bad_bytes_extern = "extern fn c_take(b: Bytes) -> i64\nfn main() {}\n";
+        assert_eq!(
+            check_code(bad_bytes_extern).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+
+        let bad_defer_ret = "fn f() -> i64 { defer { return 1 }\n return 0 }\nfn main() {}\n";
+        assert_eq!(
+            check_code(bad_defer_ret).unwrap_err()[0].code,
+            codes::E0310_CONTROL_FLOW
+        );
+
+        let bad_defer_brk = "fn main() { while true { defer { break }\n break } }\n";
+        assert_eq!(
+            check_code(bad_defer_brk).unwrap_err()[0].code,
+            codes::E0310_CONTROL_FLOW
+        );
+
+        let bad_defer_cont = "fn main() { while false { defer { continue } } }\n";
+        assert_eq!(
+            check_code(bad_defer_cont).unwrap_err()[0].code,
+            codes::E0310_CONTROL_FLOW
+        );
+
+        let bad_defer_try = r#"
+fn helper() -> Result[i64, str] {
+    let r: Result[i64, str] = Err("e")
+    defer {
+        let _x = r?
+    }
+    return Ok(1)
+}
+fn main() {}
+"#;
+        assert_eq!(
+            check_code(bad_defer_try).unwrap_err()[0].code,
+            codes::E0310_CONTROL_FLOW
+        );
+    }

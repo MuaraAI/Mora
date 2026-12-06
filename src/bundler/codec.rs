@@ -157,6 +157,7 @@ impl Encoder {
             Type::F32 => self.write_u8(1),
             Type::Bool => self.write_u8(2),
             Type::Str => self.write_u8(3),
+            Type::Bytes => self.write_u8(24),
             Type::Void => self.write_u8(4),
             Type::Error => self.write_u8(5),
             Type::Request => self.write_u8(6),
@@ -350,6 +351,10 @@ impl Encoder {
                 self.write_type_ann(inner)?;
                 self.write_span(*sp);
             }
+            TypeAnn::Bytes(sp) => {
+                self.write_u8(20);
+                self.write_span(*sp);
+            }
         }
         Ok(())
     }
@@ -529,6 +534,16 @@ impl Encoder {
                 self.write_block(catch_block)?;
                 self.write_span(*span);
             }
+            Stmt::Defer {
+                body,
+                is_block,
+                span,
+            } => {
+                self.write_u8(11);
+                self.write_block(body)?;
+                self.write_bool(*is_block);
+                self.write_span(*span);
+            }
             Stmt::ExprStmt(expr, span) => {
                 self.write_u8(10);
                 self.write_expr(expr)?;
@@ -600,6 +615,7 @@ impl Encoder {
                 self.write_u8(match op {
                     UnaryOp::Neg => 0,
                     UnaryOp::Not => 1,
+                    UnaryOp::BitNot => 2,
                 });
                 self.write_expr(inner)?;
             }
@@ -620,6 +636,11 @@ impl Encoder {
                     BinaryOp::GtEq => 11,
                     BinaryOp::And => 12,
                     BinaryOp::Or => 13,
+                    BinaryOp::BitAnd => 14,
+                    BinaryOp::BitOr => 15,
+                    BinaryOp::BitXor => 16,
+                    BinaryOp::Shl => 17,
+                    BinaryOp::Shr => 18,
                 });
                 self.write_expr(left)?;
                 self.write_expr(right)?;
@@ -1131,6 +1152,7 @@ impl<'a> Decoder<'a> {
             21 => Ok(Type::UnixStream),
             22 => Ok(Type::Ptr),
             23 => Ok(Type::Mutex(Box::new(self.read_type(depth + 1)?))),
+            24 => Ok(Type::Bytes),
             tag => Err(format!("tag Type bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1208,6 +1230,7 @@ impl<'a> Decoder<'a> {
                 Box::new(self.read_type_ann(depth + 1)?),
                 self.read_span()?,
             )),
+            20 => Ok(TypeAnn::Bytes(self.read_span()?)),
             tag => Err(format!("tag TypeAnn bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1344,6 +1367,11 @@ impl<'a> Decoder<'a> {
                 self.read_expr(depth + 1)?,
                 self.read_span()?,
             )),
+            11 => Ok(Stmt::Defer {
+                body: self.read_block(depth + 1)?,
+                is_block: self.read_bool()?,
+                span: self.read_span()?,
+            }),
             tag => Err(format!("tag Stmt bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1398,6 +1426,7 @@ impl<'a> Decoder<'a> {
                 let op = match self.read_u8()? {
                     0 => UnaryOp::Neg,
                     1 => UnaryOp::Not,
+                    2 => UnaryOp::BitNot,
                     tag => return Err(format!("tag UnaryOp bundle V2 tidak valid: {}", tag)),
                 };
                 ExprKind::Unary {
@@ -1421,6 +1450,11 @@ impl<'a> Decoder<'a> {
                     11 => BinaryOp::GtEq,
                     12 => BinaryOp::And,
                     13 => BinaryOp::Or,
+                    14 => BinaryOp::BitAnd,
+                    15 => BinaryOp::BitOr,
+                    16 => BinaryOp::BitXor,
+                    17 => BinaryOp::Shl,
+                    18 => BinaryOp::Shr,
                     tag => return Err(format!("tag BinaryOp bundle V2 tidak valid: {}", tag)),
                 };
                 ExprKind::Binary {

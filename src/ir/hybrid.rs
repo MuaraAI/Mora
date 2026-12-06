@@ -73,6 +73,9 @@ fn instr_is_hybrid_pure(instr: &IrInstr) -> bool {
             | IrInstr::UnixConnect { .. }
             | IrInstr::UnixOp { .. }
             | IrInstr::HttpClientRequest { .. }
+            | IrInstr::BytesOp { .. }
+            | IrInstr::BytesSet { .. }
+            | IrInstr::BytesMutOp { .. }
     )
 }
 

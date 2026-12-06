@@ -123,6 +123,7 @@ pub enum TypeAnn {
     F32(Span),
     Bool(Span),
     Str(Span),
+    Bytes(Span),
     Request(Span),
     Response(Span),
     ProcResult(Span),
@@ -148,6 +149,7 @@ impl TypeAnn {
             | TypeAnn::F32(s)
             | TypeAnn::Bool(s)
             | TypeAnn::Str(s)
+            | TypeAnn::Bytes(s)
             | TypeAnn::Request(s)
             | TypeAnn::Response(s)
             | TypeAnn::ProcResult(s)
@@ -255,6 +257,11 @@ pub enum Stmt {
         catch_var: String,
         catch_var_span: Span,
         catch_block: Block,
+        span: Span,
+    },
+    Defer {
+        body: Block,
+        is_block: bool,
         span: Span,
     },
     ExprStmt(Expr, Span),
@@ -403,6 +410,7 @@ pub enum MatchPattern {
 pub enum UnaryOp {
     Neg,
     Not,
+    BitNot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -413,6 +421,11 @@ pub enum BinaryOp {
     Div,
     Mod,
     MatMul,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
     Eq,
     NotEq,
     Lt,

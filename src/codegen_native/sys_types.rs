@@ -34,6 +34,7 @@ pub(super) fn c_type_mode(ty: &IrType, uses_autograd: bool) -> String {
         IrType::Mutex(_) => "MoraMutex *".to_string(),
         IrType::UnixListener => "MoraUnixListener *".to_string(),
         IrType::UnixStream => "MoraUnixStream *".to_string(),
+        IrType::Bytes => "MoraBytes".to_string(),
     }
 }
 
@@ -65,6 +66,7 @@ pub(super) fn c_zero_init_mode(ty: &IrType, uses_autograd: bool) -> &'static str
         IrType::ProcResult => "{0, \"\", \"\"}",
         IrType::Request => "{\"\", \"\", \"\", \"\", {NULL}}",
         IrType::Response => "{200, \"text/plain; charset=utf-8\", \"\", {NULL}}",
+        IrType::Bytes => "{NULL, 0u, 0u}",
     }
 }
 
@@ -169,7 +171,9 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::ShapeToList { dst, .. } => {
                 types[dst.0] = IrType::List(Box::new(IrType::I64));
             }
-            IrInstr::StrOp { dst, out_ty, .. } | IrInstr::FsOp { dst, out_ty, .. } => {
+            IrInstr::StrOp { dst, out_ty, .. }
+            | IrInstr::FsOp { dst, out_ty, .. }
+            | IrInstr::BytesOp { dst, out_ty, .. } => {
                 types[dst.0] = out_ty.clone();
             }
             IrInstr::MapNew {
@@ -447,6 +451,7 @@ pub(super) fn ir_type_mangle(ty: &IrType) -> String {
         IrType::Mutex(inner) => format!("X_{}_E", ir_type_mangle(inner)),
         IrType::UnixListener => "unix_listener".to_string(),
         IrType::UnixStream => "unix_stream".to_string(),
+        IrType::Bytes => "bytes".to_string(),
     }
 }
 
@@ -465,7 +470,7 @@ fn type_contains_cow_rec(
     visiting: &mut HashSet<String>,
 ) -> bool {
     match ty {
-        IrType::List(_) | IrType::Map(_, _) | IrType::Request | IrType::Response => true,
+        IrType::List(_) | IrType::Map(_, _) | IrType::Bytes | IrType::Request | IrType::Response => true,
         IrType::Option(inner) => type_contains_cow_rec(inner, schema_map, enum_map, visiting),
         IrType::Result(ok, err) => {
             type_contains_cow_rec(ok, schema_map, enum_map, visiting)
@@ -569,6 +574,7 @@ fn ir_type_is_sys_composite(ty: &IrType) -> bool {
         ty,
         IrType::List(_)
             | IrType::Map(_, _)
+            | IrType::Bytes
             | IrType::Option(_)
             | IrType::Result(_, _)
             | IrType::Enum(_)
@@ -787,6 +793,9 @@ pub(super) fn program_uses_sys(program: &IrProgram) -> bool {
                 | IrInstr::ListAppend { .. }
                 | IrInstr::ShapeToList { .. }
                 | IrInstr::StrOp { .. }
+                | IrInstr::BytesOp { .. }
+                | IrInstr::BytesSet { .. }
+                | IrInstr::BytesMutOp { .. }
                 | IrInstr::StrLen { .. }
                 | IrInstr::MapNew { .. }
                 | IrInstr::MapLen { .. }
@@ -905,8 +914,13 @@ pub(super) fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
                 IrInstr::ShapeToList { .. } => {
                     roots.push(IrType::List(Box::new(IrType::I64)));
                 }
-                IrInstr::StrOp { out_ty, .. } | IrInstr::FsOp { out_ty, .. } => {
+                IrInstr::StrOp { out_ty, .. }
+                | IrInstr::FsOp { out_ty, .. }
+                | IrInstr::BytesOp { out_ty, .. } => {
                     roots.push(out_ty.clone());
+                }
+                IrInstr::BytesSet { .. } | IrInstr::BytesMutOp { .. } => {
+                    roots.push(IrType::Bytes);
                 }
                 IrInstr::OsArgs { .. } => {
                     roots.push(IrType::List(Box::new(IrType::Str)));

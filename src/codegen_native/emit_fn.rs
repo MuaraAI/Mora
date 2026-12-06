@@ -216,6 +216,9 @@ pub(super) fn emit_fn(
                 (UnaryOp::Not, IrType::Bool) => {
                     let _ = writeln!(out, "    r{} = !r{};", dst.0, src.0);
                 }
+                (UnaryOp::BitNot, IrType::I64) => {
+                    let _ = writeln!(out, "    r{} = ~r{};", dst.0, src.0);
+                }
                 _ => {}
             },
             IrInstr::Binary {
@@ -410,6 +413,7 @@ pub(super) fn emit_fn(
                     }
                     IrType::List(_)
                     | IrType::Map(_, _)
+                    | IrType::Bytes
                     | IrType::Schema(_)
                     | IrType::ProcResult
                     | IrType::Request
@@ -1323,6 +1327,7 @@ pub(super) fn emit_fn(
                 }
                 IrType::List(_)
                 | IrType::Map(_, _)
+                | IrType::Bytes
                 | IrType::Schema(_)
                 | IrType::ProcResult
                 | IrType::Request
@@ -1774,6 +1779,54 @@ pub(super) fn emit_fn(
                         "    r{} = mora_http_client_text(&g_mora_sys_arena, r{}, r{}, {}, {}, {});",
                         dst.0, method.0, url.0, b_expr, has_b, auto_json_ct
                     );
+                }
+            }
+            IrInstr::BytesSet { var, path, idx, val } => {
+                let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
+                let (ptr_expr, _) = lvalue_target_c_expr(
+                    *var,
+                    &root_ty,
+                    path,
+                    schema_map,
+                    enum_map,
+                    uses_autograd,
+                );
+                let _ = writeln!(
+                    out,
+                    "    mora_bytes_set((MoraBytes *){}, r{}, r{});",
+                    ptr_expr, idx.0, val.0
+                );
+            }
+            IrInstr::BytesMutOp { var, path, op, arg } => {
+                let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
+                let (ptr_expr, _) = lvalue_target_c_expr(
+                    *var,
+                    &root_ty,
+                    path,
+                    schema_map,
+                    enum_map,
+                    uses_autograd,
+                );
+                match op {
+                    crate::ir::BytesMutOpKind::Push => {
+                        let ar = arg.expect("BytesMutOp::Push requires arg");
+                        let _ = writeln!(
+                            out,
+                            "    mora_bytes_push((MoraBytes *){}, r{});",
+                            ptr_expr, ar.0
+                        );
+                    }
+                    crate::ir::BytesMutOpKind::Append => {
+                        let ar = arg.expect("BytesMutOp::Append requires arg");
+                        let _ = writeln!(
+                            out,
+                            "    mora_bytes_append((MoraBytes *){}, r{});",
+                            ptr_expr, ar.0
+                        );
+                    }
+                    crate::ir::BytesMutOpKind::Clear => {
+                        let _ = writeln!(out, "    mora_bytes_clear((MoraBytes *){});", ptr_expr);
+                    }
                 }
             }
             _ => {}

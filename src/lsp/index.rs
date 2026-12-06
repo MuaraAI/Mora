@@ -401,6 +401,9 @@ fn walk_block_for_index(
                 walk_block_for_index(catch_block, scopes, out);
                 scopes.pop();
             }
+            Stmt::Defer { body, .. } => {
+                walk_block_for_index(body, scopes, out);
+            }
         }
     }
     scopes.pop();
@@ -418,6 +421,7 @@ fn nested_span(stmt: &Stmt) -> Span {
         | Stmt::Break(span)
         | Stmt::Continue(span)
         | Stmt::TryCatch { span, .. }
+        | Stmt::Defer { span, .. }
         | Stmt::ExprStmt(_, span) => *span,
     }
 }

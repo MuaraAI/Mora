@@ -529,6 +529,34 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                     bump(*r);
                 }
             }
+            IrInstr::BytesOp { args, .. } => {
+                for r in args {
+                    bump(*r);
+                }
+            }
+            IrInstr::BytesSet { path, idx, val, .. } => {
+                for step in path {
+                    match step {
+                        crate::ir::IrLValueStep::Index { idx, .. } => bump(*idx),
+                        crate::ir::IrLValueStep::MapIndex { key, .. } => bump(*key),
+                        crate::ir::IrLValueStep::Field { .. } => {}
+                    }
+                }
+                bump(*idx);
+                bump(*val);
+            }
+            IrInstr::BytesMutOp { path, arg, .. } => {
+                for step in path {
+                    match step {
+                        crate::ir::IrLValueStep::Index { idx, .. } => bump(*idx),
+                        crate::ir::IrLValueStep::MapIndex { key, .. } => bump(*key),
+                        crate::ir::IrLValueStep::Field { .. } => {}
+                    }
+                }
+                if let Some(r) = arg {
+                    bump(*r);
+                }
+            }
         }
     }
     counts

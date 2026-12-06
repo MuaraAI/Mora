@@ -524,6 +524,20 @@ pub(super) fn emit_stdlib_and_server_op(
                         args[0].0, args[1].0
                     );
                 }
+                FsOpKind::ReadBytes => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_fs_read_bytes(r{});",
+                        dst.0, args[0].0
+                    );
+                }
+                FsOpKind::WriteBytes => {
+                    let _ = writeln!(
+                        out,
+                        "    mora_fs_write_bytes(r{}, r{});",
+                        args[0].0, args[1].0
+                    );
+                }
                 FsOpKind::Exists => {
                     let _ = writeln!(out, "    r{} = mora_fs_exists(r{});", dst.0, args[0].0);
                 }
@@ -622,6 +636,7 @@ pub(super) fn emit_stdlib_and_server_op(
                 }
                 IrType::List(_)
                 | IrType::Map(_, _)
+                | IrType::Bytes
                 | IrType::Schema(_)
                 | IrType::ProcResult
                 | IrType::Request
@@ -1016,6 +1031,98 @@ pub(super) fn emit_stdlib_and_server_op(
                     addr.0, server_name.0, server_version.0, w
                 );
             }
+            IrInstr::BytesOp { dst, op, args, .. } => match op {
+                crate::ir::BytesOpKind::Alloc => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_alloc(r{});", dst.0, args[0].0);
+                }
+                crate::ir::BytesOpKind::FromStr => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_from_str(r{});", dst.0, args[0].0);
+                }
+                crate::ir::BytesOpKind::FromList => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_from_list(r{});", dst.0, args[0].0);
+                }
+                crate::ir::BytesOpKind::FromHex => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_from_hex(r{});", dst.0, args[0].0);
+                }
+                crate::ir::BytesOpKind::FromBase64 => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_bytes_from_base64(r{}, false);",
+                        dst.0, args[0].0
+                    );
+                }
+                crate::ir::BytesOpKind::FromBase64Url => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_bytes_from_base64(r{}, true);",
+                        dst.0, args[0].0
+                    );
+                }
+                crate::ir::BytesOpKind::Len => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_len(r{});", dst.0, args[0].0);
+                }
+                crate::ir::BytesOpKind::Index => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_bytes_index(r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                crate::ir::BytesOpKind::Get => {
+                    let opt_ct =
+                        c_type_mode(&IrType::Option(Box::new(IrType::I64)), uses_autograd);
+                    let _ = writeln!(
+                        out,
+                        "    {{ {} _bopt = {{0}}; int64_t _bv = 0; if (mora_bytes_try_get(r{}, r{}, &_bv)) {{ _bopt.tag = 1u; _bopt.val = _bv; }} r{} = _bopt; }}",
+                        opt_ct, args[0].0, args[1].0, dst.0
+                    );
+                }
+                crate::ir::BytesOpKind::Slice => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_bytes_slice(r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0
+                    );
+                }
+                crate::ir::BytesOpKind::Concat => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_bytes_concat(r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
+                crate::ir::BytesOpKind::ToStr => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_bytes_to_str(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
+                    );
+                }
+                crate::ir::BytesOpKind::ToHex => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_bytes_to_hex(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
+                    );
+                }
+                crate::ir::BytesOpKind::ToBase64 => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_bytes_to_base64(&g_mora_sys_arena, r{}, false);",
+                        dst.0, args[0].0
+                    );
+                }
+                crate::ir::BytesOpKind::ToBase64Url => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_bytes_to_base64(&g_mora_sys_arena, r{}, true);",
+                        dst.0, args[0].0
+                    );
+                }
+                crate::ir::BytesOpKind::ToList => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_to_list(r{});", dst.0, args[0].0);
+                }
+            },
         _ => return false,
     }
     true
@@ -1146,6 +1253,19 @@ pub(super) fn emit_binary_c(
                 dst.0, str_arena, lhs.0, rhs.0
             );
         }
+        (BinaryOp::Add, IrType::Bytes, IrType::Bytes, _) => {
+            let _ = writeln!(
+                out,
+                "    r{} = mora_bytes_concat(r{}, r{});",
+                dst.0, lhs.0, rhs.0
+            );
+        }
+        (BinaryOp::Shl, IrType::I64, IrType::I64, _) => {
+            let _ = writeln!(out, "    r{} = mora_shl_i64(r{}, r{});", dst.0, lhs.0, rhs.0);
+        }
+        (BinaryOp::Shr, IrType::I64, IrType::I64, _) => {
+            let _ = writeln!(out, "    r{} = mora_shr_i64(r{}, r{});", dst.0, lhs.0, rhs.0);
+        }
         (BinaryOp::Eq, IrType::Str, IrType::Str, _) => {
             let _ = writeln!(out, "    r{} = strcmp(r{}, r{}) == 0;", dst.0, lhs.0, rhs.0);
         }
@@ -1154,6 +1274,7 @@ pub(super) fn emit_binary_c(
         }
         (BinaryOp::Eq, IrType::List(_), IrType::List(_), _)
         | (BinaryOp::Eq, IrType::Map(_, _), IrType::Map(_, _), _)
+        | (BinaryOp::Eq, IrType::Bytes, IrType::Bytes, _)
         | (BinaryOp::Eq, IrType::Schema(_), IrType::Schema(_), _)
         | (BinaryOp::Eq, IrType::ProcResult, IrType::ProcResult, _)
         | (BinaryOp::Eq, IrType::Request, IrType::Request, _)
@@ -1168,6 +1289,7 @@ pub(super) fn emit_binary_c(
         }
         (BinaryOp::NotEq, IrType::List(_), IrType::List(_), _)
         | (BinaryOp::NotEq, IrType::Map(_, _), IrType::Map(_, _), _)
+        | (BinaryOp::NotEq, IrType::Bytes, IrType::Bytes, _)
         | (BinaryOp::NotEq, IrType::Schema(_), IrType::Schema(_), _)
         | (BinaryOp::NotEq, IrType::ProcResult, IrType::ProcResult, _)
         | (BinaryOp::NotEq, IrType::Request, IrType::Request, _)
@@ -1207,6 +1329,11 @@ pub(super) fn emit_binary_c(
                 BinaryOp::GtEq => ">=",
                 BinaryOp::And => "&&",
                 BinaryOp::Or => "||",
+                BinaryOp::BitAnd => "&",
+                BinaryOp::BitOr => "|",
+                BinaryOp::BitXor => "^",
+                BinaryOp::Shl => "<<",
+                BinaryOp::Shr => ">>",
                 BinaryOp::MatMul => "*",
             };
             let _ = writeln!(out, "    r{} = (r{} {} r{});", dst.0, lhs.0, c_op, rhs.0);

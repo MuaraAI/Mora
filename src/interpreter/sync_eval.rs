@@ -13,9 +13,10 @@ use crate::types::Type;
 use crate::value::Value;
 
 use super::calls::{
-    apply_push_method, apply_remove_method, eval_builtin_sync, eval_get_method, eval_has_method,
-    eval_header_method, eval_try_send_method, eval_unwrap_or_method, eval_zero_arg_value_method,
-    expr_is_lvalue, is_sync_builtin,
+    apply_bytes_append_method, apply_bytes_clear_method, apply_push_method, apply_remove_method,
+    eval_builtin_sync, eval_bytes_concat_method, eval_bytes_get_method, eval_bytes_slice_method,
+    eval_get_method, eval_has_method, eval_header_method, eval_try_send_method,
+    eval_unwrap_or_method, eval_zero_arg_value_method, expr_is_lvalue, is_sync_builtin,
 };
 use super::eval::{
     apply_try_op, assign_field_value, assign_index_value, eval_binary, eval_field_access,
@@ -161,6 +162,10 @@ fn stmt_is_sync_with(
                     .iter()
                     .all(|s| stmt_is_sync_with(s, fn_is_sync, method_to_impl_keys, shared))
         }
+        Stmt::Defer { body, .. } => body
+            .stmts
+            .iter()
+            .all(|s| stmt_is_sync_with(s, fn_is_sync, method_to_impl_keys, shared)),
         Stmt::ExprStmt(expr, _) => expr_is_sync_with(expr, fn_is_sync, method_to_impl_keys, shared),
     }
 }
@@ -223,6 +228,7 @@ fn is_builtin_namespace(ns: &str) -> bool {
             | "sync"
             | "unix"
             | "ffi"
+            | "bytes"
     )
 }
 
@@ -253,6 +259,15 @@ fn is_sync_receiver_method(field: &str) -> bool {
             | "try_send"
             | "try_recv"
             | "is_closed"
+            | "slice"
+            | "concat"
+            | "append"
+            | "clear"
+            | "to_str"
+            | "to_hex"
+            | "to_base64"
+            | "to_base64url"
+            | "to_list"
     )
 }
 
@@ -449,13 +464,46 @@ pub(super) fn eval_block_sync(
     block: &Block,
     env: &mut Env,
 ) -> Result<Flow, RuntimeError> {
+    let mut defers: Vec<&Block> = Vec::new();
+    let mut outcome: Result<Flow, RuntimeError> = Ok(Flow::Normal);
     for stmt in &block.stmts {
-        match eval_stmt_sync(shared, stmt, env)? {
-            Flow::Normal => {}
-            signal => return Ok(signal),
+        if let Stmt::Defer { body, .. } = stmt {
+            defers.push(body);
+            continue;
+        }
+        match eval_stmt_sync(shared, stmt, env) {
+            Ok(Flow::Normal) => {}
+            Ok(signal) => {
+                outcome = Ok(signal);
+                break;
+            }
+            Err(err) => {
+                outcome = Err(err);
+                break;
+            }
         }
     }
-    Ok(Flow::Normal)
+    let skip_defers = matches!(&outcome, Err(e) if e.exit_code.is_some());
+    if !skip_defers && !defers.is_empty() {
+        for d in defers.into_iter().rev() {
+            env.push_scope();
+            let dres = eval_block_sync(shared, d, env);
+            env.pop_scope();
+            match dres {
+                Ok(Flow::Normal) => {}
+                Ok(_) => {}
+                Err(derr) => {
+                    if derr.exit_code.is_some() {
+                        return Err(derr);
+                    }
+                    if outcome.is_ok() {
+                        outcome = Err(derr);
+                    }
+                }
+            }
+        }
+    }
+    outcome
 }
 
 pub(super) fn eval_stmt_sync(
@@ -691,6 +739,7 @@ pub(super) fn eval_stmt_sync(
                 }
             }
         }
+        Stmt::Defer { .. } => Ok(Flow::Normal),
         Stmt::ExprStmt(expr, _) => match &expr.kind {
             ExprKind::Match { scrutinee, arms } => {
                 match eval_match_outcome_sync(shared, scrutinee, arms, env, expr.span)? {
@@ -970,6 +1019,8 @@ fn eval_call_sync(
         let obj_val = if expr_is_lvalue(object)
             && (field == "push"
                 || field == "remove"
+                || field == "append"
+                || field == "clear"
                 || shared
                     .method_receivers
                     .iter()
@@ -1037,9 +1088,44 @@ fn eval_call_sync(
                 apply_push_method(env, &root_name, &steps, item_val, span)
             }
             "get" => {
-                let key_val = eval_expr_sync(shared, &args[0], env)?;
-                let default_val = eval_expr_sync(shared, &args[1], env)?;
-                eval_get_method(obj_val, key_val, default_val, span)
+                if args.len() == 1 {
+                    let idx_val = eval_expr_sync(shared, &args[0], env)?;
+                    eval_bytes_get_method(obj_val, idx_val, span)
+                } else {
+                    let key_val = eval_expr_sync(shared, &args[0], env)?;
+                    let default_val = eval_expr_sync(shared, &args[1], env)?;
+                    eval_get_method(obj_val, key_val, default_val, span)
+                }
+            }
+            "slice" => {
+                let s = eval_expr_sync(shared, &args[0], env)?;
+                let e = eval_expr_sync(shared, &args[1], env)?;
+                eval_bytes_slice_method(obj_val, s, e, span)
+            }
+            "concat" => {
+                let other = eval_expr_sync(shared, &args[0], env)?;
+                eval_bytes_concat_method(obj_val, other, span)
+            }
+            "append" => {
+                let other = eval_expr_sync(shared, &args[0], env)?;
+                let (root_name, steps) = if let Some(cached) = lvalue_cached.take() {
+                    cached
+                } else {
+                    let mut steps = Vec::new();
+                    let root_name = collect_lvalue_path_sync(shared, object, env, &mut steps)?;
+                    (root_name, steps)
+                };
+                apply_bytes_append_method(env, &root_name, &steps, other, span)
+            }
+            "clear" => {
+                let (root_name, steps) = if let Some(cached) = lvalue_cached.take() {
+                    cached
+                } else {
+                    let mut steps = Vec::new();
+                    let root_name = collect_lvalue_path_sync(shared, object, env, &mut steps)?;
+                    (root_name, steps)
+                };
+                apply_bytes_clear_method(env, &root_name, &steps, span)
             }
             "has" => {
                 let key_val = eval_expr_sync(shared, &args[0], env)?;

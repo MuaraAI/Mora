@@ -181,3 +181,24 @@ MORA_RT_API void mora_print_tensor(MoraTensor t);
 MORA_RT_API const char *mora_env_get(MoraArena *a, const char *key);
 MORA_RT_API const char *mora_env_get_or(MoraArena *a, const char *key, const char *def);
 MORA_RT_API void mora_assert_tensor_shape(MoraTensor t, size_t expected_rank, const int64_t *expected_dims);
+
+static inline int64_t mora_shl_i64(int64_t a, int64_t b) {
+    if (b < 0 || b >= 64) {
+        fprintf(stderr, "error[E0401]: shift count %lld di luar rentang 0..63\n", (long long)b);
+        exit(1);
+    }
+    return (int64_t)((uint64_t)a << (unsigned)b);
+}
+
+static inline int64_t mora_shr_i64(int64_t a, int64_t b) {
+    if (b < 0 || b >= 64) {
+        fprintf(stderr, "error[E0401]: shift count %lld di luar rentang 0..63\n", (long long)b);
+        exit(1);
+    }
+    if (a >= 0 || b == 0) {
+        return (int64_t)((uint64_t)a >> (unsigned)b);
+    }
+    uint64_t ua = (uint64_t)a;
+    uint64_t fill = ~((~(uint64_t)0) >> (unsigned)b);
+    return (int64_t)((ua >> (unsigned)b) | fill);
+}

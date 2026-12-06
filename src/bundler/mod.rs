@@ -165,6 +165,7 @@ fn stmt_uses_db(stmt: &Stmt) -> bool {
             catch_block,
             ..
         } => block_uses_db(try_block) || block_uses_db(catch_block),
+        Stmt::Defer { body, .. } => block_uses_db(body),
         _ => false,
     }
 }
@@ -253,6 +254,7 @@ fn stmt_uses_https(stmt: &Stmt) -> bool {
             catch_block,
             ..
         } => block_uses_https(try_block) || block_uses_https(catch_block),
+        Stmt::Defer { body, .. } => block_uses_https(body),
         _ => false,
     }
 }

@@ -24,18 +24,51 @@ pub(super) fn eval_block<'a>(
     env: &'a mut Env,
 ) -> BoxFut<'a, Result<Flow, RuntimeError>> {
     Box::pin(async move {
+        let mut defers: Vec<&'a Block> = Vec::new();
+        let mut outcome: Result<Flow, RuntimeError> = Ok(Flow::Normal);
         for stmt in &block.stmts {
+            if let Stmt::Defer { body, .. } = stmt {
+                defers.push(body);
+                continue;
+            }
             let flow = if super::sync_eval::stmt_is_sync(stmt, &shared) {
-                super::sync_eval::eval_stmt_sync(&shared, stmt, env)?
+                super::sync_eval::eval_stmt_sync(&shared, stmt, env)
             } else {
-                eval_stmt(shared.clone(), stmt, env).await?
+                eval_stmt(shared.clone(), stmt, env).await
             };
             match flow {
-                Flow::Normal => {}
-                signal => return Ok(signal),
+                Ok(Flow::Normal) => {}
+                Ok(signal) => {
+                    outcome = Ok(signal);
+                    break;
+                }
+                Err(err) => {
+                    outcome = Err(err);
+                    break;
+                }
             }
         }
-        Ok(Flow::Normal)
+        let skip_defers = matches!(&outcome, Err(e) if e.exit_code.is_some());
+        if !skip_defers && !defers.is_empty() {
+            for d in defers.into_iter().rev() {
+                env.push_scope();
+                let dres = eval_block(shared.clone(), d, env).await;
+                env.pop_scope();
+                match dres {
+                    Ok(Flow::Normal) => {}
+                    Ok(_) => {}
+                    Err(derr) => {
+                        if derr.exit_code.is_some() {
+                            return Err(derr);
+                        }
+                        if outcome.is_ok() {
+                            outcome = Err(derr);
+                        }
+                    }
+                }
+            }
+        }
+        outcome
     })
 }
 
@@ -281,6 +314,7 @@ fn eval_stmt<'a>(
                     }
                 }
             }
+            Stmt::Defer { .. } => Ok(Flow::Normal),
             Stmt::ExprStmt(expr, _) => match &expr.kind {
                 ExprKind::Match { scrutinee, arms } => {
                     match eval_match_outcome(shared, scrutinee, arms, env, expr.span).await? {
@@ -371,6 +405,31 @@ pub(super) fn assign_index_value(
                 .with_span(span));
             }
             list[idx as usize] = new_val;
+            Ok(())
+        }
+        Value::Bytes(bytes_rc) => {
+            let Value::Int(idx) = idx_val else {
+                return Err(RuntimeError::new("runtime", "indeks Bytes bukan integer").with_span(span));
+            };
+            let Value::Int(bval) = new_val else {
+                return Err(RuntimeError::new("runtime", "nilai byte harus integer").with_span(span));
+            };
+            if !(0..=255).contains(&bval) {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!("nilai byte {} di luar rentang 0..=255", bval),
+                )
+                .with_span(span));
+            }
+            let buf = Rc::make_mut(bytes_rc);
+            if idx < 0 || (idx as usize) >= buf.len() {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!("indeks Bytes {} di luar batas untuk panjang {}", idx, buf.len()),
+                )
+                .with_span(span));
+            }
+            buf[idx as usize] = bval as u8;
             Ok(())
         }
         Value::Map(map_rc) => {
@@ -745,6 +804,7 @@ pub(super) fn eval_unary(
             Ok(Value::Tensor(Rc::new(out)))
         }
         (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
+        (UnaryOp::BitNot, Value::Int(n)) => Ok(Value::Int(!n)),
         _ => Err(RuntimeError::new("runtime", "operasi unary tidak valid").with_span(span)),
     }
 }
@@ -851,6 +911,16 @@ pub(super) fn eval_index_access(
                 .with_span(span));
             }
             Ok(items[idx as usize].clone())
+        }
+        (Value::Bytes(buf), Value::Int(idx)) => {
+            if idx < 0 || (idx as usize) >= buf.len() {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!("indeks Bytes {} di luar batas untuk panjang {}", idx, buf.len()),
+                )
+                .with_span(span));
+            }
+            Ok(Value::Int(buf[idx as usize] as i64))
         }
         (Value::Tensor(t), Value::Int(idx)) => {
             if t.shape.len() != 1 {
@@ -1006,6 +1076,35 @@ pub(super) fn eval_binary(
                     .map(Value::Int)
                     .ok_or_else(|| RuntimeError::new("runtime", "integer overflow pada '%'"))
             }
+        }
+        (BinaryOp::BitAnd, Value::Int(a), Value::Int(b)) => Ok(Value::Int(a & b)),
+        (BinaryOp::BitOr, Value::Int(a), Value::Int(b)) => Ok(Value::Int(a | b)),
+        (BinaryOp::BitXor, Value::Int(a), Value::Int(b)) => Ok(Value::Int(a ^ b)),
+        (BinaryOp::Shl, Value::Int(a), Value::Int(b)) => {
+            if !(0..64).contains(&b) {
+                Err(RuntimeError::new(
+                    "runtime",
+                    format!("shift count {} di luar rentang 0..63", b),
+                ))
+            } else {
+                Ok(Value::Int(a.wrapping_shl(b as u32)))
+            }
+        }
+        (BinaryOp::Shr, Value::Int(a), Value::Int(b)) => {
+            if !(0..64).contains(&b) {
+                Err(RuntimeError::new(
+                    "runtime",
+                    format!("shift count {} di luar rentang 0..63", b),
+                ))
+            } else {
+                Ok(Value::Int(a >> b))
+            }
+        }
+        (BinaryOp::Add, Value::Bytes(a), Value::Bytes(b)) => {
+            let mut out = Vec::with_capacity(a.len() + b.len());
+            out.extend_from_slice(&a);
+            out.extend_from_slice(&b);
+            Ok(Value::Bytes(Rc::new(out)))
         }
         (
             op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div),

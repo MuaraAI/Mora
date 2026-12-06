@@ -104,6 +104,9 @@ pub(super) fn walk_stmts_collect<'a>(block: &'a Block, out: &mut Vec<&'a Stmt>) 
                 walk_stmts_collect(try_block, out);
                 walk_stmts_collect(catch_block, out);
             }
+            Stmt::Defer { body, .. } => {
+                walk_stmts_collect(body, out);
+            }
             _ => {}
         }
     }

@@ -347,6 +347,7 @@ impl LspServer {
                     | TokenKind::Match
                     | TokenKind::Try
                     | TokenKind::Catch
+                    | TokenKind::Defer
                     | TokenKind::Spawn
                     | TokenKind::True
                     | TokenKind::False => (ST_KEYWORD, 0),
@@ -360,6 +361,7 @@ impl LspServer {
                                 | "i64"
                                 | "bool"
                                 | "str"
+                                | "Bytes"
                                 | "list"
                                 | "map"
                                 | "Option"

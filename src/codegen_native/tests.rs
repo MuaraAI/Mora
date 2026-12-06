@@ -738,3 +738,40 @@ fn main() {
             assert!(c.contains(needle), "missing {} in emitted C99", needle);
         }
     }
+
+    #[test]
+    fn emit_c99_bitwise_bytes_and_defer() {
+        let code = r#"
+fn calc(input: Bytes) -> Result[i64, str] {
+    var b = input
+    defer print("cleanup")
+    let sub = b.slice(0, 1)
+    b.append(sub)
+    let x = (~0 & 0xFF) << 2 >> 1
+    let raw = fs.read_bytes("dummy.bin")
+    return Ok(x + raw.len())
+}
+
+fn main() {
+    var b = bytes.from_str("hi")
+    let _r = calc(b)
+}
+"#;
+        let src = SourceFile::new("p4a_c99.mr", code);
+        let checked = check_source("p4a_c99.mr", code).unwrap();
+        let mut ir = lower_program(&src, &checked).unwrap();
+        let _ = plan_arenas(&mut ir);
+        let c = emit_c99(&ir);
+
+        for needle in [
+            "MoraBytes",
+            "mora_shl_i64(",
+            "mora_shr_i64(",
+            "mora_bytes_slice(",
+            "mora_bytes_append(",
+            "mora_fs_read_bytes(",
+            "\"cleanup\"",
+        ] {
+            assert!(c.contains(needle), "missing {} in emitted C99", needle);
+        }
+    }

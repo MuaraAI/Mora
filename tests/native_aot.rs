@@ -2484,3 +2484,204 @@ fn main() {
     stop.store(true, Ordering::Relaxed);
     let _ = srv_thread.join();
 }
+
+#[test]
+fn p39_native_aot_bitwise_bytes_and_defer() {
+    let dir = TempDirGuard::new("p39_bitwise_bytes_defer");
+    let mr_file = dir.file("p39_all.mr");
+    let bin_path = dir.file("payload.bin");
+    let aot_bin = exe_file(&dir, "p39_native");
+
+    let bin_lit = bin_path.to_string_lossy().replace('\\', "\\\\");
+    let src = format!(
+        r#"
+schema Tracker {{
+    events: list[str]
+}}
+
+impl Tracker {{
+    fn work(var self) -> i64 {{
+        defer self.events.push("t_d2")
+        defer self.events.push("t_d1")
+        self.events.push("t_body")
+        return 77
+    }}
+
+    fn ret_before_defer(var self) -> i64 {{
+        var x = 10
+        defer {{
+            self.events.push("after:" + str(x))
+        }}
+        defer {{
+            x = 50
+            self.events.push("mut:" + str(x))
+        }}
+        x = 30
+        return x + 12
+    }}
+
+    fn try_res(var self, fail: bool) -> Result[i64, str] {{
+        defer self.events.push("res_d")
+        let r: Result[i64, str] = match fail {{
+            true => Err("no")
+            false => Ok(5)
+        }}
+        let v = r?
+        return Ok(v + 1)
+    }}
+
+    fn try_opt(var self, none: bool) -> Option[i64] {{
+        defer self.events.push("opt_d")
+        let o: Option[i64] = match none {{
+            true => None
+            false => Some(9)
+        }}
+        let v = o?
+        return Some(v + 1)
+    }}
+}}
+
+fn main() {{
+    print("BIT=" + str(1 | 2 ^ 3 & 6) + "|" + str(~0) + "|" + str(~1 << 2) + "|" + str(-8 >> 1) + "|" + str(-1 >> 63))
+
+    var a = bytes.alloc(3)
+    a[0] = 0
+    a[1] = 65
+    a[2] = 255
+    let alias = a
+    let sl = a.slice(1, 3)
+    a.push(90)
+    print("COW=" + str(len(a)) + "|" + str(alias.len()) + "|" + sl.to_hex() + "|" + str(a))
+
+    var dup = bytes.from_str("xy")
+    dup.append(dup)
+    let plus = bytes.from_hex("00a1") + bytes.from_base64("SGk=")
+    let url = bytes.from_base64url("SGVsbG8td29ybGQ_").to_base64url()
+    print("ENC=" + dup.to_str() + "|" + plus.to_hex() + "|" + url + "|" + str(plus == bytes.from_list([0, 161, 72, 105])))
+
+    let g1 = match plus.get(2) {{
+        Some(v) => str(v)
+        None => "none"
+    }}
+    let g2 = str(plus.get(99).is_none())
+    dup.clear()
+    print("GET=" + g1 + "|" + g2 + "|" + str(plus.to_list()) + "|" + str(len(dup)))
+
+    fs.write_bytes("{}", alias)
+    let rb = fs.read_bytes("{}")
+    print("FS=" + str(rb == alias) + "|" + rb.to_hex())
+
+    var log = Tracker {{ events: [] }}
+    if true {{
+        defer log.events.push("blk_2")
+        defer log.events.push("blk_1")
+        log.events.push("blk_body")
+    }}
+    let r1 = log.ret_before_defer()
+    var i = 0
+    while i < 4 {{
+        i = i + 1
+        defer log.events.push("lp:" + str(i))
+        if i == 2 {{ continue }}
+        if i == 3 {{ break }}
+        log.events.push("lb:" + str(i))
+    }}
+    let re = log.try_res(true)
+    let ro = log.try_res(false)
+    let on = log.try_opt(true)
+    let os = log.try_opt(false)
+    var tr = Tracker {{ events: [] }}
+    let tv = tr.work()
+    print("DEF=" + str(r1) + "|" + str(re) + "|" + str(ro) + "|" + str(on) + "|" + str(os) + "|" + str(tv))
+    print("LOG=" + str(log.events) + "|" + str(tr.events))
+}}
+"#,
+        bin_lit, bin_lit
+    );
+    fs::write(&mr_file, src).unwrap();
+
+    let interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr_file)
+        .output()
+        .unwrap();
+    assert!(
+        interp.status.success(),
+        "interpreter run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&interp.stdout),
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let bld = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr_file)
+        .arg("-o")
+        .arg(&aot_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&bld.stdout),
+        String::from_utf8_lossy(&bld.stderr)
+    );
+
+    let native = Command::new(&aot_bin).output().unwrap();
+    assert!(
+        native.status.success(),
+        "native run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&native.stderr)
+    );
+
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+
+    let vm_file = dir.file("p39_vm.mr");
+    fs::write(
+        &vm_file,
+        r#"
+fn ret_defer() -> i64 {
+    var x = 5
+    defer print("d_ret:" + str(x))
+    x = 12
+    return x + 3
+}
+
+fn main() {
+    print(str(1 | 2 ^ 3 & 6) + "|" + str(~0) + "|" + str(-8 >> 1))
+    print(ret_defer())
+    var i = 0
+    while i < 3 {
+        i = i + 1
+        defer print("lp:" + str(i))
+        if i == 1 { continue }
+        if i == 2 { break }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let vm_ref = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&vm_file)
+        .output()
+        .unwrap();
+    let vm_run = Command::new(mora_bin())
+        .args(["run", "--vm"])
+        .arg(&vm_file)
+        .output()
+        .unwrap();
+    assert!(vm_ref.status.success());
+    assert!(
+        vm_run.status.success(),
+        "vm run failed: {}",
+        String::from_utf8_lossy(&vm_run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&vm_run.stdout),
+        String::from_utf8_lossy(&vm_ref.stdout)
+    );
+}

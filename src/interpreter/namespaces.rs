@@ -29,7 +29,19 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
             | ("gguf", "meta" | "tensors" | "load" | "set_meta" | "save")
             | (
                 "fs",
-                "read" | "write" | "exists" | "list_dir" | "mkdir" | "remove" | "is_dir"
+                "read"
+                    | "write"
+                    | "read_bytes"
+                    | "write_bytes"
+                    | "exists"
+                    | "list_dir"
+                    | "mkdir"
+                    | "remove"
+                    | "is_dir"
+            )
+            | (
+                "bytes",
+                "alloc" | "from_str" | "from_list" | "from_hex" | "from_base64" | "from_base64url"
             )
             | (
                 "str",
@@ -419,6 +431,126 @@ pub(super) fn call_namespace_sync(
                         .with_span(span)
                     }),
             )
+        }
+        ("fs", "read_bytes") => {
+            let Value::Str(path) = &args[0] else {
+                return Some(Err(
+                    RuntimeError::new("runtime", "path fs.read_bytes harus str").with_span(span),
+                ));
+            };
+            Some(
+                std::fs::read(path.as_str())
+                    .map(|b| Value::Bytes(Rc::new(b)))
+                    .map_err(|e| {
+                        RuntimeError::new(
+                            "runtime",
+                            format!("gagal membaca file biner '{}': {}", path, e),
+                        )
+                        .with_span(span)
+                    }),
+            )
+        }
+        ("fs", "write_bytes") => {
+            let (Value::Str(path), Value::Bytes(data)) = (&args[0], &args[1]) else {
+                return Some(Err(
+                    RuntimeError::new("runtime", "argumen fs.write_bytes harus (str, Bytes)")
+                        .with_span(span),
+                ));
+            };
+            let p = std::path::Path::new(path.as_str());
+            if let Some(parent) = p.parent() {
+                if !parent.as_os_str().is_empty() {
+                    if let Err(e) = std::fs::create_dir_all(parent) {
+                        return Some(Err(RuntimeError::new(
+                            "runtime",
+                            format!("gagal membuat direktori '{}': {}", parent.display(), e),
+                        )
+                        .with_span(span)));
+                    }
+                }
+            }
+            Some(
+                std::fs::write(p, data.as_slice())
+                    .map(|()| Value::Void)
+                    .map_err(|e| {
+                        RuntimeError::new(
+                            "runtime",
+                            format!("gagal menulis file biner '{}': {}", path, e),
+                        )
+                        .with_span(span)
+                    }),
+            )
+        }
+        ("bytes", "alloc") => {
+            let Value::Int(n) = args[0] else {
+                return Some(Err(
+                    RuntimeError::new("runtime", "ukuran bytes.alloc harus i64").with_span(span),
+                ));
+            };
+            if n < 0 {
+                return Some(Err(RuntimeError::new(
+                    "runtime",
+                    format!("ukuran bytes.alloc tidak boleh negatif: {}", n),
+                )
+                .with_span(span)));
+            }
+            Some(Ok(Value::Bytes(Rc::new(vec![0u8; n as usize]))))
+        }
+        ("bytes", "from_str") => {
+            let Value::Str(s) = &args[0] else {
+                return Some(Err(
+                    RuntimeError::new("runtime", "argumen bytes.from_str harus str").with_span(span),
+                ));
+            };
+            Some(Ok(Value::Bytes(Rc::new(s.as_bytes().to_vec()))))
+        }
+        ("bytes", "from_list") => {
+            let Value::List(items) = &args[0] else {
+                return Some(Err(
+                    RuntimeError::new("runtime", "argumen bytes.from_list harus list[i64]").with_span(span),
+                ));
+            };
+            let mut out = Vec::with_capacity(items.len());
+            for it in items.iter() {
+                let Value::Int(v) = *it else {
+                    return Some(Err(
+                        RuntimeError::new("runtime", "elemen bytes.from_list harus i64").with_span(span),
+                    ));
+                };
+                if !(0..=255).contains(&v) {
+                    return Some(Err(RuntimeError::new(
+                        "runtime",
+                        format!("elemen byte {} di luar rentang 0..=255", v),
+                    )
+                    .with_span(span)));
+                }
+                out.push(v as u8);
+            }
+            Some(Ok(Value::Bytes(Rc::new(out))))
+        }
+        ("bytes", "from_hex") => {
+            let Value::Str(s) = &args[0] else {
+                return Some(Err(
+                    RuntimeError::new("runtime", "argumen bytes.from_hex harus str").with_span(span),
+                ));
+            };
+            Some(bytes_decode_hex(s.as_str(), span).map(|v| Value::Bytes(Rc::new(v))))
+        }
+        ("bytes", "from_base64") => {
+            let Value::Str(s) = &args[0] else {
+                return Some(Err(
+                    RuntimeError::new("runtime", "argumen bytes.from_base64 harus str").with_span(span),
+                ));
+            };
+            Some(bytes_decode_base64(s.as_str(), false, span).map(|v| Value::Bytes(Rc::new(v))))
+        }
+        ("bytes", "from_base64url") => {
+            let Value::Str(s) = &args[0] else {
+                return Some(Err(
+                    RuntimeError::new("runtime", "argumen bytes.from_base64url harus str").with_span(span),
+                ));
+            };
+            Some(bytes_decode_base64(s.as_str(), true, span).map(|v| Value::Bytes(Rc::new(v))))
         }
         ("fs", "exists") => {
             let Value::Str(path) = &args[0] else {
@@ -2196,5 +2328,117 @@ fn format_unix_iso8601_utc(secs: u64, millis: u32) -> String {
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
         year, month, day, hour, minute, second, millis
     )
+}
+
+fn bytes_decode_hex(raw: &str, span: Span) -> Result<Vec<u8>, RuntimeError> {
+    let b = raw.as_bytes();
+    if !b.len().is_multiple_of(2) {
+        return Err(
+            RuntimeError::new("runtime", "panjang string hex harus genap").with_span(span),
+        );
+    }
+    let mut out = Vec::with_capacity(b.len() / 2);
+    for chunk in b.as_chunks::<2>().0 {
+        let hi = (chunk[0] as char).to_digit(16);
+        let lo = (chunk[1] as char).to_digit(16);
+        match (hi, lo) {
+            (Some(h), Some(l)) => out.push(((h << 4) | l) as u8),
+            _ => {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!(
+                        "karakter hex tidak valid pada '{}'",
+                        std::str::from_utf8(chunk).unwrap_or("?")
+                    ),
+                )
+                .with_span(span));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn b64_val(b: u8, url_safe: bool) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' if !url_safe => Some(62),
+        b'/' if !url_safe => Some(63),
+        b'-' if url_safe => Some(62),
+        b'_' if url_safe => Some(63),
+        _ => None,
+    }
+}
+
+fn bytes_decode_base64(raw: &str, url_safe: bool, span: Span) -> Result<Vec<u8>, RuntimeError> {
+    let clean: Vec<u8> = raw
+        .bytes()
+        .filter(|&b| b != b'\r' && b != b'\n')
+        .collect();
+    if clean.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pad = clean.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad > 2 || (url_safe && pad > 0 && !clean.len().is_multiple_of(4)) {
+        return Err(
+            RuntimeError::new("runtime", "padding base64 tidak valid").with_span(span),
+        );
+    }
+    let data = &clean[..clean.len() - pad];
+    if data.contains(&b'=') {
+        return Err(
+            RuntimeError::new("runtime", "karakter '=' base64 tidak pada posisi akhir").with_span(span),
+        );
+    }
+    if !url_safe && !clean.len().is_multiple_of(4) {
+        return Err(
+            RuntimeError::new("runtime", "panjang string base64 harus kelipatan 4").with_span(span),
+        );
+    }
+    let rem = data.len() % 4;
+    if rem == 1 {
+        return Err(
+            RuntimeError::new("runtime", "panjang string base64 tidak valid").with_span(span),
+        );
+    }
+    let mut vals = Vec::with_capacity(data.len());
+    for &b in data {
+        let Some(v) = b64_val(b, url_safe) else {
+            return Err(RuntimeError::new(
+                "runtime",
+                format!("karakter base64 tidak valid: '{}'", b as char),
+            )
+            .with_span(span));
+        };
+        vals.push(v);
+    }
+    let mut out = Vec::with_capacity((vals.len() * 3) / 4);
+    let mut i = 0;
+    while i + 4 <= vals.len() {
+        let n = ((vals[i] as u32) << 18)
+            | ((vals[i + 1] as u32) << 12)
+            | ((vals[i + 2] as u32) << 6)
+            | (vals[i + 3] as u32);
+        out.push(((n >> 16) & 0xff) as u8);
+        out.push(((n >> 8) & 0xff) as u8);
+        out.push((n & 0xff) as u8);
+        i += 4;
+    }
+    match vals.len() - i {
+        2 => {
+            let n = ((vals[i] as u32) << 18) | ((vals[i + 1] as u32) << 12);
+            out.push(((n >> 16) & 0xff) as u8);
+        }
+        3 => {
+            let n = ((vals[i] as u32) << 18)
+                | ((vals[i + 1] as u32) << 12)
+                | ((vals[i + 2] as u32) << 6);
+            out.push(((n >> 16) & 0xff) as u8);
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        _ => {}
+    }
+    Ok(out)
 }
 

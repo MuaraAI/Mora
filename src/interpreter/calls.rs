@@ -440,6 +440,8 @@ pub(super) async fn eval_call(
         let obj_val = if expr_is_lvalue(object)
             && (field == "push"
                 || field == "remove"
+                || field == "append"
+                || field == "clear"
                 || shared
                     .method_receivers
                     .iter()
@@ -495,7 +497,8 @@ pub(super) async fn eval_call(
         match field.as_str() {
             "len" | "keys" | "values" | "is_some" | "is_none" | "is_ok" | "is_err" | "ok"
             | "err" | "pid" | "is_alive" | "close_stdin" | "path" | "try_read_line" | "kill"
-            | "try_recv" | "is_closed" => {
+            | "try_recv" | "is_closed" | "to_str" | "to_hex" | "to_base64" | "to_base64url"
+            | "to_list" => {
                 if let Some(res) = eval_zero_arg_value_method(obj_val, field, span) {
                     return res;
                 }
@@ -519,9 +522,43 @@ pub(super) async fn eval_call(
                     mutex_unlock(&mu);
                     return Ok(val);
                 }
+                if args.len() == 1 {
+                    let idx_val = eval_expr(shared, &args[0], env).await?;
+                    return eval_bytes_get_method(obj_val, idx_val, span);
+                }
                 let key_val = eval_expr(shared.clone(), &args[0], env).await?;
                 let default_val = eval_expr(shared, &args[1], env).await?;
                 return eval_get_method(obj_val, key_val, default_val, span);
+            }
+            "slice" => {
+                let s = eval_expr(shared.clone(), &args[0], env).await?;
+                let e = eval_expr(shared, &args[1], env).await?;
+                return eval_bytes_slice_method(obj_val, s, e, span);
+            }
+            "concat" => {
+                let other = eval_expr(shared, &args[0], env).await?;
+                return eval_bytes_concat_method(obj_val, other, span);
+            }
+            "append" => {
+                let other = eval_expr(shared.clone(), &args[0], env).await?;
+                let (root_name, steps) = if let Some(cached) = lvalue_cached.take() {
+                    cached
+                } else {
+                    let mut steps = Vec::new();
+                    let root_name = collect_lvalue_path(shared, object, env, &mut steps).await?;
+                    (root_name, steps)
+                };
+                return apply_bytes_append_method(env, &root_name, &steps, other, span);
+            }
+            "clear" => {
+                let (root_name, steps) = if let Some(cached) = lvalue_cached.take() {
+                    cached
+                } else {
+                    let mut steps = Vec::new();
+                    let root_name = collect_lvalue_path(shared, object, env, &mut steps).await?;
+                    (root_name, steps)
+                };
+                return apply_bytes_clear_method(env, &root_name, &steps, span);
             }
             "set" => {
                 let val = eval_expr(shared, &args[0], env).await?;
@@ -817,9 +854,41 @@ pub(super) fn eval_zero_arg_value_method(
             Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
             Value::Map(m) => Ok(Value::Int(m.len() as i64)),
             Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
+            Value::Bytes(b) => Ok(Value::Int(b.len() as i64)),
             Value::Chan(ch) => Ok(Value::Int(ch.state.borrow().buf.len() as i64)),
             _ => Err(RuntimeError::new("runtime", "method '.len()' tidak valid").with_span(span)),
         },
+        "to_str" => {
+            let Value::Bytes(b) = obj_val else {
+                return Some(Err(RuntimeError::new("runtime", "method '.to_str()' hanya untuk Bytes").with_span(span)));
+            };
+            Ok(Value::Str(Rc::new(String::from_utf8_lossy(&b).into_owned())))
+        }
+        "to_hex" => {
+            let Value::Bytes(b) = obj_val else {
+                return Some(Err(RuntimeError::new("runtime", "method '.to_hex()' hanya untuk Bytes").with_span(span)));
+            };
+            Ok(Value::Str(Rc::new(bytes_encode_hex(&b))))
+        }
+        "to_base64" => {
+            let Value::Bytes(b) = obj_val else {
+                return Some(Err(RuntimeError::new("runtime", "method '.to_base64()' hanya untuk Bytes").with_span(span)));
+            };
+            Ok(Value::Str(Rc::new(bytes_encode_base64(&b, false))))
+        }
+        "to_base64url" => {
+            let Value::Bytes(b) = obj_val else {
+                return Some(Err(RuntimeError::new("runtime", "method '.to_base64url()' hanya untuk Bytes").with_span(span)));
+            };
+            Ok(Value::Str(Rc::new(bytes_encode_base64(&b, true))))
+        }
+        "to_list" => {
+            let Value::Bytes(b) = obj_val else {
+                return Some(Err(RuntimeError::new("runtime", "method '.to_list()' hanya untuk Bytes").with_span(span)));
+            };
+            let list: Vec<Value> = b.iter().map(|&x| Value::Int(x as i64)).collect();
+            Ok(Value::List(Rc::new(list)))
+        }
         "keys" => {
             let Value::Map(m) = obj_val else {
                 return Some(Err(RuntimeError::new(
@@ -992,11 +1061,166 @@ pub(super) fn apply_push_method(
             .with_span(span)
     })?;
     let container = navigate_mut(root_slot, steps, span)?;
-    let Value::List(list_rc) = container else {
-        return Err(RuntimeError::new("runtime", "target '.push' bukan list").with_span(span));
+    match container {
+        Value::List(list_rc) => {
+            Rc::make_mut(list_rc).push(item_val);
+            Ok(Value::Void)
+        }
+        Value::Bytes(bytes_rc) => {
+            let Value::Int(v) = item_val else {
+                return Err(RuntimeError::new("runtime", "argumen Bytes.push harus i64").with_span(span));
+            };
+            if !(0..=255).contains(&v) {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!("nilai byte {} di luar rentang 0..=255", v),
+                )
+                .with_span(span));
+            }
+            Rc::make_mut(bytes_rc).push(v as u8);
+            Ok(Value::Void)
+        }
+        _ => Err(RuntimeError::new("runtime", "target '.push' bukan list atau Bytes").with_span(span)),
+    }
+}
+
+pub(super) fn apply_bytes_append_method(
+    env: &mut Env,
+    root_name: &str,
+    steps: &[super::eval::LValueStep],
+    other: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Bytes(other_bytes) = other else {
+        return Err(RuntimeError::new("runtime", "argumen Bytes.append harus Bytes").with_span(span));
     };
-    Rc::make_mut(list_rc).push(item_val);
+    let root_slot = env.get_mut(root_name).ok_or_else(|| {
+        RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", root_name))
+            .with_span(span)
+    })?;
+    let container = navigate_mut(root_slot, steps, span)?;
+    let Value::Bytes(bytes_rc) = container else {
+        return Err(RuntimeError::new("runtime", "target '.append' bukan Bytes").with_span(span));
+    };
+    let append_slice = other_bytes.as_slice().to_vec();
+    Rc::make_mut(bytes_rc).extend_from_slice(&append_slice);
     Ok(Value::Void)
+}
+
+pub(super) fn apply_bytes_clear_method(
+    env: &mut Env,
+    root_name: &str,
+    steps: &[super::eval::LValueStep],
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let root_slot = env.get_mut(root_name).ok_or_else(|| {
+        RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", root_name))
+            .with_span(span)
+    })?;
+    let container = navigate_mut(root_slot, steps, span)?;
+    let Value::Bytes(bytes_rc) = container else {
+        return Err(RuntimeError::new("runtime", "target '.clear' bukan Bytes").with_span(span));
+    };
+    Rc::make_mut(bytes_rc).clear();
+    Ok(Value::Void)
+}
+
+pub(super) fn eval_bytes_get_method(
+    obj_val: Value,
+    idx_val: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let (Value::Bytes(b), Value::Int(idx)) = (obj_val, idx_val) else {
+        return Err(RuntimeError::new("runtime", "method Bytes.get mengharapkan (Bytes, i64)").with_span(span));
+    };
+    if idx < 0 || (idx as usize) >= b.len() {
+        Ok(Value::Option(None))
+    } else {
+        Ok(Value::Option(Some(Box::new(Value::Int(b[idx as usize] as i64)))))
+    }
+}
+
+pub(super) fn eval_bytes_slice_method(
+    obj_val: Value,
+    start_val: Value,
+    end_val: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let (Value::Bytes(b), Value::Int(start), Value::Int(end)) = (obj_val, start_val, end_val) else {
+        return Err(RuntimeError::new("runtime", "method Bytes.slice mengharapkan (i64, i64)").with_span(span));
+    };
+    if start < 0 || end < start || (end as usize) > b.len() {
+        return Err(RuntimeError::new(
+            "runtime",
+            format!(
+                "rentang slice {}..{} tidak valid untuk Bytes panjang {}",
+                start,
+                end,
+                b.len()
+            ),
+        )
+        .with_span(span));
+    }
+    Ok(Value::Bytes(Rc::new(b[start as usize..end as usize].to_vec())))
+}
+
+pub(super) fn eval_bytes_concat_method(
+    obj_val: Value,
+    other_val: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let (Value::Bytes(a), Value::Bytes(b)) = (obj_val, other_val) else {
+        return Err(RuntimeError::new("runtime", "method Bytes.concat mengharapkan Bytes").with_span(span));
+    };
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    out.extend_from_slice(&a);
+    out.extend_from_slice(&b);
+    Ok(Value::Bytes(Rc::new(out)))
+}
+
+fn bytes_encode_hex(data: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(data.len() * 2);
+    for &b in data {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    s
+}
+
+fn bytes_encode_base64(data: &[u8], url_safe: bool) -> String {
+    const STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let alpha = if url_safe { URL } else { STD };
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8) | (data[i + 2] as u32);
+        out.push(alpha[((n >> 18) & 63) as usize] as char);
+        out.push(alpha[((n >> 12) & 63) as usize] as char);
+        out.push(alpha[((n >> 6) & 63) as usize] as char);
+        out.push(alpha[(n & 63) as usize] as char);
+        i += 3;
+    }
+    let rem = data.len() - i;
+    if rem == 1 {
+        let n = (data[i] as u32) << 16;
+        out.push(alpha[((n >> 18) & 63) as usize] as char);
+        out.push(alpha[((n >> 12) & 63) as usize] as char);
+        if !url_safe {
+            out.push('=');
+            out.push('=');
+        }
+    } else if rem == 2 {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8);
+        out.push(alpha[((n >> 18) & 63) as usize] as char);
+        out.push(alpha[((n >> 12) & 63) as usize] as char);
+        out.push(alpha[((n >> 6) & 63) as usize] as char);
+        if !url_safe {
+            out.push('=');
+        }
+    }
+    out
 }
 
 pub(super) fn apply_remove_method(
@@ -1193,9 +1417,10 @@ pub(super) fn eval_builtin_sync(
             Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
             Value::Map(m) => Ok(Value::Int(m.len() as i64)),
             Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
+            Value::Bytes(b) => Ok(Value::Int(b.len() as i64)),
             Value::Chan(ch) => Ok(Value::Int(ch.state.borrow().buf.len() as i64)),
             _ => Err(
-                RuntimeError::new("runtime", "len mengharapkan list, map, chan, atau str")
+                RuntimeError::new("runtime", "len mengharapkan list, map, chan, Bytes, atau str")
                     .with_span(span),
             ),
         },

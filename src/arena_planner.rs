@@ -61,7 +61,9 @@ fn instr_allocates_frame(instr: &IrInstr) -> bool {
         IrInstr::Binary { out_ty, region, .. } => {
             *region == ArenaRegion::Frame && matches!(out_ty, IrType::Tensor { .. } | IrType::Str)
         }
-        IrInstr::StrOp { out_ty, region, .. } | IrInstr::FsOp { out_ty, region, .. } => {
+        IrInstr::StrOp { out_ty, region, .. }
+        | IrInstr::FsOp { out_ty, region, .. }
+        | IrInstr::BytesOp { out_ty, region, .. } => {
             *region == ArenaRegion::Frame && matches!(out_ty, IrType::Str)
         }
         IrInstr::Call { ret_ty, region, .. } | IrInstr::CallMutSelf { ret_ty, region, .. } => {
@@ -76,6 +78,7 @@ fn var_needs_arena(ty: &IrType) -> bool {
         ty,
         IrType::Tensor { .. }
             | IrType::Str
+            | IrType::Bytes
             | IrType::List(_)
             | IrType::Map(_, _)
             | IrType::Schema(_)
@@ -144,6 +147,8 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
                 | IrInstr::ListPush { var, .. }
                 | IrInstr::MapSet { var, .. }
                 | IrInstr::MapRemove { var, .. }
+                | IrInstr::BytesSet { var, .. }
+                | IrInstr::BytesMutOp { var, .. }
                 | IrInstr::CallMutSelf { target_var: var, .. } => {
                     stored_arena_vars.insert(*var);
                 }
@@ -171,6 +176,8 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
                 | IrInstr::ListPush { var, .. }
                 | IrInstr::MapSet { var, .. }
                 | IrInstr::MapRemove { var, .. }
+                | IrInstr::BytesSet { var, .. }
+                | IrInstr::BytesMutOp { var, .. }
                 | IrInstr::CallMutSelf { target_var: var, .. }
                     if stored_arena_vars.contains(var) =>
                 {

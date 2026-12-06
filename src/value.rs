@@ -200,6 +200,7 @@ pub enum Value {
     Float(f32, Option<GradRef>),
     Bool(bool),
     Str(Rc<String>),
+    Bytes(Rc<Vec<u8>>),
     List(Rc<Vec<Value>>),
     Map(Rc<BTreeMap<MapKey, Value>>),
     Tensor(Rc<Tensor>),
@@ -244,6 +245,7 @@ impl fmt::Debug for Value {
             Value::Float(v, _) => write!(f, "Float({})", v),
             Value::Bool(v) => write!(f, "Bool({})", v),
             Value::Str(s) => write!(f, "Str({:?})", s),
+            Value::Bytes(b) => write!(f, "Bytes(len={})", b.len()),
             Value::List(xs) => write!(f, "List({:?})", xs),
             Value::Map(m) => write!(f, "Map({:?})", m),
             Value::Tensor(t) => write!(f, "Tensor({:?})", t.shape),
@@ -288,6 +290,7 @@ impl fmt::Display for Value {
             Value::Float(v, _) => write!(f, "{}", v),
             Value::Bool(v) => write!(f, "{}", v),
             Value::Str(s) => write!(f, "{}", s),
+            Value::Bytes(b) => write!(f, "Bytes({})", b.len()),
             Value::List(xs) => {
                 write!(f, "[")?;
                 for (i, item) in xs.iter().enumerate() {
@@ -414,6 +417,7 @@ impl PartialEq for Value {
             (Value::Float(a, _), Value::Float(b, _)) => a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Bytes(a), Value::Bytes(b)) => a == b,
             (Value::List(a), Value::List(b)) => a == b,
             (Value::Map(a), Value::Map(b)) => a == b,
             (Value::Tensor(a), Value::Tensor(b)) => a == b,

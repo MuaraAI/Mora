@@ -36,8 +36,23 @@ typedef struct {
     MoraMapBuf *buf;
 } MoraMap;
 
+typedef struct MoraBytesBuf {
+    size_t len;
+    size_t cap;
+    bool shared;
+    uint8_t *data;
+    struct MoraBytesBuf *alloc_next;
+} MoraBytesBuf;
+
+typedef struct {
+    MoraBytesBuf *buf;
+    size_t off;
+    size_t len;
+} MoraBytes;
+
 static MoraListBuf *g_mora_all_lists = NULL;
 static MoraMapBuf *g_mora_all_maps = NULL;
+static MoraBytesBuf *g_mora_all_bytes = NULL;
 static MoraRtMutex g_mora_sys_alloc_lock = MORA_RT_MUTEX_INIT;
 
 static void mora_sys_free(void) {
@@ -58,6 +73,14 @@ static void mora_sys_free(void) {
         mcur = mnxt;
     }
     g_mora_all_maps = NULL;
+    MoraBytesBuf *bcur = g_mora_all_bytes;
+    while (bcur) {
+        MoraBytesBuf *bnxt = bcur->alloc_next;
+        free(bcur->data);
+        free(bcur);
+        bcur = bnxt;
+    }
+    g_mora_all_bytes = NULL;
     for (size_t j = 0; j < g_mora_sys_arena.num_slabs; j++) {
         free(g_mora_sys_arena.slabs[j].buf);
     }
@@ -166,6 +189,463 @@ static void *mora_list_get_mut_ptr(MoraList *l, int64_t idx, size_t elem_size, v
 
 static int64_t mora_list_len(MoraList l) {
     return l.buf ? (int64_t)l.buf->len : 0;
+}
+
+static MoraBytesBuf *mora_bytes_buf_alloc(size_t len, size_t cap) {
+    MoraBytesBuf *b = (MoraBytesBuf *)malloc(sizeof(MoraBytesBuf));
+    if (!b) { fprintf(stderr, "mora native OOM (bytes buf)\n"); exit(1); }
+    b->len = len;
+    b->cap = cap;
+    b->shared = false;
+    b->data = cap > 0 ? (uint8_t *)calloc(cap, 1u) : NULL;
+    if (cap > 0 && !b->data) { fprintf(stderr, "mora native OOM (bytes data)\n"); exit(1); }
+    mora_rt_mutex_lock(&g_mora_sys_alloc_lock);
+    b->alloc_next = g_mora_all_bytes;
+    g_mora_all_bytes = b;
+    mora_rt_mutex_unlock(&g_mora_sys_alloc_lock);
+    return b;
+}
+
+static MoraBytes mora_bytes_from_raw(const uint8_t *data, size_t len) {
+    MoraBytes out;
+    out.buf = mora_bytes_buf_alloc(len, len);
+    out.off = 0u;
+    out.len = len;
+    if (len > 0 && data) {
+        memcpy(out.buf->data, data, len);
+    }
+    return out;
+}
+
+static void mora_bytes_ensure_unique(MoraBytes *b) {
+    if (!b->buf) {
+        b->buf = mora_bytes_buf_alloc(0u, 8u);
+        b->off = 0u;
+        b->len = 0u;
+        return;
+    }
+    if (!b->buf->shared && b->off == 0u && b->len == b->buf->len) {
+        return;
+    }
+    MoraBytesBuf *old = b->buf;
+    size_t cap = b->len > 0u ? b->len : 8u;
+    MoraBytesBuf *nb = mora_bytes_buf_alloc(b->len, cap);
+    if (b->len > 0u && old->data) {
+        memcpy(nb->data, old->data + b->off, b->len);
+    }
+    b->buf = nb;
+    b->off = 0u;
+}
+
+static MoraBytes mora_bytes_alloc(int64_t n) {
+    if (n < 0) {
+        fprintf(stderr, "error[E0401]: ukuran bytes.alloc tidak boleh negatif: %lld\n", (long long)n);
+        exit(1);
+    }
+    size_t len = (size_t)n;
+    MoraBytes out;
+    out.buf = mora_bytes_buf_alloc(len, len);
+    out.off = 0u;
+    out.len = len;
+    return out;
+}
+
+static MoraBytes mora_bytes_from_str(const char *s) {
+    const char *ss = s ? s : "";
+    size_t n = strlen(ss);
+    return mora_bytes_from_raw((const uint8_t *)ss, n);
+}
+
+static MoraBytes mora_bytes_from_list(MoraList l) {
+    size_t n = l.buf ? l.buf->len : 0u;
+    const int64_t *arr = (l.buf && l.buf->data) ? (const int64_t *)l.buf->data : NULL;
+    MoraBytes out;
+    out.buf = mora_bytes_buf_alloc(n, n);
+    out.off = 0u;
+    out.len = n;
+    for (size_t i = 0; i < n; i++) {
+        int64_t v = arr[i];
+        if (v < 0 || v > 255) {
+            fprintf(stderr, "error[E0401]: elemen bytes.from_list %lld di luar rentang 0..=255\n", (long long)v);
+            exit(1);
+        }
+        out.buf->data[i] = (uint8_t)v;
+    }
+    return out;
+}
+
+static int mora_hex_nibble(unsigned char c) {
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+    return -1;
+}
+
+static MoraBytes mora_bytes_from_hex(const char *s) {
+    const char *ss = s ? s : "";
+    size_t n = strlen(ss);
+    if ((n % 2u) != 0u) {
+        fprintf(stderr, "error[E0401]: panjang string hex harus genap, ditemukan %zu\n", n);
+        exit(1);
+    }
+    size_t out_len = n / 2u;
+    MoraBytes out;
+    out.buf = mora_bytes_buf_alloc(out_len, out_len);
+    out.off = 0u;
+    out.len = out_len;
+    for (size_t i = 0; i < out_len; i++) {
+        int hi = mora_hex_nibble((unsigned char)ss[i * 2u]);
+        int lo = mora_hex_nibble((unsigned char)ss[i * 2u + 1u]);
+        if (hi < 0 || lo < 0) {
+            fprintf(stderr, "error[E0401]: karakter hex tidak valid pada bytes.from_hex\n");
+            exit(1);
+        }
+        out.buf->data[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return out;
+}
+
+static int mora_b64_val(unsigned char c, bool url_safe) {
+    if (c >= 'A' && c <= 'Z') return (int)(c - 'A');
+    if (c >= 'a' && c <= 'z') return (int)(c - 'a' + 26);
+    if (c >= '0' && c <= '9') return (int)(c - '0' + 52);
+    if (!url_safe) {
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+    } else {
+        if (c == '-') return 62;
+        if (c == '_') return 63;
+    }
+    return -1;
+}
+
+static MoraBytes mora_bytes_from_base64(const char *s, bool url_safe) {
+    const char *ss = s ? s : "";
+    size_t raw_len = strlen(ss);
+    uint8_t *clean = raw_len > 0 ? (uint8_t *)malloc(raw_len) : NULL;
+    if (raw_len > 0 && !clean) { fprintf(stderr, "mora native OOM (b64 clean)\n"); exit(1); }
+    size_t clen = 0u;
+    for (size_t i = 0; i < raw_len; i++) {
+        unsigned char b = (unsigned char)ss[i];
+        if (b != '\r' && b != '\n') clean[clen++] = b;
+    }
+    if (clen == 0u) {
+        free(clean);
+        return mora_bytes_from_raw(NULL, 0u);
+    }
+    size_t pad = 0u;
+    while (pad < clen && clean[clen - 1u - pad] == '=') {
+        pad++;
+    }
+    if (pad > 2u || (url_safe && pad > 0u && (clen % 4u) != 0u)) {
+        free(clean);
+        fprintf(stderr, "error[E0401]: padding base64 tidak valid\n");
+        exit(1);
+    }
+    size_t data_len = clen - pad;
+    for (size_t i = 0; i < data_len; i++) {
+        if (clean[i] == '=') {
+            free(clean);
+            fprintf(stderr, "error[E0401]: karakter '=' base64 tidak pada posisi akhir\n");
+            exit(1);
+        }
+    }
+    if (!url_safe && (clen % 4u) != 0u) {
+        free(clean);
+        fprintf(stderr, "error[E0401]: panjang string base64 harus kelipatan 4\n");
+        exit(1);
+    }
+    size_t rem = data_len % 4u;
+    if (rem == 1u) {
+        free(clean);
+        fprintf(stderr, "error[E0401]: panjang string base64 tidak valid\n");
+        exit(1);
+    }
+    uint8_t *vals = (uint8_t *)malloc(data_len);
+    if (!vals) { free(clean); fprintf(stderr, "mora native OOM (b64 vals)\n"); exit(1); }
+    for (size_t i = 0; i < data_len; i++) {
+        int v = mora_b64_val(clean[i], url_safe);
+        if (v < 0) {
+            unsigned char bad = clean[i];
+            free(vals);
+            free(clean);
+            fprintf(stderr, "error[E0401]: karakter base64 tidak valid: '%c'\n", (char)bad);
+            exit(1);
+        }
+        vals[i] = (uint8_t)v;
+    }
+    free(clean);
+    size_t max_out = (data_len / 4u) * 3u + (rem == 2u ? 1u : (rem == 3u ? 2u : 0u));
+    MoraBytes out;
+    out.buf = mora_bytes_buf_alloc(max_out, max_out);
+    out.off = 0u;
+    out.len = max_out;
+    size_t oi = 0u;
+    size_t i = 0u;
+    while (i + 4u <= data_len) {
+        uint32_t n = ((uint32_t)vals[i] << 18) | ((uint32_t)vals[i + 1u] << 12) | ((uint32_t)vals[i + 2u] << 6) | (uint32_t)vals[i + 3u];
+        out.buf->data[oi++] = (uint8_t)((n >> 16) & 255u);
+        out.buf->data[oi++] = (uint8_t)((n >> 8) & 255u);
+        out.buf->data[oi++] = (uint8_t)(n & 255u);
+        i += 4u;
+    }
+    if (rem == 2u) {
+        uint32_t n = ((uint32_t)vals[i] << 18) | ((uint32_t)vals[i + 1u] << 12);
+        out.buf->data[oi++] = (uint8_t)((n >> 16) & 255u);
+    } else if (rem == 3u) {
+        uint32_t n = ((uint32_t)vals[i] << 18) | ((uint32_t)vals[i + 1u] << 12) | ((uint32_t)vals[i + 2u] << 6);
+        out.buf->data[oi++] = (uint8_t)((n >> 16) & 255u);
+        out.buf->data[oi++] = (uint8_t)((n >> 8) & 255u);
+    }
+    free(vals);
+    return out;
+}
+
+static int64_t mora_bytes_len(MoraBytes b) {
+    return (int64_t)b.len;
+}
+
+static int64_t mora_bytes_index(MoraBytes b, int64_t idx) {
+    if (idx < 0 || (size_t)idx >= b.len || !b.buf || !b.buf->data) {
+        fprintf(stderr, "error[E0401]: indeks Bytes %lld di luar batas untuk panjang %zu\n", (long long)idx, b.len);
+        exit(1);
+    }
+    return (int64_t)b.buf->data[b.off + (size_t)idx];
+}
+
+static bool mora_bytes_try_get(MoraBytes b, int64_t idx, int64_t *out_val) {
+    if (idx < 0 || (size_t)idx >= b.len || !b.buf || !b.buf->data) {
+        return false;
+    }
+    *out_val = (int64_t)b.buf->data[b.off + (size_t)idx];
+    return true;
+}
+
+static MoraBytes mora_bytes_slice(MoraBytes b, int64_t start, int64_t end) {
+    if (start < 0 || end < start || (size_t)end > b.len) {
+        fprintf(stderr, "error[E0401]: rentang slice %lld..%lld tidak valid untuk Bytes panjang %zu\n", (long long)start, (long long)end, b.len);
+        exit(1);
+    }
+    if (b.buf) {
+        b.buf->shared = true;
+    }
+    MoraBytes out;
+    out.buf = b.buf;
+    out.off = b.off + (size_t)start;
+    out.len = (size_t)(end - start);
+    return out;
+}
+
+static MoraBytes mora_bytes_concat(MoraBytes a, MoraBytes b) {
+    size_t total = a.len + b.len;
+    MoraBytes out;
+    out.buf = mora_bytes_buf_alloc(total, total);
+    out.off = 0u;
+    out.len = total;
+    if (a.len > 0u && a.buf && a.buf->data) {
+        memcpy(out.buf->data, a.buf->data + a.off, a.len);
+    }
+    if (b.len > 0u && b.buf && b.buf->data) {
+        memcpy(out.buf->data + a.len, b.buf->data + b.off, b.len);
+    }
+    return out;
+}
+
+static void mora_bytes_set(MoraBytes *b, int64_t idx, int64_t val) {
+    if (val < 0 || val > 255) {
+        fprintf(stderr, "error[E0401]: nilai byte %lld di luar rentang 0..=255\n", (long long)val);
+        exit(1);
+    }
+    if (idx < 0 || (size_t)idx >= b->len) {
+        fprintf(stderr, "error[E0401]: indeks Bytes %lld di luar batas untuk panjang %zu\n", (long long)idx, b->len);
+        exit(1);
+    }
+    mora_bytes_ensure_unique(b);
+    b->buf->data[(size_t)idx] = (uint8_t)val;
+}
+
+static void mora_bytes_push(MoraBytes *b, int64_t val) {
+    if (val < 0 || val > 255) {
+        fprintf(stderr, "error[E0401]: nilai byte %lld di luar rentang 0..=255\n", (long long)val);
+        exit(1);
+    }
+    mora_bytes_ensure_unique(b);
+    MoraBytesBuf *buf = b->buf;
+    if (buf->len >= buf->cap) {
+        size_t new_cap = buf->cap == 0u ? 8u : buf->cap * 2u;
+        uint8_t *nd = (uint8_t *)realloc(buf->data, new_cap);
+        if (!nd) { fprintf(stderr, "mora native OOM (bytes push)\n"); exit(1); }
+        buf->data = nd;
+        buf->cap = new_cap;
+    }
+    buf->data[buf->len++] = (uint8_t)val;
+    b->len = buf->len;
+}
+
+static void mora_bytes_append(MoraBytes *b, MoraBytes other) {
+    if (!b || other.len == 0u || !other.buf || !other.buf->data) return;
+    if (b->buf && other.buf == b->buf) {
+        b->buf->shared = true;
+    }
+    size_t old_len = b->len;
+    size_t add_len = other.len;
+    MoraBytesBuf *src_buf = other.buf;
+    size_t src_off = other.off;
+    mora_bytes_ensure_unique(b);
+    MoraBytesBuf *dst = b->buf;
+    size_t need = old_len + add_len;
+    if (need > dst->cap) {
+        size_t new_cap = dst->cap == 0u ? 8u : dst->cap;
+        while (new_cap < need) new_cap *= 2u;
+        uint8_t *nd = (uint8_t *)realloc(dst->data, new_cap);
+        if (!nd) { fprintf(stderr, "mora native OOM (bytes append)\n"); exit(1); }
+        dst->data = nd;
+        dst->cap = new_cap;
+    }
+    memcpy(dst->data + old_len, src_buf->data + src_off, add_len);
+    dst->len = need;
+    b->len = need;
+}
+
+static void mora_bytes_clear(MoraBytes *b) {
+    if (!b) return;
+    mora_bytes_ensure_unique(b);
+    b->buf->len = 0u;
+    b->off = 0u;
+    b->len = 0u;
+}
+
+static bool mora_bytes_eq(MoraBytes a, MoraBytes b) {
+    if (a.len != b.len) return false;
+    if (a.len == 0u) return true;
+    if (!a.buf || !b.buf || !a.buf->data || !b.buf->data) return false;
+    return memcmp(a.buf->data + a.off, b.buf->data + b.off, a.len) == 0;
+}
+
+static bool mora_bytes_valid_utf8(const uint8_t *p, size_t n) {
+    size_t i = 0u;
+    while (i < n) {
+        uint8_t b0 = p[i];
+        if (b0 <= 0x7Fu) {
+            i += 1u;
+        } else if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            if (i + 1u >= n) return false;
+            uint8_t b1 = p[i + 1u];
+            if (b1 < 0x80u || b1 > 0xBFu) return false;
+            i += 2u;
+        } else if (b0 == 0xE0u) {
+            if (i + 2u >= n) return false;
+            uint8_t b1 = p[i + 1u], b2 = p[i + 2u];
+            if (b1 < 0xA0u || b1 > 0xBFu || b2 < 0x80u || b2 > 0xBFu) return false;
+            i += 3u;
+        } else if ((b0 >= 0xE1u && b0 <= 0xECu) || b0 == 0xEEu || b0 == 0xEFu) {
+            if (i + 2u >= n) return false;
+            uint8_t b1 = p[i + 1u], b2 = p[i + 2u];
+            if (b1 < 0x80u || b1 > 0xBFu || b2 < 0x80u || b2 > 0xBFu) return false;
+            i += 3u;
+        } else if (b0 == 0xEDu) {
+            if (i + 2u >= n) return false;
+            uint8_t b1 = p[i + 1u], b2 = p[i + 2u];
+            if (b1 < 0x80u || b1 > 0x9Fu || b2 < 0x80u || b2 > 0xBFu) return false;
+            i += 3u;
+        } else if (b0 == 0xF0u) {
+            if (i + 3u >= n) return false;
+            uint8_t b1 = p[i + 1u], b2 = p[i + 2u], b3 = p[i + 3u];
+            if (b1 < 0x90u || b1 > 0xBFu || b2 < 0x80u || b2 > 0xBFu || b3 < 0x80u || b3 > 0xBFu) return false;
+            i += 4u;
+        } else if (b0 >= 0xF1u && b0 <= 0xF3u) {
+            if (i + 3u >= n) return false;
+            uint8_t b1 = p[i + 1u], b2 = p[i + 2u], b3 = p[i + 3u];
+            if (b1 < 0x80u || b1 > 0xBFu || b2 < 0x80u || b2 > 0xBFu || b3 < 0x80u || b3 > 0xBFu) return false;
+            i += 4u;
+        } else if (b0 == 0xF4u) {
+            if (i + 3u >= n) return false;
+            uint8_t b1 = p[i + 1u], b2 = p[i + 2u], b3 = p[i + 3u];
+            if (b1 < 0x80u || b1 > 0x8Fu || b2 < 0x80u || b2 > 0xBFu || b3 < 0x80u || b3 > 0xBFu) return false;
+            i += 4u;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+static const char *mora_bytes_to_str(MoraArena *a, MoraBytes b) {
+    const uint8_t *p = (b.len > 0u && b.buf && b.buf->data) ? (b.buf->data + b.off) : NULL;
+    if (b.len > 0u && !mora_bytes_valid_utf8(p, b.len)) {
+        fprintf(stderr, "error[E0401]: Bytes bukan UTF-8 yang valid\n");
+        exit(1);
+    }
+    char *out = (char *)mora_arena_alloc(a, b.len + 1u);
+    if (b.len > 0u && p) {
+        memcpy(out, p, b.len);
+    }
+    out[b.len] = '\0';
+    return out;
+}
+
+static const char *mora_bytes_to_hex(MoraArena *a, MoraBytes b) {
+    static const char HEX[] = "0123456789abcdef";
+    const uint8_t *p = (b.len > 0u && b.buf && b.buf->data) ? (b.buf->data + b.off) : NULL;
+    char *out = (char *)mora_arena_alloc(a, b.len * 2u + 1u);
+    for (size_t i = 0; i < b.len; i++) {
+        uint8_t byte = p[i];
+        out[i * 2u] = HEX[(byte >> 4) & 0x0Fu];
+        out[i * 2u + 1u] = HEX[byte & 0x0Fu];
+    }
+    out[b.len * 2u] = '\0';
+    return out;
+}
+
+static const char *mora_bytes_to_base64(MoraArena *a, MoraBytes b, bool url_safe) {
+    static const char STD[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    static const char URL[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const char *alpha = url_safe ? URL : STD;
+    const uint8_t *p = (b.len > 0u && b.buf && b.buf->data) ? (b.buf->data + b.off) : NULL;
+    size_t max_len = ((b.len + 2u) / 3u) * 4u;
+    char *out = (char *)mora_arena_alloc(a, max_len + 1u);
+    size_t oi = 0u;
+    size_t i = 0u;
+    while (i + 3u <= b.len) {
+        uint32_t n = ((uint32_t)p[i] << 16) | ((uint32_t)p[i + 1u] << 8) | (uint32_t)p[i + 2u];
+        out[oi++] = alpha[(n >> 18) & 63u];
+        out[oi++] = alpha[(n >> 12) & 63u];
+        out[oi++] = alpha[(n >> 6) & 63u];
+        out[oi++] = alpha[n & 63u];
+        i += 3u;
+    }
+    size_t rem = b.len - i;
+    if (rem == 1u) {
+        uint32_t n = (uint32_t)p[i] << 16;
+        out[oi++] = alpha[(n >> 18) & 63u];
+        out[oi++] = alpha[(n >> 12) & 63u];
+        if (!url_safe) {
+            out[oi++] = '=';
+            out[oi++] = '=';
+        }
+    } else if (rem == 2u) {
+        uint32_t n = ((uint32_t)p[i] << 16) | ((uint32_t)p[i + 1u] << 8);
+        out[oi++] = alpha[(n >> 18) & 63u];
+        out[oi++] = alpha[(n >> 12) & 63u];
+        out[oi++] = alpha[(n >> 6) & 63u];
+        if (!url_safe) {
+            out[oi++] = '=';
+        }
+    }
+    out[oi] = '\0';
+    return out;
+}
+
+static MoraList mora_bytes_to_list(MoraBytes b) {
+    MoraList out = mora_list_new(sizeof(int64_t), b.len);
+    if (b.len > 0u && b.buf && b.buf->data) {
+        int64_t *arr = (int64_t *)out.buf->data;
+        const uint8_t *p = b.buf->data + b.off;
+        for (size_t i = 0; i < b.len; i++) {
+            arr[i] = (int64_t)p[i];
+        }
+    }
+    return out;
 }
 
 static MoraList mora_shape_to_list(MoraShape s) {

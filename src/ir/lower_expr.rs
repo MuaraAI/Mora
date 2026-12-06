@@ -439,6 +439,17 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     });
                     return (dst, Type::I64);
                 }
+                if matches!(obj_ty, Type::Bytes) {
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::BytesOp {
+                        dst,
+                        op: BytesOpKind::Index,
+                        args: vec![obj_reg, idx_reg],
+                        out_ty: IrType::I64,
+                        region: ArenaRegion::Frame,
+                    });
+                    return (dst, Type::I64);
+                }
                 if let Type::List(elem_ty) = obj_ty {
                     let elem_ir = self.parent.type_to_ir(&elem_ty, expr.span);
                     let dst = self.alloc_reg();
@@ -686,6 +697,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     dst: none_r,
                     inner_ty: ret_inner_ir,
                 });
+                self.emit_defers_down_to(0);
                 self.instrs
                     .push(IrInstr::Return(Some((none_r, ret_opt_ir))));
                 self.instrs.push(IrInstr::Label(ok_lbl));
@@ -748,6 +760,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     ok_ty: ret_ok_ir,
                     err_ty: ret_err_ir,
                 });
+                self.emit_defers_down_to(0);
                 self.instrs
                     .push(IrInstr::Return(Some((ret_err_r, ret_res_ir))));
                 self.instrs.push(IrInstr::Label(ok_lbl));
@@ -1212,6 +1225,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             next_loop: 0,
             locals: Vec::new(),
             scopes: vec![HashMap::new()],
+            defer_scopes: Vec::new(),
             loop_stack: Vec::new(),
             instrs: Vec::new(),
             sig_syms: HashMap::new(),

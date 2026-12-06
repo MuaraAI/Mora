@@ -13,6 +13,7 @@ use super::Lowerer;
 pub(super) struct LoopTargets {
     cont: LabelId,
     exit: LabelId,
+    defer_depth: usize,
 }
 
 #[derive(Clone)]
@@ -30,6 +31,7 @@ pub(super) struct FnLowerer<'a, 'b> {
     pub(super) next_loop: usize,
     pub(super) locals: Vec<IrVar>,
     pub(super) scopes: Vec<HashMap<String, VarInfo>>,
+    pub(super) defer_scopes: Vec<Vec<Block>>,
     pub(super) loop_stack: Vec<LoopTargets>,
     pub(super) instrs: Vec<IrInstr>,
     pub(super) sig_syms: HashMap<String, Dim>,
@@ -194,12 +196,33 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         None
     }
 
+    pub(super) fn emit_defers_down_to(&mut self, target_depth: usize) {
+        if self.defer_scopes.len() <= target_depth {
+            return;
+        }
+        let frames: Vec<Vec<Block>> = self.defer_scopes[target_depth..].to_vec();
+        for frame in frames.into_iter().rev() {
+            for d in frame.into_iter().rev() {
+                self.lower_block(&d, true);
+            }
+        }
+    }
+
     pub(super) fn lower_block(&mut self, block: &Block, push_scope: bool) {
         if push_scope {
             self.scopes.push(HashMap::new());
         }
+        self.defer_scopes.push(Vec::new());
         for stmt in &block.stmts {
             self.lower_stmt(stmt);
+        }
+        let my_defers = self.defer_scopes.pop().unwrap_or_default();
+        if !my_defers.is_empty()
+            && !matches!(self.instrs.last(), Some(IrInstr::Return(_) | IrInstr::Jump(_)))
+        {
+            for d in my_defers.into_iter().rev() {
+                self.lower_block(&d, true);
+            }
         }
         if push_scope {
             self.scopes.pop();
@@ -212,6 +235,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             TypeAnn::F32(_) => Type::F32,
             TypeAnn::Bool(_) => Type::Bool,
             TypeAnn::Str(_) => Type::Str,
+            TypeAnn::Bytes(_) => Type::Bytes,
             TypeAnn::Request(_) => Type::Request,
             TypeAnn::Response(_) => Type::Response,
             TypeAnn::ProcResult(_) => Type::ProcResult,
@@ -377,6 +401,14 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                         elem_ty: elem_ir,
                                     });
                                 }
+                                Type::Bytes => {
+                                    self.instrs.push(IrInstr::BytesSet {
+                                        var: var_id,
+                                        path: steps,
+                                        idx: idx_r,
+                                        val: val_r,
+                                    });
+                                }
                                 _ => {
                                     let elem_ir = self.parent.type_to_ir(&val_ty, *span);
                                     self.instrs.push(IrInstr::ListSet {
@@ -523,7 +555,12 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     target: exit,
                 });
 
-                self.loop_stack.push(LoopTargets { cont, exit });
+                let defer_depth = self.defer_scopes.len();
+                self.loop_stack.push(LoopTargets {
+                    cont,
+                    exit,
+                    defer_depth,
+                });
                 self.lower_block(body, false);
                 self.loop_stack.pop();
 
@@ -578,7 +615,12 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     target: exit,
                 });
 
-                self.loop_stack.push(LoopTargets { cont: header, exit });
+                let defer_depth = self.defer_scopes.len();
+                self.loop_stack.push(LoopTargets {
+                    cont: header,
+                    exit,
+                    defer_depth,
+                });
                 self.lower_block(body, true);
                 self.loop_stack.pop();
 
@@ -703,7 +745,12 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     ty: elem_ir_ty,
                 });
 
-                self.loop_stack.push(LoopTargets { cont, exit });
+                let defer_depth = self.defer_scopes.len();
+                self.loop_stack.push(LoopTargets {
+                    cont,
+                    exit,
+                    defer_depth,
+                });
                 self.lower_block(body, false);
                 self.loop_stack.pop();
 
@@ -740,14 +787,21 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             Stmt::TryCatch { span, .. } => {
                 self.parent.unsupported(*span, "try / catch");
             }
+            Stmt::Defer { body, .. } => {
+                if let Some(frame) = self.defer_scopes.last_mut() {
+                    frame.push(body.clone());
+                }
+            }
             Stmt::Break(_) => {
-                if let Some(t) = self.loop_stack.last() {
-                    self.instrs.push(IrInstr::Jump(t.exit));
+                if let Some(t) = self.loop_stack.last().map(|t| (t.exit, t.defer_depth)) {
+                    self.emit_defers_down_to(t.1);
+                    self.instrs.push(IrInstr::Jump(t.0));
                 }
             }
             Stmt::Continue(_) => {
-                if let Some(t) = self.loop_stack.last() {
-                    self.instrs.push(IrInstr::Jump(t.cont));
+                if let Some(t) = self.loop_stack.last().map(|t| (t.cont, t.defer_depth)) {
+                    self.emit_defers_down_to(t.1);
+                    self.instrs.push(IrInstr::Jump(t.0));
                 }
             }
             Stmt::Return(expr_opt, span) => {
@@ -756,8 +810,10 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     let (mut r, ty) = self.lower_expr_expected(e, Some(&expected_ret));
                     r = self.coerce_shape_to_list(r);
                     let ir_ty = self.parent.type_to_ir(&ty, *span);
+                    self.emit_defers_down_to(0);
                     self.instrs.push(IrInstr::Return(Some((r, ir_ty))));
                 } else {
+                    self.emit_defers_down_to(0);
                     self.instrs.push(IrInstr::Return(None));
                 }
             }

@@ -97,6 +97,7 @@ struct Checker<'a> {
     method_receivers: HashMap<String, SelfKind>,
     fn_sig_syms: HashMap<String, HashSet<String>>,
     current_impl_target: Option<String>,
+    in_defer: bool,
     resolved_type_args: HashMap<(usize, usize), Type>,
     ident_types: HashMap<(usize, usize), Type>,
     ident_defs: HashMap<(usize, usize), Span>,
@@ -114,6 +115,7 @@ impl<'a> Checker<'a> {
             method_receivers: HashMap::new(),
             fn_sig_syms: HashMap::new(),
             current_impl_target: None,
+            in_defer: false,
             resolved_type_args: HashMap::new(),
             ident_types: HashMap::new(),
             ident_defs: HashMap::new(),
@@ -233,9 +235,11 @@ impl<'a> Checker<'a> {
                 | "chan"
                 | "unix"
                 | "ffi"
+                | "bytes"
                 | "i64"
                 | "f32"
                 | "bool"
+                | "Bytes"
                 | "list"
                 | "map"
                 | "Option"
@@ -889,6 +893,7 @@ impl<'a> Checker<'a> {
             TypeAnn::F32(_) => Some(Type::F32),
             TypeAnn::Bool(_) => Some(Type::Bool),
             TypeAnn::Str(_) => Some(Type::Str),
+            TypeAnn::Bytes(_) => Some(Type::Bytes),
             TypeAnn::Ptr(_) => Some(Type::Ptr),
             TypeAnn::Request(sp)
             | TypeAnn::Response(sp)
@@ -954,6 +959,7 @@ impl<'a> Checker<'a> {
             TypeAnn::F32(_) => Some(Type::F32),
             TypeAnn::Bool(_) => Some(Type::Bool),
             TypeAnn::Str(_) => Some(Type::Str),
+            TypeAnn::Bytes(_) => Some(Type::Bytes),
             TypeAnn::Request(_) => Some(Type::Request),
             TypeAnn::Response(_) => Some(Type::Response),
             TypeAnn::ProcResult(_) => Some(Type::ProcResult),
@@ -1009,6 +1015,7 @@ impl<'a> Checker<'a> {
             TypeAnn::F32(_) => Some(Type::F32),
             TypeAnn::Bool(_) => Some(Type::Bool),
             TypeAnn::Str(_) => Some(Type::Str),
+            TypeAnn::Bytes(_) => Some(Type::Bytes),
             TypeAnn::Request(_) => Some(Type::Request),
             TypeAnn::Response(_) => Some(Type::Response),
             TypeAnn::ProcResult(_) => Some(Type::ProcResult),
@@ -1065,6 +1072,7 @@ impl<'a> Checker<'a> {
             TypeAnn::F32(_) => Some(Type::F32),
             TypeAnn::Bool(_) => Some(Type::Bool),
             TypeAnn::Str(_) => Some(Type::Str),
+            TypeAnn::Bytes(_) => Some(Type::Bytes),
             TypeAnn::Request(_) => Some(Type::Request),
             TypeAnn::Response(_) => Some(Type::Response),
             TypeAnn::ProcResult(_) => Some(Type::ProcResult),
@@ -1349,6 +1357,7 @@ impl<'a> Checker<'a> {
                 "f32" => Type::F32,
                 "bool" => Type::Bool,
                 "str" => Type::Str,
+                "Bytes" => Type::Bytes,
                 "Request" => Type::Request,
                 "Response" => Type::Response,
                 "ProcResult" => Type::ProcResult,

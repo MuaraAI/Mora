@@ -39,6 +39,8 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "UnixListener" => Some("```mora\nUnixListener\n```\nUnix domain socket listener returned by `unix.listen(path, [mode])` with `.accept([timeout_ms]) -> Option[UnixStream]`, `.close()`, `.path()`."),
         "UnixStream" => Some("```mora\nUnixStream\n```\nConnected Unix domain socket stream with `.read_line([timeout_ms]) -> Option[str]`, `.write(s)`, `.write_line(s)`, `.close()`, `.path()`."),
         "Ptr" => Some("```mora\nPtr\n```\nOpaque C pointer (`void *`) for `extern fn` FFI handles and `ffi.callback(...)` trampolines."),
+        "Bytes" => Some("```mora\nBytes\n```\nZero-copy CoW byte buffer/slice type. Constructors: `bytes.alloc`, `bytes.from_str`, `bytes.from_list`, `bytes.from_hex`, `bytes.from_base64`, `bytes.from_base64url`. Methods: `.len()`, `.get(i)`, `.slice(s, e)`, `.concat(b)`, `.push(byte)`, `.append(b)`, `.clear()`, `.to_str()`, `.to_hex()`, `.to_base64()`, `.to_base64url()`, `.to_list()`."),
+        "defer" => Some("```mora\ndefer expr  |  defer { ... }\n```\nSchedules cleanup to execute in LIFO order when the surrounding lexical block exits (normal fallthrough, `return`, `break`, `continue`, or `?`)."),
         "chan" => Some("```mora\nchan[T]\n```\nTyped FIFO channel created with `chan([cap])` or `chan.new(T, [cap])`. Methods: `.send(v)`, `.try_send(v)`, `.recv([timeout_ms])`, `.try_recv()`, `.close()`, `.is_closed()`, `.len()`."),
         "select" => Some("```mora\nselect { ch.recv() => msg { ... }, proc.read_line() => line { ... }, timeout(ms) => { ... }, default => { ... } }\n```\nFair multiplexed wait over channels, child process stdout/stderr pipes, timeouts, and optional `default`."),
         "llm" => Some("`llm` namespace: `llm.ask`, `llm.stream`, `llm.embed`, `llm.embed_one`, `llm.chat`."),
@@ -47,7 +49,8 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "http" => Some("`http` namespace: `http.get`, `http.post`, `http.get_json`, `http.request`, `http.sse`, `http.serve`, `http.text`, `http.json`, `http.response`, `http.query_param`."),
         "json" => Some("`json` namespace: `json.parse(raw, Type)`, `json.stringify(val)`."),
         "toml" => Some("`toml` namespace: `toml.parse(raw, Type)`."),
-        "fs" => Some("`fs` namespace: `fs.read`, `fs.write`, `fs.exists`, `fs.list_dir`, `fs.mkdir`, `fs.remove`, `fs.is_dir`."),
+        "fs" => Some("`fs` namespace: `fs.read`, `fs.write`, `fs.read_bytes`, `fs.write_bytes`, `fs.exists`, `fs.list_dir`, `fs.mkdir`, `fs.remove`, `fs.is_dir`."),
+        "bytes" => Some("`bytes` namespace: `bytes.alloc`, `bytes.from_str`, `bytes.from_list`, `bytes.from_hex`, `bytes.from_base64`, `bytes.from_base64url`."),
         "env" => Some("`env` namespace: `env.get`, `env.get_or`."),
         "gguf" => Some("`gguf` namespace: `gguf.load`, `gguf.meta`, `gguf.tensors`, `gguf.save`, `gguf.set_meta`."),
         "autograd" => Some("`autograd` namespace: `autograd.reset`, `autograd.track`, `autograd.detach`, `autograd.backward`, `autograd.grad`."),
@@ -80,6 +83,14 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("gguf", "set_meta") => Some("```mora\ngguf.set_meta(path: str, key: str, value: str) -> void\n```"),
         ("fs", "read") => Some("```mora\nfs.read(path: str) -> str\n```"),
         ("fs", "write") => Some("```mora\nfs.write(path: str, content: str) -> void\n```"),
+        ("fs", "read_bytes") => Some("```mora\nfs.read_bytes(path: str) -> Bytes\n```"),
+        ("fs", "write_bytes") => Some("```mora\nfs.write_bytes(path: str, data: Bytes) -> void\n```"),
+        ("bytes", "alloc") => Some("```mora\nbytes.alloc(n: i64) -> Bytes\n```"),
+        ("bytes", "from_str") => Some("```mora\nbytes.from_str(s: str) -> Bytes\n```"),
+        ("bytes", "from_list") => Some("```mora\nbytes.from_list(xs: list[i64]) -> Bytes\n```"),
+        ("bytes", "from_hex") => Some("```mora\nbytes.from_hex(s: str) -> Bytes\n```"),
+        ("bytes", "from_base64") => Some("```mora\nbytes.from_base64(s: str) -> Bytes\n```"),
+        ("bytes", "from_base64url") => Some("```mora\nbytes.from_base64url(s: str) -> Bytes\n```"),
         ("fs", "exists") => Some("```mora\nfs.exists(path: str) -> bool\n```"),
         ("fs", "list_dir") => Some("```mora\nfs.list_dir(path: str) -> list[str]\n```"),
         ("fs", "mkdir") => Some("```mora\nfs.mkdir(path: str) -> void\n```"),
@@ -189,11 +200,21 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
         "fs" => vec![
             ("read", "fs.read(path) -> str"),
             ("write", "fs.write(path, content) -> void"),
+            ("read_bytes", "fs.read_bytes(path) -> Bytes"),
+            ("write_bytes", "fs.write_bytes(path, data) -> void"),
             ("exists", "fs.exists(path) -> bool"),
             ("list_dir", "fs.list_dir(path) -> list[str]"),
             ("mkdir", "fs.mkdir(path) -> void"),
             ("remove", "fs.remove(path) -> void"),
             ("is_dir", "fs.is_dir(path) -> bool"),
+        ],
+        "bytes" => vec![
+            ("alloc", "bytes.alloc(n) -> Bytes"),
+            ("from_str", "bytes.from_str(s) -> Bytes"),
+            ("from_list", "bytes.from_list(xs) -> Bytes"),
+            ("from_hex", "bytes.from_hex(s) -> Bytes"),
+            ("from_base64", "bytes.from_base64(s) -> Bytes"),
+            ("from_base64url", "bytes.from_base64url(s) -> Bytes"),
         ],
         "str" => vec![
             ("split", "str.split(text, sep) -> list[str]"),
@@ -331,6 +352,7 @@ pub(super) fn is_keyword_or_primitive(name: &str) -> bool {
             | "select"
             | "try"
             | "catch"
+            | "defer"
             | "spawn"
             | "true"
             | "false"
@@ -339,6 +361,7 @@ pub(super) fn is_keyword_or_primitive(name: &str) -> bool {
             | "i64"
             | "bool"
             | "str"
+            | "Bytes"
             | "list"
             | "map"
             | "Option"
@@ -369,6 +392,7 @@ pub(super) fn is_builtin_namespace(name: &str) -> bool {
             | "json"
             | "toml"
             | "fs"
+            | "bytes"
             | "env"
             | "gguf"
             | "autograd"

@@ -839,6 +839,49 @@ impl fmt::Display for IrInstr {
                 };
                 write!(f, "{} = {}({}, {}) [{}]", dst, kind, method, url, region)
             }
+            IrInstr::BytesOp {
+                dst,
+                op,
+                args,
+                out_ty,
+                region,
+            } => {
+                let a: Vec<String> = args.iter().map(|r| r.to_string()).collect();
+                write!(
+                    f,
+                    "{} = BYTES_{}({}) -> {} [{}]",
+                    dst,
+                    op,
+                    a.join(", "),
+                    out_ty,
+                    region
+                )
+            }
+            IrInstr::BytesSet { var, path, idx, val } => {
+                let p: Vec<String> = path
+                    .iter()
+                    .map(|s| match s {
+                        IrLValueStep::Field { field, .. } => format!(".{}", field),
+                        IrLValueStep::Index { idx: ir, .. } => format!("[{}]", ir),
+                        IrLValueStep::MapIndex { key: kr, .. } => format!("[{}]", kr),
+                    })
+                    .collect();
+                write!(f, "BYTES_SET {}{}[{}] = {}", var, p.join(""), idx, val)
+            }
+            IrInstr::BytesMutOp { var, path, op, arg } => {
+                let p: Vec<String> = path
+                    .iter()
+                    .map(|s| match s {
+                        IrLValueStep::Field { field, .. } => format!(".{}", field),
+                        IrLValueStep::Index { idx: ir, .. } => format!("[{}]", ir),
+                        IrLValueStep::MapIndex { key: kr, .. } => format!("[{}]", kr),
+                    })
+                    .collect();
+                match arg {
+                    Some(a) => write!(f, "BYTES_{}({}{}, {})", op, var, p.join(""), a),
+                    None => write!(f, "BYTES_{}({}{})", op, var, p.join("")),
+                }
+            }
             IrInstr::Print { src, ty } => write!(f, "PRINT {} : {}", src, ty),
             IrInstr::LoopStart { id, .. } => write!(f, "LOOP_START #{}", id),
             IrInstr::LoopEnd { id } => write!(f, "LOOP_END #{}", id),

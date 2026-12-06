@@ -288,6 +288,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             let (op, out_sem) = match member {
                                 "read" => (FsOpKind::Read, Type::Str),
                                 "write" => (FsOpKind::Write, Type::Void),
+                                "read_bytes" => (FsOpKind::ReadBytes, Type::Bytes),
+                                "write_bytes" => (FsOpKind::WriteBytes, Type::Void),
                                 "exists" => (FsOpKind::Exists, Type::Bool),
                                 "list_dir" => (FsOpKind::ListDir, str_list_ty),
                                 "mkdir" => (FsOpKind::Mkdir, Type::Void),
@@ -313,6 +315,36 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 region: ArenaRegion::Frame,
                             });
                             return (dst, out_sem);
+                        }
+                        ("bytes", member) => {
+                            let i64_list_ty = Type::List(Box::new(Type::I64));
+                            let (op, exp_arg_ty) = match member {
+                                "alloc" => (BytesOpKind::Alloc, Type::I64),
+                                "from_str" => (BytesOpKind::FromStr, Type::Str),
+                                "from_list" => (BytesOpKind::FromList, i64_list_ty),
+                                "from_hex" => (BytesOpKind::FromHex, Type::Str),
+                                "from_base64" => (BytesOpKind::FromBase64, Type::Str),
+                                "from_base64url" => (BytesOpKind::FromBase64Url, Type::Str),
+                                _ => {
+                                    self.parent.unsupported(span, &format!("bytes.{}()", member));
+                                    return (self.alloc_reg(), Type::Void);
+                                }
+                            };
+                            let mut lowered_args = Vec::with_capacity(args.len());
+                            for a in args {
+                                let (mut ar, _) = self.lower_expr_expected(a, Some(&exp_arg_ty));
+                                ar = self.coerce_shape_to_list(ar);
+                                lowered_args.push(ar);
+                            }
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::BytesOp {
+                                dst,
+                                op,
+                                args: lowered_args,
+                                out_ty: IrType::Bytes,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Bytes);
                         }
                         ("os", "args") => {
                             let dst = self.alloc_reg();
@@ -1133,6 +1165,31 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     return (dst, Type::Bool);
                 }
             }
+            if matches!(field.as_str(), "push" | "append" | "clear")
+                && matches!(self.infer_lvalue_type(object), Some(Type::Bytes))
+            {
+                if let Some((var_id, Type::Bytes, steps, _)) = self.lower_lvalue_path(object) {
+                    let (op, arg) = match field.as_str() {
+                        "push" => {
+                            let (v, _) = self.lower_expr_expected(&args[0], Some(&Type::I64));
+                            (BytesMutOpKind::Push, Some(v))
+                        }
+                        "append" => {
+                            let (v, _) = self.lower_expr_expected(&args[0], Some(&Type::Bytes));
+                            (BytesMutOpKind::Append, Some(v))
+                        }
+                        "clear" => (BytesMutOpKind::Clear, None),
+                        _ => unreachable!(),
+                    };
+                    self.instrs.push(IrInstr::BytesMutOp {
+                        var: var_id,
+                        path: steps,
+                        op,
+                        arg,
+                    });
+                    return (self.alloc_reg(), Type::Void);
+                }
+            }
             if matches!(
                 field.as_str(),
                 "len"
@@ -1140,6 +1197,13 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     | "has"
                     | "keys"
                     | "values"
+                    | "slice"
+                    | "concat"
+                    | "to_str"
+                    | "to_hex"
+                    | "to_base64"
+                    | "to_base64url"
+                    | "to_list"
                     | "is_some"
                     | "is_none"
                     | "is_ok"
@@ -1205,6 +1269,87 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         let dst = self.alloc_reg();
                         self.instrs.push(IrInstr::ChanLen { dst, chan: obj_reg });
                         return (dst, Type::I64);
+                    }
+                    ("len", Type::Bytes) => {
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::BytesOp {
+                            dst,
+                            op: BytesOpKind::Len,
+                            args: vec![obj_reg],
+                            out_ty: IrType::I64,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::I64);
+                    }
+                    ("get", Type::Bytes) => {
+                        let (idx_r, _) = self.lower_expr_expected(&args[0], Some(&Type::I64));
+                        let out_sem = Type::Option(Box::new(Type::I64));
+                        let out_ir = self.parent.type_to_ir(&out_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::BytesOp {
+                            dst,
+                            op: BytesOpKind::Get,
+                            args: vec![obj_reg, idx_r],
+                            out_ty: out_ir,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, out_sem);
+                    }
+                    ("slice", Type::Bytes) => {
+                        let (start_r, _) = self.lower_expr_expected(&args[0], Some(&Type::I64));
+                        let (end_r, _) = self.lower_expr_expected(&args[1], Some(&Type::I64));
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::BytesOp {
+                            dst,
+                            op: BytesOpKind::Slice,
+                            args: vec![obj_reg, start_r, end_r],
+                            out_ty: IrType::Bytes,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Bytes);
+                    }
+                    ("concat", Type::Bytes) => {
+                        let (other_r, _) = self.lower_expr_expected(&args[0], Some(&Type::Bytes));
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::BytesOp {
+                            dst,
+                            op: BytesOpKind::Concat,
+                            args: vec![obj_reg, other_r],
+                            out_ty: IrType::Bytes,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Bytes);
+                    }
+                    ("to_str" | "to_hex" | "to_base64" | "to_base64url", Type::Bytes) => {
+                        let op = match field.as_str() {
+                            "to_str" => BytesOpKind::ToStr,
+                            "to_hex" => BytesOpKind::ToHex,
+                            "to_base64" => BytesOpKind::ToBase64,
+                            "to_base64url" => BytesOpKind::ToBase64Url,
+                            _ => unreachable!(),
+                        };
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::BytesOp {
+                            dst,
+                            op,
+                            args: vec![obj_reg],
+                            out_ty: IrType::Str,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, Type::Str);
+                    }
+                    ("to_list", Type::Bytes) => {
+                        let out_sem = Type::List(Box::new(Type::I64));
+                        let out_ir = self.parent.type_to_ir(&out_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::BytesOp {
+                            dst,
+                            op: BytesOpKind::ToList,
+                            args: vec![obj_reg],
+                            out_ty: out_ir,
+                            region: ArenaRegion::Frame,
+                        });
+                        return (dst, out_sem);
                     }
                     ("send" | "try_send", Type::Chan(elem_sem)) => {
                         let (mut val_r, _) = self.lower_expr_expected(&args[0], Some(&elem_sem));
@@ -1732,6 +1877,16 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     }
                     Type::Chan(_) => {
                         self.instrs.push(IrInstr::ChanLen { dst, chan: src });
+                        (dst, Type::I64)
+                    }
+                    Type::Bytes => {
+                        self.instrs.push(IrInstr::BytesOp {
+                            dst,
+                            op: BytesOpKind::Len,
+                            args: vec![src],
+                            out_ty: IrType::I64,
+                            region: ArenaRegion::Frame,
+                        });
                         (dst, Type::I64)
                     }
                     _ => {

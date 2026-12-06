@@ -988,10 +988,13 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::UnixListen { .. }
                 | IrInstr::UnixConnect { .. }
                 | IrInstr::UnixOp { .. }
-                | IrInstr::HttpClientRequest { .. } => {
+                | IrInstr::HttpClientRequest { .. }
+                | IrInstr::BytesOp { .. }
+                | IrInstr::BytesSet { .. }
+                | IrInstr::BytesMutOp { .. } => {
                     return Err(RuntimeError::new(
                         "runtime",
-                        "operasi konkurensi/IPC/HTTP client tidak didukung di VM tensor sinkron",
+                        "operasi konkurensi/IPC/HTTP client/Bytes tidak didukung di VM tensor sinkron",
                     ));
                 }
             }
@@ -1162,6 +1165,7 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                         VmVal::Tensor(Rc::new(out))
                     }
                     (UnaryOp::Not, VmVal::Bool(b)) => VmVal::Bool(!b),
+                    (UnaryOp::BitNot, VmVal::Int(n)) => VmVal::Int(!n),
                     _ => return Err(RuntimeError::new("runtime", "operasi unary VM tidak valid")),
                 };
                 frame.regs[dst.0] = res;
@@ -1829,6 +1833,29 @@ fn vm_binary(
                 None
             };
             Ok(VmVal::Float(res, out_g))
+        }
+        (BinaryOp::BitAnd, VmVal::Int(a), VmVal::Int(b)) => Ok(VmVal::Int(a & b)),
+        (BinaryOp::BitOr, VmVal::Int(a), VmVal::Int(b)) => Ok(VmVal::Int(a | b)),
+        (BinaryOp::BitXor, VmVal::Int(a), VmVal::Int(b)) => Ok(VmVal::Int(a ^ b)),
+        (BinaryOp::Shl, VmVal::Int(a), VmVal::Int(b)) => {
+            if !(0..64).contains(&b) {
+                Err(RuntimeError::new(
+                    "runtime",
+                    format!("shift count {} di luar rentang 0..63", b),
+                ))
+            } else {
+                Ok(VmVal::Int(a.wrapping_shl(b as u32)))
+            }
+        }
+        (BinaryOp::Shr, VmVal::Int(a), VmVal::Int(b)) => {
+            if !(0..64).contains(&b) {
+                Err(RuntimeError::new(
+                    "runtime",
+                    format!("shift count {} di luar rentang 0..63", b),
+                ))
+            } else {
+                Ok(VmVal::Int(a >> b))
+            }
         }
         (BinaryOp::Add, VmVal::Str(a), VmVal::Str(b)) => {
             Ok(VmVal::Str(Rc::new(format!("{}{}", a, b))))

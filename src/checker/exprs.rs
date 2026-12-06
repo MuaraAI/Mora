@@ -265,6 +265,18 @@ impl<'a> Checker<'a> {
                             None
                         }
                     },
+                    UnaryOp::BitNot => match ty {
+                        Type::I64 => Some(Type::I64),
+                        _ => {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                expr.span,
+                                format!("operator '~' mengharapkan 'i64', ditemukan {}", ty),
+                                None,
+                            );
+                            None
+                        }
+                    },
                 }
             }
             ExprKind::Binary { op, left, right } => {
@@ -417,6 +429,17 @@ impl<'a> Checker<'a> {
                         }
                         Some(*elem)
                     }
+                    Type::Bytes => {
+                        if it != Type::I64 {
+                            self.error(
+                                codes::E0306_TYPE_MISMATCH,
+                                index.span,
+                                format!("indeks Bytes harus bertipe 'i64', ditemukan {}", it),
+                                None,
+                            );
+                        }
+                        Some(Type::I64)
+                    }
                     Type::Map(k, v) => {
                         if it != *k {
                             self.error(
@@ -457,7 +480,7 @@ impl<'a> Checker<'a> {
                             codes::E0306_TYPE_MISMATCH,
                             object.span,
                             format!(
-                                "operator indeks '[]' hanya berlaku pada 'list[T]', 'map[K, V]', atau 'f32[N]', ditemukan {}",
+                                "operator indeks '[]' hanya berlaku pada 'list[T]', 'map[K, V]', 'Bytes', atau 'f32[N]', ditemukan {}",
                                 other
                             ),
                             None,
@@ -630,6 +653,16 @@ impl<'a> Checker<'a> {
                 self.check_select_expr(arms, expr.span, expected, ctx)
             }
             ExprKind::TryOp(inner) => {
+                if self.in_defer {
+                    self.error(
+                        codes::E0310_CONTROL_FLOW,
+                        expr.span,
+                        "operator '?' tidak boleh digunakan di dalam 'defer'",
+                        None,
+                    );
+                    let _ = self.check_expr(inner, None, ctx);
+                    return None;
+                }
                 let inner_expected = match (expected, &ctx.sig.return_type) {
                     (Some(t), Type::Option(_)) => Some(Type::Option(Box::new(t.clone()))),
                     (Some(t), Type::Result(_, e)) => {
@@ -734,6 +767,7 @@ impl<'a> Checker<'a> {
                 (Type::I64, Type::I64) => Some(Type::I64),
                 (Type::F32, Type::F32) => Some(Type::F32),
                 (Type::Str, Type::Str) if op == BinaryOp::Add => Some(Type::Str),
+                (Type::Bytes, Type::Bytes) if op == BinaryOp::Add => Some(Type::Bytes),
                 (Type::Tensor(l), Type::Tensor(r)) => match broadcast_shape(l, r) {
                     Ok(out) => Some(Type::Tensor(out)),
                     Err(e) => {
@@ -773,6 +807,7 @@ impl<'a> Checker<'a> {
                         | (Type::F32, Type::F32)
                         | (Type::Bool, Type::Bool)
                         | (Type::Str, Type::Str)
+                        | (Type::Bytes, Type::Bytes)
                         | (Type::Ptr, Type::Ptr)
                 ) || (lt == rt
                     && matches!(lt, Type::Option(_) | Type::Result(_, _) | Type::Enum(_)));
@@ -800,6 +835,19 @@ impl<'a> Checker<'a> {
                         codes::E0306_TYPE_MISMATCH,
                         span,
                         format!("operator perbandingan tidak mendukung {} dan {}", lt, rt),
+                        None,
+                    );
+                    None
+                }
+            }
+            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Shl | BinaryOp::Shr => {
+                if lt == &Type::I64 && rt == &Type::I64 {
+                    Some(Type::I64)
+                } else {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        span,
+                        format!("operator bitwise mengharapkan 'i64', ditemukan {} dan {}", lt, rt),
                         None,
                     );
                     None

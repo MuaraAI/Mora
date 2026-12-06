@@ -304,6 +304,12 @@ impl<'a> Lexer<'a> {
                             TokenKind::LtEq,
                             Span::new(start_pos, self.pos, start_line, start_col),
                         ));
+                    } else if self.peek_byte() == Some(b'<') {
+                        self.advance_char();
+                        self.tokens.push(Token::new(
+                            TokenKind::Shl,
+                            Span::new(start_pos, self.pos, start_line, start_col),
+                        ));
                     } else {
                         self.tokens.push(Token::new(
                             TokenKind::Lt,
@@ -317,6 +323,12 @@ impl<'a> Lexer<'a> {
                         self.advance_char();
                         self.tokens.push(Token::new(
                             TokenKind::GtEq,
+                            Span::new(start_pos, self.pos, start_line, start_col),
+                        ));
+                    } else if self.peek_byte() == Some(b'>') {
+                        self.advance_char();
+                        self.tokens.push(Token::new(
+                            TokenKind::Shr,
                             Span::new(start_pos, self.pos, start_line, start_col),
                         ));
                     } else {
@@ -335,13 +347,10 @@ impl<'a> Lexer<'a> {
                             Span::new(start_pos, self.pos, start_line, start_col),
                         ));
                     } else {
-                        let span = Span::new(start_pos, self.pos, start_line, start_col);
-                        self.error(
-                            codes::E0101_UNEXPECTED_CHAR,
-                            span,
-                            "operator '&' tunggal tidak didukung",
-                            Some("gunakan '&&' untuk logika AND"),
-                        );
+                        self.tokens.push(Token::new(
+                            TokenKind::Amp,
+                            Span::new(start_pos, self.pos, start_line, start_col),
+                        ));
                     }
                 }
                 b'|' => {
@@ -353,14 +362,25 @@ impl<'a> Lexer<'a> {
                             Span::new(start_pos, self.pos, start_line, start_col),
                         ));
                     } else {
-                        let span = Span::new(start_pos, self.pos, start_line, start_col);
-                        self.error(
-                            codes::E0101_UNEXPECTED_CHAR,
-                            span,
-                            "operator '|' tunggal tidak didukung",
-                            Some("gunakan '||' untuk logika OR"),
-                        );
+                        self.tokens.push(Token::new(
+                            TokenKind::Pipe,
+                            Span::new(start_pos, self.pos, start_line, start_col),
+                        ));
                     }
+                }
+                b'^' => {
+                    self.advance_char();
+                    self.tokens.push(Token::new(
+                        TokenKind::Caret,
+                        Span::new(start_pos, self.pos, start_line, start_col),
+                    ));
+                }
+                b'~' => {
+                    self.advance_char();
+                    self.tokens.push(Token::new(
+                        TokenKind::Tilde,
+                        Span::new(start_pos, self.pos, start_line, start_col),
+                    ));
                 }
                 b'.' => {
                     self.advance_char();
@@ -781,6 +801,7 @@ impl<'a> Lexer<'a> {
             "match" => TokenKind::Match,
             "try" => TokenKind::Try,
             "catch" => TokenKind::Catch,
+            "defer" => TokenKind::Defer,
             "spawn" => TokenKind::Spawn,
             "true" => TokenKind::True,
             "false" => TokenKind::False,

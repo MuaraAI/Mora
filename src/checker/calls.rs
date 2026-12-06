@@ -100,7 +100,7 @@ impl<'a> Checker<'a> {
                     }
                     return Some(Type::Void);
                 }
-                (Type::List(_) | Type::Str | Type::Map(_, _), "len") => {
+                (Type::List(_) | Type::Str | Type::Map(_, _) | Type::Bytes, "len") => {
                     if !args.is_empty() {
                         self.error(
                             codes::E0311_INVALID_CALL,
@@ -111,6 +111,111 @@ impl<'a> Checker<'a> {
                         return None;
                     }
                     return Some(Type::I64);
+                }
+                (Type::Bytes, "get") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.get()' membutuhkan 1 argumen indeks (i64), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::I64, "indeks '.get'", ctx);
+                    return Some(Type::Option(Box::new(Type::I64)));
+                }
+                (Type::Bytes, "slice") => {
+                    if args.len() != 2 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.slice()' membutuhkan 2 argumen (start: i64, end: i64), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::I64, "start '.slice'", ctx);
+                    self.expect_arg_type(&args[1], &Type::I64, "end '.slice'", ctx);
+                    return Some(Type::Bytes);
+                }
+                (Type::Bytes, "concat") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.concat()' membutuhkan 1 argumen (Bytes), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::Bytes, "argumen '.concat'", ctx);
+                    return Some(Type::Bytes);
+                }
+                (Type::Bytes, "push") => {
+                    self.check_root_mutable(object, object.span, ctx);
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.push()' membutuhkan 1 argumen (i64), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::I64, "byte '.push'", ctx);
+                    return Some(Type::Void);
+                }
+                (Type::Bytes, "append") => {
+                    self.check_root_mutable(object, object.span, ctx);
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.append()' membutuhkan 1 argumen (Bytes), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::Bytes, "argumen '.append'", ctx);
+                    return Some(Type::Void);
+                }
+                (Type::Bytes, "clear") => {
+                    self.check_root_mutable(object, object.span, ctx);
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.clear()' tidak menerima argumen, ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Void);
+                }
+                (Type::Bytes, "to_str" | "to_hex" | "to_base64" | "to_base64url") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.{}()' tidak menerima argumen, ditemukan {}", field, args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Str);
+                }
+                (Type::Bytes, "to_list") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.to_list()' tidak menerima argumen, ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::List(Box::new(Type::I64)));
                 }
                 (Type::Map(k, v), "get") => {
                     if args.len() != 2 {
@@ -736,7 +841,7 @@ impl<'a> Checker<'a> {
                 let t = self.check_expr(&args[0], None, ctx)?;
                 if matches!(
                     t,
-                    Type::List(_) | Type::Str | Type::Map(_, _) | Type::Chan(_)
+                    Type::List(_) | Type::Str | Type::Map(_, _) | Type::Chan(_) | Type::Bytes
                 ) {
                     return Some(Type::I64);
                 }
@@ -744,7 +849,7 @@ impl<'a> Checker<'a> {
                     codes::E0306_TYPE_MISMATCH,
                     args[0].span,
                     format!(
-                        "'len' mengharapkan 'list[...]', 'map[...]', 'chan[...]', atau 'str', ditemukan {}",
+                        "'len' mengharapkan 'list[...]', 'map[...]', 'chan[...]', 'Bytes', atau 'str', ditemukan {}",
                         t
                     ),
                     None,

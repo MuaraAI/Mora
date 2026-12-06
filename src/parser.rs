@@ -682,6 +682,7 @@ impl<'a> Parser<'a> {
             "i64" => Some(TypeAnn::I64(span)),
             "bool" => Some(TypeAnn::Bool(span)),
             "str" => Some(TypeAnn::Str(span)),
+            "Bytes" => Some(TypeAnn::Bytes(span)),
             "Request" => Some(TypeAnn::Request(span)),
             "Response" => Some(TypeAnn::Response(span)),
             "ProcResult" => Some(TypeAnn::ProcResult(span)),
@@ -947,6 +948,7 @@ impl<'a> Parser<'a> {
                 Some(Stmt::Continue(tok.span))
             }
             TokenKind::Try => self.parse_try_catch(),
+            TokenKind::Defer => self.parse_defer(),
             _ => self.parse_assign_or_expr_stmt(),
         }
     }
@@ -1104,6 +1106,33 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_defer(&mut self) -> Option<Stmt> {
+        let kw_span = self.current().span; // 'defer'
+        self.bump();
+        if self.current().kind == TokenKind::LBrace {
+            let body = self.parse_block()?;
+            let span = kw_span.merge(body.span);
+            Some(Stmt::Defer {
+                body,
+                is_block: true,
+                span,
+            })
+        } else {
+            let expr = self.parse_expr(true)?;
+            let expr_span = expr.span;
+            self.expect_stmt_end()?;
+            let span = kw_span.merge(expr_span);
+            Some(Stmt::Defer {
+                body: Block {
+                    stmts: vec![Stmt::ExprStmt(expr, expr_span)],
+                    span: expr_span,
+                },
+                is_block: false,
+                span,
+            })
+        }
+    }
+
     fn parse_assign_or_expr_stmt(&mut self) -> Option<Stmt> {
         let expr = self.parse_expr(true)?;
         if self.current().kind == TokenKind::Eq {
@@ -1168,12 +1197,17 @@ impl<'a> Parser<'a> {
             TokenKind::LtEq => (7, 8, BinaryOp::LtEq),
             TokenKind::Gt => (7, 8, BinaryOp::Gt),
             TokenKind::GtEq => (7, 8, BinaryOp::GtEq),
-            TokenKind::Plus => (9, 10, BinaryOp::Add),
-            TokenKind::Minus => (9, 10, BinaryOp::Sub),
-            TokenKind::Star => (11, 12, BinaryOp::Mul),
-            TokenKind::Slash => (11, 12, BinaryOp::Div),
-            TokenKind::Percent => (11, 12, BinaryOp::Mod),
-            TokenKind::At => (11, 12, BinaryOp::MatMul),
+            TokenKind::Pipe => (9, 10, BinaryOp::BitOr),
+            TokenKind::Caret => (11, 12, BinaryOp::BitXor),
+            TokenKind::Amp => (13, 14, BinaryOp::BitAnd),
+            TokenKind::Shl => (15, 16, BinaryOp::Shl),
+            TokenKind::Shr => (15, 16, BinaryOp::Shr),
+            TokenKind::Plus => (17, 18, BinaryOp::Add),
+            TokenKind::Minus => (17, 18, BinaryOp::Sub),
+            TokenKind::Star => (19, 20, BinaryOp::Mul),
+            TokenKind::Slash => (19, 20, BinaryOp::Div),
+            TokenKind::Percent => (19, 20, BinaryOp::Mod),
+            TokenKind::At => (19, 20, BinaryOp::MatMul),
             _ => return None,
         };
         Some(info)
@@ -1258,7 +1292,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Minus => {
                 self.bump();
-                let rhs = self.parse_expr_bp(14, allow_struct_lit)?;
+                let rhs = self.parse_expr_bp(21, allow_struct_lit)?;
                 let span = tok.span.merge(rhs.span);
                 Some(Expr::new(
                     ExprKind::Unary {
@@ -1270,7 +1304,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Bang => {
                 self.bump();
-                let rhs = self.parse_expr_bp(14, allow_struct_lit)?;
+                let rhs = self.parse_expr_bp(21, allow_struct_lit)?;
                 let span = tok.span.merge(rhs.span);
                 Some(Expr::new(
                     ExprKind::Unary {
@@ -1280,10 +1314,22 @@ impl<'a> Parser<'a> {
                     span,
                 ))
             }
+            TokenKind::Tilde => {
+                self.bump();
+                let rhs = self.parse_expr_bp(21, allow_struct_lit)?;
+                let span = tok.span.merge(rhs.span);
+                Some(Expr::new(
+                    ExprKind::Unary {
+                        op: UnaryOp::BitNot,
+                        expr: Box::new(rhs),
+                    },
+                    span,
+                ))
+            }
             TokenKind::Spawn => {
                 self.bump();
                 self.skip_newlines();
-                let inner = self.parse_expr_bp(13, allow_struct_lit)?;
+                let inner = self.parse_expr_bp(20, allow_struct_lit)?;
                 let span = tok.span.merge(inner.span);
                 Some(Expr::new(ExprKind::Spawn(Box::new(inner)), span))
             }

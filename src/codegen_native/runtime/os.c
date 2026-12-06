@@ -242,6 +242,99 @@ static void mora_fs_write(const char *path, const char *content) {
     }
 }
 
+static MoraBytes mora_fs_read_bytes(const char *path) {
+    const char *p = path ? path : "";
+    if (mora_os_is_dir_raw(p)) {
+#ifdef EISDIR
+        fprintf(stderr, "error[E0401]: gagal membaca file bytes '%s': %s\n", p, strerror(EISDIR));
+#else
+        fprintf(stderr, "error[E0401]: gagal membaca file bytes '%s': Is a directory\n", p);
+#endif
+        exit(1);
+    }
+    FILE *fp = fopen(p, "rb");
+    if (!fp) {
+        fprintf(stderr, "error[E0401]: gagal membaca file bytes '%s': %s\n", p, strerror(errno));
+        exit(1);
+    }
+    uint8_t *acc = NULL;
+    size_t len = 0u;
+    size_t cap = 0u;
+    uint8_t chunk[4096];
+    for (;;) {
+        size_t n = fread(chunk, 1u, sizeof(chunk), fp);
+        if (n > 0u) {
+            if (len + n > cap) {
+                size_t new_cap = cap == 0u ? 4096u : cap;
+                while (new_cap < len + n) new_cap *= 2u;
+                uint8_t *nb = (uint8_t *)realloc(acc, new_cap);
+                if (!nb) {
+                    free(acc);
+                    fclose(fp);
+                    fprintf(stderr, "mora native OOM (fs.read_bytes)\n");
+                    exit(1);
+                }
+                acc = nb;
+                cap = new_cap;
+            }
+            memcpy(acc + len, chunk, n);
+            len += n;
+        }
+        if (n < sizeof(chunk)) {
+            if (ferror(fp)) {
+                int saved = errno;
+                free(acc);
+                fclose(fp);
+                fprintf(stderr, "error[E0401]: gagal membaca file bytes '%s': %s\n", p, strerror(saved));
+                exit(1);
+            }
+            break;
+        }
+    }
+    fclose(fp);
+    MoraBytes out = mora_bytes_from_raw(acc, len);
+    free(acc);
+    return out;
+}
+
+static void mora_fs_write_bytes(const char *path, MoraBytes data) {
+    const char *p = path ? path : "";
+    const char *slash = mora_os_last_sep(p);
+    if (slash && slash > p) {
+        size_t plen = (size_t)(slash - p);
+        if (!(plen == 2u && p[1] == ':')) {
+            char *parent = (char *)malloc(plen + 1u);
+            if (!parent) { fprintf(stderr, "mora native OOM (fs.write_bytes parent)\n"); exit(1); }
+            memcpy(parent, p, plen);
+            parent[plen] = '\0';
+            if (strcmp(parent, ".") != 0 && !mora_mkdir_p(parent)) {
+                int saved = errno;
+                fprintf(stderr, "error[E0401]: gagal membuat direktori '%s': %s\n", parent, strerror(saved));
+                free(parent);
+                exit(1);
+            }
+            free(parent);
+        }
+    }
+    FILE *fp = fopen(p, "wb");
+    if (!fp) {
+        fprintf(stderr, "error[E0401]: gagal menulis file bytes '%s': %s\n", p, strerror(errno));
+        exit(1);
+    }
+    if (data.len > 0u && data.buf && data.buf->data) {
+        if (fwrite(data.buf->data + data.off, 1u, data.len, fp) != data.len) {
+            int saved = errno;
+            fclose(fp);
+            fprintf(stderr, "error[E0401]: gagal menulis file bytes '%s': %s\n", p, strerror(saved));
+            exit(1);
+        }
+    }
+    if (fclose(fp) != 0) {
+        fprintf(stderr, "error[E0401]: gagal menulis file bytes '%s': %s\n", p, strerror(errno));
+        exit(1);
+    }
+}
+
 static bool mora_fs_exists(const char *path) {
     if (!path || !*path) return false;
 #if defined(_WIN32)

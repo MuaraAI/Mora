@@ -27,6 +27,12 @@ enum FmtKind {
     AndAnd,
     OrOr,
     Bang,
+    Amp,
+    Pipe,
+    Caret,
+    Tilde,
+    Shl,
+    Shr,
     Arrow,
     FatArrow,
     ColonColon,
@@ -67,6 +73,12 @@ impl FmtKind {
             FmtKind::AndAnd => "&&",
             FmtKind::OrOr => "||",
             FmtKind::Bang => "!",
+            FmtKind::Amp => "&",
+            FmtKind::Pipe => "|",
+            FmtKind::Caret => "^",
+            FmtKind::Tilde => "~",
+            FmtKind::Shl => "<<",
+            FmtKind::Shr => ">>",
             FmtKind::Arrow => "->",
             FmtKind::FatArrow => "=>",
             FmtKind::ColonColon => "::",
@@ -109,6 +121,11 @@ impl FmtKind {
                 | FmtKind::GtEq
                 | FmtKind::AndAnd
                 | FmtKind::OrOr
+                | FmtKind::Amp
+                | FmtKind::Pipe
+                | FmtKind::Caret
+                | FmtKind::Shl
+                | FmtKind::Shr
                 | FmtKind::Arrow
                 | FmtKind::FatArrow
         )
@@ -139,11 +156,17 @@ impl FmtKind {
                 | FmtKind::AndAnd
                 | FmtKind::OrOr
                 | FmtKind::Bang
+                | FmtKind::Amp
+                | FmtKind::Pipe
+                | FmtKind::Caret
+                | FmtKind::Tilde
+                | FmtKind::Shl
+                | FmtKind::Shr
                 | FmtKind::Arrow
                 | FmtKind::FatArrow
         ) || matches!(
             self,
-            FmtKind::Word(w) if matches!(w.as_str(), "return" | "if" | "while" | "in" | "match")
+            FmtKind::Word(w) if matches!(w.as_str(), "return" | "if" | "while" | "in" | "match" | "defer")
         )
     }
 }
@@ -323,6 +346,9 @@ fn scan_fmt_items(content: &str) -> Vec<FmtKind> {
                 if bytes.get(pos + 1) == Some(&b'=') {
                     pos += 2;
                     items.push(FmtKind::LtEq);
+                } else if bytes.get(pos + 1) == Some(&b'<') {
+                    pos += 2;
+                    items.push(FmtKind::Shl);
                 } else {
                     pos += 1;
                     items.push(FmtKind::Lt);
@@ -332,18 +358,39 @@ fn scan_fmt_items(content: &str) -> Vec<FmtKind> {
                 if bytes.get(pos + 1) == Some(&b'=') {
                     pos += 2;
                     items.push(FmtKind::GtEq);
+                } else if bytes.get(pos + 1) == Some(&b'>') {
+                    pos += 2;
+                    items.push(FmtKind::Shr);
                 } else {
                     pos += 1;
                     items.push(FmtKind::Gt);
                 }
             }
-            b'&' if bytes.get(pos + 1) == Some(&b'&') => {
-                pos += 2;
-                items.push(FmtKind::AndAnd);
+            b'&' => {
+                if bytes.get(pos + 1) == Some(&b'&') {
+                    pos += 2;
+                    items.push(FmtKind::AndAnd);
+                } else {
+                    pos += 1;
+                    items.push(FmtKind::Amp);
+                }
             }
-            b'|' if bytes.get(pos + 1) == Some(&b'|') => {
-                pos += 2;
-                items.push(FmtKind::OrOr);
+            b'|' => {
+                if bytes.get(pos + 1) == Some(&b'|') {
+                    pos += 2;
+                    items.push(FmtKind::OrOr);
+                } else {
+                    pos += 1;
+                    items.push(FmtKind::Pipe);
+                }
+            }
+            b'^' => {
+                pos += 1;
+                items.push(FmtKind::Caret);
+            }
+            b'~' => {
+                pos += 1;
+                items.push(FmtKind::Tilde);
             }
             b'.' => {
                 if bytes.get(pos + 1) == Some(&b'.') {
@@ -482,7 +529,7 @@ impl<'a> Formatter<'a> {
         }
         let is_struct_head = matches!(
             prev,
-            Some(FmtKind::Word(w)) if !matches!(w.as_str(), "else" | "try" | "catch" | "return")
+            Some(FmtKind::Word(w)) if !matches!(w.as_str(), "else" | "try" | "catch" | "return" | "defer")
         );
         let is_map_expr_head = matches!(
             prev,
@@ -702,7 +749,7 @@ impl<'a> Formatter<'a> {
                     !prev_is_member
                         && matches!(
                             w.as_str(),
-                            "if" | "while" | "for" | "return" | "catch" | "spawn" | "in" | "match"
+                            "if" | "while" | "for" | "return" | "catch" | "spawn" | "in" | "match" | "defer"
                         )
                 }
                 FmtKind::RParen | FmtKind::RBracket | FmtKind::Question => false,
@@ -740,7 +787,7 @@ impl<'a> Formatter<'a> {
     }
 
     fn push_token_to_line(&mut self, kind: FmtKind) {
-        let is_unary = matches!(kind, FmtKind::Minus | FmtKind::Bang)
+        let is_unary = matches!(kind, FmtKind::Minus | FmtKind::Bang | FmtKind::Tilde)
             && self
                 .line_buf
                 .iter()
@@ -1023,5 +1070,17 @@ return http.json(200,Ping{ok:true})
         assert!(formatted.contains("fn bump(var self, d: i64) {"));
         assert!(formatted.contains("Self { x: 0 }"));
         assert_eq!(format_source("impl_fmt.mr", &formatted).unwrap(), formatted);
+    }
+
+    #[test]
+    fn format_preserves_bitwise_bytes_and_defer() {
+        let code = "fn f(b:Bytes)->i64{\nvar x=~0\ndefer print(b.len())\ndefer{\nlet y=(x&255)|(1^3)<<2>>1\nprint(y)\n}\nreturn b[0]\n}\n";
+        let formatted = format_source("p4a_fmt.mr", code).expect("format ok");
+        assert!(formatted.contains("fn f(b: Bytes) -> i64 {"));
+        assert!(formatted.contains("var x = ~0"));
+        assert!(formatted.contains("defer print(b.len())"));
+        assert!(formatted.contains("defer {"));
+        assert!(formatted.contains("(x & 255) | (1 ^ 3) << 2 >> 1"));
+        assert_eq!(format_source("p4a_fmt.mr", &formatted).unwrap(), formatted);
     }
 }

@@ -1431,3 +1431,166 @@ fn main() {
         let out = eval_code(code).expect("sync_mutex_concurrent_and_reentrant ok");
         assert_eq!(out, vec!["105"]);
     }
+
+    #[test]
+    fn eval_bitwise_precedence_and_shift_bounds() {
+        let code = r#"
+fn main() {
+    print(1 | 2 ^ 3 & 6)
+    print(~0)
+    print(~1 << 2)
+    print(-8 >> 1)
+    print((-1 >> 63))
+    print(1 + 2 << 3)
+}
+"#;
+        let out = eval_code(code).expect("bitwise ok");
+        assert_eq!(out, vec!["1", "-1", "-8", "-4", "-1", "24"]);
+
+        let neg_shift = "fn main() { print(1 << -1) }\n";
+        assert!(eval_code(neg_shift).is_err());
+
+        let big_shift = "fn main() { print(1 >> 64) }\n";
+        assert!(eval_code(big_shift).is_err());
+    }
+
+    #[test]
+    fn eval_bytes_cow_slicing_encodings_and_fs() {
+        let bin_path = std::env::temp_dir().join(format!(
+            "mora_interp_bytes_{}.bin",
+            std::process::id()
+        ));
+        let path_str = bin_path.to_string_lossy().replace('\\', "\\\\");
+        let code = format!(
+            r#"
+fn main() {{
+    var a = bytes.alloc(3)
+    a[0] = 0
+    a[1] = 65
+    a[2] = 255
+    let alias = a
+    let sub = a.slice(1, 3)
+    a.push(90)
+    print(str(a.len()) + "|" + str(alias.len()) + "|" + sub.to_hex())
+    var dup = bytes.from_str("ab")
+    dup.append(dup)
+    print(dup.to_str() + "|" + str(dup) + "|" + str(len(dup)))
+    let joined = bytes.from_hex("00ff") + bytes.from_base64("SGk=")
+    let url = bytes.from_base64url("SGVsbG8td29ybGQ_").to_base64url()
+    print(joined.to_hex() + "|" + url + "|" + str(joined == bytes.from_list([0, 255, 72, 105])))
+    match joined.get(1) {{
+        Some(v) => print(str(v) + "|" + str(joined.to_list()))
+        None => print("none")
+    }}
+    print(str(joined.get(99).is_none()))
+    dup.clear()
+    print(len(dup))
+    fs.write_bytes("{}", alias)
+    let readback = fs.read_bytes("{}")
+    print(str(readback == alias) + "|" + readback.to_hex())
+}}
+"#,
+            path_str, path_str
+        );
+        let out = eval_code(&code).expect("bytes eval ok");
+        let _ = std::fs::remove_file(&bin_path);
+        assert_eq!(
+            out,
+            vec![
+                "4|3|41ff",
+                "abab|Bytes(4)|4",
+                "00ff4869|SGVsbG8td29ybGQ_|true",
+                "255|[0, 255, 72, 105]",
+                "true",
+                "0",
+                "true|0041ff",
+            ]
+        );
+    }
+
+    #[test]
+    fn eval_defer_lifo_return_break_continue_try_and_var_self() {
+        let code = r#"
+schema Accum {
+    log: list[str]
+}
+
+impl Accum {
+    fn run_self(var self) -> str {
+        defer self.log.push("self_d2")
+        defer self.log.push("self_d1")
+        self.log.push("self_body")
+        return "done"
+    }
+
+    fn ret_evals_before_defer(var self) -> i64 {
+        var x = 10
+        defer {
+            self.log.push("d2:" + str(x))
+        }
+        defer {
+            x = 99
+            self.log.push("d1:" + str(x))
+        }
+        x = 20
+        return x + 1
+    }
+
+    fn try_helper(var self, fail: bool) -> Result[i64, str] {
+        defer self.log.push("outer_d")
+        let res: Result[i64, str] = match fail {
+            true => Err("boom")
+            false => Ok(7)
+        }
+        let v = res?
+        return Ok(v)
+    }
+}
+
+fn main() {
+    var trace = Accum { log: [] }
+    if true {
+        defer trace.log.push("b2")
+        defer trace.log.push("b1")
+        trace.log.push("body")
+    }
+    let rv = trace.ret_evals_before_defer()
+    print(str(rv) + "|" + str(trace.log))
+
+    var loop_trace: list[str] = []
+    defer loop_trace.push("fn_end")
+    var i = 0
+    while i < 4 {
+        i = i + 1
+        defer loop_trace.push("iter:" + str(i))
+        if i == 2 {
+            continue
+        }
+        if i == 3 {
+            break
+        }
+        loop_trace.push("body:" + str(i))
+    }
+    print(loop_trace)
+
+    var ttrace = Accum { log: [] }
+    let r_err = ttrace.try_helper(true)
+    let r_ok = ttrace.try_helper(false)
+    print(str(r_err) + "|" + str(r_ok) + "|" + str(ttrace.log))
+
+    var acc = Accum { log: [] }
+    let sr = acc.run_self()
+    print(sr + "|" + str(acc.log))
+}
+"#;
+        let out = eval_code(code).expect("defer eval ok");
+        assert_eq!(
+            out,
+            vec![
+                "21|[\"body\", \"b1\", \"b2\", \"d1:99\", \"d2:99\"]",
+                "[\"body:1\", \"iter:1\", \"iter:2\", \"iter:3\"]",
+                "Err(\"boom\")|Ok(7)|[\"outer_d\", \"outer_d\"]",
+                "done|[\"self_body\", \"self_d1\", \"self_d2\"]",
+            ]
+        );
+    }

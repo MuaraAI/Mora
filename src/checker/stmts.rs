@@ -344,6 +344,17 @@ impl<'a> Checker<'a> {
                                 }
                                 Some(*elem)
                             }
+                            (Some(Type::Bytes), Some(it)) => {
+                                if it != Type::I64 {
+                                    self.error(
+                                        codes::E0306_TYPE_MISMATCH,
+                                        index.span,
+                                        format!("indeks Bytes harus bertipe 'i64', ditemukan {}", it),
+                                        None,
+                                    );
+                                }
+                                Some(Type::I64)
+                            }
                             (Some(Type::Map(k, v)), Some(it)) => {
                                 if it != *k {
                                     self.error(
@@ -360,7 +371,7 @@ impl<'a> Checker<'a> {
                                     codes::E0306_TYPE_MISMATCH,
                                     object.span,
                                     format!(
-                                        "assignment indeks hanya didukung pada 'list[T]' atau 'map[K, V]', ditemukan {}",
+                                        "assignment indeks hanya didukung pada 'list[T]', 'map[K, V]', atau 'Bytes', ditemukan {}",
                                         other
                                     ),
                                     None,
@@ -541,7 +552,16 @@ impl<'a> Checker<'a> {
                 self.check_block(body, ctx, true);
                 ctx.loop_depth -= 1;
             }
-            Stmt::Return(expr_opt, span) => match (&ctx.sig.return_type.clone(), expr_opt) {
+            Stmt::Return(expr_opt, span) => {
+                if self.in_defer {
+                    self.error(
+                        codes::E0310_CONTROL_FLOW,
+                        *span,
+                        "'return' tidak boleh digunakan di dalam 'defer'",
+                        None,
+                    );
+                }
+                match (&ctx.sig.return_type.clone(), expr_opt) {
                 (Type::Void, Some(e)) => {
                     self.check_expr(e, None, ctx);
                     self.error(
@@ -582,9 +602,17 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-            },
+            }
+            }
             Stmt::Break(span) => {
-                if ctx.loop_depth == 0 {
+                if self.in_defer {
+                    self.error(
+                        codes::E0310_CONTROL_FLOW,
+                        *span,
+                        "'break' tidak boleh digunakan di dalam 'defer'",
+                        None,
+                    );
+                } else if ctx.loop_depth == 0 {
                     self.error(
                         codes::E0310_CONTROL_FLOW,
                         *span,
@@ -594,7 +622,14 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::Continue(span) => {
-                if ctx.loop_depth == 0 {
+                if self.in_defer {
+                    self.error(
+                        codes::E0310_CONTROL_FLOW,
+                        *span,
+                        "'continue' tidak boleh digunakan di dalam 'defer'",
+                        None,
+                    );
+                } else if ctx.loop_depth == 0 {
                     self.error(
                         codes::E0310_CONTROL_FLOW,
                         *span,
@@ -623,6 +658,12 @@ impl<'a> Checker<'a> {
                 );
                 self.check_block(catch_block, ctx, false);
                 ctx.scopes.pop_scope();
+            }
+            Stmt::Defer { body, .. } => {
+                let prev = self.in_defer;
+                self.in_defer = true;
+                self.check_block(body, ctx, true);
+                self.in_defer = prev;
             }
             Stmt::ExprStmt(expr, _) => {
                 self.check_expr(expr, None, ctx);
