@@ -277,8 +277,9 @@ fn fmt_scan_items(content: str) -> list[FmtKind] {
             let start_c = cpos
             if b == 48 && cpos + 1 < n {
                 let pb = str.byte_at(content, bpos + 1)
-                if pb == 120 || pb == 88 || pb == 111 || pb == 79 {
+                if pb == 120 || pb == 88 || pb == 111 || pb == 79 || pb == 98 || pb == 66 {
                     let is_hex = pb == 120 || pb == 88
+                    let is_bin = pb == 98 || pb == 66
                     bpos = bpos + 2
                     cpos = cpos + 2
                     while cpos < n {
@@ -286,6 +287,8 @@ fn fmt_scan_items(content: str) -> list[FmtKind] {
                         var valid_radix = false
                         if is_hex {
                             valid_radix = (nb >= 48 && nb <= 57) || (nb >= 97 && nb <= 102) || (nb >= 65 && nb <= 70) || nb == 95
+                        } else if is_bin {
+                            valid_radix = nb == 48 || nb == 49 || nb == 95
                         } else {
                             valid_radix = (nb >= 48 && nb <= 55) || nb == 95
                         }

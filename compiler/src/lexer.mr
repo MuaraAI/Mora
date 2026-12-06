@@ -214,11 +214,14 @@ fn lex_source(filename: str, src: str) -> Result[list[Token], str] {
             let n_col = col
             if b == 48 && cpos + 1 < n {
                 let pb = str.byte_at(src, bpos + 1)
-                if pb == 120 || pb == 88 || pb == 111 || pb == 79 {
+                if pb == 120 || pb == 88 || pb == 111 || pb == 79 || pb == 98 || pb == 66 {
                     let is_hex = pb == 120 || pb == 88
+                    let is_bin = pb == 98 || pb == 66
                     var radix = 8
                     if is_hex {
                         radix = 16
+                    } else if is_bin {
+                        radix = 2
                     }
                     let pchars = str.from_byte(pb)
                     bpos = bpos + 2
@@ -233,6 +236,26 @@ fn lex_source(filename: str, src: str) -> Result[list[Token], str] {
                             let dv = hex_digit_val(nb)
                             if dv >= 0 {
                                 rdigits.push(dv)
+                                rchars.push(str.from_byte(nb))
+                                bpos = bpos + 1
+                                cpos = cpos + 1
+                                col = col + 1
+                            } else if nb == 95 {
+                                bpos = bpos + 1
+                                cpos = cpos + 1
+                                col = col + 1
+                            } else if is_alnum_byte(nb) {
+                                invalid_radix = true
+                                rchars.push(str.from_byte(nb))
+                                bpos = bpos + 1
+                                cpos = cpos + 1
+                                col = col + 1
+                            } else {
+                                break
+                            }
+                        } else if is_bin {
+                            if nb == 48 || nb == 49 {
+                                rdigits.push(nb - 48)
                                 rchars.push(str.from_byte(nb))
                                 bpos = bpos + 1
                                 cpos = cpos + 1

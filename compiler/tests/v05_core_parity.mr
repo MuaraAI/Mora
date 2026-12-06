@@ -24,14 +24,16 @@ impl DeferLog {
     }
 }
 
-test "morac v0.5 bitwise operators and precedence" {
-    assert_eq(240 & 60, 48)
-    assert_eq(12 | 3, 15)
+test "morac v0.5 bitwise operators and radix literals" {
+    assert_eq(0xF0 & 0x3C, 48)
+    assert_eq(0b1100 | 0b0011, 15)
+    assert_eq(0b1010_0101, 165)
+    assert_eq(0o755, 493)
     assert_eq(15 ^ 9, 6)
     assert_eq(1 << 5, 32)
     assert_eq(64 >> 3, 8)
-    assert_eq(~ 0, -1)
-    assert_eq(~ 1, -2)
+    assert_eq(~0, -1)
+    assert_eq(~1, -2)
     assert_eq(1 | 2 & 3, 3)
     assert_eq((1 << 4) | (3 << 1), 22)
 }
@@ -50,4 +52,33 @@ test "morac v0.5 LIFO defer on early return and void exit" {
     assert_eq(vlog.entries[0], "body")
     assert_eq(vlog.entries[1], "b")
     assert_eq(vlog.entries[2], "a")
+}
+
+test "morac v0.5 CoW Bytes and binary file IO" {
+    var a: Bytes = bytes.alloc(4)
+    assert_eq(len(a), 4)
+    a.set(0, 0x4D)
+    a[1] = 0x00
+    a.set(2, 0x52)
+    a.set(3, 0x41)
+    let snap = a
+    a.set(3, 0xFF)
+    assert_eq(snap.get(3), 0x41)
+    assert_eq(a[3], 0xFF)
+    assert_eq(a.to_hex(), "4d0052ff")
+
+    var b = bytes.from_str("hi")
+    b.push(0x21)
+    assert_eq(b.to_str(), "hi!")
+    let sub = b.slice(0, 2)
+    assert_eq(sub.to_str(), "hi")
+
+    let joined = bytes.from_hex("00ff") + bytes.from_list([1, 2])
+    assert_eq(joined.to_list(), [0, 255, 1, 2])
+
+    let tmp_path = "/tmp/morac_v05_bytes_test.bin"
+    fs.write_bytes(tmp_path, joined)
+    let read_back = fs.read_bytes(tmp_path)
+    assert_eq(read_back, joined)
+    fs.remove(tmp_path)
 }

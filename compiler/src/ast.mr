@@ -13,6 +13,7 @@ enum TypeAnn {
     TStr
     TVoid
     TProcResult
+    TBytes
     TList(list[TypeAnn])
     TMap(list[TypeAnn])
     TOption(list[TypeAnn])
