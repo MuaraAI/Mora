@@ -2227,7 +2227,24 @@ pub(super) fn call_namespace_sync(
                 };
                 Some(Ok(Value::Ptr(ptr as usize)))
             }
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            {
+                extern "system" {
+                    fn LoadLibraryA(lpLibFileName: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+                    fn GetModuleHandleA(lpModuleName: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+                }
+                let p_str = path.as_str();
+                let ptr = if p_str.is_empty() {
+                    unsafe { GetModuleHandleA(std::ptr::null()) }
+                } else {
+                    let Ok(cpath) = std::ffi::CString::new(p_str) else {
+                        return Some(Err(RuntimeError::new("ffi", "path ffi.dlopen mengandung NUL").with_span(span)));
+                    };
+                    unsafe { LoadLibraryA(cpath.as_ptr()) }
+                };
+                Some(Ok(Value::Ptr(ptr as usize)))
+            }
+            #[cfg(all(not(unix), not(windows)))]
             {
                 let _ = path;
                 Some(Ok(Value::Ptr(0)))
@@ -2253,7 +2270,22 @@ pub(super) fn call_namespace_sync(
                 let ptr = unsafe { dlsym(h, csym.as_ptr()) };
                 Some(Ok(Value::Ptr(ptr as usize)))
             }
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            {
+                extern "system" {
+                    fn GetProcAddress(hModule: *mut std::ffi::c_void, lpProcName: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+                }
+                let Ok(csym) = std::ffi::CString::new(sym.as_str()) else {
+                    return Some(Err(RuntimeError::new("ffi", "simbol ffi.dlsym mengandung NUL").with_span(span)));
+                };
+                let ptr = if *handle == 0 {
+                    std::ptr::null_mut()
+                } else {
+                    unsafe { GetProcAddress(*handle as *mut std::ffi::c_void, csym.as_ptr()) }
+                };
+                Some(Ok(Value::Ptr(ptr as usize)))
+            }
+            #[cfg(all(not(unix), not(windows)))]
             {
                 let _ = (handle, sym);
                 Some(Ok(Value::Ptr(0)))
@@ -2272,7 +2304,16 @@ pub(super) fn call_namespace_sync(
                     let _ = dlclose(*handle as *mut std::ffi::c_void);
                 }
             }
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            if *handle != 0 {
+                extern "system" {
+                    fn FreeLibrary(hLibModule: *mut std::ffi::c_void) -> i32;
+                }
+                unsafe {
+                    let _ = FreeLibrary(*handle as *mut std::ffi::c_void);
+                }
+            }
+            #[cfg(all(not(unix), not(windows)))]
             let _ = handle;
             Some(Ok(Value::Void))
         }

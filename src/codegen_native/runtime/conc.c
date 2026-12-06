@@ -1,9 +1,11 @@
 #if defined(_WIN32)
 #include <process.h>
 #else
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <strings.h>
 #include <unistd.h>
 #endif
 
