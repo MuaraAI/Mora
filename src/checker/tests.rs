@@ -1847,3 +1847,34 @@ fn main() {
             codes::E0306_TYPE_MISMATCH
         );
     }
+
+    #[test]
+    fn crypto_aes_gcm_typecheck() {
+        let src = r#"
+fn main() {
+    let key = bytes.from_hex("00000000000000000000000000000000")
+    let nonce = bytes.from_hex("000000000000000000000000")
+    let pt = bytes.from_str("hello")
+    let aad = bytes.from_str("meta")
+    let ct: Bytes = crypto.aes_gcm_encrypt(key, nonce, pt, aad)
+    let dec: Option[Bytes] = crypto.aes_gcm_decrypt(key, nonce, ct, aad)
+    match dec {
+        Some(v) => print(v.to_str()),
+        None => print("none"),
+    }
+}
+"#;
+        assert!(check_code(src).is_ok(), "unexpected errors: {:?}", check_code(src));
+
+        let bad_arity = "fn main() { let b = bytes.alloc(16); let _x = crypto.aes_gcm_encrypt(b, b, b) }\n";
+        assert_eq!(
+            check_code(bad_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_type = "fn main() { let b = bytes.alloc(16); let _x = crypto.aes_gcm_decrypt(\"bad\", b, b, b) }\n";
+        assert_eq!(
+            check_code(bad_type).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }

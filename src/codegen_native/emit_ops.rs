@@ -725,6 +725,24 @@ pub(super) fn emit_stdlib_and_server_op(
                         opt_ct, args[0].0, args[1].0, dst.0
                     );
                 }
+                crate::ir::CryptoOpKind::AesGcmEncrypt => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_aes_gcm_encrypt(r{}, r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0, args[3].0
+                    );
+                }
+                crate::ir::CryptoOpKind::AesGcmDecrypt => {
+                    let opt_ct = crate::codegen_native::sys_types::c_type_mode(
+                        &crate::ir::IrType::Option(Box::new(crate::ir::IrType::Bytes)),
+                        uses_autograd,
+                    );
+                    let _ = writeln!(
+                        out,
+                        "    {{ {} _aopt = {{0}}; bool _aok = false; MoraBytes _av = mora_crypto_aes_gcm_decrypt_raw(r{}, r{}, r{}, r{}, &_aok); if (_aok) {{ _aopt.tag = 1u; _aopt.val = _av; }} r{} = _aopt; }}",
+                        opt_ct, args[0].0, args[1].0, args[2].0, args[3].0, dst.0
+                    );
+                }
                 crate::ir::CryptoOpKind::CtEq => {
                     let _ = writeln!(
                         out,

@@ -1684,3 +1684,42 @@ fn main() {
         let err = eval_code("fn main() { let _x = regex.is_match(\"[unclosed\", \"a\") }\n");
         assert!(err.is_err());
     }
+
+    #[test]
+    fn eval_crypto_aes_gcm_nist_and_tamper() {
+        let src = r#"
+fn main() {
+    let k256 = bytes.from_hex("0000000000000000000000000000000000000000000000000000000000000000")
+    let nonce = bytes.from_hex("000000000000000000000000")
+    let pt16 = bytes.alloc(16)
+    let aad0 = bytes.alloc(0)
+    let c14 = crypto.aes_gcm_encrypt(k256, nonce, pt16, aad0)
+
+    let key = bytes.from_str("0123456789abcdef0123456789abcdef")
+    let iv = bytes.from_str("unique-iv-12")
+    let msg = bytes.from_str("Hello AES-GCM!")
+    let aad = bytes.from_str("hdr:v1")
+    let sealed = crypto.aes_gcm_encrypt(key, iv, msg, aad)
+    let ok = match crypto.aes_gcm_decrypt(key, iv, sealed, aad) {
+        Some(v) => v.to_str(),
+        None => "none",
+    }
+    let bad_aad = match crypto.aes_gcm_decrypt(key, iv, sealed, bytes.from_str("wrong")) {
+        Some(v) => v.to_str(),
+        None => "none",
+    }
+    var tampered = sealed
+    tampered[0] = tampered[0] ^ 1
+    let bad_ct = match crypto.aes_gcm_decrypt(key, iv, tampered, aad) {
+        Some(v) => v.to_str(),
+        None => "none",
+    }
+    print(c14.to_hex() + "|" + ok + "|" + bad_aad + "|" + bad_ct)
+}
+"#;
+        let out = eval_code(src).expect("eval_crypto_aes_gcm_nist_and_tamper");
+        assert_eq!(
+            out,
+            vec!["cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919|Hello AES-GCM!|none|none"]
+        );
+    }

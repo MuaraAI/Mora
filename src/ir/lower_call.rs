@@ -459,6 +459,26 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                         Type::Option(Box::new(Type::Str)),
                                         vec![Some(Type::Str), Some(Type::Str)],
                                     ),
+                                    "aes_gcm_encrypt" => (
+                                        CryptoOpKind::AesGcmEncrypt,
+                                        Type::Bytes,
+                                        vec![
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                        ],
+                                    ),
+                                    "aes_gcm_decrypt" => (
+                                        CryptoOpKind::AesGcmDecrypt,
+                                        Type::Option(Box::new(Type::Bytes)),
+                                        vec![
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                        ],
+                                    ),
                                     "ct_eq" => (
                                         CryptoOpKind::CtEq,
                                         Type::Bool,

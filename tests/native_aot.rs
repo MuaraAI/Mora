@@ -2942,3 +2942,92 @@ fn p42_native_aot_regex_full_parity() {
         "true false\n<a>|none\n3 1 22 333\n1->x($) 2->y($)\n42-ok|42|ok|none\n"
     );
 }
+
+#[test]
+fn p43_native_aot_crypto_aes_gcm_parity() {
+    let dir = TempDirGuard::new("p43_aes_gcm_parity");
+    let src_path = dir.file("aes_gcm_parity.mr");
+    let bin_path = exe_file(&dir, "aes_gcm_parity_bin");
+
+    let src = r#"fn main() {
+    let k128 = bytes.from_hex("00000000000000000000000000000000")
+    let nonce = bytes.from_hex("000000000000000000000000")
+    let empty = bytes.alloc(0)
+    let c1 = crypto.aes_gcm_encrypt(k128, nonce, empty, empty)
+    print(c1.to_hex())
+
+    let k256 = bytes.from_hex("0000000000000000000000000000000000000000000000000000000000000000")
+    let pt16 = bytes.alloc(16)
+    let c14 = crypto.aes_gcm_encrypt(k256, nonce, pt16, empty)
+    print(c14.to_hex())
+
+    let key = bytes.from_str("0123456789abcdef0123456789abcdef")
+    let iv = bytes.from_str("unique-iv-12")
+    let msg = bytes.from_str("Hello Mora AES-256-GCM!")
+    let aad = bytes.from_str("header:v1")
+    let sealed = crypto.aes_gcm_encrypt(key, iv, msg, aad)
+
+    let ok = match crypto.aes_gcm_decrypt(key, iv, sealed, aad) {
+        Some(v) => v.to_str(),
+        None => "none",
+    }
+    let bad_aad = match crypto.aes_gcm_decrypt(key, iv, sealed, bytes.from_str("wrong")) {
+        Some(v) => v.to_str(),
+        None => "none",
+    }
+    var tampered = sealed
+    tampered[0] = tampered[0] ^ 1
+    let bad_ct = match crypto.aes_gcm_decrypt(key, iv, tampered, aad) {
+        Some(v) => v.to_str(),
+        None => "none",
+    }
+    print(ok + "|" + bad_aad + "|" + bad_ct)
+}
+"#;
+    fs::write(&src_path, src).expect("write aes_gcm_parity.mr");
+
+    let interp = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["run", src_path.to_str().unwrap()])
+        .output()
+        .expect("run mora interpreter");
+    assert!(
+        interp.status.success(),
+        "interpreter failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args([
+            "build",
+            "--native",
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native binary");
+    assert!(
+        build.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let native = Command::new(&bin_path)
+        .output()
+        .expect("run native binary");
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "58e2fccefa7e3061367f1d57a4e7455a\ncea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919\nHello Mora AES-256-GCM!|none|none\n"
+    );
+}

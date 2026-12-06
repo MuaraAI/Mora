@@ -1896,6 +1896,38 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[1], &Type::Str, "secret 'crypto.jwt_verify'", ctx);
                 Some(Type::Option(Box::new(Type::Str)))
             }
+            ("crypto", "aes_gcm_encrypt") => {
+                if args.len() != 4 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.aes_gcm_encrypt' membutuhkan 4 argumen (key: Bytes, nonce: Bytes, plaintext: Bytes, aad: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "key 'crypto.aes_gcm_encrypt'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "nonce 'crypto.aes_gcm_encrypt'", ctx);
+                self.expect_arg_type(&args[2], &Type::Bytes, "plaintext 'crypto.aes_gcm_encrypt'", ctx);
+                self.expect_arg_type(&args[3], &Type::Bytes, "aad 'crypto.aes_gcm_encrypt'", ctx);
+                Some(Type::Bytes)
+            }
+            ("crypto", "aes_gcm_decrypt") => {
+                if args.len() != 4 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.aes_gcm_decrypt' membutuhkan 4 argumen (key: Bytes, nonce: Bytes, ciphertext_with_tag: Bytes, aad: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "key 'crypto.aes_gcm_decrypt'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "nonce 'crypto.aes_gcm_decrypt'", ctx);
+                self.expect_arg_type(&args[2], &Type::Bytes, "ciphertext_with_tag 'crypto.aes_gcm_decrypt'", ctx);
+                self.expect_arg_type(&args[3], &Type::Bytes, "aad 'crypto.aes_gcm_decrypt'", ctx);
+                Some(Type::Option(Box::new(Type::Bytes)))
+            }
             ("regex", "is_match" | "match") => {
                 if args.len() != 2 {
                     self.error(

@@ -79,7 +79,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "vec_keys"
                     | "delete_vec"
             )
-            | ("crypto", "sha256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "ct_eq" | "random_hex" | "uuid4")
+            | ("crypto", "sha256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "ct_eq" | "random_hex" | "uuid4")
             | ("regex", "is_match" | "match" | "find" | "find_all" | "replace" | "captures")
             | ("ffi", "null" | "is_null" | "to_int" | "from_int" | "callback")
             | ("autograd", "reset" | "track" | "detach" | "backward" | "grad")
@@ -1333,6 +1333,38 @@ pub(super) fn call_namespace_sync(
                 .with_span(span)));
             };
             Some(Ok(verify_jwt_hs256(token.as_str(), secret.as_str())))
+        }
+        ("crypto", "aes_gcm_encrypt") => {
+            let (Value::Bytes(key), Value::Bytes(nonce), Value::Bytes(pt), Value::Bytes(aad)) =
+                (&args[0], &args[1], &args[2], &args[3])
+            else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.aes_gcm_encrypt harus (Bytes, Bytes, Bytes, Bytes)",
+                )
+                .with_span(span)));
+            };
+            Some(
+                crate::aes_gcm::encrypt(key, nonce, pt, aad)
+                    .map(|out| Value::Bytes(Rc::new(out)))
+                    .map_err(|msg| RuntimeError::new("crypto", msg).with_span(span)),
+            )
+        }
+        ("crypto", "aes_gcm_decrypt") => {
+            let (Value::Bytes(key), Value::Bytes(nonce), Value::Bytes(ct), Value::Bytes(aad)) =
+                (&args[0], &args[1], &args[2], &args[3])
+            else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.aes_gcm_decrypt harus (Bytes, Bytes, Bytes, Bytes)",
+                )
+                .with_span(span)));
+            };
+            let res = match crate::aes_gcm::decrypt(key, nonce, ct, aad) {
+                Some(pt) => Value::Option(Some(Box::new(Value::Bytes(Rc::new(pt))))),
+                None => Value::Option(None),
+            };
+            Some(Ok(res))
         }
         ("regex", "is_match" | "match") => {
             let (Value::Str(pat), Value::Str(text)) = (&args[0], &args[1]) else {
