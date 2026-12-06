@@ -100,6 +100,16 @@ static void mora_net_set_nonblock(mora_net_fd_t fd) {
 #endif
 }
 
+static void mora_net_set_blocking(mora_net_fd_t fd) {
+#if defined(_WIN32)
+    u_long nb = 0u;
+    (void)ioctlsocket(fd, FIONBIO, &nb);
+#else
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+#endif
+}
+
 static bool mora_net_would_block(void) {
 #if defined(_WIN32)
     int e = WSAGetLastError();
@@ -1285,6 +1295,7 @@ static bool mora_ws_try_accept_nonblock(MoraWsListener *wl, MoraWsConn **out_con
         *out_conn = NULL;
         return true;
     }
+    mora_net_set_blocking(cfd);
 
     uint8_t hbuf[4096];
     size_t hlen = 0u;
