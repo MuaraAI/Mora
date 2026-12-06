@@ -35,9 +35,12 @@ pub fn compile_native_with_report(
     output_path: &Path,
     opts: &NativeBuildOptions,
 ) -> Result<Option<StoreHit>, BuildError> {
+    let t_total = std::time::Instant::now();
     let filename = source_path.to_string_lossy().into_owned();
+    let t0 = std::time::Instant::now();
     let (src_file, _loaded_files) =
         load_source_with_files(source_path, opts.pure_imports).map_err(BuildError::Diagnostics)?;
+    let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let is_windows = cfg!(target_os = "windows");
     let env_cc = std::env::var("MORA_CC").ok();
@@ -52,15 +55,19 @@ pub fn compile_native_with_report(
 
     let store_root = store::resolve_store_dir();
     let mut store_input_key: Option<String> = None;
+    let t_store = std::time::Instant::now();
     if use_store {
-        let rt_fp = if opts.direct_x64 {
+        let mut rt_fp = if opts.direct_x64 && !opts.gui {
             "direct-x64-pe64-v1".to_string()
         } else {
             fnv1a_64_runtime_key(&cc_bin, opts.shared, opts.portable)
         };
+        if opts.gui && is_windows {
+            rt_fp.push_str("-gui");
+        }
         if let Ok(key) = store::compute_build_input_key(
             &src_file.content,
-            if opts.direct_x64 { "mora-x64" } else { &cc_bin },
+            if opts.direct_x64 && !opts.gui { "mora-x64" } else { &cc_bin },
             opts.shared,
             opts.portable,
             opts.fast,
@@ -68,13 +75,24 @@ pub fn compile_native_with_report(
             &opts.links,
         ) {
             if let Some(hit) = store::try_materialize_from_store(&store_root, &key, output_path) {
+                if opts.timings {
+                    eprintln!(
+                        "timings: load={:.2}ms store_hit={:.2}ms total={:.2}ms ({:?})",
+                        load_ms,
+                        t_store.elapsed().as_secs_f64() * 1000.0,
+                        t_total.elapsed().as_secs_f64() * 1000.0,
+                        hit
+                    );
+                }
                 return Ok(Some(hit));
             }
             store_input_key = Some(key);
         }
     }
 
+    let t_check = std::time::Instant::now();
     let checked = crate::check_loaded_fast(&src_file).map_err(BuildError::Diagnostics)?;
+    let check_ms = t_check.elapsed().as_secs_f64() * 1000.0;
 
     if !opts.shared && !checked.functions.contains_key("main") {
         return Err(BuildError::Diagnostics(vec![Diagnostic {
@@ -94,30 +112,63 @@ pub fn compile_native_with_report(
         }]));
     }
 
+    let t_ir = std::time::Instant::now();
     let mut ir = lower_program(&src_file, &checked).map_err(BuildError::Diagnostics)?;
+    let ir_ms = t_ir.elapsed().as_secs_f64() * 1000.0;
     if opts.gpu.is_enabled() {
         let _gpu_stats = plan_gpu_offload(&mut ir, opts.gpu);
     }
+    let t_arena = std::time::Instant::now();
     let _stats = plan_arenas(&mut ir);
+    let arena_ms = t_arena.elapsed().as_secs_f64() * 1000.0;
 
-    // Zero-GCC / Zero-LLVM Direct x86-64 Windows PE64 fast backend!
+    // Zero-GCC / Zero-LLVM Direct x86-64 Windows PE64 fast backend (with graceful C99 fallback)
     if opts.direct_x64 {
         if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
             return Err(BuildError::Io(
                 "--x64 direct PE64 backend hanya tersedia di Windows x86_64".to_string(),
             ));
         }
-        if opts.shared || !opts.links.is_empty() || opts.gpu.is_enabled() || opts.emit_c_only {
-            return Err(BuildError::Io(
-                "--x64 direct backend tidak mendukung --shared, --link eksternal, --gpu, atau --emit-c"
-                    .to_string(),
-            ));
+        let unsupported_reason = if opts.shared {
+            Some("--shared")
+        } else if !opts.links.is_empty() {
+            Some("--link eksternal")
+        } else if opts.gpu.is_enabled() {
+            Some("--gpu")
+        } else if opts.emit_c_only {
+            Some("--emit-c")
+        } else if opts.gui {
+            Some("--gui")
+        } else {
+            None
+        };
+        if let Some(reason) = unsupported_reason {
+            eprintln!("mora: warning: --x64 fallback ke backend C99 ({})", reason);
+        } else {
+            let t_x64 = std::time::Instant::now();
+            match crate::codegen_x64::compile_x64_pe_to_file(&ir, output_path) {
+                Ok(()) => {
+                    if let Some(key) = &store_input_key {
+                        let _ = store::record_artifact_in_store(&store_root, key, output_path);
+                    }
+                    if opts.timings {
+                        eprintln!(
+                            "timings: load={:.2}ms check={:.2}ms ir={:.2}ms arena={:.2}ms x64={:.2}ms total={:.2}ms",
+                            load_ms,
+                            check_ms,
+                            ir_ms,
+                            arena_ms,
+                            t_x64.elapsed().as_secs_f64() * 1000.0,
+                            t_total.elapsed().as_secs_f64() * 1000.0
+                        );
+                    }
+                    return Ok(None);
+                }
+                Err(msg) => {
+                    eprintln!("mora: warning: --x64 fallback ke backend C99 ({})", msg);
+                }
+            }
         }
-        crate::codegen_x64::compile_x64_pe_to_file(&ir, output_path).map_err(BuildError::Io)?;
-        if let Some(key) = &store_input_key {
-            let _ = store::record_artifact_in_store(&store_root, key, output_path);
-        }
-        return Ok(None);
     }
     if let Some(gpu_path) = &opts.emit_gpu {
         if let Some(parent) = gpu_path.parent() {
@@ -242,10 +293,13 @@ pub fn compile_native_with_report(
     if !opts.gpu.is_enabled() {
         let rt_obj =
             ensure_cached_runtime_obj(&cc_bin, is_msvc, is_windows, opts.shared, opts.portable)?;
+        let t_emit = std::time::Instant::now();
         let c_code = emit_c99_split_user(&ir, opts.shared, opts.gpu);
+        let emit_ms = t_emit.elapsed().as_secs_f64() * 1000.0;
         let mut links_with_rt = Vec::with_capacity(1 + effective_links.len());
         links_with_rt.push(rt_obj.to_string_lossy().into_owned());
         links_with_rt.extend(effective_links.iter().cloned());
+        let t_cc = std::time::Instant::now();
         invoke_c_compiler_with(
             &cc_bin,
             is_msvc,
@@ -255,17 +309,34 @@ pub fn compile_native_with_report(
             opts.shared,
             opts.portable,
             opts.fast,
+            opts.gui,
             &links_with_rt,
             opts.gpu,
         )?;
+        let cc_ms = t_cc.elapsed().as_secs_f64() * 1000.0;
         if let Some(key) = &store_input_key {
             let _ = store::record_artifact_in_store(&store_root, key, output_path);
+        }
+        if opts.timings {
+            eprintln!(
+                "timings: load={:.2}ms check={:.2}ms ir={:.2}ms arena={:.2}ms emit_c={:.2}ms cc={:.2}ms total={:.2}ms",
+                load_ms,
+                check_ms,
+                ir_ms,
+                arena_ms,
+                emit_ms,
+                cc_ms,
+                t_total.elapsed().as_secs_f64() * 1000.0
+            );
         }
         return Ok(None);
     }
 
+    let t_emit = std::time::Instant::now();
     let c_code = emit_c99_with_options(&ir, opts.shared, opts.gpu);
+    let emit_ms = t_emit.elapsed().as_secs_f64() * 1000.0;
 
+    let t_cc = std::time::Instant::now();
     invoke_c_compiler_with(
         &cc_bin,
         is_msvc,
@@ -275,9 +346,22 @@ pub fn compile_native_with_report(
         opts.shared,
         opts.portable,
         opts.fast,
+        opts.gui,
         &effective_links,
         opts.gpu,
     )?;
+    if opts.timings {
+        eprintln!(
+            "timings: load={:.2}ms check={:.2}ms ir={:.2}ms arena={:.2}ms emit_c={:.2}ms cc={:.2}ms total={:.2}ms",
+            load_ms,
+            check_ms,
+            ir_ms,
+            arena_ms,
+            emit_ms,
+            t_cc.elapsed().as_secs_f64() * 1000.0,
+            t_total.elapsed().as_secs_f64() * 1000.0
+        );
+    }
     Ok(None)
 }
 
@@ -290,7 +374,7 @@ fn is_msvc_binary(bin: &str) -> bool {
     matches!(fname.as_str(), "cl" | "cl.exe")
 }
 
-fn command_exists_in_path(bin: &str) -> bool {
+pub(crate) fn command_exists_in_path(bin: &str) -> bool {
     let Some(path_var) = std::env::var_os("PATH") else {
         return false;
     };
@@ -327,6 +411,7 @@ pub(crate) fn configure_c_compiler_args(
     shared: bool,
     portable: bool,
     fast: bool,
+    gui: bool,
     links: &[String],
     gpu: GpuTarget,
 ) {
@@ -340,6 +425,10 @@ pub(crate) fn configure_c_compiler_args(
         cmd.arg(format!("/Fe:{}", output_path.display()));
         cmd.arg(tmp_c);
         let mut linker_flags = Vec::new();
+        if gui && !shared && is_windows {
+            linker_flags.push("/SUBSYSTEM:WINDOWS".to_string());
+            linker_flags.push("/ENTRY:mainCRTStartup".to_string());
+        }
         for link in links {
             if let Some(rest) = link.strip_prefix("/I").or_else(|| link.strip_prefix("-I")) {
                 cmd.arg(format!("/I{}", rest));
@@ -384,6 +473,8 @@ pub(crate) fn configure_c_compiler_args(
         if !is_windows {
             cmd.arg("-fPIC");
         }
+    } else if gui && is_windows {
+        cmd.arg("-mwindows");
     }
     cmd.arg("-o").arg(output_path).arg(tmp_c);
     let mut prev_is_framework = false;
@@ -770,6 +861,7 @@ pub(super) fn invoke_c_compiler_with(
     shared: bool,
     portable: bool,
     fast: bool,
+    gui: bool,
     links: &[String],
     gpu: GpuTarget,
 ) -> Result<(), BuildError> {
@@ -845,6 +937,7 @@ pub(super) fn invoke_c_compiler_with(
                 shared,
                 portable,
                 fast,
+                gui,
                 links,
                 gpu,
             );
@@ -917,6 +1010,7 @@ pub(super) fn invoke_c_compiler(
         output_path,
         shared,
         portable,
+        false,
         false,
         links,
         gpu,

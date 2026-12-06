@@ -236,6 +236,8 @@ pub enum FsOpKind {
     Mkdir,
     Remove,
     IsDir,
+    FileSize,
+    Rename,
 }
 
 impl fmt::Display for FsOpKind {
@@ -250,6 +252,8 @@ impl fmt::Display for FsOpKind {
             FsOpKind::Mkdir => write!(f, "MKDIR"),
             FsOpKind::Remove => write!(f, "REMOVE"),
             FsOpKind::IsDir => write!(f, "IS_DIR"),
+            FsOpKind::FileSize => write!(f, "FILE_SIZE"),
+            FsOpKind::Rename => write!(f, "RENAME"),
         }
     }
 }

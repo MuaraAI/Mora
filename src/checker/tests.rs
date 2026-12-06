@@ -1752,3 +1752,27 @@ fn main() {}
             codes::E0310_CONTROL_FLOW
         );
     }
+
+    #[test]
+    fn fs_file_size_and_rename_typecheck() {
+        let ok = r#"
+fn main() {
+    let sz: i64 = fs.file_size("a.bin")
+    fs.rename("a.bin", "b.bin")
+    print(sz)
+}
+"#;
+        assert!(check_code(ok).is_ok());
+
+        let bad_sz_arity = "fn main() { let _x = fs.file_size() }\n";
+        assert_eq!(
+            check_code(bad_sz_arity).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
+
+        let bad_rn_type = "fn main() { fs.rename(\"a\", 123) }\n";
+        assert_eq!(
+            check_code(bad_rn_type).unwrap_err()[0].code,
+            codes::E0306_TYPE_MISMATCH
+        );
+    }

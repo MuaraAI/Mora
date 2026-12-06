@@ -1594,3 +1594,35 @@ fn main() {
             ]
         );
     }
+
+    #[test]
+    fn eval_fs_file_size_and_rename() {
+        let dir = std::env::temp_dir().join(format!("mora_fs_meta_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let src_p = dir.join("part.bin");
+        let dst_p = dir.join("final.bin");
+        let dir_s = dir.to_string_lossy().replace('\\', "\\\\");
+        let src_s = src_p.to_string_lossy().replace('\\', "\\\\");
+        let dst_s = dst_p.to_string_lossy().replace('\\', "\\\\");
+
+        let code = format!(
+            r#"
+fn main() {{
+    fs.write_bytes("{}", bytes.from_list([0, 1, 2, 3, 4]))
+    fs.write("{}", "old")
+    let sz1 = fs.file_size("{}")
+    fs.rename("{}", "{}")
+    let sz2 = fs.file_size("{}")
+    print(str(sz1) + "|" + str(fs.exists("{}")) + "|" + str(sz2))
+}}
+"#,
+            src_s, dst_s, src_s, src_s, dst_s, dst_s, src_s
+        );
+        let out = eval_code(&code).expect("fs_file_size_and_rename ok");
+        assert_eq!(out, vec!["5|false|5"]);
+
+        let err_dir = format!("fn main() {{ print(fs.file_size(\"{}\")) }}\n", dir_s);
+        assert!(eval_code(&err_dir).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }

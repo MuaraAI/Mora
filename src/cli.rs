@@ -119,6 +119,12 @@ pub enum Command {
         /// Emit native Windows x86-64 PE64 executable directly (Zero GCC / Zero LLVM)
         #[arg(long = "x64")]
         direct_x64: bool,
+        /// Build a Windows GUI subsystem executable (-mwindows / /SUBSYSTEM:WINDOWS, no console window)
+        #[arg(long)]
+        gui: bool,
+        /// Print per-phase compiler & store timing breakdown to stderr
+        #[arg(long)]
+        timings: bool,
         /// Emit C header (.h) declarations for exported Mora functions
         #[arg(long = "emit-header")]
         emit_header: Option<PathBuf>,
@@ -242,6 +248,12 @@ pub enum Command {
         #[arg(long = "interval-ms", default_value_t = 50)]
         interval_ms: u64,
         /// Emit diagnostics as JSON on stderr
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check local toolchain, C compiler, ~/.mora/store health, and runtime availability
+    Doctor {
+        /// Emit machine-readable JSON health report
         #[arg(long)]
         json: bool,
     },
@@ -762,6 +774,8 @@ fn execute_clap_cli() -> ExitCode {
             pure,
             no_cache,
             direct_x64,
+            gui,
+            timings,
             emit_header,
             link,
             gpu,
@@ -824,6 +838,8 @@ fn execute_clap_cli() -> ExitCode {
                             pure_imports: pure,
                             no_cache,
                             direct_x64,
+                            gui,
+                            timings,
                             emit_header,
                             links: all_links,
                             gpu: resolved_gpu,
@@ -1362,6 +1378,144 @@ fn execute_clap_cli() -> ExitCode {
                 }
             }
         }
+        Command::Doctor { json } => execute_doctor(json),
+    }
+}
+
+fn execute_doctor(json: bool) -> ExitCode {
+    struct CheckItem {
+        name: &'static str,
+        status: &'static str,
+        detail: String,
+    }
+
+    let mut checks = Vec::new();
+    let mut has_fail = false;
+
+    let exe_str = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "mora".to_string());
+    checks.push(CheckItem {
+        name: "mora",
+        status: "pass",
+        detail: format!(
+            "v{} ({}/{}) at {}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            exe_str
+        ),
+    });
+
+    let is_windows = cfg!(target_os = "windows");
+    let env_cc = std::env::var("MORA_CC").ok();
+    let (cc_bin, is_msvc) =
+        crate::codegen_native::driver::select_c_compiler(env_cc.as_deref(), is_windows);
+    if crate::codegen_native::driver::command_exists_in_path(&cc_bin) {
+        checks.push(CheckItem {
+            name: "c_compiler",
+            status: "pass",
+            detail: format!("{} ({})", cc_bin, if is_msvc { "msvc" } else { "posix" }),
+        });
+    } else {
+        has_fail = true;
+        checks.push(CheckItem {
+            name: "c_compiler",
+            status: "FAIL",
+            detail: format!(
+                "'{}' not found in PATH; install gcc/clang/MSVC or set MORA_CC",
+                cc_bin
+            ),
+        });
+    }
+
+    let store_root = store::resolve_store_dir();
+    if let Err(e) = fs::create_dir_all(&store_root) {
+        has_fail = true;
+        checks.push(CheckItem {
+            name: "store",
+            status: "FAIL",
+            detail: format!("{} not writable: {}", store_root.display(), e),
+        });
+    } else {
+        let st = store::store_status(&store_root);
+        let rep = store::store_verify(&store_root);
+        if !rep.corrupt.is_empty() {
+            checks.push(CheckItem {
+                name: "store",
+                status: "warn",
+                detail: format!(
+                    "{} ({} bins, {} corrupt; run 'mora store gc')",
+                    store_root.display(),
+                    st.bin_count,
+                    rep.corrupt.len()
+                ),
+            });
+        } else {
+            checks.push(CheckItem {
+                name: "store",
+                status: "pass",
+                detail: format!(
+                    "{} ({} bins, {} objects, {} bytes)",
+                    store_root.display(),
+                    st.bin_count,
+                    st.obj_count,
+                    st.bin_bytes + st.obj_bytes
+                ),
+            });
+        }
+    }
+
+    let rt_env = std::env::var("MORA_RT_BIN").ok().map(PathBuf::from);
+    let rt_sibling = std::env::current_exe().ok().and_then(|exe| {
+        exe.parent()
+            .map(|dir| dir.join(format!("mora-rt{}", std::env::consts::EXE_SUFFIX)))
+    });
+    let rt_found = rt_env
+        .filter(|p| p.is_file())
+        .or_else(|| rt_sibling.filter(|p| p.is_file()));
+    if let Some(rtp) = rt_found {
+        checks.push(CheckItem {
+            name: "mora_rt",
+            status: "pass",
+            detail: format!("found at {}", rtp.display()),
+        });
+    } else {
+        checks.push(CheckItem {
+            name: "mora_rt",
+            status: "warn",
+            detail: "not found next to mora binary (optional; needed for 'mora build' without --slim)".to_string(),
+        });
+    }
+
+    if json {
+        let json_checks: Vec<serde_json::Value> = checks
+            .iter()
+            .map(|c| {
+                serde_json::json!({
+                    "name": c.name,
+                    "status": c.status,
+                    "detail": c.detail,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": !has_fail,
+                "checks": json_checks,
+            })
+        );
+    } else {
+        for c in &checks {
+            println!("[{:>4}] {}: {}", c.status, c.name, c.detail);
+        }
+    }
+
+    if has_fail {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     }
 }
 

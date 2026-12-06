@@ -2685,3 +2685,93 @@ fn main() {
         String::from_utf8_lossy(&vm_ref.stdout)
     );
 }
+
+#[test]
+fn p40_native_aot_fs_meta_doctor_and_timings() {
+    let dir = TempDirGuard::new("p40_fs_meta_doctor");
+    let mr_file = dir.file("p40.mr");
+    let part_path = dir.file("model.part");
+    let final_path = dir.file("model.bin");
+    let aot_bin = exe_file(&dir, "p40_native");
+
+    let part_lit = part_path.to_string_lossy().replace('\\', "\\\\");
+    let final_lit = final_path.to_string_lossy().replace('\\', "\\\\");
+
+    let src = format!(
+        r#"
+fn main() {{
+    fs.write_bytes("{}", bytes.from_list([0, 77, 111, 114, 97, 255]))
+    fs.write("{}", "stale")
+    let s1 = fs.file_size("{}")
+    fs.rename("{}", "{}")
+    let s2 = fs.file_size("{}")
+    let back = fs.read_bytes("{}")
+    print("META=" + str(s1) + "|" + str(fs.exists("{}")) + "|" + str(s2) + "|" + back.to_hex())
+}}
+"#,
+        part_lit, final_lit, part_lit, part_lit, final_lit, final_lit, final_lit, part_lit
+    );
+    fs::write(&mr_file, src).unwrap();
+
+    let interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr_file)
+        .output()
+        .unwrap();
+    assert!(
+        interp.status.success(),
+        "interpreter run failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+    let _ = fs::remove_file(&final_path);
+    let _ = fs::remove_file(&part_path);
+
+    let bld = Command::new(mora_bin())
+        .args(["build", "--native", "--timings", "--no-cache"])
+        .arg(&mr_file)
+        .arg("-o")
+        .arg(&aot_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bld.status.success(),
+        "native build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&bld.stdout),
+        String::from_utf8_lossy(&bld.stderr)
+    );
+    let bld_stderr = String::from_utf8_lossy(&bld.stderr);
+    assert!(
+        bld_stderr.contains("timings:"),
+        "expected timings line on stderr, got: {}",
+        bld_stderr
+    );
+
+    let native = Command::new(&aot_bin).output().unwrap();
+    assert!(
+        native.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&interp.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        "META=6|false|6|004d6f7261ff\n"
+    );
+
+    let doc = Command::new(mora_bin())
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        doc.status.success(),
+        "mora doctor --json failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&doc.stdout),
+        String::from_utf8_lossy(&doc.stderr)
+    );
+    let doc_json: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
+    assert_eq!(doc_json["ok"], true);
+    assert!(doc_json["checks"].as_array().is_some_and(|a| a.len() >= 4));
+}

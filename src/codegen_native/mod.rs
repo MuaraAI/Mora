@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 
-mod driver;
+pub(crate) mod driver;
 mod emit_fn;
 mod emit_ops;
 #[cfg(not(feature = "pure_std"))]
@@ -57,6 +57,8 @@ pub struct NativeBuildOptions {
     pub pure_imports: bool,
     pub no_cache: bool,
     pub direct_x64: bool,
+    pub gui: bool,
+    pub timings: bool,
     pub emit_header: Option<PathBuf>,
     pub links: Vec<String>,
     pub gpu: GpuTarget,

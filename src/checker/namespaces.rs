@@ -1119,6 +1119,33 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[0], &Type::Str, "path 'fs.is_dir'", ctx);
                 Some(Type::Bool)
             }
+            ("fs", "file_size") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'fs.file_size' membutuhkan 1 argumen path (str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "path 'fs.file_size'", ctx);
+                Some(Type::I64)
+            }
+            ("fs", "rename") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'fs.rename' membutuhkan 2 argumen (src: str, dst: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "src 'fs.rename'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "dst 'fs.rename'", ctx);
+                Some(Type::Void)
+            }
             ("str", "split") => {
                 if args.len() != 2 {
                     self.error(

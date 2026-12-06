@@ -38,6 +38,8 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "mkdir"
                     | "remove"
                     | "is_dir"
+                    | "file_size"
+                    | "rename"
             )
             | (
                 "bytes",
@@ -636,6 +638,47 @@ pub(super) fn call_namespace_sync(
                 ));
             };
             Some(Ok(Value::Bool(std::path::Path::new(path.as_str()).is_dir())))
+        }
+        ("fs", "file_size") => {
+            let Value::Str(path) = &args[0] else {
+                return Some(Err(
+                    RuntimeError::new("runtime", "path fs.file_size harus str").with_span(span),
+                ));
+            };
+            let meta = match std::fs::metadata(path.as_str()) {
+                Ok(m) => m,
+                Err(e) => {
+                    return Some(Err(
+                        RuntimeError::new("runtime", format!("gagal membaca ukuran '{}': {}", path, e))
+                            .with_span(span),
+                    ));
+                }
+            };
+            if meta.is_dir() {
+                return Some(Err(
+                    RuntimeError::new("runtime", format!("'{}' adalah direktori", path)).with_span(span),
+                ));
+            }
+            Some(Ok(Value::Int(meta.len() as i64)))
+        }
+        ("fs", "rename") => {
+            let (Value::Str(src), Value::Str(dst)) = (&args[0], &args[1]) else {
+                return Some(Err(
+                    RuntimeError::new("runtime", "argumen fs.rename harus (str, str)")
+                        .with_span(span),
+                ));
+            };
+            Some(
+                std::fs::rename(src.as_str(), dst.as_str())
+                    .map(|()| Value::Void)
+                    .map_err(|e| {
+                        RuntimeError::new(
+                            "runtime",
+                            format!("gagal memindahkan '{}' ke '{}': {}", src, dst, e),
+                        )
+                        .with_span(span)
+                    }),
+            )
         }
         ("str", "split") => {
             let (Value::Str(text), Value::Str(sep)) = (&args[0], &args[1]) else {

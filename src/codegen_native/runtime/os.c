@@ -349,6 +349,49 @@ static bool mora_fs_is_dir(const char *path) {
     return path && *path && mora_os_is_dir_raw(path);
 }
 
+static int64_t mora_fs_file_size(const char *path) {
+    const char *p = path ? path : "";
+#if defined(_WIN32)
+    struct _stat64 st;
+    if (_stat64(p, &st) != 0) {
+        fprintf(stderr, "error[E0401]: gagal membaca ukuran '%s': %s\n", p, strerror(errno));
+        exit(1);
+    }
+    if ((st.st_mode & _S_IFDIR) != 0) {
+        fprintf(stderr, "error[E0401]: '%s' adalah direktori\n", p);
+        exit(1);
+    }
+    return (int64_t)st.st_size;
+#else
+    struct stat st;
+    if (stat(p, &st) != 0) {
+        fprintf(stderr, "error[E0401]: gagal membaca ukuran '%s': %s\n", p, strerror(errno));
+        exit(1);
+    }
+    if (S_ISDIR(st.st_mode)) {
+        fprintf(stderr, "error[E0401]: '%s' adalah direktori\n", p);
+        exit(1);
+    }
+    return (int64_t)st.st_size;
+#endif
+}
+
+static void mora_fs_rename(const char *src, const char *dst) {
+    const char *s = src ? src : "";
+    const char *d = dst ? dst : "";
+#if defined(_WIN32)
+    if (!MoveFileExA(s, d, MOVEFILE_REPLACE_EXISTING)) {
+        fprintf(stderr, "error[E0401]: gagal memindahkan '%s' ke '%s': Win32 error %lu\n", s, d, (unsigned long)GetLastError());
+        exit(1);
+    }
+#else
+    if (rename(s, d) != 0) {
+        fprintf(stderr, "error[E0401]: gagal memindahkan '%s' ke '%s': %s\n", s, d, strerror(errno));
+        exit(1);
+    }
+#endif
+}
+
 static void mora_fs_mkdir(const char *path) {
     const char *p = path ? path : "";
     if (!mora_mkdir_p(p)) {

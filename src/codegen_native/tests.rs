@@ -383,6 +383,7 @@ fn main() {
             true,
             false,
             false,
+            false,
             &["user32".to_string()],
             crate::gpu::GpuTarget::None,
         );
@@ -407,6 +408,7 @@ fn main() {
             false,
             true,
             false,
+            false,
             &[],
             crate::gpu::GpuTarget::None,
         );
@@ -430,6 +432,7 @@ fn main() {
             false,
             false,
             true,
+            false,
             &[],
             crate::gpu::GpuTarget::None,
         );
@@ -450,6 +453,7 @@ fn main() {
             false,
             false,
             true,
+            false,
             &[],
             crate::gpu::GpuTarget::None,
         );
@@ -563,6 +567,7 @@ fn main() {
             false,
             false,
             false,
+            false,
             &[
                 "/I/inc/sqlite".to_string(),
                 "rt.obj".to_string(),
@@ -636,6 +641,7 @@ fn main() {
             false,
             false,
             false,
+            false,
             &[
                 "-I/inc/a".to_string(),
                 "-DFOO=2".to_string(),
@@ -664,6 +670,7 @@ fn main() {
             std::path::Path::new("out"),
             false,
             true,
+            false,
             false,
             &["-framework".to_string(), "Foundation".to_string()],
             crate::gpu::GpuTarget::None,
@@ -774,4 +781,84 @@ fn main() {
         ] {
             assert!(c.contains(needle), "missing {} in emitted C99", needle);
         }
+    }
+
+    #[test]
+    fn driver_configures_windows_gui_subsystem_flags_and_fs_meta() {
+        let mut msvc_gui = std::process::Command::new("cl.exe");
+        super::driver::configure_c_compiler_args(
+            &mut msvc_gui,
+            true,
+            true,
+            std::path::Path::new("tmp.c"),
+            std::path::Path::new("app.exe"),
+            false,
+            false,
+            false,
+            true,
+            &[],
+            crate::gpu::GpuTarget::None,
+        );
+        let msvc_args: Vec<String> = msvc_gui
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(msvc_args.contains(&"/link".to_string()));
+        assert!(msvc_args.contains(&"/SUBSYSTEM:WINDOWS".to_string()));
+        assert!(msvc_args.contains(&"/ENTRY:mainCRTStartup".to_string()));
+
+        let mut mingw_gui = std::process::Command::new("gcc.exe");
+        super::driver::configure_c_compiler_args(
+            &mut mingw_gui,
+            false,
+            true,
+            std::path::Path::new("tmp.c"),
+            std::path::Path::new("app.exe"),
+            false,
+            false,
+            false,
+            true,
+            &[],
+            crate::gpu::GpuTarget::None,
+        );
+        let mingw_args: Vec<String> = mingw_gui
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(mingw_args.contains(&"-mwindows".to_string()));
+
+        let mut linux_gui = std::process::Command::new("cc");
+        super::driver::configure_c_compiler_args(
+            &mut linux_gui,
+            false,
+            false,
+            std::path::Path::new("tmp.c"),
+            std::path::Path::new("app"),
+            false,
+            false,
+            false,
+            true,
+            &[],
+            crate::gpu::GpuTarget::None,
+        );
+        let linux_args: Vec<String> = linux_gui
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(!linux_args.contains(&"-mwindows".to_string()));
+
+        let code = r#"
+fn main() {
+    let sz = fs.file_size("a.bin")
+    fs.rename("a.bin", "b.bin")
+    print(sz)
+}
+"#;
+        let src = SourceFile::new("fs_meta.mr", code);
+        let checked = check_source("fs_meta.mr", code).unwrap();
+        let mut ir = lower_program(&src, &checked).unwrap();
+        let _ = plan_arenas(&mut ir);
+        let c = emit_c99(&ir);
+        assert!(c.contains("mora_fs_file_size("));
+        assert!(c.contains("mora_fs_rename("));
     }

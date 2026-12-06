@@ -295,6 +295,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 "mkdir" => (FsOpKind::Mkdir, Type::Void),
                                 "remove" => (FsOpKind::Remove, Type::Void),
                                 "is_dir" => (FsOpKind::IsDir, Type::Bool),
+                                "file_size" => (FsOpKind::FileSize, Type::I64),
+                                "rename" => (FsOpKind::Rename, Type::Void),
                                 _ => {
                                     self.parent.unsupported(span, &format!("fs.{}()", member));
                                     return (self.alloc_reg(), Type::Void);
