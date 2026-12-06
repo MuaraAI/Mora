@@ -24,7 +24,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
         (ns, method),
         ("toml" | "yaml", "parse")
             | ("json", "parse" | "stringify")
-            | ("http", "text" | "json" | "response" | "query_param" | "multipart_encode" | "multipart_parse")
+            | ("http", "text" | "json" | "response" | "query_param" | "multipart_encode" | "multipart_parse" | "parse_cookies" | "cookie_header")
             | ("env", "get" | "get_or")
             | ("gguf", "meta" | "tensors" | "load" | "set_meta" | "save")
             | (
@@ -79,7 +79,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "vec_keys"
                     | "delete_vec"
             )
-            | ("crypto", "sha256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "hkdf_sha256" | "pbkdf2_sha256" | "scrypt" | "ct_eq" | "random_hex" | "uuid4")
+            | ("crypto", "sha256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "aes_cbc_encrypt" | "aes_cbc_decrypt" | "hkdf_sha256" | "pbkdf2_sha256" | "scrypt" | "ct_eq" | "random_hex" | "uuid4")
             | ("regex", "is_match" | "match" | "find" | "find_all" | "replace" | "captures")
             | ("gzip", "compress" | "decompress")
             | ("zip", "create" | "extract" | "list")
@@ -312,6 +312,30 @@ pub(super) fn call_namespace_sync(
                     })
                     .map_err(|e| RuntimeError::new("http", e).with_span(span)),
             )
+        }
+        ("http", "parse_cookies") => {
+            let Value::Str(raw) = &args[0] else {
+                return Some(Err(RuntimeError::new("http", "argumen http.parse_cookies harus str").with_span(span)));
+            };
+            let parsed = crate::runtime::parse_cookies(raw.as_str());
+            let mut m = BTreeMap::new();
+            for (k, v) in parsed {
+                m.insert(MapKey::Str(k), Value::Str(Rc::new(v)));
+            }
+            Some(Ok(Value::Map(Rc::new(m))))
+        }
+        ("http", "cookie_header") => {
+            let Value::Map(m) = &args[0] else {
+                return Some(Err(RuntimeError::new("http", "argumen http.cookie_header harus map[str, str]").with_span(span)));
+            };
+            let mut cookies = BTreeMap::new();
+            for (k, v) in m.iter() {
+                let (MapKey::Str(ks), Value::Str(vs)) = (k, v) else {
+                    return Some(Err(RuntimeError::new("http", "entri http.cookie_header harus (str, str)").with_span(span)));
+                };
+                cookies.insert(ks.clone(), vs.as_ref().clone());
+            }
+            Some(Ok(Value::Str(Rc::new(crate::runtime::format_cookie_header(&cookies)))))
         }
         ("env", "get") => {
             let Value::Str(key) = &args[0] else {
@@ -1447,6 +1471,38 @@ pub(super) fn call_namespace_sync(
                     .map_err(|msg| RuntimeError::new("crypto", msg).with_span(span)),
             )
         }
+        ("crypto", "aes_cbc_encrypt") => {
+            let (Value::Bytes(key), Value::Bytes(iv), Value::Bytes(pt)) =
+                (&args[0], &args[1], &args[2])
+            else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.aes_cbc_encrypt harus (Bytes, Bytes, Bytes)",
+                )
+                .with_span(span)));
+            };
+            Some(
+                crate::aes_gcm::cbc_encrypt(key, iv, pt)
+                    .map(|out| Value::Bytes(Rc::new(out)))
+                    .map_err(|msg| RuntimeError::new("crypto", msg).with_span(span)),
+            )
+        }
+        ("crypto", "aes_cbc_decrypt") => {
+            let (Value::Bytes(key), Value::Bytes(iv), Value::Bytes(ct)) =
+                (&args[0], &args[1], &args[2])
+            else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.aes_cbc_decrypt harus (Bytes, Bytes, Bytes)",
+                )
+                .with_span(span)));
+            };
+            let res = match crate::aes_gcm::cbc_decrypt(key, iv, ct) {
+                Some(pt) => Value::Option(Some(Box::new(Value::Bytes(Rc::new(pt))))),
+                None => Value::Option(None),
+            };
+            Some(Ok(res))
+        }
         ("crypto", "aes_gcm_decrypt") => {
             let (Value::Bytes(key), Value::Bytes(nonce), Value::Bytes(ct), Value::Bytes(aad)) =
                 (&args[0], &args[1], &args[2], &args[3])
@@ -2102,6 +2158,42 @@ pub(super) async fn call_namespace_eval(
                 return Err(RuntimeError::new("http", format!("http.get_bytes {} status {}", url, status)).with_span(span));
             }
             Ok(Value::Bytes(Rc::new(bytes)))
+        }
+        ("http", "request_ex") => {
+            let (Value::Str(method), Value::Str(url), Value::Str(body)) = (&args[0], &args[1], &args[3]) else {
+                return Err(RuntimeError::new("http", "argumen http.request_ex tidak valid").with_span(span));
+            };
+            let headers = parse_http_headers_arg(&args[2], "http.request_ex", span)?;
+            let opts = parse_http_headers_arg(&args[4], "http.request_ex", span)?;
+            let mut follow_redirects = true;
+            let mut proxy: Option<String> = None;
+            let mut timeout_ms: Option<u64> = None;
+            for (k, v) in opts {
+                if k.eq_ignore_ascii_case("follow_redirects") {
+                    follow_redirects = v != "false" && v != "0";
+                } else if k.eq_ignore_ascii_case("proxy") && !v.is_empty() {
+                    proxy = Some(v);
+                } else if k.eq_ignore_ascii_case("timeout_ms") {
+                    if let Ok(ms) = v.parse::<u64>() {
+                        timeout_ms = Some(ms);
+                    }
+                }
+            }
+            let body_opt = if body.is_empty() { None } else { Some(body.as_str()) };
+            let resp = shared
+                .client
+                .http_request_ex(
+                    method.as_str(),
+                    url.as_str(),
+                    &headers,
+                    body_opt,
+                    follow_redirects,
+                    proxy.as_deref(),
+                    timeout_ms,
+                )
+                .await
+                .map_err(|e| e.with_span(span))?;
+            Ok(Value::Response(Rc::new(resp)))
         }
         ("http", "post_bytes") => {
             let (Value::Str(url), Value::Bytes(body)) = (&args[0], &args[1]) else {

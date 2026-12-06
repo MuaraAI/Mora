@@ -835,6 +835,24 @@ pub(super) fn emit_stdlib_and_server_op(
                         opt_ct, args[0].0, args[1].0, args[2].0, args[3].0, dst.0
                     );
                 }
+                crate::ir::CryptoOpKind::AesCbcEncrypt => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_aes_cbc_encrypt(r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0
+                    );
+                }
+                crate::ir::CryptoOpKind::AesCbcDecrypt => {
+                    let opt_ct = crate::codegen_native::sys_types::c_type_mode(
+                        &crate::ir::IrType::Option(Box::new(crate::ir::IrType::Bytes)),
+                        uses_autograd,
+                    );
+                    let _ = writeln!(
+                        out,
+                        "    {{ {} _copt = {{0}}; bool _cok = false; MoraBytes _cv = mora_crypto_aes_cbc_decrypt_raw(r{}, r{}, r{}, &_cok); if (_cok) {{ _copt.tag = 1u; _copt.val = _cv; }} r{} = _copt; }}",
+                        opt_ct, args[0].0, args[1].0, args[2].0, dst.0
+                    );
+                }
                 crate::ir::CryptoOpKind::HkdfSha256 => {
                     let _ = writeln!(
                         out,
@@ -1037,6 +1055,27 @@ pub(super) fn emit_stdlib_and_server_op(
                         out,
                         "    r{} = mora_http_sse(&g_mora_sys_arena, r{}, r{}, r{}, r{}, r{});",
                         dst.0, args[0].0, args[1].0, args[2].0, args[3].0, args[4].0
+                    );
+                }
+                crate::ir::HttpBinaryOpKind::RequestEx => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_http_request_ex(&g_mora_sys_arena, r{}, r{}, r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0, args[3].0, args[4].0
+                    );
+                }
+                crate::ir::HttpBinaryOpKind::ParseCookies => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_http_parse_cookies(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
+                    );
+                }
+                crate::ir::HttpBinaryOpKind::CookieHeader => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_http_cookie_header(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
                     );
                 }
             },

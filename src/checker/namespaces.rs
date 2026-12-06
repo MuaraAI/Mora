@@ -819,6 +819,51 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[1], &Type::Bytes, "body 'http.multipart_parse'", ctx);
                 Some(Type::Map(Box::new(Type::Str), Box::new(Type::Bytes)))
             }
+            ("http", "request_ex") => {
+                if args.len() != 5 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.request_ex' membutuhkan 5 argumen (method: str, url: str, headers: map[str, str], body: str, opts: map[str, str]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let mty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                self.expect_arg_type(&args[0], &Type::Str, "method 'http.request_ex'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "url 'http.request_ex'", ctx);
+                self.expect_arg_type(&args[2], &mty, "headers 'http.request_ex'", ctx);
+                self.expect_arg_type(&args[3], &Type::Str, "body 'http.request_ex'", ctx);
+                self.expect_arg_type(&args[4], &mty, "opts 'http.request_ex'", ctx);
+                Some(Type::Response)
+            }
+            ("http", "parse_cookies") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.parse_cookies' membutuhkan 1 argumen (header_val: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "header_val 'http.parse_cookies'", ctx);
+                Some(Type::Map(Box::new(Type::Str), Box::new(Type::Str)))
+            }
+            ("http", "cookie_header") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'http.cookie_header' membutuhkan 1 argumen (cookies: map[str, str]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let mty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                self.expect_arg_type(&args[0], &mty, "cookies 'http.cookie_header'", ctx);
+                Some(Type::Str)
+            }
             ("env", "get") => {
                 if args.len() != 1 {
                     self.error(
@@ -2176,6 +2221,36 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[4], &Type::I64, "p 'crypto.scrypt'", ctx);
                 self.expect_arg_type(&args[5], &Type::I64, "length 'crypto.scrypt'", ctx);
                 Some(Type::Bytes)
+            }
+            ("crypto", "aes_cbc_encrypt") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.aes_cbc_encrypt' membutuhkan 3 argumen (key: Bytes, iv: Bytes, plaintext: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "key 'crypto.aes_cbc_encrypt'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "iv 'crypto.aes_cbc_encrypt'", ctx);
+                self.expect_arg_type(&args[2], &Type::Bytes, "plaintext 'crypto.aes_cbc_encrypt'", ctx);
+                Some(Type::Bytes)
+            }
+            ("crypto", "aes_cbc_decrypt") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.aes_cbc_decrypt' membutuhkan 3 argumen (key: Bytes, iv: Bytes, ciphertext: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "key 'crypto.aes_cbc_decrypt'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "iv 'crypto.aes_cbc_decrypt'", ctx);
+                self.expect_arg_type(&args[2], &Type::Bytes, "ciphertext 'crypto.aes_cbc_decrypt'", ctx);
+                Some(Type::Option(Box::new(Type::Bytes)))
             }
             ("regex", "is_match" | "match") => {
                 if args.len() != 2 {

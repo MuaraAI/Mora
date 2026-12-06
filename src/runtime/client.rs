@@ -640,6 +640,186 @@ impl RuntimeClient {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn http_request_ex(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+        follow_redirects: bool,
+        proxy: Option<&str>,
+        timeout_ms: Option<u64>,
+    ) -> Result<HttpResponse, RuntimeError> {
+        let norm_method = validate_http_method(method)?;
+        let mut validated_headers = Vec::with_capacity(headers.len());
+        let mut secrets = Vec::new();
+        for (k, v) in headers {
+            let (vk, vv) = validate_http_header_pair(k, v)?;
+            if is_sensitive_header(&vk) && !vv.is_empty() {
+                secrets.push(vv.clone());
+            }
+            validated_headers.push((vk, vv));
+        }
+
+        let fut = async {
+            let safe_url = redact_secrets(url, &secrets);
+            let secret0 = secrets.first().map(String::as_str).unwrap_or("");
+
+            if let Some(proxy_url) = proxy.filter(|s| !s.is_empty()) {
+                if url.starts_with("http://") {
+                    if let Some((phost, pport, _, _)) = parse_plain_http_url(proxy_url) {
+                        let (_, _, target_host_header, _) = parse_plain_http_url(url)
+                            .ok_or_else(|| RuntimeError::new("http", format!("URL tidak valid: {}", url)))?;
+                        let req_buf = build_http1_request_custom(
+                            &norm_method,
+                            url,
+                            &target_host_header,
+                            &validated_headers,
+                            body,
+                        );
+                        let (mut stream, reused, mut buf, header_end_pos) = self
+                            .send_and_read_head(&phost, pport, &norm_method, &safe_url, &req_buf, "http", secret0)
+                            .await
+                            .map_err(|e| RuntimeError::new("http", redact_secrets(&e.message, &secrets)))?;
+                        let Some(head) = parse_http1_head(&buf, header_end_pos, "http", &safe_url, secret0, false)? else {
+                            return Err(RuntimeError::new("http", format!("respons proxy tidak valid untuk '{}'", safe_url)));
+                        };
+                        if reused {
+                            self.reused_conns.set(self.reused_conns.get() + 1);
+                        }
+                        let (body_bytes, clean_boundary) =
+                            read_fast_http_body(&mut stream, &mut buf, &head, &norm_method, "http", &safe_url, secret0)
+                                .await
+                                .map_err(|e| RuntimeError::new("http", redact_secrets(&e.message, &secrets)))?;
+                        if !head.server_wants_close && clean_boundary {
+                            self.return_pooled_stream(phost, pport, stream);
+                        }
+                        let text = String::from_utf8(body_bytes)
+                            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+                        return Ok(HttpResponse {
+                            status: head.status as i64,
+                            content_type: head.content_type,
+                            body: text,
+                            headers: head.headers,
+                        });
+                    }
+                }
+                #[cfg(feature = "tls")]
+                {
+                    let mut builder = reqwest::Client::builder().proxy(
+                        reqwest::Proxy::all(proxy_url).map_err(|e| {
+                            RuntimeError::new("http", format!("proxy tidak valid '{}': {}", proxy_url, e))
+                        })?,
+                    );
+                    if !follow_redirects {
+                        builder = builder.redirect(reqwest::redirect::Policy::none());
+                    }
+                    let client = builder
+                        .build()
+                        .map_err(|e| RuntimeError::new("http", format!("gagal membangun client proxy: {}", e)))?;
+                    let req_m = reqwest::Method::from_bytes(norm_method.as_bytes())
+                        .map_err(|e| RuntimeError::new("http", format!("{}", e)))?;
+                    let mut rb = client.request(req_m, url);
+                    for (k, v) in &validated_headers {
+                        rb = rb.header(k.as_str(), v.as_str());
+                    }
+                    if let Some(b) = body {
+                        rb = rb.body(b.to_string());
+                    }
+                    let resp = rb.send().await.map_err(|e| {
+                        RuntimeError::new(
+                            "http",
+                            format!("HTTP proxy request gagal: {}", redact_secrets(&e.to_string(), &secrets)),
+                        )
+                    })?;
+                    let status = resp.status().as_u16() as i64;
+                    let mut out_hdrs = std::collections::BTreeMap::new();
+                    for (k, v) in resp.headers() {
+                        if let Ok(vs) = v.to_str() {
+                            out_hdrs.insert(k.as_str().to_ascii_lowercase(), vs.to_string());
+                        }
+                    }
+                    let ct = out_hdrs.get("content-type").cloned().unwrap_or_default();
+                    let rbody = resp
+                        .text()
+                        .await
+                        .map_err(|e| RuntimeError::new("http", format!("{}", e)))?;
+                    return Ok(HttpResponse {
+                        status,
+                        content_type: ct,
+                        body: rbody,
+                        headers: out_hdrs,
+                    });
+                }
+                #[cfg(not(feature = "tls"))]
+                {
+                    return Err(RuntimeError::new("http", "HTTPS membutuhkan fitur 'tls'"));
+                }
+            }
+
+            if !follow_redirects {
+                if let Some(parsed) = self
+                    .fast_http_request_full(&norm_method, url, &validated_headers, body, &secrets)
+                    .await?
+                {
+                    return Ok(parsed);
+                }
+                #[cfg(feature = "tls")]
+                {
+                    let client = reqwest::Client::builder()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .build()
+                        .map_err(|e| RuntimeError::new("http", format!("{}", e)))?;
+                    let req_m = reqwest::Method::from_bytes(norm_method.as_bytes())
+                        .map_err(|e| RuntimeError::new("http", format!("{}", e)))?;
+                    let mut rb = client.request(req_m, url);
+                    for (k, v) in &validated_headers {
+                        rb = rb.header(k.as_str(), v.as_str());
+                    }
+                    if let Some(b) = body {
+                        rb = rb.body(b.to_string());
+                    }
+                    let resp = rb.send().await.map_err(|e| {
+                        RuntimeError::new("http", redact_secrets(&e.to_string(), &secrets))
+                    })?;
+                    let status = resp.status().as_u16() as i64;
+                    let mut out_hdrs = std::collections::BTreeMap::new();
+                    for (k, v) in resp.headers() {
+                        if let Ok(vs) = v.to_str() {
+                            out_hdrs.insert(k.as_str().to_ascii_lowercase(), vs.to_string());
+                        }
+                    }
+                    let ct = out_hdrs.get("content-type").cloned().unwrap_or_default();
+                    let rbody = resp
+                        .text()
+                        .await
+                        .map_err(|e| RuntimeError::new("http", format!("{}", e)))?;
+                    return Ok(HttpResponse {
+                        status,
+                        content_type: ct,
+                        body: rbody,
+                        headers: out_hdrs,
+                    });
+                }
+                #[cfg(not(feature = "tls"))]
+                {
+                    return Err(RuntimeError::new("http", "HTTPS membutuhkan fitur 'tls'"));
+                }
+            }
+
+            self.http_request(&norm_method, url, &validated_headers, body, None).await
+        };
+
+        if let Some(ms) = timeout_ms {
+            tokio::time::timeout(Duration::from_millis(ms), fut)
+                .await
+                .map_err(|_| RuntimeError::new("http", format!("request_ex {} timeout setelah {} ms", norm_method, ms)))?
+        } else {
+            fut.await
+        }
+    }
+
     pub async fn http_request_bytes(
         &self,
         method: &str,

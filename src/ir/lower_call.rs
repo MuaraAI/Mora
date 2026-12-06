@@ -600,6 +600,24 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                             Some(Type::I64),
                                         ],
                                     ),
+                                    "aes_cbc_encrypt" => (
+                                        CryptoOpKind::AesCbcEncrypt,
+                                        Type::Bytes,
+                                        vec![
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                        ],
+                                    ),
+                                    "aes_cbc_decrypt" => (
+                                        CryptoOpKind::AesCbcDecrypt,
+                                        Type::Option(Box::new(Type::Bytes)),
+                                        vec![
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                        ],
+                                    ),
                                     "ct_eq" => (
                                         CryptoOpKind::CtEq,
                                         Type::Bool,
@@ -907,6 +925,50 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 region: ArenaRegion::Frame,
                             });
                             return (dst, out_sem);
+                        }
+                        ("http", "request_ex") => {
+                            let mty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                            let (method, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (url, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                            let (headers, _) = self.lower_expr_expected(&args[2], Some(&mty));
+                            let (body, _) = self.lower_expr_expected(&args[3], Some(&Type::Str));
+                            let (opts, _) = self.lower_expr_expected(&args[4], Some(&mty));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpBinaryOp {
+                                dst,
+                                op: HttpBinaryOpKind::RequestEx,
+                                args: vec![method, url, headers, body, opts],
+                                out_ty: IrType::Response,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Response);
+                        }
+                        ("http", "parse_cookies") => {
+                            let out_sem = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                            let (raw, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let dst = self.alloc_reg();
+                            let out_ty = self.parent.type_to_ir(&out_sem, span);
+                            self.instrs.push(IrInstr::HttpBinaryOp {
+                                dst,
+                                op: HttpBinaryOpKind::ParseCookies,
+                                args: vec![raw],
+                                out_ty,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
+                        ("http", "cookie_header") => {
+                            let mty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                            let (cookies, _) = self.lower_expr_expected(&args[0], Some(&mty));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::HttpBinaryOp {
+                                dst,
+                                op: HttpBinaryOpKind::CookieHeader,
+                                args: vec![cookies],
+                                out_ty: IrType::Str,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::Str);
                         }
                         ("http", "sse") => {
                             let hdr_ty = Type::Map(Box::new(Type::Str), Box::new(Type::Str));

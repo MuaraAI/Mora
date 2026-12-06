@@ -798,3 +798,36 @@ pub fn multipart_parse(boundary: &str, body: &[u8]) -> Result<Vec<(String, Vec<u
     }
     Ok(out)
 }
+
+pub fn parse_cookies(header_val: &str) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for seg in header_val.split(';') {
+        let trimmed = seg.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let name = k.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "path" | "domain" | "expires" | "max-age" | "samesite" | "secure" | "httponly"
+            ) {
+                continue;
+            }
+            out.insert(name.to_string(), v.trim().to_string());
+        }
+    }
+    out
+}
+
+pub fn format_cookie_header(cookies: &std::collections::BTreeMap<String, String>) -> String {
+    cookies
+        .iter()
+        .map(|(k, v)| format!("{}={}", k, v))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
