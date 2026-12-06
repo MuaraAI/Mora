@@ -10,6 +10,18 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ---
 
+## [0.5.0] - 2026-12-06
+
+### Added
+- **Native AOT & Cross-OS Parity (PRs #41-#45):** Added first-class Windows Native AOT parity (MSVC `/Fo` multi-source C builds, `InitializeSRWLock`, CI `windows-latest` coverage), C-ABI FFI (`Ptr`, `extern fn`, C-ABI schemas, callbacks, `[native]` manifest config, `dlopen`/`staticlib`), AOT concurrency (`spawn`/`join`, `chan[T]`, `select`, `Mutex[T]`), Unix domain sockets (`unix.*`), and Native AOT HTTP client/server.
+- **`mora-fast` & Content-Addressed Store (PR #46):** Added zero-dependency `mora-fast`, `~/.mora/store` CoW reflink build store, direct x64 PE64 backend fallback (`--x64`), `mora size`, `mora doctor`, `mora self-update`, `install.sh --dev`, `--gui`, and `--timings`.
+- **Core Language & Stdlib Expansion (PRs #47-#53):** Added bitwise operators, CoW `Bytes`, LIFO `defer`, `regex.*` (Thompson NFA), `toml.parse`/`yaml.parse`, `gzip.*`/`zip.*`, `os.signal_chan`, `proc.spawn`/`ChildProc`, `http.download` (`Range` resume)/`get_bytes`/`post_bytes`/`multipart`/`http.sse`/`http.request_ex`/cookies, `crypto` (SHA-1, HMAC-SHA256, JWT, AES-128/256-GCM, AES-CBC PKCS#7, HKDF-SHA256, PBKDF2-SHA256, scrypt, Argon2id, P-256 ECDH/ECDSA), `io.read_exact`/`write_bytes`, `net.*` TCP/UDP with `select`, `ws.*` RFC 6455 WebSocket client/server, `http.sse_writer`, SOCKS5 proxy, `term.*`/`pty.*`/`fs.watch`/`fs.walk_parallel`, `sys.*`/`mmap`/`safetensors`/`bpe`, and Generics + Traits (`trait` / `impl Trait for Type`).
+
+### Security & Tooling
+- **Security Hardening, Docs, Evals, Skills & CI (PR #54):** Fixed 9 security audit findings (C99 runtime `SIZE_MAX`/`MORA_HTTP_MAX_BODY_BYTES` overflow & chunked framing guards, `hybrid.rs` SHA-256 + `0700` private dir + `O_CREAT|O_EXCL`, GGUF nesting depth/alloc caps, archive 64 MiB decompression cap, `rusqlite` `0.43.0` upgrade for `RUSTSEC-2026-0459`, HTTP CRLF/request-smuggling guards, `127.0.0.1` default server bind + constant-time `MORA_MCP_TOKEN`, and WebSocket/TCP `accept()` blocking mode fixes), updated AI-First General-Purpose Systems / CLI / Daemon / Production Backend positioning, expanded `evals/tasks*.md` to 12 tasks, synced `SKILL.md`/`skills/`/`AGENT.md`, and optimized PR CI.
+
+---
+
 ## [0.4.1] - 2026-12-05
 
 ### Added
