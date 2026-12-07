@@ -1,0 +1,26 @@
+import "../src/mcp.mr"
+
+fn main() {
+    var srv = mcp_server_new("mora-echo-mcp", "0.6.0")
+    var props: map[str, JsonVal] = {}
+    var msg_schema: map[str, JsonVal] = {}
+    msg_schema["type"] = json_str("string")
+    props["text"] = json_obj(msg_schema)
+    var schema_obj: map[str, JsonVal] = {}
+    schema_obj["type"] = json_str("object")
+    schema_obj["properties"] = json_obj(props)
+    srv.add_tool("echo", "Echo input text", json_obj(schema_obj))
+    srv.add_resource("mora://readme", "readme", "Mora MCP README", "text/plain", "Hello from Mora MCP")
+    srv.add_prompt("greet", "Greeting prompt", "Hello, {{name}}!")
+
+    while true {
+        let line = io.read_line()
+        if line.len() == 0 {
+            break
+        }
+        let resp = srv.handle_request(line, "ok")
+        if resp.len() > 0 {
+            print(resp)
+        }
+    }
+}

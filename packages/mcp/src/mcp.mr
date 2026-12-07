@@ -1,0 +1,507 @@
+import "./json.mr"
+
+schema McpTool {
+    name: str
+    description: str
+    input_schema: JsonVal
+}
+
+schema McpResource {
+    uri: str
+    name: str
+    description: str
+    mime_type: str
+    text: str
+}
+
+schema McpPrompt {
+    name: str
+    description: str
+    template: str
+}
+
+schema McpServer {
+    name: str
+    version: str
+    tools: list[McpTool]
+    resources: list[McpResource]
+    prompts: list[McpPrompt]
+}
+
+fn mcp_server_new(name: str, version: str) -> McpServer {
+    let ts: list[McpTool] = []
+    let rs: list[McpResource] = []
+    let ps: list[McpPrompt] = []
+    return McpServer { name: name, version: version, tools: ts, resources: rs, prompts: ps }
+}
+
+fn mcp_rpc_ok(id: JsonVal, result: JsonVal) -> str {
+    var m: map[str, JsonVal] = {}
+    m["jsonrpc"] = json_str("2.0")
+    m["id"] = id
+    m["result"] = result
+    return json_stringify(json_obj(m))
+}
+
+fn mcp_rpc_err(id: JsonVal, code: i64, msg: str) -> str {
+    var e: map[str, JsonVal] = {}
+    e["code"] = json_int(code)
+    e["message"] = json_str(msg)
+    var m: map[str, JsonVal] = {}
+    m["jsonrpc"] = json_str("2.0")
+    m["id"] = id
+    m["error"] = json_obj(e)
+    return json_stringify(json_obj(m))
+}
+
+fn mcp_progress_notification(token: str, progress: i64, total: i64, message: str) -> str {
+    var p: map[str, JsonVal] = {}
+    p["progressToken"] = json_str(token)
+    p["progress"] = json_int(progress)
+    p["total"] = json_int(total)
+    p["message"] = json_str(message)
+    var m: map[str, JsonVal] = {}
+    m["jsonrpc"] = json_str("2.0")
+    m["method"] = json_str("notifications/progress")
+    m["params"] = json_obj(p)
+    return json_stringify(json_obj(m))
+}
+
+impl McpServer {
+    fn add_tool(var self, name: str, description: str, input_schema: JsonVal) {
+        self.tools.push(McpTool { name: name, description: description, input_schema: input_schema })
+    }
+
+    fn add_resource(var self, uri: str, name: str, description: str, mime_type: str, text: str) {
+        self.resources.push(McpResource { uri: uri, name: name, description: description, mime_type: mime_type, text: text })
+    }
+
+    fn add_prompt(var self, name: str, description: str, template: str) {
+        self.prompts.push(McpPrompt { name: name, description: description, template: template })
+    }
+
+    fn handle_request(self, line: str, tool_result_text: str) -> str {
+        let parsed = json_parse(line)
+        let req = match parsed {
+            Ok(v) => v
+            Err(e) => {
+                return mcp_rpc_err(json_null(), -32700, "Parse error: " + e)
+            }
+        }
+        let id = match json_get(req, "id") {
+            Some(v) => v
+            None => json_null()
+        }
+        let method = match json_get(req, "method") {
+            Some(mv) => match json_as_str(mv) {
+                Some(ms) => ms
+                None => ""
+            }
+            None => ""
+        }
+        if str.starts_with(method, "notifications/") {
+            return ""
+        }
+        if method == "initialize" {
+            var empty_obj1: map[str, JsonVal] = {}
+            var empty_obj2: map[str, JsonVal] = {}
+            var empty_obj3: map[str, JsonVal] = {}
+            var caps: map[str, JsonVal] = {}
+            caps["tools"] = json_obj(empty_obj1)
+            caps["resources"] = json_obj(empty_obj2)
+            caps["prompts"] = json_obj(empty_obj3)
+            var info: map[str, JsonVal] = {}
+            info["name"] = json_str(self.name)
+            info["version"] = json_str(self.version)
+            var res: map[str, JsonVal] = {}
+            res["protocolVersion"] = json_str("2025-03-26")
+            res["capabilities"] = json_obj(caps)
+            res["serverInfo"] = json_obj(info)
+            return mcp_rpc_ok(id, json_obj(res))
+        }
+        if method == "ping" {
+            var empty_obj: map[str, JsonVal] = {}
+            return mcp_rpc_ok(id, json_obj(empty_obj))
+        }
+        if method == "tools/list" {
+            var arr: list[JsonVal] = []
+            for t in self.tools {
+                var tm: map[str, JsonVal] = {}
+                tm["name"] = json_str(t.name)
+                tm["description"] = json_str(t.description)
+                tm["inputSchema"] = t.input_schema
+                arr.push(json_obj(tm))
+            }
+            var res: map[str, JsonVal] = {}
+            res["tools"] = json_arr(arr)
+            return mcp_rpc_ok(id, json_obj(res))
+        }
+        if method == "tools/call" {
+            var tname = ""
+            match json_get(req, "params") {
+                Some(pv) => {
+                    match json_get(pv, "name") {
+                        Some(nv) => {
+                            match json_as_str(nv) {
+                                Some(ns) => {
+                                    tname = ns
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            var found = false
+            for t in self.tools {
+                if t.name == tname {
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                return mcp_rpc_err(id, -32602, "Unknown tool: " + tname)
+            }
+            var item: map[str, JsonVal] = {}
+            item["type"] = json_str("text")
+            item["text"] = json_str(tool_result_text)
+            var content: list[JsonVal] = [json_obj(item)]
+            var res: map[str, JsonVal] = {}
+            res["content"] = json_arr(content)
+            res["isError"] = json_bool(false)
+            return mcp_rpc_ok(id, json_obj(res))
+        }
+        if method == "resources/list" {
+            var arr: list[JsonVal] = []
+            for r in self.resources {
+                var rm: map[str, JsonVal] = {}
+                rm["uri"] = json_str(r.uri)
+                rm["name"] = json_str(r.name)
+                rm["description"] = json_str(r.description)
+                rm["mimeType"] = json_str(r.mime_type)
+                arr.push(json_obj(rm))
+            }
+            var res: map[str, JsonVal] = {}
+            res["resources"] = json_arr(arr)
+            return mcp_rpc_ok(id, json_obj(res))
+        }
+        if method == "resources/read" {
+            var uri = ""
+            match json_get(req, "params") {
+                Some(pv) => {
+                    match json_get(pv, "uri") {
+                        Some(uv) => {
+                            match json_as_str(uv) {
+                                Some(us) => {
+                                    uri = us
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            for r in self.resources {
+                if r.uri == uri {
+                    var c: map[str, JsonVal] = {}
+                    c["uri"] = json_str(r.uri)
+                    c["mimeType"] = json_str(r.mime_type)
+                    c["text"] = json_str(r.text)
+                    var contents: list[JsonVal] = [json_obj(c)]
+                    var res: map[str, JsonVal] = {}
+                    res["contents"] = json_arr(contents)
+                    return mcp_rpc_ok(id, json_obj(res))
+                }
+            }
+            return mcp_rpc_err(id, -32602, "Resource not found: " + uri)
+        }
+        if method == "prompts/list" {
+            var arr: list[JsonVal] = []
+            for p in self.prompts {
+                var pm: map[str, JsonVal] = {}
+                pm["name"] = json_str(p.name)
+                pm["description"] = json_str(p.description)
+                arr.push(json_obj(pm))
+            }
+            var res: map[str, JsonVal] = {}
+            res["prompts"] = json_arr(arr)
+            return mcp_rpc_ok(id, json_obj(res))
+        }
+        if method == "prompts/get" {
+            var pname = ""
+            match json_get(req, "params") {
+                Some(pv) => {
+                    match json_get(pv, "name") {
+                        Some(nv) => {
+                            match json_as_str(nv) {
+                                Some(ns) => {
+                                    pname = ns
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            for p in self.prompts {
+                if p.name == pname {
+                    var rendered = p.template
+                    match json_get(req, "params") {
+                        Some(pv) => {
+                            match json_get(pv, "arguments") {
+                                Some(av) => {
+                                    match json_as_obj(av) {
+                                        Some(am) => {
+                                            for k in am.keys() {
+                                                let vv = am.get(k, json_null())
+                                                match json_as_str(vv) {
+                                                    Some(vs) => {
+                                                        rendered = str.replace(rendered, "{{" + k + "}}", vs)
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                    var msg_content: map[str, JsonVal] = {}
+                    msg_content["type"] = json_str("text")
+                    msg_content["text"] = json_str(rendered)
+                    var msg: map[str, JsonVal] = {}
+                    msg["role"] = json_str("user")
+                    msg["content"] = json_obj(msg_content)
+                    var msgs: list[JsonVal] = [json_obj(msg)]
+                    var res: map[str, JsonVal] = {}
+                    res["description"] = json_str(p.description)
+                    res["messages"] = json_arr(msgs)
+                    return mcp_rpc_ok(id, json_obj(res))
+                }
+            }
+            return mcp_rpc_err(id, -32602, "Prompt not found: " + pname)
+        }
+        return mcp_rpc_err(id, -32601, "Method not found: " + method)
+    }
+}
+
+schema McpStdioClient {
+    handle: i64
+    next_id: i64
+}
+
+fn mcp_client_stdio(cmd: str, args: list[str], cwd: str, env: map[str, str]) -> McpStdioClient {
+    let h = proc.spawn_ex(cmd, args, cwd, env)
+    return McpStdioClient { handle: h, next_id: 1 }
+}
+
+impl McpStdioClient {
+    fn notify(var self, method: str, params: JsonVal) {
+        var req: map[str, JsonVal] = {}
+        req["jsonrpc"] = json_str("2.0")
+        req["method"] = json_str(method)
+        req["params"] = params
+        let line = json_stringify(json_obj(req)) + "\n"
+        let _w = proc.write_stdin(self.handle, bytes.from_str(line))
+    }
+
+    fn rpc(var self, method: str, params: JsonVal) -> Result[JsonVal, str] {
+        let req_id = self.next_id
+        self.next_id = self.next_id + 1
+        var req: map[str, JsonVal] = {}
+        req["jsonrpc"] = json_str("2.0")
+        req["id"] = json_int(req_id)
+        req["method"] = json_str(method)
+        req["params"] = params
+        let line = json_stringify(json_obj(req)) + "\n"
+        let _w = proc.write_stdin(self.handle, bytes.from_str(line))
+        let resp_line = proc.read_stdout_line(self.handle)
+        if resp_line.len() == 0 {
+            return Err("EOF from MCP stdio server on " + method)
+        }
+        let resp = json_parse(resp_line)?
+        match json_get(resp, "error") {
+            Some(ev) => {
+                return Err("MCP error: " + json_stringify(ev))
+            }
+            None => {}
+        }
+        return match json_get(resp, "result") {
+            Some(rv) => Ok(rv)
+            None => Err("MCP response missing result")
+        }
+    }
+
+    fn initialize(var self, client_name: str, client_version: str) -> Result[JsonVal, str] {
+        var caps: map[str, JsonVal] = {}
+        var info: map[str, JsonVal] = {}
+        info["name"] = json_str(client_name)
+        info["version"] = json_str(client_version)
+        var params: map[str, JsonVal] = {}
+        params["protocolVersion"] = json_str("2025-03-26")
+        params["capabilities"] = json_obj(caps)
+        params["clientInfo"] = json_obj(info)
+        let res = self.rpc("initialize", json_obj(params))?
+        var empty_p: map[str, JsonVal] = {}
+        self.notify("notifications/initialized", json_obj(empty_p))
+        return Ok(res)
+    }
+
+    fn ping(var self) -> Result[JsonVal, str] {
+        var p: map[str, JsonVal] = {}
+        return self.rpc("ping", json_obj(p))
+    }
+
+    fn list_tools(var self) -> Result[JsonVal, str] {
+        var p: map[str, JsonVal] = {}
+        return self.rpc("tools/list", json_obj(p))
+    }
+
+    fn call_tool(var self, name: str, arguments: JsonVal) -> Result[JsonVal, str] {
+        var p: map[str, JsonVal] = {}
+        p["name"] = json_str(name)
+        p["arguments"] = arguments
+        return self.rpc("tools/call", json_obj(p))
+    }
+
+    fn list_resources(var self) -> Result[JsonVal, str] {
+        var p: map[str, JsonVal] = {}
+        return self.rpc("resources/list", json_obj(p))
+    }
+
+    fn read_resource(var self, uri: str) -> Result[JsonVal, str] {
+        var p: map[str, JsonVal] = {}
+        p["uri"] = json_str(uri)
+        return self.rpc("resources/read", json_obj(p))
+    }
+
+    fn list_prompts(var self) -> Result[JsonVal, str] {
+        var p: map[str, JsonVal] = {}
+        return self.rpc("prompts/list", json_obj(p))
+    }
+
+    fn get_prompt(var self, name: str, arguments: JsonVal) -> Result[JsonVal, str] {
+        var p: map[str, JsonVal] = {}
+        p["name"] = json_str(name)
+        p["arguments"] = arguments
+        return self.rpc("prompts/get", json_obj(p))
+    }
+
+    fn cancel(var self, request_id: i64, reason: str) {
+        var p: map[str, JsonVal] = {}
+        p["requestId"] = json_int(request_id)
+        p["reason"] = json_str(reason)
+        self.notify("notifications/cancelled", json_obj(p))
+    }
+
+    fn close(var self) -> i64 {
+        proc.close_stdin(self.handle)
+        return proc.wait(self.handle)
+    }
+}
+
+schema McpHttpClient {
+    url: str
+    headers: map[str, str]
+    next_id: i64
+}
+
+fn mcp_client_http(url: str, headers: map[str, str]) -> McpHttpClient {
+    return McpHttpClient { url: url, headers: headers, next_id: 1 }
+}
+
+impl McpHttpClient {
+    fn rpc(var self, method: str, params: JsonVal) -> Result[JsonVal, str] {
+        let req_id = self.next_id
+        self.next_id = self.next_id + 1
+        var req: map[str, JsonVal] = {}
+        req["jsonrpc"] = json_str("2.0")
+        req["id"] = json_int(req_id)
+        req["method"] = json_str(method)
+        req["params"] = params
+        let body = json_stringify(json_obj(req))
+
+        var cargs: list[str] = ["-sS", "-X", "POST", "-H", "Content-Type: application/json", "-H", "Accept: application/json"]
+        for hk in self.headers.keys() {
+            let hv = self.headers.get(hk, "")
+            cargs.push("-H")
+            cargs.push(hk + ": " + hv)
+        }
+        cargs.push("--data-binary")
+        cargs.push(body)
+        cargs.push(self.url)
+
+        let res = proc.run("curl", cargs)
+        if res.status != 0 {
+            return Err("curl failed (" + str(res.status) + "): " + res.stderr)
+        }
+        let resp = json_parse(res.stdout)?
+        match json_get(resp, "error") {
+            Some(ev) => {
+                return Err("MCP HTTP error: " + json_stringify(ev))
+            }
+            None => {}
+        }
+        return match json_get(resp, "result") {
+            Some(rv) => Ok(rv)
+            None => Err("MCP HTTP response missing result")
+        }
+    }
+
+    fn initialize(var self, client_name: str, client_version: str) -> Result[JsonVal, str] {
+        var caps: map[str, JsonVal] = {}
+        var info: map[str, JsonVal] = {}
+        info["name"] = json_str(client_name)
+        info["version"] = json_str(client_version)
+        var params: map[str, JsonVal] = {}
+        params["protocolVersion"] = json_str("2025-03-26")
+        params["capabilities"] = json_obj(caps)
+        params["clientInfo"] = json_obj(info)
+        return self.rpc("initialize", json_obj(params))
+    }
+
+    fn list_tools(var self) -> Result[JsonVal, str] {
+        var p: map[str, JsonVal] = {}
+        return self.rpc("tools/list", json_obj(p))
+    }
+
+    fn call_tool(var self, name: str, arguments: JsonVal) -> Result[JsonVal, str] {
+        var p: map[str, JsonVal] = {}
+        p["name"] = json_str(name)
+        p["arguments"] = arguments
+        return self.rpc("tools/call", json_obj(p))
+    }
+
+    fn list_resources(var self) -> Result[JsonVal, str] {
+        var p: map[str, JsonVal] = {}
+        return self.rpc("resources/list", json_obj(p))
+    }
+
+    fn read_resource(var self, uri: str) -> Result[JsonVal, str] {
+        var p: map[str, JsonVal] = {}
+        p["uri"] = json_str(uri)
+        return self.rpc("resources/read", json_obj(p))
+    }
+
+    fn list_prompts(var self) -> Result[JsonVal, str] {
+        var p: map[str, JsonVal] = {}
+        return self.rpc("prompts/list", json_obj(p))
+    }
+
+    fn get_prompt(var self, name: str, arguments: JsonVal) -> Result[JsonVal, str] {
+        var p: map[str, JsonVal] = {}
+        p["name"] = json_str(name)
+        p["arguments"] = arguments
+        return self.rpc("prompts/get", json_obj(p))
+    }
+}

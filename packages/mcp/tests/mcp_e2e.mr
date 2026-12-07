@@ -1,0 +1,135 @@
+import "../src/mcp.mr"
+
+test "json parse and stringify roundtrips" {
+    let raw = "{\"ok\":true,\"n\":42,\"arr\":[null,false,\"hi\\n\"]}"
+    let parsed = json_parse(raw)
+    let is_ok = match parsed {
+        Ok(_) => true
+        Err(_) => false
+    }
+    assert(is_ok)
+    let v = match parsed {
+        Ok(val) => val
+        Err(_) => json_null()
+    }
+    let n_opt = json_get(v, "n")
+    let n_val = match n_opt {
+        Some(x) => match json_as_int(x) {
+            Some(i) => i
+            None => -1
+        }
+        None => -1
+    }
+    assert_eq(n_val, 42)
+    let out = json_stringify(v)
+    assert(str.contains(out, "\"ok\":true"))
+    assert(str.contains(out, "\"n\":42"))
+
+    let bad = json_parse("{bad")
+    let is_err = match bad {
+        Ok(_) => false
+        Err(_) => true
+    }
+    assert(is_err)
+}
+
+test "mcp server tools resources prompts and progress" {
+    var srv = mcp_server_new("mora-test-srv", "0.6.0")
+    var schema_obj: map[str, JsonVal] = {}
+    schema_obj["type"] = json_str("object")
+    srv.add_tool("ping_tool", "Ping tool", json_obj(schema_obj))
+    srv.add_resource("mora://doc", "doc", "Test doc", "text/plain", "doc-body")
+    srv.add_prompt("ask", "Ask prompt", "Question for {{user}}")
+
+    let r_init = srv.handle_request("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}", "")
+    assert(str.contains(r_init, "2025-03-26"))
+    assert(str.contains(r_init, "mora-test-srv"))
+
+    let r_notif = srv.handle_request("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}", "")
+    assert_eq(r_notif, "")
+
+    let r_tl = srv.handle_request("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}", "")
+    assert(str.contains(r_tl, "ping_tool"))
+
+    let r_tc = srv.handle_request("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"ping_tool\",\"arguments\":{}}}", "pong")
+    assert(str.contains(r_tc, "pong"))
+
+    let r_rl = srv.handle_request("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"resources/list\",\"params\":{}}", "")
+    assert(str.contains(r_rl, "mora://doc"))
+
+    let r_rr = srv.handle_request("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"resources/read\",\"params\":{\"uri\":\"mora://doc\"}}", "")
+    assert(str.contains(r_rr, "doc-body"))
+
+    let r_pl = srv.handle_request("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"prompts/list\",\"params\":{}}", "")
+    assert(str.contains(r_pl, "ask"))
+
+    let r_pg = srv.handle_request("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"prompts/get\",\"params\":{\"name\":\"ask\",\"arguments\":{\"user\":\"Mora\"}}}", "")
+    assert(str.contains(r_pg, "Question for Mora"))
+
+    let r_unk = srv.handle_request("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"unknown/op\",\"params\":{}}", "")
+    assert(str.contains(r_unk, "-32601"))
+
+    let prog = mcp_progress_notification("tok-1", 50, 100, "halfway")
+    assert(str.contains(prog, "notifications/progress"))
+    assert(str.contains(prog, "tok-1"))
+}
+
+test "mcp stdio client over real pipes" {
+    let sh_script = "while IFS= read -r line; do case \"$line\" in *'\"initialize\"'*) printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"serverInfo\":{\"name\":\"sh-mcp\",\"version\":\"1.0\"}}}' ;; *'\"ping\"'*) printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}' ;; *'\"tools/list\"'*) printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"tools\":[{\"name\":\"echo\"}]}}' ;; *'\"tools/call\"'*) printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}}' ;; *'\"resources/list\"'*) printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"resources\":[{\"uri\":\"mora://x\"}]}}' ;; *'\"resources/read\"'*) printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{\"contents\":[{\"uri\":\"mora://x\",\"text\":\"abc\"}]}}' ;; *'\"prompts/list\"'*) printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"prompts\":[{\"name\":\"p1\"}]}}' ;; *'\"prompts/get\"'*) printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"hi\"}}]}}' ;; *) ;; esac; done"
+    var c = mcp_client_stdio("sh", ["-c", sh_script], "", {})
+
+    let init_res = match c.initialize("mora-client", "0.6.0") {
+        Ok(v) => json_stringify(v)
+        Err(e) => e
+    }
+    assert(str.contains(init_res, "sh-mcp"))
+
+    let ping_ok = match c.ping() {
+        Ok(_) => true
+        Err(_) => false
+    }
+    assert(ping_ok)
+
+    let tl_res = match c.list_tools() {
+        Ok(v) => json_stringify(v)
+        Err(e) => e
+    }
+    assert(str.contains(tl_res, "echo"))
+
+    var targs: map[str, JsonVal] = {}
+    targs["msg"] = json_str("hello")
+    let tc_res = match c.call_tool("echo", json_obj(targs)) {
+        Ok(v) => json_stringify(v)
+        Err(e) => e
+    }
+    assert(str.contains(tc_res, "hello"))
+
+    let rl_res = match c.list_resources() {
+        Ok(v) => json_stringify(v)
+        Err(e) => e
+    }
+    assert(str.contains(rl_res, "mora://x"))
+
+    let rr_res = match c.read_resource("mora://x") {
+        Ok(v) => json_stringify(v)
+        Err(e) => e
+    }
+    assert(str.contains(rr_res, "abc"))
+
+    let pl_res = match c.list_prompts() {
+        Ok(v) => json_stringify(v)
+        Err(e) => e
+    }
+    assert(str.contains(pl_res, "p1"))
+
+    var pargs: map[str, JsonVal] = {}
+    let pg_res = match c.get_prompt("p1", json_obj(pargs)) {
+        Ok(v) => json_stringify(v)
+        Err(e) => e
+    }
+    assert(str.contains(pg_res, "hi"))
+
+    c.cancel(99, "done")
+    let exit_code = c.close()
+    assert_eq(exit_code, 0)
+}
