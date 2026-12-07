@@ -1478,3 +1478,59 @@ fn p29_mora_registry_server_e2e() {
     );
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "SELF_HOST_REG:42");
 }
+
+#[test]
+fn p62_test_fast_parallel_and_docker_generator() {
+    let fast_out = Command::new(mora_bin())
+        .args([
+            "test",
+            "--fast",
+            "packages/ai-router/tests/ai_router_test.mr",
+            "packages/optim/tests/optim_test.mr",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        fast_out.status.success(),
+        "mora test --fast failed: {}",
+        String::from_utf8_lossy(&fast_out.stderr)
+    );
+    let fast_val: Value = serde_json::from_slice(&fast_out.stdout).unwrap();
+    assert_eq!(fast_val["ok"], true);
+    assert_eq!(fast_val["passed"], 7);
+    assert_eq!(fast_val["failed"], 0);
+
+    let dir = std::env::temp_dir().join("mora_p62_docker_gen");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("mora.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nentry = \"src/server.mr\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("src/server.mr"), "fn main() { print(\"ok\") }\n").unwrap();
+
+    let docker_out = Command::new(mora_bin())
+        .args(["docker"])
+        .arg(&dir)
+        .args(["--port", "9000", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        docker_out.status.success(),
+        "mora docker failed: {}",
+        String::from_utf8_lossy(&docker_out.stderr)
+    );
+    let docker_val: Value = serde_json::from_slice(&docker_out.stdout).unwrap();
+    assert_eq!(docker_val["ok"], true);
+    assert_eq!(docker_val["entry"], "src/server.mr");
+    assert_eq!(docker_val["mode"], "native");
+    assert_eq!(docker_val["port"], 9000);
+
+    let df = fs::read_to_string(dir.join("Dockerfile")).unwrap();
+    assert!(df.contains("FROM debian:bookworm-slim AS builder"));
+    assert!(df.contains("mora build src/server.mr -o /out/app --native --portable"));
+    assert!(df.contains("EXPOSE 9000"));
+    assert!(df.contains("USER mora"));
+}

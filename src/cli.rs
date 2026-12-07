@@ -217,7 +217,30 @@ pub enum Command {
         /// Only run tests whose name contains this substring
         #[arg(long)]
         filter: Option<String>,
+        /// Run discovered test files in parallel across worker threads
+        #[arg(long)]
+        fast: bool,
         /// Emit machine-readable JSON test summary to stdout (and diagnostics to stderr)
+        #[arg(long)]
+        json: bool,
+    },
+    /// Generate a production multi-stage Dockerfile for a Mora project
+    Docker {
+        /// Project directory (defaults to current directory)
+        dir: Option<PathBuf>,
+        /// Output Dockerfile path (defaults to <dir>/Dockerfile)
+        #[arg(short = 'o', long = "output")]
+        output: Option<PathBuf>,
+        /// Entry .mr file (defaults to mora.toml [package] entry or src/main.mr)
+        #[arg(long)]
+        entry: Option<String>,
+        /// Port to EXPOSE in the container (default 8080)
+        #[arg(long, default_value_t = 8080)]
+        port: u16,
+        /// Use --slim runtime bundle instead of --native --portable
+        #[arg(long)]
+        slim: bool,
+        /// Emit machine-readable JSON output
         #[arg(long)]
         json: bool,
     },
@@ -1128,6 +1151,7 @@ fn execute_clap_cli() -> ExitCode {
         Command::Test {
             paths,
             filter,
+            fast,
             json,
         } => {
             load_dotenv_for_target(paths.first().map(|p| p.as_path()));
@@ -1142,6 +1166,107 @@ fn execute_clap_cli() -> ExitCode {
             let mut total_failed: usize = 0;
             let mut json_tests: Vec<serde_json::Value> = Vec::new();
 
+            if fast && files.len() > 1 {
+                enum FastFileOutcome {
+                    Skipped,
+                    CompileErr(Vec<crate::diagnostic::Diagnostic>),
+                    RuntimeErr(crate::diagnostic::Diagnostic),
+                    Ran {
+                        filename: String,
+                        items: Vec<(String, bool, u64, Option<crate::diagnostic::Diagnostic>)>,
+                    },
+                }
+
+                let filter_ref = filter.as_deref();
+                let outcomes: Vec<FastFileOutcome> = std::thread::scope(|s| {
+                    let mut handles = Vec::with_capacity(files.len());
+                    for (file, explicit) in &files {
+                        handles.push(s.spawn(move || {
+                            let filename = file.to_string_lossy().into_owned();
+                            if !*explicit {
+                                if let Ok(raw) = fs::read_to_string(file) {
+                                    let sf = SourceFile::new(&filename, &raw);
+                                    if let Ok(tokens) = lex(&sf) {
+                                        if let Ok(prog) = parse(&sf, &tokens) {
+                                            if !prog.items.iter().any(|it| matches!(it, Item::Test(_))) {
+                                                return FastFileOutcome::Skipped;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            let (src_file, checked) = match crate::check_file(file) {
+                                Ok(v) => v,
+                                Err(diags) => return FastFileOutcome::CompileErr(diags),
+                            };
+                            match run_tests_for_file(
+                                &src_file,
+                                &checked,
+                                &src_file.name,
+                                filter_ref,
+                                RuntimeConfig {
+                                    trace: false,
+                                    ..Default::default()
+                                },
+                            ) {
+                                Ok(results) => {
+                                    let items = results
+                                        .into_iter()
+                                        .map(|r| {
+                                            let diag = r.error.as_ref().map(|e| e.to_diagnostic(Some(&src_file)));
+                                            (r.name, r.passed, r.duration_ms, diag)
+                                        })
+                                        .collect();
+                                    FastFileOutcome::Ran { filename, items }
+                                }
+                                Err(err) => FastFileOutcome::RuntimeErr(err.to_diagnostic(Some(&src_file))),
+                            }
+                        }));
+                    }
+                    handles.into_iter().map(|h| h.join().unwrap()).collect()
+                });
+
+                for outcome in outcomes {
+                    match outcome {
+                        FastFileOutcome::Skipped => {}
+                        FastFileOutcome::CompileErr(diags) => {
+                            emit_diagnostics(&diags, json);
+                            compile_errors += 1;
+                            had_error = true;
+                        }
+                        FastFileOutcome::RuntimeErr(diag) => {
+                            emit_diagnostics(&[diag], json);
+                            compile_errors += 1;
+                            had_error = true;
+                        }
+                        FastFileOutcome::Ran { filename, items } => {
+                            for (name, passed, duration_ms, diag) in items {
+                                if passed {
+                                    total_passed += 1;
+                                    if !json {
+                                        println!("  PASS  {} :: {} ({} ms)", filename, name, duration_ms);
+                                    }
+                                } else {
+                                    total_failed += 1;
+                                    if !json {
+                                        println!("  FAIL  {} :: {} ({} ms)", filename, name, duration_ms);
+                                        if let Some(ref d) = diag {
+                                            eprint!("{}", d.render_human());
+                                        }
+                                    }
+                                }
+                                json_tests.push(serde_json::json!({
+                                    "file": filename,
+                                    "name": name,
+                                    "passed": passed,
+                                    "duration_ms": duration_ms,
+                                    "error": diag,
+                                }));
+                            }
+                        }
+                    }
+                }
+            } else {
             for (file, explicit) in files {
                 let filename = file.to_string_lossy().into_owned();
                 if !explicit {
@@ -1211,6 +1336,7 @@ fn execute_clap_cli() -> ExitCode {
                     }
                 }
             }
+            }
 
             let ok = total_failed == 0 && !had_error;
             if json {
@@ -1237,6 +1363,92 @@ fn execute_clap_cli() -> ExitCode {
             }
         }
         Command::Lsp => ExitCode::from(crate::lsp::run_lsp_stdio() as u8),
+        Command::Docker {
+            dir,
+            output,
+            entry,
+            port,
+            slim,
+            json,
+        } => {
+            let project_dir = dir.unwrap_or_else(|| PathBuf::from("."));
+            let out_path = output.unwrap_or_else(|| project_dir.join("Dockerfile"));
+            let resolved_entry = entry.unwrap_or_else(|| {
+                let mpath = project_dir.join("mora.toml");
+                if mpath.exists() {
+                    if let Ok(m) = load_manifest(&mpath) {
+                        return m.package.entry;
+                    }
+                }
+                "src/main.mr".to_string()
+            });
+            let build_flags = if slim {
+                "--slim"
+            } else {
+                "--native --portable"
+            };
+            let mode = if slim { "slim" } else { "native" };
+            let dockerfile = format!(
+                "# Generated by `mora docker` (multi-stage production build)\n\
+FROM debian:bookworm-slim AS builder\n\
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates gcc libc6-dev \\\n\
+    && rm -rf /var/lib/apt/lists/*\n\
+RUN curl -fsSL https://raw.githubusercontent.com/MuaraAI/Mora/main/install.sh | sh\n\
+ENV PATH=\"/root/.local/bin:/root/.mora/bin:${{PATH}}\"\n\
+WORKDIR /app\n\
+COPY mora.toml* mora.lock* ./\n\
+COPY . .\n\
+RUN mora build {entry} -o /out/app {flags}\n\
+\n\
+FROM debian:bookworm-slim AS runtime\n\
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \\\n\
+    && rm -rf /var/lib/apt/lists/* \\\n\
+    && useradd --create-home --shell /bin/sh mora\n\
+COPY --from=builder /out/app /usr/local/bin/app\n\
+EXPOSE {port}\n\
+USER mora\n\
+ENTRYPOINT [\"/usr/local/bin/app\"]\n",
+                entry = resolved_entry,
+                flags = build_flags,
+                port = port
+            );
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            if let Err(err) = fs::write(&out_path, dockerfile) {
+                emit_simple_error(
+                    codes::E0401_RUNTIME,
+                    "io",
+                    &out_path.display().to_string(),
+                    format!("gagal menulis Dockerfile: {}", err),
+                    json,
+                );
+                return ExitCode::from(1);
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "ok": true,
+                        "path": out_path.display().to_string(),
+                        "entry": resolved_entry,
+                        "mode": mode,
+                        "port": port,
+                    })
+                );
+            } else {
+                println!(
+                    "Generated {} (entry: {}, mode: {}, EXPOSE {})",
+                    out_path.display(),
+                    resolved_entry,
+                    mode,
+                    port
+                );
+            }
+            ExitCode::SUCCESS
+        }
         Command::Store { action } => {
             let root = store::resolve_store_dir();
             match action {
