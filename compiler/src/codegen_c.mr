@@ -787,10 +787,10 @@ fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, 
 
     for i in 0..args.len() {
         var exp_a: Option[MType] = None
-        if ns == "proc" && method == "run" && i == 1 {
+        if ns == "proc" && (method == "run" || method == "spawn_ex") && i == 1 {
             let sl: list[MType] = [MType::TStr]
             exp_a = Some(MType::TList(sl))
-        } else if ns == "proc" && method == "run" && i == 2 {
+        } else if ns == "proc" && ((method == "run" && i == 2) || (method == "spawn_ex" && i == 3)) {
             let sm: list[MType] = [MType::TStr, MType::TStr]
             exp_a = Some(MType::TMap(sm))
         } else if ns == "str" && method == "join" && i == 0 {
@@ -1058,14 +1058,50 @@ fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, 
         }
     }
 
-    if ns == "proc" && method == "run" {
-        let dst = "_t" + str(cur_t)
-        if c_args.len() == 3 {
-            stmts.push("    McProcResult " + dst + " = mc_proc_run(&g_mc_arena, " + c_args[0] + ", " + c_args[1] + ", true, " + c_args[2] + ");")
-        } else {
-            stmts.push("    McProcResult " + dst + "; { McMap _ee = {NULL}; " + dst + " = mc_proc_run(&g_mc_arena, " + c_args[0] + ", " + c_args[1] + ", false, _ee); }")
+    if ns == "proc" {
+        if method == "run" {
+            let dst = "_t" + str(cur_t)
+            if c_args.len() == 3 {
+                stmts.push("    McProcResult " + dst + " = mc_proc_run(&g_mc_arena, " + c_args[0] + ", " + c_args[1] + ", true, " + c_args[2] + ");")
+            } else {
+                stmts.push("    McProcResult " + dst + "; { McMap _ee = {NULL}; " + dst + " = mc_proc_run(&g_mc_arena, " + c_args[0] + ", " + c_args[1] + ", false, _ee); }")
+            }
+            return Ok(cg_expr_res(dst, MType::TProcResult, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
         }
-        return Ok(cg_expr_res(dst, MType::TProcResult, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        if method == "spawn_ex" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    int64_t " + dst + " = mc_proc_spawn_ex(" + c_args[0] + ", " + c_args[1] + ", " + c_args[2] + ", " + c_args[3] + ");")
+            return Ok(cg_expr_res(dst, MType::TI64, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "pid" || method == "wait" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    int64_t " + dst + " = mc_proc_" + method + "(" + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TI64, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "write_stdin" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    int64_t " + dst + " = mc_proc_write_stdin(" + c_args[0] + ", " + c_args[1] + ");")
+            return Ok(cg_expr_res(dst, MType::TI64, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "close_stdin" {
+            stmts.push("    mc_proc_close_stdin(" + c_args[0] + ");")
+            return Ok(cg_expr_res("", MType::TVoid, cur_t, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "read_stdout" || method == "read_stderr" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    McBytes " + dst + " = mc_proc_" + method + "(" + c_args[0] + ", " + c_args[1] + ");")
+            return Ok(cg_expr_res(dst, MType::TBytes, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "read_stdout_line" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    const char *" + dst + " = mc_proc_read_stdout_line(&g_mc_arena, " + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "kill_tree" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    bool " + dst + " = mc_proc_kill_tree(" + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TBool, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
     }
 
     if ns == "env" {

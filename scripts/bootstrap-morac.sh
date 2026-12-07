@@ -82,6 +82,7 @@ test -s "$OUT_DIR/liblinear_relu.a"
 "$OUT_DIR/morac_s3" test compiler/tests/v05_core_parity.mr
 "$OUT_DIR/morac_s3" test compiler/tests/v06_binary_path.mr
 "$OUT_DIR/morac_s3" test compiler/tests/v06_fs_crypto.mr
+"$OUT_DIR/morac_s3" test compiler/tests/v06_proc_spawn.mr
 
 T_ALL_END="$(now_ms)"
 echo "Total bootstrap + smoke time: $((T_ALL_END - T_ALL_START)) ms"

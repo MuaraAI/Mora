@@ -1,0 +1,36 @@
+test "proc.spawn_ex cwd and env" {
+    let tmp = path.canonicalize(fs.temp_dir())
+    let h1 = proc.spawn_ex("pwd", [], tmp, {})
+    assert(proc.pid(h1) > 0)
+    let out_pwd = proc.read_stdout_line(h1)
+    assert_eq(path.canonicalize(out_pwd), tmp)
+    assert_eq(proc.wait(h1), 0)
+
+    let h2 = proc.spawn_ex("sh", ["-c", "printf %s \"$MORA_TEST_VAR\""], "", {"MORA_TEST_VAR": "ok123"})
+    let out_env = proc.read_stdout(h2, 64)
+    assert_eq(out_env.to_str(), "ok123")
+    assert_eq(proc.wait(h2), 0)
+}
+
+test "proc.spawn_ex interactive stdin stdout and stderr" {
+    let h = proc.spawn_ex("cat", [], "", {})
+    let payload = bytes.from_str("line1\nline2\n")
+    let written = proc.write_stdin(h, payload)
+    assert_eq(written, payload.len())
+    proc.close_stdin(h)
+    assert_eq(proc.read_stdout_line(h), "line1")
+    assert_eq(proc.read_stdout_line(h), "line2")
+    assert_eq(proc.read_stdout_line(h), "")
+    assert_eq(proc.wait(h), 0)
+
+    let he = proc.spawn_ex("sh", ["-c", "printf err >&2"], "", {})
+    let eb = proc.read_stderr(he, 64)
+    assert_eq(eb.to_str(), "err")
+    assert_eq(proc.wait(he), 0)
+}
+
+test "proc.kill_tree terminates process group" {
+    let h = proc.spawn_ex("sh", ["-c", "sleep 30 & sleep 30"], "", {})
+    assert(proc.pid(h) > 0)
+    assert(proc.kill_tree(h))
+}
