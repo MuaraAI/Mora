@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/collections: General-purpose Set and Queue data structures for Mora.
+
+schema StrSet {
+    items: map[str, bool]
+}
+
+schema IntSet {
+    items: map[i64, bool]
+}
+
+schema StrQueue {
+    buf: list[str]
+    head: i64
+}
+
+fn str_set_new() -> StrSet {
+    let empty: map[str, bool] = {}
+    return StrSet { items: empty }
+}
+
+impl StrSet {
+    fn insert(var self, k: str) -> bool {
+        if self.items.has(k) {
+            return false
+        }
+        self.items[k] = true
+        return true
+    }
+
+    fn contains(self, k: str) -> bool {
+        return self.items.has(k)
+    }
+
+    fn remove(var self, k: str) -> bool {
+        if !self.items.has(k) {
+            return false
+        }
+        self.items.remove(k)
+        return true
+    }
+
+    fn len(self) -> i64 {
+        return self.items.len()
+    }
+
+    fn to_list(self) -> list[str] {
+        return self.items.keys()
+    }
+}
+
+fn str_set_union(a: StrSet, b: StrSet) -> StrSet {
+    var out = str_set_new()
+    for k in a.items.keys() {
+        let _ = out.insert(k)
+    }
+    for k in b.items.keys() {
+        let _ = out.insert(k)
+    }
+    return out
+}
+
+fn str_set_intersect(a: StrSet, b: StrSet) -> StrSet {
+    var out = str_set_new()
+    for k in a.items.keys() {
+        if b.contains(k) {
+            let _ = out.insert(k)
+        }
+    }
+    return out
+}
+
+fn str_set_diff(a: StrSet, b: StrSet) -> StrSet {
+    var out = str_set_new()
+    for k in a.items.keys() {
+        if !b.contains(k) {
+            let _ = out.insert(k)
+        }
+    }
+    return out
+}
+
+fn int_set_new() -> IntSet {
+    let empty: map[i64, bool] = {}
+    return IntSet { items: empty }
+}
+
+impl IntSet {
+    fn insert(var self, k: i64) -> bool {
+        if self.items.has(k) {
+            return false
+        }
+        self.items[k] = true
+        return true
+    }
+
+    fn contains(self, k: i64) -> bool {
+        return self.items.has(k)
+    }
+
+    fn remove(var self, k: i64) -> bool {
+        if !self.items.has(k) {
+            return false
+        }
+        self.items.remove(k)
+        return true
+    }
+
+    fn len(self) -> i64 {
+        return self.items.len()
+    }
+
+    fn to_list(self) -> list[i64] {
+        return self.items.keys()
+    }
+}
+
+fn str_queue_new() -> StrQueue {
+    let empty: list[str] = []
+    return StrQueue { buf: empty, head: 0 }
+}
+
+impl StrQueue {
+    fn push(var self, v: str) {
+        self.buf.push(v)
+    }
+
+    fn pop(var self) -> Option[str] {
+        if self.head >= self.buf.len() {
+            return None
+        }
+        let item = self.buf[self.head]
+        self.head = self.head + 1
+        // Compact once the consumed prefix exceeds half of a non-trivial buffer.
+        if self.head >= 64 && self.head * 2 >= self.buf.len() {
+            var next: list[str] = []
+            var i = self.head
+            while i < self.buf.len() {
+                next.push(self.buf[i])
+                i = i + 1
+            }
+            self.buf = next
+            self.head = 0
+        }
+        return Some(item)
+    }
+
+    fn len(self) -> i64 {
+        return self.buf.len() - self.head
+    }
+
+    fn is_empty(self) -> bool {
+        return self.head >= self.buf.len()
+    }
+}

@@ -1,0 +1,57 @@
+import "../src/collections.mr"
+
+test "StrSet insert, contains, remove, union, intersect, diff" {
+    var a = str_set_new()
+    assert(a.insert("go"))
+    assert(!a.insert("go"))
+    assert(a.insert("rust"))
+    assert(a.insert("mora"))
+    assert(a.len() == 3)
+    assert(a.contains("mora"))
+    assert(!a.contains("python"))
+
+    var b = str_set_new()
+    assert(b.insert("rust"))
+    assert(b.insert("zig"))
+
+    let u = str_set_union(a, b)
+    assert(u.len() == 4)
+    assert(u.contains("zig") && u.contains("go"))
+
+    let inter = str_set_intersect(a, b)
+    assert(inter.len() == 1 && inter.contains("rust"))
+
+    let diff = str_set_diff(a, b)
+    assert(diff.len() == 2 && diff.contains("go") && diff.contains("mora"))
+
+    assert(a.remove("go"))
+    assert(!a.remove("go"))
+    assert(a.len() == 2)
+}
+
+test "IntSet insert, contains, remove" {
+    var s = int_set_new()
+    assert(s.insert(10))
+    assert(s.insert(20))
+    assert(!s.insert(10))
+    assert(s.len() == 2)
+    assert(s.contains(20))
+    assert(s.remove(10))
+    assert(!s.contains(10))
+    assert(s.len() == 1)
+}
+
+test "StrQueue FIFO push and pop" {
+    var q = str_queue_new()
+    assert(q.is_empty())
+    q.push("first")
+    q.push("second")
+    q.push("third")
+    assert(q.len() == 3)
+    assert(q.pop() == Some("first"))
+    assert(q.pop() == Some("second"))
+    assert(q.len() == 1)
+    assert(q.pop() == Some("third"))
+    assert(q.pop() == None)
+    assert(q.is_empty())
+}
