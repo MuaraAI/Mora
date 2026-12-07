@@ -144,3 +144,22 @@ Mora evolves as an AI-first general-purpose application platform with a small co
 #### Core Compiler Scope Boundaries
 - Mora solves C/C++ ecosystem integrations via first-class C-ABI FFI (`[native]`, `extern fn`, `Ptr`, callbacks) and WASM/WebView targets rather than absorbing massive third-party engines into the compiler core.
 - Out-of-scope for the core compiler: forking or rewriting full browser engines (Chromium/Gecko), writing a custom GPU UI rendering stack (Vulkan/Metal/Skia scene graph + text shaping) from scratch, or targeting bare-metal `no_std` MCU firmware without an OS allocator.
+
+---
+
+### Phase 7.1 (`v0.6.1-dev`): Win32/GUI FFI, Compiler Parity, AI/PQC & Web/Benchmark Polish
+
+Dev builds use timestamped prerelease tags (`build-dev-YYYY-MM-DD-HH-MM` in `.github/workflows/release.yml`) without bumping SemVer prematurely:
+
+1. **Win32 & GUI FFI Ergonomics (Weave & Desktop Apps):**
+   - `UTF-16` string helpers (`str.to_utf16_bytes`, `str.from_utf16_bytes`) for Win32 `*W` APIs (`CreateWindowExW`, DirectWrite, etc.).
+   - Out-ptr / COM marshaling helpers (`ffi.alloc`, `ffi.free`, `ffi.read_i64`, `ffi.write_i64`, `ffi.read_ptr`) for `MSG`, `RECT`, and `HRESULT` interop without C glue.
+2. **Compiler Parity (`mora` <-> `morac`) & Direct Backend:**
+   - Sync `bytes.read_u*`/`write_u*` and `path.*` in the Rust `mora` compiler so all 13 `packages/*` modules (including `packages/media`) pass `mora test` on both `mora` and `morac`.
+   - Extend the direct zero-GCC `--x64` backend to emit Linux ELF `x86-64` binaries.
+3. **AI Runtime & PQC Depth:**
+   - End-to-end `ai_router.call_chat(...)` execution wrapper in `packages/ai-router` combining `http.request_ex`, capability-aware fallback, bounded backoff, and circuit breaking.
+   - Pure-Mora `ML-KEM-768` option in `packages/pqc` alongside `liboqs` C-ABI bindings.
+4. **Web, Media & Benchmark Polish:**
+   - Expand `--wasm` JS/DOM interop helpers for browser-side web frontends alongside Mora's existing HTTP/SSR/WebSocket backend stack (`http.*`, `ws.*`, `packages/http`, `packages/html`).
+   - Regenerate `examples/compare/compute/compute_benchmark.svg` and `examples/compare/mcp/mcp_benchmark.svg` for 6x16 AVX2/FMA and `mora_native` MCP numbers, plus add a dedicated HTTP + SQLite CRUD throughput benchmark (`req/sec`, p99 latency).
