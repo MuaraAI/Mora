@@ -1,0 +1,43 @@
+import "../src/cli.mr"
+
+test "cli parse flags subcommands defaults and positionals" {
+    var app = cli_app_new("moractl", "0.6.0", "Mora control CLI")
+    app.add_bool_flag("verbose", "v", "Verbose output")
+    var serve_cmd = cli_command_new("serve", "Start HTTP server")
+    serve_cmd.add_flag("host", "h", "Bind host", false, "127.0.0.1")
+    serve_cmd.add_flag("port", "p", "Listen port", true, "")
+    app.add_command(serve_cmd)
+
+    let help = app.help_text()
+    assert(str.contains(help, "moractl 0.6.0"))
+    assert(str.contains(help, "serve"))
+
+    let res = app.parse(["serve", "--port=8080", "-v", "extra1", "--", "--not-a-flag"])
+    let ok = match res {
+        Ok(_) => true
+        Err(_) => false
+    }
+    assert(ok)
+    let p = match res {
+        Ok(v) => v
+        Err(_) => CliParsed { command: "", values: {}, bools: {}, positionals: [] }
+    }
+    assert_eq(p.command, "serve")
+    assert_eq(p.get_str("host", ""), "127.0.0.1")
+    assert(p.get_bool("verbose"))
+    let port_val = match p.get_i64("port") {
+        Ok(n) => n
+        Err(_) => -1
+    }
+    assert_eq(port_val, 8080)
+    assert_eq(p.positionals.len(), 2)
+    assert_eq(p.positionals[0], "extra1")
+    assert_eq(p.positionals[1], "--not-a-flag")
+
+    let missing = app.parse(["serve"])
+    let is_err = match missing {
+        Ok(_) => false
+        Err(_) => true
+    }
+    assert(is_err)
+}

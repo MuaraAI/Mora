@@ -85,6 +85,8 @@ test -s "$OUT_DIR/liblinear_relu.a"
 "$OUT_DIR/morac_s3" test compiler/tests/v06_proc_spawn.mr
 "$OUT_DIR/morac_s3" check packages/mcp/examples/echo_server.mr
 "$OUT_DIR/morac_s3" test packages/mcp/tests/mcp_e2e.mr
+"$OUT_DIR/morac_s3" test packages/cli/tests/cli_test.mr
+"$OUT_DIR/morac_s3" test packages/http/tests/http_test.mr
 
 T_ALL_END="$(now_ms)"
 echo "Total bootstrap + smoke time: $((T_ALL_END - T_ALL_START)) ms"

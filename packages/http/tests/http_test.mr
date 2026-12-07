@@ -1,0 +1,78 @@
+import "../src/http.mr"
+
+test "http router static param wildcard and openapi" {
+    var router = http_router_new()
+    router.add_route("GET", "/health", "health_check", "Health check")
+    router.add_route("GET", "/users/:id/posts/:post_id", "get_post", "Get user post")
+    router.add_route("GET", "/static/*", "serve_static", "Serve static file")
+
+    let m1 = router.match_route("get", "/health")
+    let id1 = match m1 {
+        Some(rm) => rm.handler_id
+        None => ""
+    }
+    assert_eq(id1, "health_check")
+
+    let m2 = router.match_route("GET", "/users/42/posts/99")
+    let id2 = match m2 {
+        Some(rm) => rm.handler_id
+        None => ""
+    }
+    let u_id = match m2 {
+        Some(rm) => rm.params.get("id", "")
+        None => ""
+    }
+    let p_id = match m2 {
+        Some(rm) => rm.params.get("post_id", "")
+        None => ""
+    }
+    assert_eq(id2, "get_post")
+    assert_eq(u_id, "42")
+    assert_eq(p_id, "99")
+
+    let m3 = router.match_route("GET", "/static/js/app.js")
+    let tail = match m3 {
+        Some(rm) => rm.params.get("*", "")
+        None => ""
+    }
+    assert_eq(tail, "js/app.js")
+
+    let m4 = router.match_route("POST", "/health")
+    let is_none = match m4 {
+        Some(_) => false
+        None => true
+    }
+    assert(is_none)
+
+    let oapi = router.to_openapi_json("Mora API", "0.6.0")
+    assert(str.contains(oapi, "\"openapi\":\"3.1.0\""))
+    assert(str.contains(oapi, "/users/{id}/posts/{post_id}"))
+    assert(str.contains(oapi, "\"operationId\":\"get_post\""))
+}
+
+test "http cookie jar and retry policy" {
+    var jar = cookie_jar_new()
+    jar.parse_set_cookie("api.mora.dev", "sid=abc123; Path=/api; HttpOnly; Secure")
+    jar.parse_set_cookie("api.mora.dev", "theme=dark; Domain=.mora.dev; Path=/")
+    jar.parse_set_cookie("api.mora.dev", "sid=xyz999; Path=/api; HttpOnly; Secure")
+
+    let sid = match jar.get("sid") {
+        Some(v) => v
+        None => ""
+    }
+    assert_eq(sid, "xyz999")
+    assert_eq(jar.cookie_header("api.mora.dev", "/api/v1"), "sid=xyz999; theme=dark")
+    assert_eq(jar.cookie_header("web.mora.dev", "/home"), "theme=dark")
+
+    jar.clear()
+    assert_eq(jar.cookie_header("api.mora.dev", "/api/v1"), "")
+
+    let rp = retry_policy_new(4, 100, 500)
+    assert_eq(rp.delay_ms(1), 100)
+    assert_eq(rp.delay_ms(2), 200)
+    assert_eq(rp.delay_ms(3), 400)
+    assert_eq(rp.delay_ms(4), 500)
+    assert(http_should_retry_status(429))
+    assert(http_should_retry_status(503))
+    assert(!http_should_retry_status(404))
+}
