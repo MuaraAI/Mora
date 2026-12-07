@@ -163,3 +163,29 @@ Build dev memakai tag prerelease berbasis waktu (`build-dev-YYYY-MM-DD-HH-MM` di
 4. **Web, Media & Pembaruan Benchmark:**
    - Perluas helper interop JS/DOM pada target `--wasm` untuk frontend browser melengkapi stack backend web Mora (`http.*`, `ws.*`, `packages/http`, `packages/html`).
    - Regenerate grafik `examples/compare/compute/compute_benchmark.svg` & `examples/compare/mcp/mcp_benchmark.svg` sesuai angka 6x16 AVX2/FMA dan `mora_native` MCP terbaru, serta tambah benchmark throughput HTTP + SQLite CRUD (`req/sec`, p99 latency).
+
+---
+
+### Fase 8 (`v0.7` - `v1.0`): Kernel/OS Freestanding, Target Mobile (Android/iOS) & Pondasi Multi-OS Personality
+
+Memperluas arsitektur Zero-GC O(1) Arena + C99 AOT Mora agar developer dapat membangun kernel bare-metal, OS, dan aplikasi native lintas 5 ekosistem OS (Linux, Windows, macOS, Android, iOS):
+
+1. **8.1 Mode Bare-Metal / Freestanding C99 (`mora build --native --freestanding`):**
+   - Emisi C99 tanpa ketergantungan `libc`, `malloc`, `stdio`, atau `pthread` (hanya memakai `<stdint.h>`, `<stddef.h>`, `<stdbool.h>`).
+   - Hook alokator kernel kustom (`mora_kernel_alloc` / static bump arena) agar Arena Memory Planner O(1) Mora dapat berjalan langsung di atas page allocator fisik/virtual milik kernel.
+   - Dukungan `--target x86_64-none-elf | aarch64-none-elf | riscv64-none-elf` dan `--linker-script kernel.ld`.
+2. **8.2 Primitif Hardware & Kernel Low-Level:**
+   - Akses MMIO volatile (`mmio.{read,write}_u8`, `u16`, `u32`, `u64`) untuk driver UART, APIC, PCIe, NVMe, dan framebuffer.
+   - Atomics & memory barrier (`atomic.{load, store, cas, fetch_add, fence}`) untuk spinlock SMP dan scheduler kernel.
+   - Jembatan inline assembly / interrupt tipis (`__asm__ volatile` untuk `inb`/`outb`, `msr`/`mrs`, `cr3`, `syscall`/`iretq`) serta atribut layout `@repr(C)` / `@repr(packed)` / `@align(N)` untuk Page Table, GDT/IDT, dan header binary.
+3. **8.3 Cross-Compile ke 5 Target OS (Desktop + Mobile):**
+   - Desktop: Linux, Windows (`--gui`, `--x64`), dan macOS (`--native`, `--shared`, `--staticlib`).
+   - Mobile: Android (`--target aarch64-linux-android` via Android NDK `clang` + `--shared` JNI `.so`) dan iOS (`--target aarch64-apple-ios` via Xcode SDK + `--staticlib` `.a` + `--emit-header` `.h` untuk Swift/Obj-C).
+4. **8.4 Pondasi Multi-OS Kernel Personality (`packages/*`):**
+   - Parser & loader format executable untuk **ELF64** (Linux/Android), **PE32+** (Windows), **Mach-O** (macOS/iOS), dan **DEX/APK** (Android).
+   - Tabel dispatch syscall per-proses (Linux ABI, subsistem Win32/NT, Darwin/Mach trap) serta bridge Hypervisor/VirtIO-GPU/Audio untuk mengisolasi aplikasi OS proprietary di dalam satu OS/kernel native terpadu.
+5. **8.5 Pondasi Grafis 3D, CAD & DCC (Aplikasi Kelas Blender):**
+   - Presisi ganda `f64` dan stdlib matematika lengkap `math.{sin, cos, tan, atan2, acos, sqrt, pow, floor, ceil, abs, clamp}` di Interpreter, VM, dan Native C99 AOT.
+   - Buffer struct flat `@repr(C)` dan zero-copy slice untuk upload mesh VBO/IBO langsung ke GPU (`5-10M+` vertex).
+   - Paket FFI C-ABI resmi untuk Graphics Pipeline (`packages/wgpu` / `packages/vulkan` swapchain + PBR/BVH), UI Docking/Node-Editor (`packages/imgui`), serta I/O Aset 3D/HDR (`packages/gltf`, `PNG/EXR/HDR`).
+

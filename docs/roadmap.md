@@ -163,3 +163,29 @@ Dev builds use timestamped prerelease tags (`build-dev-YYYY-MM-DD-HH-MM` in `.gi
 4. **Web, Media & Benchmark Polish:**
    - Expand `--wasm` JS/DOM interop helpers for browser-side web frontends alongside Mora's existing HTTP/SSR/WebSocket backend stack (`http.*`, `ws.*`, `packages/http`, `packages/html`).
    - Regenerate `examples/compare/compute/compute_benchmark.svg` and `examples/compare/mcp/mcp_benchmark.svg` for 6x16 AVX2/FMA and `mora_native` MCP numbers, plus add a dedicated HTTP + SQLite CRUD throughput benchmark (`req/sec`, p99 latency).
+
+---
+
+### Phase 8 (`v0.7` - `v1.0`): Freestanding Kernel/OS, Mobile Targets (Android/iOS) & Multi-OS Personality Foundation
+
+Extend Mora's Zero-GC O(1) Arena + C99 AOT architecture so developers can build bare-metal kernels, OSes, and cross-platform native apps across 5 OS ecosystems (Linux, Windows, macOS, Android, iOS):
+
+1. **8.1 Bare-Metal / Freestanding C99 (`mora build --native --freestanding`):**
+   - Emit C99 with zero `libc`, `malloc`, `stdio`, or `pthread` dependencies (relying solely on `<stdint.h>`, `<stddef.h>`, `<stdbool.h>`).
+   - Provide a custom kernel allocator hook (`mora_kernel_alloc` / static bump arena) so Mora's O(1) Arena Memory Planner runs directly on top of a kernel's physical/virtual page allocator.
+   - Support `--target x86_64-none-elf | aarch64-none-elf | riscv64-none-elf` and custom `--linker-script kernel.ld`.
+2. **8.2 Hardware & Low-Level Kernel Primitives:**
+   - Volatile MMIO accessors (`mmio.{read,write}_u8`, `u16`, `u32`, `u64`) for UART, APIC, PCIe, NVMe, and framebuffer drivers.
+   - Lock-free atomics and memory barriers (`atomic.{load, store, cas, fetch_add, fence}`) for SMP spinlocks and kernel schedulers.
+   - Thin inline assembly / interrupt bridge (`__asm__ volatile` wrappers for `inb`/`outb`, `msr`/`mrs`, `cr3`, `syscall`/`iretq`) and `@repr(C)` / `@repr(packed)` / `@align(N)` layout attributes for Page Tables, GDT/IDT, and binary headers.
+3. **8.3 Cross-Compilation Across All 5 OS Targets (Desktop + Mobile):**
+   - Desktop: Linux, Windows (`--gui`, `--x64`), and macOS (`--native`, `--shared`, `--staticlib`).
+   - Mobile: Android (`--target aarch64-linux-android` via Android NDK `clang` + `--shared` JNI `.so`) and iOS (`--target aarch64-apple-ios` via Xcode SDK + `--staticlib` `.a` + `--emit-header` `.h` for Swift/Obj-C).
+4. **8.4 Multi-OS Kernel Personality Foundation (`packages/*`):**
+   - Reusable executable format parsers & loaders for **ELF64** (Linux/Android), **PE32+** (Windows), **Mach-O** (macOS/iOS), and **DEX/APK** (Android).
+   - Per-process syscall personality dispatch tables (Linux ABI, Win32/NT subsystem, Darwin/Mach trap translation) plus Hypervisor/VirtIO-GPU/Audio bridge hooks for isolating proprietary OS workloads inside a unified native OS/kernel.
+5. **8.5 3D Graphics, CAD & DCC Foundation (Blender-class Apps):**
+   - Double-precision `f64` scalar/vector math and complete `math.{sin, cos, tan, atan2, acos, sqrt, pow, floor, ceil, abs, clamp}` stdlib across Interpreter, VM, and Native C99 AOT.
+   - `@repr(C)` contiguous flat struct buffers and zero-copy slices for direct GPU VBO/IBO mesh uploads (`5-10M+` vertices).
+   - Official C-ABI FFI packages for Graphics Pipelines (`packages/wgpu` / `packages/vulkan` swapchain + PBR/BVH), Docking/Node-Editor UI (`packages/imgui`), and 3D Asset/HDR I/O (`packages/gltf`, `PNG/EXR/HDR`).
+
