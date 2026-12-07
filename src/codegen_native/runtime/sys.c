@@ -1180,6 +1180,90 @@ static MoraBytes mora_ffi_bytes_from_ptr(void *ptr, int64_t len) {
     return mora_bytes_from_raw((const uint8_t *)ptr, (size_t)len);
 }
 
+static MoraBytes mora_str_to_utf16_bytes(const char *s) {
+    const uint8_t *p = (const uint8_t *)(s ? s : "");
+    size_t slen = strlen((const char *)p);
+    size_t cap = (slen + 1u) * 2u;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    size_t out_len = 0u;
+    size_t i = 0u;
+    while (i < slen) {
+        uint32_t cp = 0xFFFDu;
+        uint8_t b0 = p[i];
+        if (b0 < 0x80u) {
+            cp = b0;
+            i += 1u;
+        } else if ((b0 & 0xE0u) == 0xC0u && i + 1u < slen) {
+            cp = ((uint32_t)(b0 & 0x1Fu) << 6) | (uint32_t)(p[i + 1u] & 0x3Fu);
+            i += 2u;
+        } else if ((b0 & 0xF0u) == 0xE0u && i + 2u < slen) {
+            cp = ((uint32_t)(b0 & 0x0Fu) << 12) | ((uint32_t)(p[i + 1u] & 0x3Fu) << 6) | (uint32_t)(p[i + 2u] & 0x3Fu);
+            i += 3u;
+        } else if ((b0 & 0xF8u) == 0xF0u && i + 3u < slen) {
+            cp = ((uint32_t)(b0 & 0x07u) << 18) | ((uint32_t)(p[i + 1u] & 0x3Fu) << 12) | ((uint32_t)(p[i + 2u] & 0x3Fu) << 6) | (uint32_t)(p[i + 3u] & 0x3Fu);
+            i += 4u;
+        } else {
+            i += 1u;
+        }
+        if (cp <= 0xFFFFu) {
+            buf[out_len++] = (uint8_t)(cp & 0xFFu);
+            buf[out_len++] = (uint8_t)((cp >> 8) & 0xFFu);
+        } else {
+            uint32_t u = cp - 0x10000u;
+            uint16_t hi = (uint16_t)(0xD800u + (u >> 10));
+            uint16_t lo = (uint16_t)(0xDC00u + (u & 0x3FFu));
+            buf[out_len++] = (uint8_t)(hi & 0xFFu);
+            buf[out_len++] = (uint8_t)((hi >> 8) & 0xFFu);
+            buf[out_len++] = (uint8_t)(lo & 0xFFu);
+            buf[out_len++] = (uint8_t)((lo >> 8) & 0xFFu);
+        }
+    }
+    buf[out_len++] = 0u;
+    buf[out_len++] = 0u;
+    MoraBytes res = mora_bytes_from_raw(buf, out_len);
+    free(buf);
+    return res;
+}
+
+static const char *mora_str_from_utf16_bytes(MoraArena *a, MoraBytes b) {
+    const uint8_t *p = (b.buf && b.buf->data) ? (b.buf->data + b.off) : NULL;
+    if (!p || b.len < 2u) return "";
+    size_t max_utf8 = b.len * 2u + 1u;
+    char *out = (char *)mora_arena_alloc(a, max_utf8);
+    size_t o = 0u;
+    size_t i = 0u;
+    while (i + 1u < b.len) {
+        uint16_t w1 = (uint16_t)p[i] | ((uint16_t)p[i + 1u] << 8);
+        i += 2u;
+        if (w1 == 0u) break;
+        uint32_t cp = w1;
+        if (w1 >= 0xD800u && w1 <= 0xDBFFu && i + 1u < b.len) {
+            uint16_t w2 = (uint16_t)p[i] | ((uint16_t)p[i + 1u] << 8);
+            if (w2 >= 0xDC00u && w2 <= 0xDFFFu) {
+                cp = 0x10000u + (((uint32_t)(w1 - 0xD800u) << 10) | (uint32_t)(w2 - 0xDC00u));
+                i += 2u;
+            }
+        }
+        if (cp < 0x80u) {
+            out[o++] = (char)cp;
+        } else if (cp < 0x800u) {
+            out[o++] = (char)(0xC0u | (cp >> 6));
+            out[o++] = (char)(0x80u | (cp & 0x3Fu));
+        } else if (cp < 0x10000u) {
+            out[o++] = (char)(0xE0u | (cp >> 12));
+            out[o++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+            out[o++] = (char)(0x80u | (cp & 0x3Fu));
+        } else {
+            out[o++] = (char)(0xF0u | (cp >> 18));
+            out[o++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+            out[o++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+            out[o++] = (char)(0x80u | (cp & 0x3Fu));
+        }
+    }
+    out[o] = '\0';
+    return out;
+}
+
 static int64_t mora_str_to_i64(const char *s) {
     const char *ts = s ? s : "";
     while (*ts && mora_is_ws((unsigned char)*ts)) ts++;

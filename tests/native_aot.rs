@@ -5033,3 +5033,66 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&sp_interp.stdout), sp_expected);
     assert_eq!(String::from_utf8_lossy(&sp_nat.stdout), sp_expected);
 }
+
+#[test]
+fn p64_win32_gui_ffi_and_utf16_parity() {
+    let dir = std::env::temp_dir().join("mora_p64_win32_ffi");
+    let _ = fs::create_dir_all(&dir);
+    let mr = dir.join("win32_ffi.mr");
+    let code = r#"
+fn main() {
+    let buf = ffi.alloc(24)
+    let non_null = !ffi.is_null(buf)
+    ffi.write_i64(buf, 0, 123456789)
+    ffi.write_i64(buf, 8, -42)
+    let p_in = ffi.from_int(4096)
+    ffi.write_ptr(buf, 16, p_in)
+    let v0 = ffi.read_i64(buf, 0)
+    let v1 = ffi.read_i64(buf, 8)
+    let p_out = ffi.read_ptr(buf, 16)
+    ffi.free(buf)
+
+    let u16 = str.to_utf16_bytes("Hello Weave! 🚀")
+    let rt = str.from_utf16_bytes(u16)
+    print(str(non_null) + "|" + str(v0) + "|" + str(v1) + "|" + str(ffi.to_int(p_out)) + "|" + rt + "|" + str(u16.len()))
+}
+"#;
+    fs::write(&mr, code).unwrap();
+
+    let interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr)
+        .output()
+        .unwrap();
+    assert!(
+        interp.status.success(),
+        "p64 interp failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let bin = dir.join(format!("win32_ffi{}", std::env::consts::EXE_SUFFIX));
+    let build = Command::new(mora_bin())
+        .args(["build"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&bin)
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "p64 native build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let nat = Command::new(&bin).output().unwrap();
+    assert!(
+        nat.status.success(),
+        "p64 native run failed: {}",
+        String::from_utf8_lossy(&nat.stderr)
+    );
+
+    let expected = "true|123456789|-42|4096|Hello Weave! 🚀|32\n";
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&nat.stdout), expected);
+}
