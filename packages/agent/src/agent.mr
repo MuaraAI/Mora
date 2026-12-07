@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/agent: Multi-Role AI Agent Orchestrator, Planner, Executor,
+// Decision Judge, Advisor Council, and Budget Guardrails.
+
+schema RoleSpec {
+    role: str
+    tier: str
+    max_tokens: i64
+    temperature_bps: i64
+    purpose: str
+}
+
+schema AgentTask {
+    id: str
+    title: str
+    role: str
+    status: str
+    depends_on: str
+}
+
+schema DecisionOption {
+    id: str
+    label: str
+    score: f32
+    confidence: f32
+    rationale: str
+}
+
+schema DecisionVerdict {
+    chosen_id: str
+    chosen_label: str
+    score: f32
+    confidence: f32
+    needs_human: bool
+}
+
+schema AdvisorOpinion {
+    advisor: str
+    stance: str
+    note: str
+}
+
+schema CouncilSummary {
+    approvals: i64
+    rejections: i64
+    abstentions: i64
+    consensus: bool
+}
+
+schema OrchestratorBudget {
+    max_steps: i64
+    max_tokens: i64
+}
+
+// Resolve default spec for 17 specialized AI agent roles.
+fn default_role_spec(role: str) -> RoleSpec {
+    if role == "slow" {
+        return RoleSpec { role: "slow", tier: "reasoning-heavy", max_tokens: 16384, temperature_bps: 2000, purpose: "Deep multi-step reasoning and architecture" }
+    }
+    if role == "smol" {
+        return RoleSpec { role: "smol", tier: "fast-compact", max_tokens: 2048, temperature_bps: 2000, purpose: "Quick classification, routing, and extraction" }
+    }
+    if role == "tiny" {
+        return RoleSpec { role: "tiny", tier: "ultra-light", max_tokens: 512, temperature_bps: 0, purpose: "Sub-100ms tagging, yes/no checks, and guards" }
+    }
+    if role == "plan" {
+        return RoleSpec { role: "plan", tier: "reasoning", max_tokens: 8192, temperature_bps: 2000, purpose: "Task decomposition, dependency graphs, and specs" }
+    }
+    if role == "execute" {
+        return RoleSpec { role: "execute", tier: "coding", max_tokens: 8192, temperature_bps: 1000, purpose: "Concrete tool execution, code edits, and verification" }
+    }
+    if role == "commit" {
+        return RoleSpec { role: "commit", tier: "fast-compact", max_tokens: 1024, temperature_bps: 1000, purpose: "Conventional commits, PR summaries, and changelogs" }
+    }
+    if role == "vision" {
+        return RoleSpec { role: "vision", tier: "multimodal", max_tokens: 4096, temperature_bps: 2000, purpose: "Screenshot, UI inspection, and OCR analysis" }
+    }
+    if role == "memory" {
+        return RoleSpec { role: "memory", tier: "fast-compact", max_tokens: 2048, temperature_bps: 0, purpose: "Episodic compression, recall ranking, and facts" }
+    }
+    if role == "task" {
+        return RoleSpec { role: "task", tier: "fast-compact", max_tokens: 2048, temperature_bps: 1000, purpose: "Background sub-task triage and status tracking" }
+    }
+    if role == "advisor" {
+        return RoleSpec { role: "advisor", tier: "reasoning", max_tokens: 4096, temperature_bps: 3000, purpose: "Critical review, risk analysis, and trade-offs" }
+    }
+    if role == "judge" {
+        return RoleSpec { role: "judge", tier: "reasoning", max_tokens: 2048, temperature_bps: 0, purpose: "Scoring, evaluation gates, and final arbitration" }
+    }
+    if role == "widget" {
+        return RoleSpec { role: "widget", tier: "coding", max_tokens: 4096, temperature_bps: 2000, purpose: "Structured UI/widget JSON and mini-app generation" }
+    }
+    if role == "image" {
+        return RoleSpec { role: "image", tier: "media-gen", max_tokens: 1024, temperature_bps: 7000, purpose: "Image prompt synthesis and visual asset generation" }
+    }
+    if role == "web" {
+        return RoleSpec { role: "web", tier: "search-fetch", max_tokens: 4096, temperature_bps: 1000, purpose: "Live web search, scraping, and citation synthesis" }
+    }
+    if role == "speech" {
+        return RoleSpec { role: "speech", tier: "audio-tts", max_tokens: 1024, temperature_bps: 3000, purpose: "Voice synthesis, prosody, and spoken responses" }
+    }
+    if role == "dictation" {
+        return RoleSpec { role: "dictation", tier: "audio-stt", max_tokens: 2048, temperature_bps: 0, purpose: "Low-latency speech-to-text transcription and cleanup" }
+    }
+    return RoleSpec { role: "default", tier: "balanced", max_tokens: 4096, temperature_bps: 2000, purpose: "General-purpose assistant and coding tasks" }
+}
+
+// Resolve model ID for a role with optional per-role override map, falling back to tier.
+fn resolve_role_model(role: str, overrides: map[str, str]) -> str {
+    if overrides.has(role) {
+        return overrides[role]
+    }
+    if overrides.has("default") {
+        return overrides["default"]
+    }
+    return default_role_spec(role).tier
+}
+
+fn is_task_done(tasks: list[AgentTask], task_id: str) -> bool {
+    if task_id == "" {
+        return true
+    }
+    for t in tasks {
+        if t.id == task_id {
+            return t.status == "done"
+        }
+    }
+    return false
+}
+
+// Return all pending tasks whose dependency is satisfied.
+fn plan_next_ready(tasks: list[AgentTask]) -> list[AgentTask] {
+    var ready: list[AgentTask] = []
+    for t in tasks {
+        if t.status == "pending" && is_task_done(tasks, t.depends_on) {
+            ready.push(t)
+        }
+    }
+    return ready
+}
+
+fn plan_progress_pct(tasks: list[AgentTask]) -> i64 {
+    if tasks.len() == 0 {
+        return 100
+    }
+    var done = 0
+    for t in tasks {
+        if t.status == "done" {
+            done = done + 1
+        }
+    }
+    return (done * 100) / tasks.len()
+}
+
+fn build_execute_prompt(task: AgentTask, context: str) -> str {
+    let spec = default_role_spec(task.role)
+    return "[Role: " + spec.role + " | Tier: " + spec.tier + "]\n" +
+        "Task (" + task.id + "): " + task.title + "\n" +
+        "Purpose: " + spec.purpose + "\n\n" +
+        "Context:\n" + context
+}
+
+// Select highest-scoring option; flag needs_human when confidence < min_confidence.
+fn decide_best(options: list[DecisionOption], min_confidence: f32) -> DecisionVerdict {
+    if options.len() == 0 {
+        return DecisionVerdict {
+            chosen_id: "",
+            chosen_label: "none",
+            score: 0.0,
+            confidence: 0.0,
+            needs_human: true,
+        }
+    }
+    var best = options[0]
+    var i = 1
+    while i < options.len() {
+        let cur = options[i]
+        if cur.score > best.score {
+            best = cur
+        }
+        i = i + 1
+    }
+    return DecisionVerdict {
+        chosen_id: best.id,
+        chosen_label: best.label,
+        score: best.score,
+        confidence: best.confidence,
+        needs_human: best.confidence < min_confidence,
+    }
+}
+
+fn council_summarize(opinions: list[AdvisorOpinion]) -> CouncilSummary {
+    var app = 0
+    var rej = 0
+    var abs = 0
+    for op in opinions {
+        if op.stance == "approve" {
+            app = app + 1
+        } else if op.stance == "reject" {
+            rej = rej + 1
+        } else {
+            abs = abs + 1
+        }
+    }
+    let has_consensus = (app > 0 && rej == 0) || (rej > 0 && app == 0)
+    return CouncilSummary {
+        approvals: app,
+        rejections: rej,
+        abstentions: abs,
+        consensus: has_consensus,
+    }
+}
+
+fn budget_can_continue(b: OrchestratorBudget, used_steps: i64, used_tokens: i64) -> bool {
+    return used_steps < b.max_steps && used_tokens < b.max_tokens
+}
