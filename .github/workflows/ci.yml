@@ -14,46 +14,83 @@ permissions:
   contents: read
 
 jobs:
+  detect-changes:
+    name: Detect Rust Changes
+    runs-on: ubuntu-latest
+    outputs:
+      rust_changed: ${{ steps.filter.outputs.rust_changed }}
+    steps:
+      - name: Checkout repository
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Check changed files
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "rust_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          CHANGED="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+          echo "Changed files:"
+          echo "$CHANGED"
+          if echo "$CHANGED" | grep -Eq '^(src/|fast/|tests/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$|examples/|registry/)'; then
+            echo "rust_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build-and-test:
     name: Build, Test, Format & Check
+    needs: detect-changes
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
       - name: Install Rust stable toolchain
+        if: needs.detect-changes.outputs.rust_changed == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
 
       - name: Cache Cargo registry and build artifacts
+        if: needs.detect-changes.outputs.rust_changed == 'true'
         uses: Swatinem/rust-cache@v2
 
       - name: Run Clippy lints across all targets and minimal mora-rt
+        if: needs.detect-changes.outputs.rust_changed == 'true'
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --no-default-features --bin mora-rt -- -D warnings
 
       - name: Run Rust unit and integration tests
+        if: needs.detect-changes.outputs.rust_changed == 'true'
         run: cargo test --locked
 
       - name: Build debug mora binary (PR)
-        if: github.event_name != 'push'
+        if: needs.detect-changes.outputs.rust_changed == 'true' && github.event_name != 'push'
         run: cargo build --locked --bin mora
 
       - name: Build slim and full release binaries
-        if: github.event_name == 'push'
+        if: needs.detect-changes.outputs.rust_changed == 'true' && github.event_name == 'push'
         run: |
           cargo build --release --locked --no-default-features --bin mora-rt
           cargo build --release --locked --bin mora --bin mora-rt
 
       - name: Verify canonical formatting of example and registry .mr programs
+        if: needs.detect-changes.outputs.rust_changed == 'true'
         run: |
           MORA_BIN="./target/debug/mora"
           if [ "${{ github.event_name }}" = "push" ]; then MORA_BIN="./target/release/mora"; fi
           "$MORA_BIN" fmt --check examples/*.mr examples/tiny_llm/*.mr registry/src/*.mr registry/tests/*.mr
 
       - name: Run built-in Mora test suites
+        if: needs.detect-changes.outputs.rust_changed == 'true'
         run: |
           MORA_BIN="./target/debug/mora"
           if [ "${{ github.event_name }}" = "push" ]; then MORA_BIN="./target/release/mora"; fi
@@ -61,6 +98,7 @@ jobs:
           "$MORA_BIN" test registry/tests/registry_test.mr
 
       - name: Run static shape check on sample program
+        if: needs.detect-changes.outputs.rust_changed == 'true'
         run: |
           MORA_BIN="./target/debug/mora"
           if [ "${{ github.event_name }}" = "push" ]; then MORA_BIN="./target/release/mora"; fi
@@ -71,6 +109,8 @@ jobs:
 
   cross-os-build:
     name: Cross-OS Build (${{ matrix.os }})
+    needs: detect-changes
+    if: needs.detect-changes.outputs.rust_changed == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
