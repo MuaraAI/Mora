@@ -54,6 +54,9 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - `mora-postgres` (`packages/postgres`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/postgres/src/postgres.mr (Pure-Mora PostgreSQL wire protocol v3 client)
 - `mora-html` (`packages/html`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/html/src/html.mr (Pure-Mora HTML tokenizer and CSS selector)
 - `mora-onnxruntime` (`packages/onnxruntime`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/onnxruntime/src/onnxruntime.mr (FFI ML adapter for ONNX Runtime)
+- `mora-ai-router` (`packages/ai-router`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai-router/src/ai_router.mr (LLM provider router, fallback, circuit breaker & budget guard)
+- `mora-optim` (`packages/optim`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/optim/src/optim.mr (AdamW optimizer, cosine LR scheduler & gradient clipping)
+- `mora-webview` (`packages/webview`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/webview/src/webview.mr (Desktop WebView C-ABI FFI bindings & HTML shell)
 
 ## Self-Hosting Compiler & Official Services (`compiler/`, `registry/`)
 - compiler/mora.toml & compiler/src/: Pure-Mora Stage 2c self-hosting compiler `morac` (13 `.mr` modules: `token`, `lexer`, `ast`, `parser`, `manifest`, `loader`, `shapes`, `checker`, `runtime_c`, `runtime_tensor_c`, `codegen_c`, `fmt`, `main`) supporting `impl` blocks/methods, passing 3-stage fixed-point bootstrap (`stage2.c == stage3.c`), `0o`/`0x` integer literals, `os.{pid, chmod}`, and `mora-pkg-v1` registry dependencies with SHA-256 cache/lockfile verification.

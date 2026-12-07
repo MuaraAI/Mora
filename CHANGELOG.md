@@ -10,6 +10,19 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ---
 
+## [0.6.0] - 2026-12-07
+
+### Added
+- **Self-Hosting `morac` Stage 3 Cutover & Fast CI (PR #64):** Completed Stage 3 self-hosting bootstrap (`morac 0.6.0-dev`), `scripts/build-morac.sh` zero-Rust self-rebuild, and zero-Rust PR fast-path in CI.
+- **Track 1 Stdlib & 12 Official Modular Packages (PRs #65-#74, #83-#84, #86):** Added `bytes.*` endian binary I/O, `path.*`, `fs.{stat, lstat, copy, temp_dir, atomic_write, glob}`, `crypto.{random_bytes, sha512, blake2b, ed25519_*}`, `proc.{spawn_ex, kill_tree, read_stdout, read_stderr}`, plus 12 pure-`.mr`/FFI packages under `packages/` (`cli`, `http`, `mcp`, `workflow`, `media`, `redis`, `postgres`, `html`, `onnxruntime`, `ai-router`, `optim`, `webview`).
+- **ML/Tensor Ops, DX, WebAssembly & LSP (PRs #83-#86):** Added compile-time shape-checked `reshape`, `permute`, `concat`, and `split` across Interpreter/`--vm`/`--native`, `mora test --fast` parallel runner, `mora docker` multi-stage Dockerfile generator, `mora build --wasm` (`emcc`/`clang wasm32-wasi`/`--emit-c`), 9Router/OpenAI gateway compatibility tests, and enriched LSP tensor-shape hover.
+- **Core Syntax Freeze, `llms.json` & Prerelease Workflow (PRs #75-#78, #81-#82):** Formalized `v0.5+` -> `v1.0.0` syntax stability (`docs/stability.md`), added machine-readable `llms.json` + canonical GitHub/raw URLs across all skills, and added `build-dev-YYYY-MM-DD-HH-MM` prerelease tag support in `release.yml`.
+
+### Performance
+- **6x16 AVX2/FMA GEMM Microkernel (PRs #79-#80):** Cut Suite 2 `mora_native_1t` from `422.65 ms` to `155.32 ms` (2.68x faster than Mojo 1.2 1T), `mora_native` from `356.56 ms` to `175.06 ms`, and `mora_vm` from `11,571.36 ms` to `433.72 ms` (26.7x speedup), while Suite 3 `mora_native` MCP + SQLite hits `3.21 ms` cold start and `5.52 ms` full 33-msg session (faster than Rust `rusqlite`).
+
+---
+
 ## [0.5.0] - 2026-12-06
 
 ### Added

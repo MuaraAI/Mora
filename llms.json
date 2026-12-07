@@ -4,7 +4,7 @@
   "extension": ".mr",
   "organization": "MuaraAI",
   "license": "Apache-2.0",
-  "version": "0.5",
+  "version": "0.6.0",
   "repository": {
     "url": "https://github.com/MuaraAI/Mora",
     "default_branch": "main",
@@ -258,6 +258,30 @@
       "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/onnxruntime/mora.toml",
       "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/onnxruntime/src/onnxruntime.mr",
       "description": "FFI ML adapter for ONNX Runtime."
+    },
+    {
+      "name": "mora-ai-router",
+      "version": "0.6.0",
+      "path": "packages/ai-router",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai-router/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai-router/src/ai_router.mr",
+      "description": "Pure-Mora LLM provider router, capability-aware fallback, circuit breaker, budget guard, and fail-open compression."
+    },
+    {
+      "name": "mora-optim",
+      "version": "0.6.0",
+      "path": "packages/optim",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/optim/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/optim/src/optim.mr",
+      "description": "Pure-Mora AdamW optimizer, cosine annealing LR scheduler, and L2 gradient norm clipping."
+    },
+    {
+      "name": "mora-webview",
+      "version": "0.6.0",
+      "path": "packages/webview",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/webview/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/webview/src/webview.mr",
+      "description": "Lightweight desktop WebView C-ABI FFI bindings and HTML shell helpers."
     }
   ],
   "compiler": {
