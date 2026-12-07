@@ -1089,6 +1089,20 @@ pub(super) fn emit_stdlib_and_server_op(
                         dst.0, args[0].0, args[1].0
                     );
                 }
+                crate::ir::CryptoOpKind::X25519Keypair => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_x25519_keypair(&g_mora_sys_arena);",
+                        dst.0
+                    );
+                }
+                crate::ir::CryptoOpKind::X25519Dh => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_x25519_dh(r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
                 crate::ir::CryptoOpKind::CtEq => {
                     let _ = writeln!(
                         out,

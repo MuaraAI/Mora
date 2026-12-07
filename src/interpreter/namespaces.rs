@@ -130,7 +130,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "vec_keys"
                     | "delete_vec"
             )
-            | ("crypto", "sha256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "aes_cbc_encrypt" | "aes_cbc_decrypt" | "hkdf_sha256" | "pbkdf2_sha256" | "scrypt" | "argon2id" | "p256_keypair" | "p256_sign" | "p256_verify" | "p256_ecdh" | "ct_eq" | "random_hex" | "uuid4")
+            | ("crypto", "sha256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "aes_cbc_encrypt" | "aes_cbc_decrypt" | "hkdf_sha256" | "pbkdf2_sha256" | "scrypt" | "argon2id" | "p256_keypair" | "p256_sign" | "p256_verify" | "p256_ecdh" | "x25519_keypair" | "x25519_dh" | "ct_eq" | "random_hex" | "uuid4")
             | ("regex", "is_match" | "match" | "find" | "find_all" | "replace" | "captures")
             | ("gzip", "compress" | "decompress")
             | ("zip", "create" | "extract" | "list")
@@ -2227,6 +2227,29 @@ pub(super) fn call_namespace_sync(
             };
             Some(
                 crate::p256::p256_ecdh(priv_hex.as_str(), peer_pub_hex.as_str())
+                    .map(|sec| Value::Bytes(Rc::new(sec)))
+                    .map_err(|e| RuntimeError::new("crypto", e).with_span(span)),
+            )
+        }
+        ("crypto", "x25519_keypair") => Some(match crate::x25519::x25519_keypair() {
+            Ok((priv_hex, pub_hex)) => {
+                let mut m = std::collections::BTreeMap::new();
+                m.insert(MapKey::Str("private".to_string()), Value::Str(Rc::new(priv_hex)));
+                m.insert(MapKey::Str("public".to_string()), Value::Str(Rc::new(pub_hex)));
+                Ok(Value::Map(Rc::new(m)))
+            }
+            Err(e) => Err(RuntimeError::new("crypto", e).with_span(span)),
+        }),
+        ("crypto", "x25519_dh") => {
+            let (Value::Str(priv_hex), Value::Str(peer_pub_hex)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.x25519_dh harus (str, str)",
+                )
+                .with_span(span)));
+            };
+            Some(
+                crate::x25519::x25519_dh(priv_hex.as_str(), peer_pub_hex.as_str())
                     .map(|sec| Value::Bytes(Rc::new(sec)))
                     .map_err(|e| RuntimeError::new("crypto", e).with_span(span)),
             )

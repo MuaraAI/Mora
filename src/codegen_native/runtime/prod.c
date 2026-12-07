@@ -3122,6 +3122,177 @@ static MoraBytes mora_crypto_p256_ecdh(const char *priv_hex, const char *peer_pu
     return mora_bytes_from_raw(out, 32u);
 }
 
+typedef int64_t MoraXFe[16];
+
+static void mora_xfe_carry(MoraXFe o) {
+    for (int i = 0; i < 16; i++) {
+        o[i] += ((int64_t)1 << 16);
+        int64_t c = o[i] >> 16;
+        if (i < 15) o[i + 1] += c - 1;
+        else o[0] += 38 * (c - 1);
+        o[i] -= c << 16;
+    }
+}
+
+static void mora_xfe_cswap(MoraXFe p, MoraXFe q, int64_t b) {
+    int64_t c = ~(b - 1);
+    for (int i = 0; i < 16; i++) {
+        int64_t t = c & (p[i] ^ q[i]);
+        p[i] ^= t;
+        q[i] ^= t;
+    }
+}
+
+static void mora_xfe_add(MoraXFe o, const MoraXFe a, const MoraXFe b) {
+    for (int i = 0; i < 16; i++) o[i] = a[i] + b[i];
+}
+
+static void mora_xfe_sub(MoraXFe o, const MoraXFe a, const MoraXFe b) {
+    for (int i = 0; i < 16; i++) o[i] = a[i] - b[i];
+}
+
+static void mora_xfe_mul(MoraXFe o, const MoraXFe a, const MoraXFe b) {
+    int64_t t[31];
+    for (int i = 0; i < 31; i++) t[i] = 0;
+    for (int i = 0; i < 16; i++) {
+        for (int j = 0; j < 16; j++) t[i + j] += a[i] * b[j];
+    }
+    for (int i = 0; i < 15; i++) t[i] += 38 * t[i + 16];
+    for (int i = 0; i < 16; i++) o[i] = t[i];
+    mora_xfe_carry(o);
+    mora_xfe_carry(o);
+}
+
+static void mora_xfe_sq(MoraXFe o, const MoraXFe a) {
+    mora_xfe_mul(o, a, a);
+}
+
+static void mora_xfe_inv(MoraXFe o, const MoraXFe i_in) {
+    MoraXFe c;
+    for (int k = 0; k < 16; k++) c[k] = i_in[k];
+    for (int a = 253; a >= 0; a--) {
+        mora_xfe_sq(c, c);
+        if (a != 2 && a != 4) mora_xfe_mul(c, c, i_in);
+    }
+    for (int k = 0; k < 16; k++) o[k] = c[k];
+}
+
+static void mora_x25519_scalarmult(uint8_t out[32], const uint8_t k_in[32], const uint8_t u_in[32]) {
+    uint8_t z[32];
+    memcpy(z, k_in, 32u);
+    z[0] &= 248u;
+    z[31] &= 127u;
+    z[31] |= 64u;
+
+    MoraXFe x, a, b, c, d, e, f, t, e2;
+    for (int i = 0; i < 16; i++) {
+        x[i] = (int64_t)u_in[2 * i] + ((int64_t)u_in[2 * i + 1] << 8);
+        a[i] = 0; c[i] = 0; d[i] = 0; f[i] = 0;
+    }
+    x[15] &= 0x7fff;
+    a[0] = 1; d[0] = 1;
+    f[0] = 0xdb41; f[1] = 1;
+    for (int i = 0; i < 16; i++) b[i] = x[i];
+
+    for (int i = 254; i >= 0; i--) {
+        int64_t r = (z[i >> 3] >> (i & 7)) & 1;
+        mora_xfe_cswap(a, b, r);
+        mora_xfe_cswap(c, d, r);
+        mora_xfe_add(e, a, c);
+        mora_xfe_sub(a, a, c);
+        mora_xfe_add(c, b, d);
+        mora_xfe_sub(b, b, d);
+        mora_xfe_sq(d, e);
+        mora_xfe_sq(t, a);
+        mora_xfe_mul(a, c, a);
+        mora_xfe_mul(c, b, e);
+        mora_xfe_add(e2, a, c);
+        mora_xfe_sub(a, a, c);
+        mora_xfe_sq(b, a);
+        mora_xfe_sub(c, d, t);
+        mora_xfe_mul(a, c, f);
+        mora_xfe_add(a, a, d);
+        mora_xfe_mul(c, c, a);
+        mora_xfe_mul(a, d, t);
+        mora_xfe_mul(d, b, x);
+        mora_xfe_sq(b, e2);
+        mora_xfe_cswap(a, b, r);
+        mora_xfe_cswap(c, d, r);
+    }
+    MoraXFe inv_c, res;
+    mora_xfe_inv(inv_c, c);
+    mora_xfe_mul(res, a, inv_c);
+    mora_xfe_carry(res);
+    mora_xfe_carry(res);
+    mora_xfe_carry(res);
+    MoraXFe m;
+    for (int j = 0; j < 2; j++) {
+        m[0] = res[0] - 0xffed;
+        for (int i = 1; i < 15; i++) {
+            m[i] = res[i] - 0xffff - ((m[i - 1] >> 16) & 1);
+            m[i - 1] &= 0xffff;
+        }
+        m[15] = res[15] - 0x7fff - ((m[14] >> 16) & 1);
+        int64_t br = (m[15] >> 16) & 1;
+        m[14] &= 0xffff;
+        mora_xfe_cswap(res, m, 1 - br);
+    }
+    for (int i = 0; i < 16; i++) {
+        out[2 * i] = (uint8_t)(res[i] & 0xff);
+        out[2 * i + 1] = (uint8_t)((res[i] >> 8) & 0xff);
+    }
+}
+
+static void mora_x25519_decode_hex32(const char *hex, uint8_t out[32], const char *label) {
+    if (!hex || strlen(hex) != 64u) {
+        fprintf(stderr, "error[E0401]: %s X25519 harus 64 karakter hex (32 byte)\n", label);
+        exit(1);
+    }
+    for (size_t i = 0u; i < 32u; i++) {
+        int hi = mora_hex_nibble(hex[i * 2u]);
+        int lo = mora_hex_nibble(hex[i * 2u + 1u]);
+        if (hi < 0 || lo < 0) {
+            fprintf(stderr, "error[E0401]: %s X25519 mengandung karakter non-hex\n", label);
+            exit(1);
+        }
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+}
+
+static MoraMap mora_crypto_x25519_keypair(MoraArena *a) {
+    uint8_t priv_b[32], pub_b[32], base[32];
+    mora_fill_random_bytes(priv_b, 32u);
+    priv_b[0] &= 248u;
+    priv_b[31] &= 127u;
+    priv_b[31] |= 64u;
+    memset(base, 0, 32u);
+    base[0] = 9u;
+    mora_x25519_scalarmult(pub_b, priv_b, base);
+
+    const char *priv_hex = mora_p256_encode_hex_arena(a, priv_b, 32u);
+    const char *pub_hex = mora_p256_encode_hex_arena(a, pub_b, 32u);
+    MoraMap m = mora_map_new(MORA_KEY_STR, sizeof(const char *), sizeof(const char *));
+    const char *k1 = "private";
+    const char *k2 = "public";
+    mora_map_set_raw(&m, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &k1, &priv_hex, NULL);
+    mora_map_set_raw(&m, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &k2, &pub_hex, NULL);
+    return m;
+}
+
+static MoraBytes mora_crypto_x25519_dh(const char *priv_hex, const char *peer_pub_hex) {
+    uint8_t sk[32], pk[32], shared[32];
+    mora_x25519_decode_hex32(priv_hex, sk, "private key");
+    mora_x25519_decode_hex32(peer_pub_hex, pk, "public key");
+    mora_x25519_scalarmult(shared, sk, pk);
+    uint8_t acc = 0u;
+    for (size_t i = 0u; i < 32u; i++) acc |= shared[i];
+    if (acc == 0u) {
+        fprintf(stderr, "error[E0401]: output X25519 nol (public key low-order tidak valid)\n");
+        exit(1);
+    }
+    return mora_bytes_from_raw(shared, 32u);
+}
+
 static MoraBytes mora_crypto_aes_cbc_encrypt(MoraBytes key, MoraBytes iv, MoraBytes pt) {
     MoraAesKey aes;
     const uint8_t *kptr = (key.len > 0u && key.buf && key.buf->data) ? (key.buf->data + key.off) : NULL;

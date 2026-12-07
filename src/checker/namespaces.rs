@@ -2805,6 +2805,32 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[1], &Type::Str, "peer_pub_hex 'crypto.p256_ecdh'", ctx);
                 Some(Type::Bytes)
             }
+            ("crypto", "x25519_keypair") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.x25519_keypair' tidak membutuhkan argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::Map(Box::new(Type::Str), Box::new(Type::Str)))
+            }
+            ("crypto", "x25519_dh") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.x25519_dh' membutuhkan 2 argumen (priv_hex: str, peer_pub_hex: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "priv_hex 'crypto.x25519_dh'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "peer_pub_hex 'crypto.x25519_dh'", ctx);
+                Some(Type::Bytes)
+            }
             ("crypto", "aes_cbc_encrypt") => {
                 if args.len() != 3 {
                     self.error(
