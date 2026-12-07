@@ -4,12 +4,13 @@ on:
   push:
     tags:
       - 'v*'
+      - 'build-dev-*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build & publish (e.g. v0.5.0-dev.1 or v0.5.0)'
+        description: 'Release tag (e.g. build-dev-auto, build-dev-2026-12-07-11-30, or v0.6.0)'
         required: true
-        default: 'v0.5.0-dev.1'
+        default: 'build-dev-auto'
         type: string
 
 permissions:
@@ -69,20 +70,36 @@ jobs:
           else
             TAG="${GITHUB_REF#refs/tags/}"
           fi
+          if [ "$TAG" = "build-dev-auto" ]; then
+            TAG="build-dev-$(date -u +%Y-%m-%d-%H-%M)"
+          fi
           case "$TAG" in
-            v*) VER="${TAG#v}" ;;
+            v*)
+              VER="${TAG#v}"
+              REF="$TAG"
+              ;;
+            build-dev-*)
+              VER="$TAG"
+              if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+                REF="${{ github.ref }}"
+              else
+                REF="$TAG"
+              fi
+              ;;
             *)
               VER="$TAG"
               TAG="v${TAG}"
+              REF="$TAG"
               ;;
           esac
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+          echo "ref=${REF}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout release source
         uses: actions/checkout@v5
         with:
-          ref: ${{ steps.tag.outputs.tag }}
+          ref: ${{ steps.tag.outputs.ref }}
 
       - name: Ensure packaging scripts exist on dispatched historical tags
         if: github.event_name == 'workflow_dispatch'
@@ -198,20 +215,36 @@ jobs:
           else
             TAG="${GITHUB_REF#refs/tags/}"
           fi
+          if [ "$TAG" = "build-dev-auto" ]; then
+            TAG="build-dev-$(date -u +%Y-%m-%d-%H-%M)"
+          fi
           case "$TAG" in
-            v*) VER="${TAG#v}" ;;
+            v*)
+              VER="${TAG#v}"
+              REF="$TAG"
+              ;;
+            build-dev-*)
+              VER="$TAG"
+              if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+                REF="${{ github.ref }}"
+              else
+                REF="$TAG"
+              fi
+              ;;
             *)
               VER="$TAG"
               TAG="v${TAG}"
+              REF="$TAG"
               ;;
           esac
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+          echo "ref=${REF}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout release source
         uses: actions/checkout@v5
         with:
-          ref: ${{ steps.tag.outputs.tag }}
+          ref: ${{ steps.tag.outputs.ref }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v5
@@ -250,8 +283,11 @@ jobs:
           else
             TAG="${GITHUB_REF#refs/tags/}"
           fi
+          if [ "$TAG" = "build-dev-auto" ]; then
+            TAG="build-dev-$(date -u +%Y-%m-%d-%H-%M)"
+          fi
           case "$TAG" in
-            v*) ;;
+            v*|build-dev-*) ;;
             *) TAG="v${TAG}" ;;
           esac
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
@@ -279,7 +315,7 @@ jobs:
           TAG="${{ steps.tag.outputs.tag }}"
           PRERELEASE_FLAG=""
           case "$TAG" in
-            *-dev*|*-alpha*|*-beta*|*-rc*)
+            build-dev-*|*-dev*|*-alpha*|*-beta*|*-rc*)
               PRERELEASE_FLAG="--prerelease"
               ;;
           esac
