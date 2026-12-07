@@ -162,6 +162,79 @@ static const char *mora_crypto_sha256(MoraArena *a, const char *input) {
     return mora_hex_encode(a, digest, 32u);
 }
 
+static uint64_t mora_rotl64(uint64_t x, unsigned n) {
+    return n == 0u ? x : ((x << n) | (x >> (64u - n)));
+}
+
+static void mora_keccak_f1600(uint64_t s[25]) {
+    static const uint64_t rc[24] = {
+        0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808aULL, 0x8000000080008000ULL,
+        0x000000000000808bULL, 0x0000000080000001ULL, 0x8000000080008081ULL, 0x8000000000008009ULL,
+        0x000000000000008aULL, 0x0000000000000088ULL, 0x0000000080008009ULL, 0x000000008000000aULL,
+        0x000000008000808bULL, 0x800000000000008bULL, 0x8000000000008089ULL, 0x8000000000008003ULL,
+        0x8000000000008002ULL, 0x8000000000000080ULL, 0x000000000000800aULL, 0x800000008000000aULL,
+        0x8000000080008081ULL, 0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL,
+    };
+    static const unsigned rho[25] = {
+        0u, 1u, 62u, 28u, 27u, 36u, 44u, 6u, 55u, 20u,
+        3u, 10u, 43u, 25u, 39u, 41u, 45u, 15u, 21u, 8u,
+        18u, 2u, 61u, 56u, 14u,
+    };
+    static const size_t pi[25] = {
+        0u, 6u, 12u, 18u, 24u, 3u, 9u, 10u, 16u, 22u,
+        1u, 7u, 13u, 19u, 20u, 4u, 5u, 11u, 17u, 23u,
+        2u, 8u, 14u, 15u, 21u,
+    };
+    for (int r = 0; r < 24; r++) {
+        uint64_t c[5], d[5], b[25];
+        for (int x = 0; x < 5; x++) c[x] = s[x] ^ s[x + 5] ^ s[x + 10] ^ s[x + 15] ^ s[x + 20];
+        for (int x = 0; x < 5; x++) d[x] = c[(x + 4) % 5] ^ mora_rotl64(c[(x + 1) % 5], 1u);
+        for (int i = 0; i < 25; i++) s[i] ^= d[i % 5];
+        for (int i = 0; i < 25; i++) b[i] = mora_rotl64(s[pi[i]], rho[pi[i]]);
+        for (int y = 0; y < 5; y++) {
+            int off = y * 5;
+            for (int x = 0; x < 5; x++) {
+                s[off + x] = b[off + x] ^ ((~b[off + (x + 1) % 5]) & b[off + (x + 2) % 5]);
+            }
+        }
+        s[0] ^= rc[r];
+    }
+}
+
+static const char *mora_crypto_keccak256(MoraArena *a, MoraBytes data) {
+    const uint8_t *ptr = (data.len > 0u && data.buf && data.buf->data) ? (data.buf->data + data.off) : (const uint8_t *)"";
+    size_t len = data.len;
+    uint64_t state[25];
+    memset(state, 0, sizeof(state));
+    size_t off = 0u;
+    while (off + 136u <= len) {
+        for (size_t i = 0u; i < 17u; i++) {
+            uint64_t w = 0ULL;
+            for (size_t k = 0u; k < 8u; k++) w |= ((uint64_t)ptr[off + i * 8u + k]) << (k * 8u);
+            state[i] ^= w;
+        }
+        mora_keccak_f1600(state);
+        off += 136u;
+    }
+    uint8_t block[136];
+    memset(block, 0, sizeof(block));
+    size_t rem = len - off;
+    if (rem > 0u) memcpy(block, ptr + off, rem);
+    block[rem] = 0x01u;
+    block[135] |= 0x80u;
+    for (size_t i = 0u; i < 17u; i++) {
+        uint64_t w = 0ULL;
+        for (size_t k = 0u; k < 8u; k++) w |= ((uint64_t)block[i * 8u + k]) << (k * 8u);
+        state[i] ^= w;
+    }
+    mora_keccak_f1600(state);
+    uint8_t digest[32];
+    for (size_t i = 0u; i < 4u; i++) {
+        for (size_t k = 0u; k < 8u; k++) digest[i * 8u + k] = (uint8_t)((state[i] >> (k * 8u)) & 0xffu);
+    }
+    return mora_hex_encode(a, digest, 32u);
+}
+
 static uint32_t mora_rotl32(uint32_t x, uint32_t n) {
     return (x << n) | (x >> (32u - n));
 }

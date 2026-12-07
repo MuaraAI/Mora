@@ -624,6 +624,7 @@ impl fmt::Display for FfiOpKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CryptoOpKind {
     Sha256,
+    Keccak256,
     Sha1,
     HmacSha256,
     JwtSign,
@@ -651,6 +652,7 @@ impl fmt::Display for CryptoOpKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CryptoOpKind::Sha256 => write!(f, "SHA256"),
+            CryptoOpKind::Keccak256 => write!(f, "KECCAK256"),
             CryptoOpKind::Sha1 => write!(f, "SHA1"),
             CryptoOpKind::HmacSha256 => write!(f, "HMAC_SHA256"),
             CryptoOpKind::JwtSign => write!(f, "JWT_SIGN"),

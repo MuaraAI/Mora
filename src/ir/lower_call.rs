@@ -683,6 +683,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             let (op, out_sem, arg_expected): (CryptoOpKind, Type, Vec<Option<Type>>) =
                                 match member {
                                     "sha256" => (CryptoOpKind::Sha256, Type::Str, vec![Some(Type::Str)]),
+                                    "keccak256" => (CryptoOpKind::Keccak256, Type::Str, vec![Some(Type::Bytes)]),
                                     "sha1" => (CryptoOpKind::Sha1, Type::Str, vec![Some(Type::Str)]),
                                     "hmac_sha256" => (
                                         CryptoOpKind::HmacSha256,

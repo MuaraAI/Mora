@@ -5227,3 +5227,58 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
     assert_eq!(String::from_utf8_lossy(&nat.stdout), expected);
 }
+
+#[test]
+fn p69_keccak256_and_web3_parity() {
+    let dir = std::env::temp_dir().join("mora_p69_keccak");
+    let _ = fs::create_dir_all(&dir);
+    let mr = dir.join("keccak_check.mr");
+    let bin = dir.join(if cfg!(windows) { "keccak_check.exe" } else { "keccak_check" });
+
+    fs::write(
+        &mr,
+        r#"
+fn main() {
+    let empty_h = crypto.keccak256(bytes.from_str(""))
+    let tx_h = crypto.keccak256(bytes.from_str("transfer(address,uint256)"))
+    print(empty_h + "|" + str.slice(tx_h, 0, 8))
+}
+"#,
+    )
+    .unwrap();
+
+    let interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr)
+        .output()
+        .unwrap();
+    assert!(
+        interp.status.success(),
+        "p69 interpreter failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "p69 native build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let nat = Command::new(&bin).output().unwrap();
+    assert!(
+        nat.status.success(),
+        "p69 native run failed: {}",
+        String::from_utf8_lossy(&nat.stderr)
+    );
+
+    let expected = "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470|a9059cbb\n";
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&nat.stdout), expected);
+}

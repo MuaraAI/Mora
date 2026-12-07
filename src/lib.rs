@@ -37,6 +37,7 @@ pub mod manifest;
 pub mod mcp;
 pub mod module_loader;
 pub mod monomorph;
+pub mod keccak;
 pub mod p256;
 pub mod x25519;
 pub mod parser;
