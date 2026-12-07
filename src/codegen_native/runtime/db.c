@@ -7,6 +7,7 @@
 
 #define MORA_DB_MAX_CONNS 32
 #define MORA_DB_MAX_TABLES 64
+#define MORA_DB_STMT_CACHE_SIZE 64
 
 typedef struct {
     char *path;
@@ -18,12 +19,45 @@ typedef struct {
     char *table;
 } MoraDbVecTableEntry;
 
+typedef struct {
+    sqlite3 *db;
+    uint64_t hash;
+    char *sql;
+    sqlite3_stmt *stmt;
+} MoraDbStmtEntry;
+
 static MoraDbConnEntry g_mora_db_conns[MORA_DB_MAX_CONNS];
 static size_t g_mora_db_conn_count = 0;
 static MoraDbVecTableEntry g_mora_db_vec_tables[MORA_DB_MAX_TABLES];
 static size_t g_mora_db_vec_table_count = 0;
+static MoraDbStmtEntry g_mora_db_stmt_cache[MORA_DB_STMT_CACHE_SIZE];
+static size_t g_mora_db_stmt_evict_idx = 0;
+
+static uint64_t mora_db_sql_hash(const char *s) {
+    uint64_t h = 14695981039346656037ULL;
+    if (!s) return h;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= (uint64_t)(*p);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static void mora_db_stmt_cache_invalidate(sqlite3 *db) {
+    for (size_t i = 0; i < MORA_DB_STMT_CACHE_SIZE; i++) {
+        if (g_mora_db_stmt_cache[i].stmt && (!db || g_mora_db_stmt_cache[i].db == db)) {
+            sqlite3_finalize(g_mora_db_stmt_cache[i].stmt);
+            free(g_mora_db_stmt_cache[i].sql);
+            g_mora_db_stmt_cache[i].db = NULL;
+            g_mora_db_stmt_cache[i].hash = 0;
+            g_mora_db_stmt_cache[i].sql = NULL;
+            g_mora_db_stmt_cache[i].stmt = NULL;
+        }
+    }
+}
 
 static void mora_db_free(void) {
+    mora_db_stmt_cache_invalidate(NULL);
     for (size_t i = 0; i < g_mora_db_conn_count; i++) {
         if (g_mora_db_conns[i].db) sqlite3_close(g_mora_db_conns[i].db);
         free(g_mora_db_conns[i].path);
@@ -47,6 +81,55 @@ static char *mora_db_strdup(const char *s) {
     if (n > 0) memcpy(out, s, n);
     out[n] = '\0';
     return out;
+}
+
+static sqlite3_stmt *mora_db_prepare_cached(sqlite3 *db, const char *sql, bool *out_cached) {
+    const char *s = sql ? sql : "";
+    uint64_t h = mora_db_sql_hash(s);
+    size_t empty_slot = MORA_DB_STMT_CACHE_SIZE;
+    for (size_t i = 0; i < MORA_DB_STMT_CACHE_SIZE; i++) {
+        if (g_mora_db_stmt_cache[i].stmt == NULL) {
+            if (empty_slot == MORA_DB_STMT_CACHE_SIZE) empty_slot = i;
+        } else if (g_mora_db_stmt_cache[i].db == db &&
+                   g_mora_db_stmt_cache[i].hash == h &&
+                   strcmp(g_mora_db_stmt_cache[i].sql, s) == 0) {
+            sqlite3_stmt *st = g_mora_db_stmt_cache[i].stmt;
+            sqlite3_reset(st);
+            sqlite3_clear_bindings(st);
+            if (out_cached) *out_cached = true;
+            return st;
+        }
+    }
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, s, -1, &stmt, NULL) != SQLITE_OK) {
+        if (out_cached) *out_cached = false;
+        return NULL;
+    }
+    size_t slot = empty_slot;
+    if (slot == MORA_DB_STMT_CACHE_SIZE) {
+        slot = g_mora_db_stmt_evict_idx;
+        g_mora_db_stmt_evict_idx = (g_mora_db_stmt_evict_idx + 1u) % MORA_DB_STMT_CACHE_SIZE;
+        if (g_mora_db_stmt_cache[slot].stmt) {
+            sqlite3_finalize(g_mora_db_stmt_cache[slot].stmt);
+            free(g_mora_db_stmt_cache[slot].sql);
+        }
+    }
+    g_mora_db_stmt_cache[slot].db = db;
+    g_mora_db_stmt_cache[slot].hash = h;
+    g_mora_db_stmt_cache[slot].sql = mora_db_strdup(s);
+    g_mora_db_stmt_cache[slot].stmt = stmt;
+    if (out_cached) *out_cached = true;
+    return stmt;
+}
+
+static void mora_db_stmt_release(sqlite3_stmt *stmt, bool cached) {
+    if (!stmt) return;
+    if (cached) {
+        sqlite3_reset(stmt);
+        sqlite3_clear_bindings(stmt);
+    } else {
+        sqlite3_finalize(stmt);
+    }
 }
 
 static void mora_db_ensure_parent_dir(const char *path) {
@@ -219,8 +302,10 @@ static bool mora_db_sql_has_drop(const char *sql) {
 }
 
 static int64_t mora_db_exec(const char *path, const char *sql) {
-    if (mora_db_sql_has_drop(sql)) mora_db_invalidate_vec_cache(path);
+    bool is_drop = mora_db_sql_has_drop(sql);
+    if (is_drop) mora_db_invalidate_vec_cache(path);
     sqlite3 *db = mora_db_connection(path);
+    if (is_drop) mora_db_stmt_cache_invalidate(db);
     char *errmsg = NULL;
     if (sqlite3_exec(db, sql ? sql : "", NULL, NULL, &errmsg) != SQLITE_OK) {
         fprintf(stderr, "error[E0401]: gagal mengeksekusi SQL: %s\n", errmsg ? errmsg : "");
@@ -240,10 +325,13 @@ static void mora_db_bind_str_list(sqlite3_stmt *stmt, MoraList params) {
 }
 
 static int64_t mora_db_exec_params(const char *path, const char *sql, MoraList params) {
-    if (mora_db_sql_has_drop(sql)) mora_db_invalidate_vec_cache(path);
+    bool is_drop = mora_db_sql_has_drop(sql);
+    if (is_drop) mora_db_invalidate_vec_cache(path);
     sqlite3 *db = mora_db_connection(path);
-    sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(db, sql ? sql : "", -1, &stmt, NULL) != SQLITE_OK) {
+    if (is_drop) mora_db_stmt_cache_invalidate(db);
+    bool stmt_cached = false;
+    sqlite3_stmt *stmt = mora_db_prepare_cached(db, sql ? sql : "", &stmt_cached);
+    if (!stmt) {
         fprintf(stderr, "error[E0401]: gagal menyiapkan SQL berparameter: %s\n", sqlite3_errmsg(db));
         exit(1);
     }
@@ -251,10 +339,10 @@ static int64_t mora_db_exec_params(const char *path, const char *sql, MoraList p
     int rc = sqlite3_step(stmt);
     if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
         fprintf(stderr, "error[E0401]: gagal mengeksekusi SQL berparameter: %s\n", sqlite3_errmsg(db));
-        sqlite3_finalize(stmt);
+        mora_db_stmt_release(stmt, stmt_cached);
         exit(1);
     }
-    sqlite3_finalize(stmt);
+    mora_db_stmt_release(stmt, stmt_cached);
     return (int64_t)sqlite3_changes(db);
 }
 

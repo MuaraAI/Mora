@@ -345,6 +345,17 @@ Workload: stdio MCP JSON-RPC 2.0 server backed by real SQLite WAL persistence + 
 | `python` (stdlib `sqlite3`) | 166 / 190 | Python 3.14 runtime | 113.40 ms | 14,552 KiB | 132.17 ms | 14,860 KiB |
 | `node_ts` (`node:sqlite`) | 211 / 224 | Node v26 runtime | 312.81 ms | 80,616 KiB | 327.96 ms | 82,672 KiB |
 
+### 4. High-Concurrency HTTP + SQLite CRUD Server (4 Targets)
+
+Workload: 16 concurrent keep-alive workers x 200 HTTP/1.1 requests (`3,200` total requests across `GET /health`, `POST /items`, `GET /items`, `GET /items/count`) backed by SQLite WAL persistence (`0` errors on all targets). Harness & sources: [examples/compare/http_crud/bench_http_crud.py](examples/compare/http_crud/bench_http_crud.py) and [examples/compare/http_crud/results.json](examples/compare/http_crud/results.json).
+
+| Target | Binary | Cold Start | Idle RSS | Peak RSS | Req/sec | p50 (ms) | p99 (ms) | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`mora_native_lto`** (`mora build --native --lto`) | **1.18 MiB** (`1,240,368 B`) | 31.41 ms | **3,812 KiB** | 8,676 KiB | 3,719.7 | 3.401 | 14.503 | 0 |
+| `go_release` (`net/http` + CGo `libsqlite3`) | 6.36 MiB (`6,673,624 B`) | 38.12 ms | 10,636 KiB | 16,780 KiB | 3,569.9 | 3.503 | 15.786 | 0 |
+| `rust_release` (`TcpListener` + `rusqlite` LTO) | 1.36 MiB (`1,422,240 B`) | **10.24 ms** | 3,956 KiB | **4,576 KiB** | 4,161.6 | 3.210 | **11.289** | 0 |
+| `bun_compile` (`Bun.serve` + `bun:sqlite`) | 104.15 MiB (`109,209,776 B`) | 15.22 ms | 47,364 KiB | 59,676 KiB | **4,282.7** | **3.087** | 11.634 | 0 |
+
 ## Documentation Hub
 
 Every guide ships in English and Bahasa Indonesia (`*_ID.md`). Agent Skills (`SKILL.md`, `skills/*/SKILL.md`) stay in English for cross-model compatibility.

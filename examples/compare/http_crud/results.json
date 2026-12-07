@@ -1,0 +1,57 @@
+{
+  "suite": "http_crud",
+  "results": [
+    {
+      "target": "mora_native_lto",
+      "binary_bytes": 1240368,
+      "cold_start_ms": 31.41,
+      "idle_rss_kib": 3812,
+      "peak_rss_kib": 8676,
+      "total_requests": 3200,
+      "workers": 16,
+      "errors": 0,
+      "req_per_sec": 3719.7,
+      "p50_ms": 3.401,
+      "p99_ms": 14.503
+    },
+    {
+      "target": "go_release",
+      "binary_bytes": 6673624,
+      "cold_start_ms": 38.12,
+      "idle_rss_kib": 10636,
+      "peak_rss_kib": 16780,
+      "total_requests": 3200,
+      "workers": 16,
+      "errors": 0,
+      "req_per_sec": 3569.9,
+      "p50_ms": 3.503,
+      "p99_ms": 15.786
+    },
+    {
+      "target": "rust_release",
+      "binary_bytes": 1422240,
+      "cold_start_ms": 10.24,
+      "idle_rss_kib": 3956,
+      "peak_rss_kib": 4576,
+      "total_requests": 3200,
+      "workers": 16,
+      "errors": 0,
+      "req_per_sec": 4161.6,
+      "p50_ms": 3.21,
+      "p99_ms": 11.289
+    },
+    {
+      "target": "bun_compile",
+      "binary_bytes": 109209776,
+      "cold_start_ms": 15.22,
+      "idle_rss_kib": 47364,
+      "peak_rss_kib": 59676,
+      "total_requests": 3200,
+      "workers": 16,
+      "errors": 0,
+      "req_per_sec": 4282.7,
+      "p50_ms": 3.087,
+      "p99_ms": 11.634
+    }
+  ]
+}

@@ -951,11 +951,12 @@ fn emit_json_and_db_helpers(
         );
         let _ = writeln!(out, "    (void)a;");
         let _ = writeln!(out, "    sqlite3 *db = mora_db_connection(path);");
-        let _ = writeln!(out, "    sqlite3_stmt *stmt = NULL;");
+        let _ = writeln!(out, "    bool stmt_cached = false;");
         let _ = writeln!(
             out,
-            "    if (sqlite3_prepare_v2(db, sql ? sql : \"\", -1, &stmt, NULL) != SQLITE_OK) {{"
+            "    sqlite3_stmt *stmt = mora_db_prepare_cached(db, sql ? sql : \"\", &stmt_cached);"
         );
+        let _ = writeln!(out, "    if (!stmt) {{");
         let _ = writeln!(
             out,
             "        fprintf(stderr, \"error[E0401]: gagal menyiapkan query SQLite: %s\\n\", sqlite3_errmsg(db));"
@@ -982,7 +983,7 @@ fn emit_json_and_db_helpers(
             for (idx, (fname, _)) in s.fields.iter().enumerate() {
                 let _ = writeln!(
                     out,
-                    "    if (col_{} < 0) {{ sqlite3_finalize(stmt); fprintf(stderr, \"error[E0401]: kolom '{}' tidak ditemukan pada hasil query SQLite\\n\"); exit(1); }}",
+                    "    if (col_{} < 0) {{ mora_db_stmt_release(stmt, stmt_cached); fprintf(stderr, \"error[E0401]: kolom '{}' tidak ditemukan pada hasil query SQLite\\n\"); exit(1); }}",
                     idx, fname
                 );
             }
@@ -1030,7 +1031,7 @@ fn emit_json_and_db_helpers(
                 out,
                 "        fprintf(stderr, \"error[E0401]: gagal membaca baris SQLite: %s\\n\", sqlite3_errmsg(db));"
             );
-            let _ = writeln!(out, "        sqlite3_finalize(stmt); exit(1);");
+            let _ = writeln!(out, "        mora_db_stmt_release(stmt, stmt_cached); exit(1);");
             let _ = writeln!(out, "    }}");
         } else {
             let _ = writeln!(out, "    (void)ncols;");
@@ -1040,7 +1041,7 @@ fn emit_json_and_db_helpers(
                 s_ct
             );
         }
-        let _ = writeln!(out, "    sqlite3_finalize(stmt);");
+        let _ = writeln!(out, "    mora_db_stmt_release(stmt, stmt_cached);");
         let _ = writeln!(out, "    return out;");
         let _ = writeln!(out, "}}\n");
     }

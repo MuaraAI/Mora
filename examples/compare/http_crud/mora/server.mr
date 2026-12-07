@@ -1,0 +1,57 @@
+schema HealthOut {
+    ok: bool
+}
+
+schema CreateItem {
+    name: str
+    value: i64
+}
+
+schema ItemRow {
+    id: i64
+    name: str
+    value: i64
+}
+
+schema ItemsOut {
+    items: list[ItemRow]
+}
+
+schema CountRow {
+    cnt: i64
+}
+
+fn db_path() -> str {
+    return env.get_or("DB_PATH", "/tmp/mora_crud.db")
+}
+
+fn handle(req: Request) -> Response {
+    if req.method == "GET" && req.path == "/health" {
+        return http.json(200, HealthOut { ok: true })
+    }
+    let p = db_path()
+    if req.method == "POST" && req.path == "/items" {
+        let item = json.parse(req.body, CreateItem)
+        let _n = db.exec_params(p, "INSERT INTO items (name, value) VALUES (?1, ?2)", [item.name, str(item.value)])
+        return http.json(201, HealthOut { ok: true })
+    }
+    if req.method == "GET" && req.path == "/items" {
+        let rows = db.query(p, "SELECT id, name, value FROM items ORDER BY id DESC LIMIT 20", ItemRow)
+        return http.json(200, ItemsOut { items: rows })
+    }
+    if req.method == "GET" && req.path == "/items/count" {
+        let rows = db.query(p, "SELECT COUNT(*) AS cnt FROM items", CountRow)
+        if rows.len() > 0 {
+            return http.json(200, rows[0])
+        }
+        return http.json(200, CountRow { cnt: 0 })
+    }
+    return http.text(404, "not found")
+}
+
+fn main() {
+    let p = db_path()
+    let _ddl = db.exec(p, "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, value INTEGER NOT NULL);")
+    let port = env.get_or("PORT", "18080")
+    http.serve("127.0.0.1:" + port, handle, 4)
+}
