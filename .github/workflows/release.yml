@@ -92,8 +92,13 @@ jobs:
               REF="$TAG"
               ;;
           esac
+          case "$VER" in
+            build-dev-*) PKG_VER="0.6.0.$(printf '%s' "${VER#build-dev-}" | tr -d '-')" ;;
+            *) PKG_VER="$VER" ;;
+          esac
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+          echo "pkg_ver=${PKG_VER}" >> "$GITHUB_OUTPUT"
           echo "ref=${REF}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout release source
@@ -162,8 +167,8 @@ jobs:
             sudo apt-get install -y -qq dpkg-dev zstd libarchive-tools
           fi
           chmod +x packaging/build-deb.sh packaging/build-pacman-pkg.sh
-          ./packaging/build-deb.sh "target/${{ matrix.target }}/release/mora" "${{ steps.tag.outputs.ver }}" "${{ matrix.deb_arch }}" artifacts
-          ./packaging/build-pacman-pkg.sh "target/${{ matrix.target }}/release/mora" "${{ steps.tag.outputs.ver }}" "${{ matrix.pkg_arch }}" artifacts
+          ./packaging/build-deb.sh "target/${{ matrix.target }}/release/mora" "${{ steps.tag.outputs.pkg_ver }}" "${{ matrix.deb_arch }}" artifacts
+          ./packaging/build-pacman-pkg.sh "target/${{ matrix.target }}/release/mora" "${{ steps.tag.outputs.pkg_ver }}" "${{ matrix.pkg_arch }}" artifacts
 
       - name: Package Windows archive (.zip)
         if: matrix.target == 'x86_64-pc-windows-msvc'
@@ -192,7 +197,7 @@ jobs:
           }
           $exeAbs = (Resolve-Path "target\${{ matrix.target }}\release\mora.exe").Path
           $outAbs = (Resolve-Path "artifacts").Path
-          & $iscc "/DMyAppVersion=${{ steps.tag.outputs.ver }}" "/DMoraExePath=$exeAbs" "/DOutputDir=$outAbs" "packaging\windows\mora.iss"
+          & $iscc "/DMyAppVersion=${{ steps.tag.outputs.pkg_ver }}" "/DMoraExePath=$exeAbs" "/DOutputDir=$outAbs" "packaging\windows\mora.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload target artifacts
@@ -237,8 +242,13 @@ jobs:
               REF="$TAG"
               ;;
           esac
+          case "$VER" in
+            build-dev-*) PKG_VER="0.6.0.$(printf '%s' "${VER#build-dev-}" | tr -d '-')" ;;
+            *) PKG_VER="$VER" ;;
+          esac
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+          echo "pkg_ver=${PKG_VER}" >> "$GITHUB_OUTPUT"
           echo "ref=${REF}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout release source
