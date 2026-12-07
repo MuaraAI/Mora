@@ -1,0 +1,4 @@
+[package]
+name = "mora-onnxruntime"
+version = "0.6.0"
+entry = "src/onnxruntime.mr"

@@ -1,0 +1,376 @@
+schema HtmlNode {
+    id: i64
+    tag: str
+    attrs: map[str, str]
+    text: str
+    parent: i64
+    children: list[i64]
+    is_text: bool
+}
+
+schema HtmlDoc {
+    nodes: list[HtmlNode]
+}
+
+fn html_decode_entities(s: str) -> str {
+    var out = str.replace(s, "&amp;", "&")
+    out = str.replace(out, "&lt;", "<")
+    out = str.replace(out, "&gt;", ">")
+    out = str.replace(out, "&quot;", "\"")
+    return out
+}
+
+fn html_is_void(tag: str) -> bool {
+    return tag == "br" || tag == "hr" || tag == "img" || tag == "input" || tag == "meta" || tag == "link"
+}
+
+fn html_is_ws(b: i64) -> bool {
+    return b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn html_find_substr(s: str, sub: str, start: i64) -> i64 {
+    if sub.len() == 0 {
+        return start
+    }
+    if start + sub.len() > s.len() {
+        return -1
+    }
+    var i = start
+    while i + sub.len() <= s.len() {
+        if str.slice(s, i, i + sub.len()) == sub {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn html_parse_attrs(raw: str) -> map[str, str] {
+    var attrs: map[str, str] = {}
+    var i = 0
+    let n = raw.len()
+    while i < n {
+        while i < n && html_is_ws(str.byte_at(raw, i)) {
+            i = i + 1
+        }
+        if i >= n {
+            break
+        }
+        let ks = i
+        while i < n && !html_is_ws(str.byte_at(raw, i)) && str.byte_at(raw, i) != 61 && str.byte_at(raw, i) != 47 {
+            i = i + 1
+        }
+        let key = str.lower(str.slice(raw, ks, i))
+        if key.len() == 0 {
+            i = i + 1
+            continue
+        }
+        while i < n && html_is_ws(str.byte_at(raw, i)) {
+            i = i + 1
+        }
+        if i < n && str.byte_at(raw, i) == 61 {
+            i = i + 1
+            while i < n && html_is_ws(str.byte_at(raw, i)) {
+                i = i + 1
+            }
+            if i < n && (str.byte_at(raw, i) == 34 || str.byte_at(raw, i) == 39) {
+                let q = str.byte_at(raw, i)
+                i = i + 1
+                let vs = i
+                while i < n && str.byte_at(raw, i) != q {
+                    i = i + 1
+                }
+                attrs[key] = html_decode_entities(str.slice(raw, vs, i))
+                if i < n {
+                    i = i + 1
+                }
+            } else {
+                let vs = i
+                while i < n && !html_is_ws(str.byte_at(raw, i)) {
+                    i = i + 1
+                }
+                attrs[key] = html_decode_entities(str.slice(raw, vs, i))
+            }
+        } else {
+            attrs[key] = ""
+        }
+    }
+    return attrs
+}
+
+fn html_parse(input: str) -> HtmlDoc {
+    var nodes: list[HtmlNode] = []
+    let empty_a: map[str, str] = {}
+    let empty_c: list[i64] = []
+    nodes.push(HtmlNode { id: 0, tag: "#root", attrs: empty_a, text: "", parent: -1, children: empty_c, is_text: false })
+
+    var stack: list[i64] = [0]
+    var pos = 0
+    let n = input.len()
+
+    while pos < n {
+        let b = str.byte_at(input, pos)
+        if b == 60 {
+            if pos + 4 <= n && str.slice(input, pos, pos + 4) == "<!--" {
+                let end_c = html_find_substr(input, "-->", pos + 4)
+                if end_c < 0 {
+                    break
+                }
+                pos = end_c + 3
+                continue
+            }
+            if pos + 2 <= n && str.byte_at(input, pos + 1) == 33 {
+                let end_d = html_find_substr(input, ">", pos + 2)
+                if end_d < 0 {
+                    break
+                }
+                pos = end_d + 1
+                continue
+            }
+            let gt = html_find_substr(input, ">", pos + 1)
+            if gt < 0 {
+                break
+            }
+            let inner = str.trim(str.slice(input, pos + 1, gt))
+            pos = gt + 1
+            if inner.len() == 0 {
+                continue
+            }
+            if str.starts_with(inner, "/") {
+                let cname = str.lower(str.trim(str.slice(inner, 1, inner.len())))
+                var sp = stack.len() - 1
+                while sp > 0 {
+                    if nodes[stack[sp]].tag == cname {
+                        var next_stack: list[i64] = []
+                        for k in 0..sp {
+                            next_stack.push(stack[k])
+                        }
+                        stack = next_stack
+                        break
+                    }
+                    sp = sp - 1
+                }
+                continue
+            }
+            var self_close = false
+            var clean = inner
+            if str.ends_with(clean, "/") {
+                self_close = true
+                clean = str.trim(str.slice(clean, 0, clean.len() - 1))
+            }
+            var sp_idx = 0
+            while sp_idx < clean.len() && !html_is_ws(str.byte_at(clean, sp_idx)) {
+                sp_idx = sp_idx + 1
+            }
+            let tname = str.lower(str.slice(clean, 0, sp_idx))
+            var attr_raw = ""
+            if sp_idx < clean.len() {
+                attr_raw = str.slice(clean, sp_idx, clean.len())
+            }
+            let attrs = html_parse_attrs(attr_raw)
+            let parent_id = stack[stack.len() - 1]
+            let new_id = nodes.len()
+            let ch: list[i64] = []
+            nodes.push(HtmlNode { id: new_id, tag: tname, attrs: attrs, text: "", parent: parent_id, children: ch, is_text: false })
+            nodes[parent_id].children.push(new_id)
+            if !self_close && !html_is_void(tname) {
+                stack.push(new_id)
+            }
+        } else {
+            let lt = html_find_substr(input, "<", pos)
+            var end_t = n
+            if lt >= 0 {
+                end_t = lt
+            }
+            let raw_txt = str.slice(input, pos, end_t)
+            pos = end_t
+            let txt = html_decode_entities(raw_txt)
+            if str.trim(txt).len() > 0 {
+                let parent_id = stack[stack.len() - 1]
+                let new_id = nodes.len()
+                let ea: map[str, str] = {}
+                let ec: list[i64] = []
+                nodes.push(HtmlNode { id: new_id, tag: "#text", attrs: ea, text: txt, parent: parent_id, children: ec, is_text: true })
+                nodes[parent_id].children.push(new_id)
+            }
+        }
+    }
+    return HtmlDoc { nodes: nodes }
+}
+
+fn html_match_simple(node: HtmlNode, sel: str) -> bool {
+    if node.is_text || node.id == 0 {
+        return false
+    }
+    var rest = sel
+    var expected_tag = ""
+    var expected_id = ""
+    var expected_classes: list[str] = []
+    var attr_key = ""
+    var attr_val = ""
+    var has_attr_val = false
+
+    let br_idx = html_find_substr(rest, "[", 0)
+    if br_idx >= 0 {
+        let br_end = html_find_substr(rest, "]", br_idx)
+        if br_end > br_idx {
+            let inside = str.slice(rest, br_idx + 1, br_end)
+            let eq = html_find_substr(inside, "=", 0)
+            if eq >= 0 {
+                attr_key = str.lower(str.trim(str.slice(inside, 0, eq)))
+                var av = str.trim(str.slice(inside, eq + 1, inside.len()))
+                if (str.starts_with(av, "\"") && str.ends_with(av, "\"")) || (str.starts_with(av, "'") && str.ends_with(av, "'")) {
+                    av = str.slice(av, 1, av.len() - 1)
+                }
+                attr_val = av
+                has_attr_val = true
+            } else {
+                attr_key = str.lower(str.trim(inside))
+            }
+            rest = str.slice(rest, 0, br_idx)
+        }
+    }
+
+    var i = 0
+    while i < rest.len() && str.byte_at(rest, i) != 35 && str.byte_at(rest, i) != 46 {
+        i = i + 1
+    }
+    if i > 0 {
+        expected_tag = str.lower(str.slice(rest, 0, i))
+    }
+    while i < rest.len() {
+        let ch = str.byte_at(rest, i)
+        i = i + 1
+        let st = i
+        while i < rest.len() && str.byte_at(rest, i) != 35 && str.byte_at(rest, i) != 46 {
+            i = i + 1
+        }
+        let part = str.slice(rest, st, i)
+        if ch == 35 {
+            expected_id = part
+        } else if ch == 46 {
+            expected_classes.push(part)
+        }
+    }
+
+    if expected_tag.len() > 0 && expected_tag != "*" && node.tag != expected_tag {
+        return false
+    }
+    if expected_id.len() > 0 {
+        if !node.attrs.has("id") || node.attrs.get("id", "") != expected_id {
+            return false
+        }
+    }
+    if expected_classes.len() > 0 {
+        if !node.attrs.has("class") {
+            return false
+        }
+        let cls_list = str.split(node.attrs.get("class", ""), " ")
+        for ec in expected_classes {
+            var found = false
+            for c in cls_list {
+                if c == ec {
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                return false
+            }
+        }
+    }
+    if attr_key.len() > 0 {
+        if !node.attrs.has(attr_key) {
+            return false
+        }
+        if has_attr_val && node.attrs.get(attr_key, "") != attr_val {
+            return false
+        }
+    }
+    return true
+}
+
+impl HtmlDoc {
+    fn attr(self, node_id: i64, name: str) -> Option[str] {
+        if node_id < 0 || node_id >= self.nodes.len() {
+            let n: Option[str] = None
+            return n
+        }
+        let nd = self.nodes[node_id]
+        let k = str.lower(name)
+        if nd.attrs.has(k) {
+            return Some(nd.attrs.get(k, ""))
+        }
+        let n: Option[str] = None
+        return n
+    }
+
+    fn text_content(self, node_id: i64) -> str {
+        if node_id < 0 || node_id >= self.nodes.len() {
+            return ""
+        }
+        let nd = self.nodes[node_id]
+        if nd.is_text {
+            return nd.text
+        }
+        var parts: list[str] = []
+        for cid in nd.children {
+            parts.push(self.text_content(cid))
+        }
+        return str.join(parts, "")
+    }
+
+    fn match_chain(self, node_id: i64, tokens: list[str], tok_idx: i64) -> bool {
+        if node_id <= 0 || tok_idx < 0 {
+            return false
+        }
+        if !html_match_simple(self.nodes[node_id], tokens[tok_idx]) {
+            return false
+        }
+        if tok_idx == 0 {
+            return true
+        }
+        if tok_idx >= 2 && tokens[tok_idx - 1] == ">" {
+            let pid = self.nodes[node_id].parent
+            return self.match_chain(pid, tokens, tok_idx - 2)
+        }
+        var cur = self.nodes[node_id].parent
+        while cur > 0 {
+            if self.match_chain(cur, tokens, tok_idx - 1) {
+                return true
+            }
+            cur = self.nodes[cur].parent
+        }
+        return false
+    }
+
+    fn select(self, selector: str) -> list[i64] {
+        let norm = str.replace(str.trim(selector), ">", " > ")
+        var tokens: list[str] = []
+        for p in str.split(norm, " ") {
+            if p.len() > 0 {
+                tokens.push(p)
+            }
+        }
+        var out: list[i64] = []
+        if tokens.len() == 0 {
+            return out
+        }
+        let last_idx = tokens.len() - 1
+        for i in 1..self.nodes.len() {
+            if self.match_chain(i, tokens, last_idx) {
+                out.push(i)
+            }
+        }
+        return out
+    }
+
+    fn select_first(self, selector: str) -> Option[i64] {
+        let res = self.select(selector)
+        if res.len() > 0 {
+            return Some(res[0])
+        }
+        let n: Option[i64] = None
+        return n
+    }
+}
