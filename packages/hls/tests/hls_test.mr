@@ -1,0 +1,33 @@
+import "../src/hls.mr"
+
+test "parse_m3u8_master extracts variants with bandwidth and resolution" {
+    let m3u8 = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1280x720\nhigh/index.m3u8\n"
+    let vars = parse_m3u8_master(m3u8)
+    assert_eq(vars.len(), 2)
+    assert_eq(vars[0].bandwidth, 800000)
+    assert_eq(vars[0].resolution, "640x360")
+    assert_eq(vars[1].bandwidth, 2800000)
+    assert_eq(vars[1].uri, "high/index.m3u8")
+}
+
+test "parse_m3u8_media extracts AES-128 key and segments" {
+    let media = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://cdn.example/key.bin\"\n#EXTINF:6.0,\nseg0.ts\n#EXTINF:4.5,\nseg1.ts\n"
+    let segs = parse_m3u8_media(media)
+    assert_eq(segs.len(), 2)
+    assert_eq(segs[0].key_method, "AES-128")
+    assert_eq(segs[0].key_uri, "https://cdn.example/key.bin")
+    assert_near(segs[0].duration, 6.0, 0.01)
+    assert_eq(segs[1].uri, "seg1.ts")
+}
+
+test "compute_range_chunks and format_progress" {
+    let chunks = compute_range_chunks(2500, 1000)
+    assert_eq(chunks.len(), 3)
+    assert_eq(chunks[0].start, 0)
+    assert_eq(chunks[0].end, 999)
+    assert_eq(chunks[2].start, 2000)
+    assert_eq(chunks[2].end, 2499)
+
+    let msg = format_progress(51200, 102400, 1000)
+    assert_eq(msg, "50% (51200/102400 B, 50 KB/s)")
+}

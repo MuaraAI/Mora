@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/hls: Pure-Mora HLS (.m3u8) Master/Media Playlist Parser,
+// Chunked Range Planner & Download Progress Formatter.
+
+schema HlsVariant {
+    bandwidth: i64
+    resolution: str
+    uri: str
+}
+
+schema HlsSegment {
+    duration: f32
+    uri: str
+    key_method: str
+    key_uri: str
+}
+
+schema RangeChunk {
+    start: i64
+    end: i64
+}
+
+fn extract_attr(line: str, key: str) -> str {
+    let needle = key + "="
+    let parts = str.split(line, ",")
+    for p in parts {
+        let t = str.trim(p)
+        if str.starts_with(t, needle) {
+            var val = str.slice(t, len(needle), len(t))
+            if str.starts_with(val, "\"") && str.ends_with(val, "\"") && len(val) >= 2 {
+                val = str.slice(val, 1, len(val) - 1)
+            }
+            return val
+        }
+    }
+    return ""
+}
+
+fn parse_m3u8_master(text: str) -> list[HlsVariant] {
+    let lines = str.split(text, "\n")
+    var out: list[HlsVariant] = []
+    var pending_bw = 0
+    var pending_res = ""
+    var has_pending = false
+    for raw in lines {
+        let line = str.trim(raw)
+        if len(line) == 0 {
+            continue
+        }
+        if str.starts_with(line, "#EXT-X-STREAM-INF:") {
+            let hdr = str.slice(line, 18, len(line))
+            let bw_s = extract_attr(hdr, "BANDWIDTH")
+            if len(bw_s) > 0 {
+                pending_bw = int(bw_s)
+            } else {
+                pending_bw = 0
+            }
+            pending_res = extract_attr(hdr, "RESOLUTION")
+            has_pending = true
+        } else if !str.starts_with(line, "#") && has_pending {
+            out.push(HlsVariant {
+                bandwidth: pending_bw,
+                resolution: pending_res,
+                uri: line
+            })
+            has_pending = false
+        }
+    }
+    return out
+}
+
+fn parse_m3u8_media(text: str) -> list[HlsSegment] {
+    let lines = str.split(text, "\n")
+    var out: list[HlsSegment] = []
+    var key_method = "NONE"
+    var key_uri = ""
+    var pending_dur: f32 = 0.0
+    var has_seg = false
+    for raw in lines {
+        let line = str.trim(raw)
+        if len(line) == 0 {
+            continue
+        }
+        if str.starts_with(line, "#EXT-X-KEY:") {
+            let hdr = str.slice(line, 11, len(line))
+            let m = extract_attr(hdr, "METHOD")
+            if len(m) > 0 {
+                key_method = m
+            }
+            key_uri = extract_attr(hdr, "URI")
+        } else if str.starts_with(line, "#EXTINF:") {
+            let rest = str.slice(line, 8, len(line))
+            let parts = str.split(rest, ",")
+            if len(parts) > 0 && len(parts[0]) > 0 {
+                pending_dur = float(parts[0])
+            }
+            has_seg = true
+        } else if !str.starts_with(line, "#") && has_seg {
+            out.push(HlsSegment {
+                duration: pending_dur,
+                uri: line,
+                key_method: key_method,
+                key_uri: key_uri
+            })
+            has_seg = false
+        }
+    }
+    return out
+}
+
+fn compute_range_chunks(total_bytes: i64, chunk_size: i64) -> list[RangeChunk] {
+    var out: list[RangeChunk] = []
+    if total_bytes <= 0 || chunk_size <= 0 {
+        return out
+    }
+    var pos = 0
+    while pos < total_bytes {
+        var end = pos + chunk_size - 1
+        if end >= total_bytes {
+            end = total_bytes - 1
+        }
+        out.push(RangeChunk { start: pos, end: end })
+        pos = end + 1
+    }
+    return out
+}
+
+fn format_progress(downloaded: i64, total: i64, elapsed_ms: i64) -> str {
+    var pct = 0
+    if total > 0 {
+        pct = (downloaded * 100) / total
+    }
+    var kbps = 0
+    if elapsed_ms > 0 {
+        kbps = (downloaded * 1000) / (elapsed_ms * 1024)
+    }
+    return str(pct) + "% (" + str(downloaded) + "/" + str(total) + " B, " + str(kbps) + " KB/s)"
+}

@@ -1,0 +1,15 @@
+import "../src/tls_impersonate.mr"
+
+test "browser_profile presets and profile_headers" {
+    let ch = browser_profile("chrome124")
+    assert_eq(ch.impersonate_target, "chrome124")
+    let hdrs = profile_headers(ch)
+    assert(str.contains(hdrs["User-Agent"], "Chrome/124"))
+
+    let ff = browser_profile("firefox126")
+    assert_eq(ff.name, "firefox126")
+    assert(str.contains(ff.user_agent, "Firefox/126"))
+
+    let sf = browser_profile("safari17")
+    assert_eq(sf.impersonate_target, "safari17_0")
+}

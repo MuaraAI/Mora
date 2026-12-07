@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/quickjs: QuickJS C-ABI FFI Bindings & JS Challenge Helper
+// (for player.js deciphering / dynamic JS evaluation via `--native --link quickjs` or `proc.run`).
+
+extern fn JS_NewRuntime() -> Ptr
+extern fn JS_FreeRuntime(rt: Ptr)
+extern fn JS_NewContext(rt: Ptr) -> Ptr
+extern fn JS_FreeContext(ctx: Ptr)
+extern fn JS_Eval(ctx: Ptr, input: str, input_len: i64, filename: str, eval_flags: i64) -> i64
+extern fn JS_FreeCString(ctx: Ptr, s: Ptr)
+
+// Wrap a JS decipher function body + argument into a self-executing script.
+fn wrap_decipher_call(fn_src: str, arg: str) -> str {
+    return "const _fn = " + fn_src + "; console.log(_fn(" + json.stringify(arg) + "));"
+}
+
+// Evaluate a JavaScript snippet via an external JS runtime binary ("qjs", "deno", or "node").
+fn eval_js_via(runtime_bin: str, script: str) -> Result[str, str] {
+    var args: list[str] = ["-e", script]
+    if str.contains(runtime_bin, "deno") {
+        args = ["eval", script]
+    }
+    let res = proc.run(runtime_bin, args)
+    if res.status != 0 {
+        return Err(res.stderr)
+    }
+    return Ok(str.trim(res.stdout))
+}
