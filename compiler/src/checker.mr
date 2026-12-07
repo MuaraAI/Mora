@@ -1100,6 +1100,47 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             }
             return Ok(MType::TStr)
         }
+        if method == "ed25519_keypair" {
+            if args.len() != 0 {
+                return Err("crypto.ed25519_keypair expects 0 arguments")
+            }
+            let mp: list[MType] = [MType::TStr, MType::TBytes]
+            return Ok(MType::TMap(mp))
+        }
+        if method == "ed25519_keypair_from_seed" {
+            if args.len() != 1 {
+                return Err("crypto.ed25519_keypair_from_seed expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
+            if a0 != MType::TBytes {
+                return Err("crypto.ed25519_keypair_from_seed expects Bytes")
+            }
+            let mp: list[MType] = [MType::TStr, MType::TBytes]
+            return Ok(MType::TMap(mp))
+        }
+        if method == "ed25519_sign" {
+            if args.len() != 2 {
+                return Err("crypto.ed25519_sign expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TBytes))?
+            if a0 != MType::TBytes || a1 != MType::TBytes {
+                return Err("crypto.ed25519_sign expects (Bytes, Bytes)")
+            }
+            return Ok(MType::TBytes)
+        }
+        if method == "ed25519_verify" {
+            if args.len() != 3 {
+                return Err("crypto.ed25519_verify expects 3 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TBytes))?
+            let a2 = c_check_expr(ctx, args[2], Some(MType::TBytes))?
+            if a0 != MType::TBytes || a1 != MType::TBytes || a2 != MType::TBytes {
+                return Err("crypto.ed25519_verify expects (Bytes, Bytes, Bytes)")
+            }
+            return Ok(MType::TBool)
+        }
         return Err("unknown crypto." + method + "()")
     }
 
