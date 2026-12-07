@@ -1182,6 +1182,83 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             }
             return Ok(MType::TProcResult)
         }
+        if method == "spawn_ex" {
+            if args.len() != 4 {
+                return Err("proc.spawn_ex expects 4 arguments (cmd, args, cwd, env)")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let arg_list_elems: list[MType] = [MType::TStr]
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TList(arg_list_elems)))?
+            let a2 = c_check_expr(ctx, args[2], Some(MType::TStr))?
+            let env_pair: list[MType] = [MType::TStr, MType::TStr]
+            let a3 = c_check_expr(ctx, args[3], Some(MType::TMap(env_pair)))?
+            if a0 != MType::TStr || a1 != MType::TList(arg_list_elems) || a2 != MType::TStr || a3 != MType::TMap(env_pair) {
+                return Err("proc.spawn_ex expects (str, list[str], str, map[str, str])")
+            }
+            return Ok(MType::TI64)
+        }
+        if method == "pid" || method == "wait" {
+            if args.len() != 1 {
+                return Err("proc." + method + " expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+            if a0 != MType::TI64 {
+                return Err("proc." + method + " expects i64 handle")
+            }
+            return Ok(MType::TI64)
+        }
+        if method == "write_stdin" {
+            if args.len() != 2 {
+                return Err("proc.write_stdin expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TBytes))?
+            if a0 != MType::TI64 || a1 != MType::TBytes {
+                return Err("proc.write_stdin expects (i64, Bytes)")
+            }
+            return Ok(MType::TI64)
+        }
+        if method == "close_stdin" {
+            if args.len() != 1 {
+                return Err("proc.close_stdin expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+            if a0 != MType::TI64 {
+                return Err("proc.close_stdin expects i64 handle")
+            }
+            return Ok(MType::TVoid)
+        }
+        if method == "read_stdout" || method == "read_stderr" {
+            if args.len() != 2 {
+                return Err("proc." + method + " expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TI64))?
+            if a0 != MType::TI64 || a1 != MType::TI64 {
+                return Err("proc." + method + " expects (i64, i64)")
+            }
+            return Ok(MType::TBytes)
+        }
+        if method == "read_stdout_line" {
+            if args.len() != 1 {
+                return Err("proc.read_stdout_line expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+            if a0 != MType::TI64 {
+                return Err("proc.read_stdout_line expects i64 handle")
+            }
+            return Ok(MType::TStr)
+        }
+        if method == "kill_tree" {
+            if args.len() != 1 {
+                return Err("proc.kill_tree expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+            if a0 != MType::TI64 {
+                return Err("proc.kill_tree expects i64 handle")
+            }
+            return Ok(MType::TBool)
+        }
         return Err("unknown proc." + method + "()")
     }
 
