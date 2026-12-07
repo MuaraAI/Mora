@@ -1,0 +1,138 @@
+import "../src/ai_router.mr"
+
+fn sample_caps(tools: bool, structured: bool, streaming: bool) -> ModelCapabilities {
+    return ModelCapabilities {
+        streaming: streaming,
+        tools: tools,
+        structured_output: structured,
+        embeddings: false,
+        vision: false,
+        max_context: 128000
+    }
+}
+
+fn sample_catalog() -> list[ModelEntry] {
+    return [
+        ModelEntry {
+            alias: "fast-primary",
+            provider: "openai",
+            model_id: "gpt-4o-mini",
+            base_url: "http://127.0.0.1:20128/v1",
+            api_key_env: "MORA_LLM_API_KEY",
+            input_cost_per_1k: 0.00015,
+            output_cost_per_1k: 0.00060,
+            caps: sample_caps(true, true, true)
+        },
+        ModelEntry {
+            alias: "no-tools-fallback",
+            provider: "local",
+            model_id: "tiny-chat",
+            base_url: "http://127.0.0.1:11434/v1",
+            api_key_env: "LOCAL_KEY",
+            input_cost_per_1k: 0.0,
+            output_cost_per_1k: 0.0,
+            caps: sample_caps(false, false, true)
+        },
+        ModelEntry {
+            alias: "smart-fallback",
+            provider: "9router",
+            model_id: "claude-sonnet-4",
+            base_url: "http://127.0.0.1:20128/v1",
+            api_key_env: "ROUTER_KEY",
+            input_cost_per_1k: 0.003,
+            output_cost_per_1k: 0.015,
+            caps: sample_caps(true, true, true)
+        }
+    ]
+}
+
+test "error taxonomy classifies 429, 401, 402, 503, and 400 accurately" {
+    let e429 = classify_llm_error(429, "rate limit", 2500)
+    assert_eq(e429.category, "rate_limited")
+    assert_eq(e429.retry_after_ms, 2500)
+    assert(e429.retryable)
+    assert(e429.allow_fallback)
+
+    let e401 = classify_llm_error(401, "bad key", 0)
+    assert_eq(e401.category, "auth_failure")
+    assert(!e401.retryable)
+    assert(!e401.allow_fallback)
+
+    let e402 = classify_llm_error(402, "quota", 0)
+    assert_eq(e402.category, "quota_exhausted")
+    assert(!e402.retryable)
+    assert(e402.allow_fallback)
+
+    let e503 = classify_llm_error(503, "upstream down", 0)
+    assert_eq(e503.category, "transient_server")
+    assert(e503.retryable)
+
+    let e400 = classify_llm_error(400, "invalid schema", 0)
+    assert_eq(e400.category, "invalid_request")
+    assert(!e400.retryable)
+    assert(!e400.allow_fallback)
+}
+
+test "capability-aware candidate selection skips incompatible fallback and open circuits" {
+    let catalog = sample_catalog()
+    let policy = RoutePolicy {
+        name: "agent-tools",
+        primary_alias: "fast-primary",
+        fallback_aliases: ["no-tools-fallback", "smart-fallback"],
+        max_attempts: 3,
+        base_backoff_ms: 200,
+        timeout_ms: 5000,
+        require_tools: true,
+        require_structured: true,
+        require_streaming: false,
+        require_embeddings: false
+    }
+    var circuits: list[CircuitState] = []
+    let cands = select_candidates(catalog, policy, circuits, 1000)
+    assert_eq(len(cands), 2)
+    assert_eq(cands[0].alias, "fast-primary")
+    assert_eq(cands[1].alias, "smart-fallback")
+
+    // Trip openai circuit at t=1000 for 5000ms
+    circuits = record_circuit_failure(circuits, "openai", 1000, 1, 5000)
+    let cands_after = select_candidates(catalog, policy, circuits, 2000)
+    assert_eq(len(cands_after), 1)
+    assert_eq(cands_after[0].alias, "smart-fallback")
+
+    // Reset circuit
+    circuits = record_circuit_success(circuits, "openai")
+    let cands_reset = select_candidates(catalog, policy, circuits, 2000)
+    assert_eq(len(cands_reset), 2)
+}
+
+test "budget guard, cost estimation, and secret redaction" {
+    let catalog = sample_catalog()
+    let entry = catalog[0]
+    var guard = BudgetGuard {
+        daily_limit_usd: 0.01,
+        spent_usd: 0.0,
+        total_prompt_tokens: 0,
+        total_completion_tokens: 0,
+        total_requests: 0
+    }
+    assert(budget_allows(guard))
+    guard = record_usage(guard, entry, 1000, 1000)
+    assert_eq(guard.total_requests, 1)
+    assert_near(guard.spent_usd, 0.00075, 0.0001)
+    assert(budget_allows(guard))
+
+    assert_eq(redact_secret("sk-1234567890abcdef"), "sk-1***ef")
+    assert_eq(redact_secret("short"), "***")
+}
+
+test "fail-open tool output compression preserves head/tail and never expands" {
+    let raw = "line1-payload-data\nline2-payload-data\nline3-payload-data\nline4-payload-data\nline5-payload-data\nline6-payload-data\nline7-payload-data\nline8-payload-data"
+    let compressed = compress_tool_output(raw, 4, true)
+    assert(str.contains(compressed, "line1-payload-data"))
+    assert(str.contains(compressed, "line8-payload-data"))
+    assert(str.contains(compressed, "4 lines omitted"))
+    assert(len(compressed) < len(raw))
+
+    // Disabled returns original
+    assert_eq(compress_tool_output(raw, 4, false), raw)
+}

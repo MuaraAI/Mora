@@ -2603,3 +2603,107 @@ fn main() {{
         "200|socks5-ok|tick:d1;message:d2;|up:u1;message:u2;|200|healthy\n"
     );
 }
+
+#[test]
+fn p60_openai_9router_gateway_compat() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+
+    let handle = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let resp = if req.contains("\"bad-key\"") {
+                        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 31\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"bad key\"}}"
+                    } else if req.contains("\"rate-limit\"") {
+                        "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 1\r\nContent-Length: 34\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"rate limit\"}}"
+                    } else if req.contains("\"server-err\"") {
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 34\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"unavailable\"}}"
+                    } else if req.contains("\"stream\":true") {
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"hi \"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"9router\"}}]}\n\ndata: [DONE]\n\n"
+                    } else {
+                        let body = r#"{"id":"chatcmpl-9r","model":"combo-fast","choices":[{"index":0,"message":{"role":"assistant","content":"{\"ok\":true,\"note\":\"gateway-ok\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}"#;
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.flush();
+                        continue;
+                    };
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let dir = std::env::temp_dir().join("mora_p60_9router_compat");
+    let _ = fs::create_dir_all(&dir);
+    let mr_path = dir.join("compat.mr");
+    let code = r#"
+schema Reply {
+    ok: bool
+    note: str
+}
+
+fn main() {
+    let ans: Reply = llm.ask("hello", Reply)
+    let streamed = llm.stream("stream-me")
+    var e401 = "none"
+    try {
+        let _x = llm.ask("bad-key")
+    } catch e {
+        e401 = e.kind
+    }
+    var e429 = "none"
+    try {
+        let _y = llm.ask("rate-limit")
+    } catch e {
+        e429 = e.kind
+    }
+    print(str(ans.ok) + "|" + ans.note + "|" + streamed + "|" + e401 + "|" + e429)
+}
+"#;
+    fs::write(&mr_path, code).unwrap();
+
+    let out = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr_path)
+        .env("MORA_LLM_BASE_URL", format!("http://127.0.0.1:{}/v1", port))
+        .env("MORA_LLM_API_KEY", "test-9router-key")
+        .env("MORA_LLM_MAX_RETRIES", "0")
+        .output()
+        .unwrap();
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = handle.join();
+
+    assert!(
+        out.status.success(),
+        "p60 failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "hi 9routertrue|gateway-ok|hi 9router|llm|llm"
+    );
+}
