@@ -5282,3 +5282,66 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
     assert_eq!(String::from_utf8_lossy(&nat.stdout), expected);
 }
+
+#[test]
+fn p70_math_stdlib_parity() {
+    let dir = std::env::temp_dir().join("mora_p70_math");
+    let _ = fs::create_dir_all(&dir);
+    let mr = dir.join("math_check.mr");
+    let bin = dir.join(if cfg!(windows) { "math_check.exe" } else { "math_check" });
+
+    fs::write(
+        &mr,
+        r#"
+fn main() {
+    let s = math.sqrt(81.0)
+    let p = math.pow(2.0, 5.0)
+    let fl = math.floor(3.9)
+    let ce = math.ceil(3.1)
+    let ab = math.abs(-7.5)
+    let mn = math.min(4.0, 9.0)
+    let mx = math.max(4.0, 9.0)
+    let cl = math.clamp(15.0, 0.0, 10.0)
+    let trig = math.round(math.sin(0.0) + math.cos(0.0) + math.atan2(0.0, 1.0))
+    let pi_ok = math.pi() > 3.14 && math.pi() < 3.15
+    print(str(s) + "|" + str(p) + "|" + str(fl) + "|" + str(ce) + "|" + str(ab) + "|" + str(mn) + "|" + str(mx) + "|" + str(cl) + "|" + str(trig) + "|" + str(pi_ok))
+}
+"#,
+    )
+    .unwrap();
+
+    let interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr)
+        .output()
+        .unwrap();
+    assert!(
+        interp.status.success(),
+        "p70 interpreter failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "p70 native build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let nat = Command::new(&bin).output().unwrap();
+    assert!(
+        nat.status.success(),
+        "p70 native run failed: {}",
+        String::from_utf8_lossy(&nat.stderr)
+    );
+
+    let expected = "9|32|3|4|7.5|4|9|10|1|true\n";
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&nat.stdout), expected);
+}

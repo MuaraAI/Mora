@@ -353,6 +353,7 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
             | IrInstr::IoReadExact { len: src, .. }
             | IrInstr::IoWriteBytes { data: src, .. } => bump(*src),
             IrInstr::TimeOp { args, .. }
+            | IrInstr::MathOp { args, .. }
             | IrInstr::CryptoOp { args, .. }
             | IrInstr::RegexOp { args, .. }
             | IrInstr::HttpBinaryOp { args, .. }

@@ -2175,6 +2175,60 @@ impl<'a> Checker<'a> {
                     Type::ProcResult
                 })
             }
+            ("math", "pi" | "e") => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'math.{}' tidak membutuhkan argumen, ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::F32)
+            }
+            ("math", "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sqrt" | "floor" | "ceil" | "round" | "abs" | "exp" | "ln") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'math.{}' membutuhkan 1 argumen (x: f32), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::F32, &format!("x 'math.{}'", method), ctx);
+                Some(Type::F32)
+            }
+            ("math", "atan2" | "pow" | "min" | "max") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'math.{}' membutuhkan 2 argumen (a: f32, b: f32), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::F32, &format!("arg1 'math.{}'", method), ctx);
+                self.expect_arg_type(&args[1], &Type::F32, &format!("arg2 'math.{}'", method), ctx);
+                Some(Type::F32)
+            }
+            ("math", "clamp") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'math.clamp' membutuhkan 3 argumen (x: f32, lo: f32, hi: f32), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::F32, "x 'math.clamp'", ctx);
+                self.expect_arg_type(&args[1], &Type::F32, "lo 'math.clamp'", ctx);
+                self.expect_arg_type(&args[2], &Type::F32, "hi 'math.clamp'", ctx);
+                Some(Type::F32)
+            }
             ("time", "now_ms") => {
                 if !args.is_empty() {
                     self.error(

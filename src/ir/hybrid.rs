@@ -50,6 +50,7 @@ fn instr_is_hybrid_pure(instr: &IrInstr) -> bool {
             | IrInstr::FfiCallback { .. }
             | IrInstr::CallMutSelf { .. }
             | IrInstr::TimeOp { .. }
+            | IrInstr::MathOp { .. }
             | IrInstr::CryptoOp { .. }
             | IrInstr::RegexOp { .. }
             | IrInstr::ArchiveOp { .. }

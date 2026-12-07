@@ -288,6 +288,11 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
                 out_ty: ret_ty,
                 ..
             }
+            | IrInstr::MathOp {
+                dst,
+                out_ty: ret_ty,
+                ..
+            }
             | IrInstr::CryptoOp {
                 dst,
                 out_ty: ret_ty,
@@ -1243,6 +1248,7 @@ pub(super) fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
                     roots.push(target_ty.clone());
                 }
                 IrInstr::TimeOp { out_ty, .. }
+                | IrInstr::MathOp { out_ty, .. }
                 | IrInstr::CryptoOp { out_ty, .. }
                 | IrInstr::RegexOp { out_ty, .. }
                 | IrInstr::ArchiveOp { out_ty, .. }

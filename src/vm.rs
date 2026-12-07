@@ -909,6 +909,7 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::IoReadExact { .. }
                 | IrInstr::IoWriteBytes { .. }
                 | IrInstr::TimeOp { .. }
+                | IrInstr::MathOp { .. }
                 | IrInstr::CryptoOp { .. }
                 | IrInstr::RegexOp { .. }
                 | IrInstr::ArchiveOp { .. }
