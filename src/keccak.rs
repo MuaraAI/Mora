@@ -58,13 +58,13 @@ pub fn keccak256_bytes(data: &[u8]) -> [u8; 32] {
     let mut state = [0u64; 25];
     let mut off = 0usize;
     while off + RATE <= data.len() {
-        for i in 0..(RATE / 8) {
+        for (i, st) in state.iter_mut().enumerate().take(RATE / 8) {
             let j = off + i * 8;
             let w = u64::from_le_bytes([
                 data[j], data[j + 1], data[j + 2], data[j + 3],
                 data[j + 4], data[j + 5], data[j + 6], data[j + 7],
             ]);
-            state[i] ^= w;
+            *st ^= w;
         }
         keccak_f1600(&mut state);
         off += RATE;
@@ -74,13 +74,13 @@ pub fn keccak256_bytes(data: &[u8]) -> [u8; 32] {
     block[..rem].copy_from_slice(&data[off..]);
     block[rem] = 0x01;
     block[RATE - 1] |= 0x80;
-    for i in 0..(RATE / 8) {
+    for (i, st) in state.iter_mut().enumerate().take(RATE / 8) {
         let j = i * 8;
         let w = u64::from_le_bytes([
             block[j], block[j + 1], block[j + 2], block[j + 3],
             block[j + 4], block[j + 5], block[j + 6], block[j + 7],
         ]);
-        state[i] ^= w;
+        *st ^= w;
     }
     keccak_f1600(&mut state);
 
