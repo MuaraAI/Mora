@@ -1,0 +1,4 @@
+[package]
+name = "mora-postgres"
+version = "0.6.0"
+entry = "src/postgres.mr"

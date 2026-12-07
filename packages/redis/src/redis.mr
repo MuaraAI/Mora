@@ -1,0 +1,148 @@
+enum RespVal {
+    RSimple(str)
+    RErr(str)
+    RInt(i64)
+    RBulk(str)
+    RNull
+    RArr(list[RespVal])
+}
+
+schema RespDecodeRes {
+    val: RespVal
+    next: i64
+}
+
+fn resp_parse_i64(s: str) -> Result[i64, str] {
+    if s.len() == 0 {
+        return Err("empty resp integer")
+    }
+    var neg = false
+    var i = 0
+    if str.byte_at(s, 0) == 45 {
+        neg = true
+        i = 1
+    }
+    if i >= s.len() {
+        return Err("invalid resp integer: " + s)
+    }
+    var acc = 0
+    while i < s.len() {
+        let b = str.byte_at(s, i)
+        if b < 48 || b > 57 {
+            return Err("invalid resp integer: " + s)
+        }
+        acc = acc * 10 + (b - 48)
+        i = i + 1
+    }
+    if neg {
+        acc = 0 - acc
+    }
+    return Ok(acc)
+}
+
+fn resp_read_line(raw: Bytes, offset: i64) -> Result[list[i64], str] {
+    var i = offset
+    let n = raw.len()
+    while i + 1 < n {
+        if bytes.read_u8(raw, i) == 13 && bytes.read_u8(raw, i + 1) == 10 {
+            return Ok([i, i + 2])
+        }
+        i = i + 1
+    }
+    return Err("incomplete RESP line at " + str(offset))
+}
+
+fn resp_decode(raw: Bytes, offset: i64) -> Result[RespDecodeRes, str] {
+    if offset < 0 || offset >= raw.len() {
+        return Err("RESP offset out of bounds")
+    }
+    let tag = bytes.read_u8(raw, offset)
+    let line_bounds = resp_read_line(raw, offset + 1)?
+    let line_end = line_bounds[0]
+    let after_line = line_bounds[1]
+    let line_str = raw.slice(offset + 1, line_end).to_str()
+
+    if tag == 43 {
+        return Ok(RespDecodeRes { val: RespVal::RSimple(line_str), next: after_line })
+    }
+    if tag == 45 {
+        return Ok(RespDecodeRes { val: RespVal::RErr(line_str), next: after_line })
+    }
+    if tag == 58 {
+        let n = resp_parse_i64(line_str)?
+        return Ok(RespDecodeRes { val: RespVal::RInt(n), next: after_line })
+    }
+    if tag == 36 {
+        let blen = resp_parse_i64(line_str)?
+        if blen < 0 {
+            return Ok(RespDecodeRes { val: RespVal::RNull, next: after_line })
+        }
+        let body_end = after_line + blen
+        if body_end + 2 > raw.len() {
+            return Err("truncated RESP bulk string")
+        }
+        let body = raw.slice(after_line, body_end).to_str()
+        return Ok(RespDecodeRes { val: RespVal::RBulk(body), next: body_end + 2 })
+    }
+    if tag == 42 {
+        let count = resp_parse_i64(line_str)?
+        if count < 0 {
+            return Ok(RespDecodeRes { val: RespVal::RNull, next: after_line })
+        }
+        var items: list[RespVal] = []
+        var cur = after_line
+        for _i in 0..count {
+            let sub = resp_decode(raw, cur)?
+            items.push(sub.val)
+            cur = sub.next
+        }
+        return Ok(RespDecodeRes { val: RespVal::RArr(items), next: cur })
+    }
+    return Err("unknown RESP tag byte " + str(tag))
+}
+
+fn resp_encode_cmd(args: list[str]) -> Bytes {
+    var out = bytes.from_str("*" + str(args.len()) + "\r\n")
+    for a in args {
+        let ab = bytes.from_str(a)
+        out = out + bytes.from_str("$" + str(ab.len()) + "\r\n") + ab + bytes.from_str("\r\n")
+    }
+    return out
+}
+
+fn redis_cmd_ping() -> Bytes {
+    return resp_encode_cmd(["PING"])
+}
+
+fn redis_cmd_get(key: str) -> Bytes {
+    return resp_encode_cmd(["GET", key])
+}
+
+fn redis_cmd_set(key: str, val: str) -> Bytes {
+    return resp_encode_cmd(["SET", key, val])
+}
+
+fn redis_cmd_set_ex(key: str, val: str, ttl_sec: i64) -> Bytes {
+    return resp_encode_cmd(["SET", key, val, "EX", str(ttl_sec)])
+}
+
+fn redis_cmd_del(key: str) -> Bytes {
+    return resp_encode_cmd(["DEL", key])
+}
+
+fn redis_cmd_lock_acquire(key: str, token: str, ttl_ms: i64) -> Bytes {
+    return resp_encode_cmd(["SET", key, token, "NX", "PX", str(ttl_ms)])
+}
+
+fn redis_cmd_lock_release(key: str, token: str) -> Bytes {
+    let lua = "if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end"
+    return resp_encode_cmd(["EVAL", lua, "1", key, token])
+}
+
+fn redis_cmd_publish(channel: str, msg: str) -> Bytes {
+    return resp_encode_cmd(["PUBLISH", channel, msg])
+}
+
+fn redis_cmd_subscribe(channel: str) -> Bytes {
+    return resp_encode_cmd(["SUBSCRIBE", channel])
+}

@@ -1,0 +1,82 @@
+import "../src/redis.mr"
+
+test "redis resp encode and decode all variants" {
+    let cmd = redis_cmd_set_ex("session:1", "alice", 60)
+    assert_eq(cmd.to_str(), "*5\r\n$3\r\nSET\r\n$9\r\nsession:1\r\n$5\r\nalice\r\n$2\r\nEX\r\n$2\r\n60\r\n")
+
+    let parsed_cmd = match resp_decode(cmd, 0) {
+        Ok(r) => r
+        Err(_) => RespDecodeRes { val: RespVal::RNull, next: 0 }
+    }
+    assert_eq(parsed_cmd.next, cmd.len())
+    let arr_len = match parsed_cmd.val {
+        RespVal::RArr(xs) => xs.len()
+        _ => -1
+    }
+    assert_eq(arr_len, 5)
+
+    let wire = bytes.from_str("+OK\r\n-ERR bad\r\n:42\r\n$-1\r\n$5\r\nhello\r\n")
+    let r1 = match resp_decode(wire, 0) {
+        Ok(r) => r
+        Err(_) => RespDecodeRes { val: RespVal::RNull, next: 0 }
+    }
+    let s1 = match r1.val {
+        RespVal::RSimple(s) => s
+        _ => ""
+    }
+    assert_eq(s1, "OK")
+
+    let r2 = match resp_decode(wire, r1.next) {
+        Ok(r) => r
+        Err(_) => RespDecodeRes { val: RespVal::RNull, next: 0 }
+    }
+    let s2 = match r2.val {
+        RespVal::RErr(s) => s
+        _ => ""
+    }
+    assert_eq(s2, "ERR bad")
+
+    let r3 = match resp_decode(wire, r2.next) {
+        Ok(r) => r
+        Err(_) => RespDecodeRes { val: RespVal::RNull, next: 0 }
+    }
+    let i3 = match r3.val {
+        RespVal::RInt(v) => v
+        _ => -1
+    }
+    assert_eq(i3, 42)
+
+    let r4 = match resp_decode(wire, r3.next) {
+        Ok(r) => r
+        Err(_) => RespDecodeRes { val: RespVal::RNull, next: 0 }
+    }
+    let is_null = match r4.val {
+        RespVal::RNull => true
+        _ => false
+    }
+    assert(is_null)
+
+    let r5 = match resp_decode(wire, r4.next) {
+        Ok(r) => r
+        Err(_) => RespDecodeRes { val: RespVal::RNull, next: 0 }
+    }
+    let b5 = match r5.val {
+        RespVal::RBulk(s) => s
+        _ => ""
+    }
+    assert_eq(b5, "hello")
+    assert_eq(r5.next, wire.len())
+}
+
+test "redis lock and pubsub commands" {
+    let acq = redis_cmd_lock_acquire("lock:job", "tok-99", 5000).to_str()
+    assert(str.contains(acq, "NX"))
+    assert(str.contains(acq, "PX"))
+    assert(str.contains(acq, "5000"))
+
+    let rel = redis_cmd_lock_release("lock:job", "tok-99").to_str()
+    assert(str.contains(rel, "EVAL"))
+
+    let pub_c = redis_cmd_publish("events", "done").to_str()
+    assert(str.contains(pub_c, "PUBLISH"))
+}

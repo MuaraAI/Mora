@@ -1,0 +1,193 @@
+schema PgColumn {
+    name: str
+    type_oid: i64
+}
+
+schema PgRow {
+    cols: list[str]
+    values: list[Option[str]]
+}
+
+schema PgFrame {
+    tag: str
+    payload: Bytes
+    next: i64
+}
+
+fn pg_parse_i64(s: str) -> Result[i64, str] {
+    if s.len() == 0 {
+        return Err("empty pg int")
+    }
+    var neg = false
+    var i = 0
+    if str.byte_at(s, 0) == 45 {
+        neg = true
+        i = 1
+    }
+    if i >= s.len() {
+        return Err("invalid pg int: " + s)
+    }
+    var acc = 0
+    while i < s.len() {
+        let b = str.byte_at(s, i)
+        if b < 48 || b > 57 {
+            return Err("invalid pg int: " + s)
+        }
+        acc = acc * 10 + (b - 48)
+        i = i + 1
+    }
+    if neg {
+        acc = 0 - acc
+    }
+    return Ok(acc)
+}
+
+impl PgRow {
+    fn col_index(self, col_name: str) -> i64 {
+        for i in 0..self.cols.len() {
+            if self.cols[i] == col_name {
+                return i
+            }
+        }
+        return -1
+    }
+
+    fn is_null(self, col_name: str) -> bool {
+        let idx = self.col_index(col_name)
+        if idx < 0 {
+            return true
+        }
+        return self.values[idx].is_none()
+    }
+
+    fn get_str(self, col_name: str) -> Option[str] {
+        let idx = self.col_index(col_name)
+        if idx < 0 {
+            let n: Option[str] = None
+            return n
+        }
+        return self.values[idx]
+    }
+
+    fn get_i64(self, col_name: str) -> Result[i64, str] {
+        return match self.get_str(col_name) {
+            Some(s) => pg_parse_i64(s)
+            None => Err("null or missing column: " + col_name)
+        }
+    }
+}
+
+fn pg_startup_message(user: str, database: str) -> Bytes {
+    var body = bytes.write_u32_be(196608)
+    body = body + bytes.from_str("user") + bytes.from_list([0])
+    body = body + bytes.from_str(user) + bytes.from_list([0])
+    body = body + bytes.from_str("database") + bytes.from_list([0])
+    body = body + bytes.from_str(database) + bytes.from_list([0])
+    body = body + bytes.from_list([0])
+    return bytes.write_u32_be(4 + body.len()) + body
+}
+
+fn pg_simple_query(sql: str) -> Bytes {
+    let sb = bytes.from_str(sql) + bytes.from_list([0])
+    return bytes.from_str("Q") + bytes.write_u32_be(4 + sb.len()) + sb
+}
+
+fn pg_terminate() -> Bytes {
+    return bytes.from_str("X") + bytes.write_u32_be(4)
+}
+
+fn pg_read_frame(raw: Bytes, offset: i64) -> Result[PgFrame, str] {
+    if offset < 0 || offset + 5 > raw.len() {
+        return Err("truncated pg frame header")
+    }
+    let tag = str.from_byte(bytes.read_u8(raw, offset))
+    let total_len = bytes.read_u32_be(raw, offset + 1)
+    if total_len < 4 || offset + 1 + total_len > raw.len() {
+        return Err("invalid or truncated pg frame length")
+    }
+    let payload = raw.slice(offset + 5, offset + 1 + total_len)
+    return Ok(PgFrame { tag: tag, payload: payload, next: offset + 1 + total_len })
+}
+
+fn pg_decode_row_description(payload: Bytes) -> Result[list[PgColumn], str] {
+    if payload.len() < 2 {
+        return Err("RowDescription too short")
+    }
+    let count = bytes.read_u16_be(payload, 0)
+    var pos = 2
+    var cols: list[PgColumn] = []
+    for _i in 0..count {
+        var nul = pos
+        while nul < payload.len() && bytes.read_u8(payload, nul) != 0 {
+            nul = nul + 1
+        }
+        if nul + 19 > payload.len() {
+            return Err("truncated RowDescription column")
+        }
+        let cname = payload.slice(pos, nul).to_str()
+        let oid = bytes.read_u32_be(payload, nul + 7)
+        cols.push(PgColumn { name: cname, type_oid: oid })
+        pos = nul + 19
+    }
+    return Ok(cols)
+}
+
+fn pg_decode_data_row(payload: Bytes, cols: list[PgColumn]) -> Result[PgRow, str] {
+    if payload.len() < 2 {
+        return Err("DataRow too short")
+    }
+    let count = bytes.read_u16_be(payload, 0)
+    var pos = 2
+    var cnames: list[str] = []
+    for c in cols {
+        cnames.push(c.name)
+    }
+    var vals: list[Option[str]] = []
+    for _i in 0..count {
+        if pos + 4 > payload.len() {
+            return Err("truncated DataRow column len")
+        }
+        let clen = bytes.read_u32_be(payload, pos)
+        pos = pos + 4
+        if clen == 4294967295 || clen < 0 {
+            let nv: Option[str] = None
+            vals.push(nv)
+        } else {
+            if pos + clen > payload.len() {
+                return Err("truncated DataRow column data")
+            }
+            let s = payload.slice(pos, pos + clen).to_str()
+            vals.push(Some(s))
+            pos = pos + clen
+        }
+    }
+    return Ok(PgRow { cols: cnames, values: vals })
+}
+
+fn pg_decode_ready_for_query(payload: Bytes) -> Result[str, str] {
+    if payload.len() < 1 {
+        return Err("ReadyForQuery empty")
+    }
+    return Ok(str.from_byte(bytes.read_u8(payload, 0)))
+}
+
+fn pg_decode_error_message(payload: Bytes) -> str {
+    var pos = 0
+    while pos < payload.len() {
+        let ftype = bytes.read_u8(payload, pos)
+        if ftype == 0 {
+            break
+        }
+        pos = pos + 1
+        var nul = pos
+        while nul < payload.len() && bytes.read_u8(payload, nul) != 0 {
+            nul = nul + 1
+        }
+        let val = payload.slice(pos, nul).to_str()
+        if ftype == 77 {
+            return val
+        }
+        pos = nul + 1
+    }
+    return "unknown postgres error"
+}

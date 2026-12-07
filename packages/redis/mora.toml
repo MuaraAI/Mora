@@ -1,0 +1,4 @@
+[package]
+name = "mora-redis"
+version = "0.6.0"
+entry = "src/redis.mr"
