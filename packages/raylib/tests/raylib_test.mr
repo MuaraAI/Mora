@@ -1,0 +1,48 @@
+import "../src/raylib.mr"
+
+test "raylib color pack and unpack" {
+    let c = color_rgba(230, 41, 55, 255)
+    let packed = color_pack_u32(c)
+    let out = color_unpack_u32(packed)
+    assert(out.r == 230)
+    assert(out.g == 41)
+    assert(out.b == 55)
+    assert(out.a == 255)
+}
+
+test "raylib vec2 math and AABB collision" {
+    let a = Vec2 { x: 3.0, y: 4.0 }
+    let b = Vec2 { x: 1.0, y: 2.0 }
+    let sum = vec2_add(a, b)
+    let diff = vec2_sub(a, b)
+    let scaled = vec2_scale(b, 2.5)
+    assert(sum.x == 4.0 && sum.y == 6.0)
+    assert(diff.x == 2.0 && diff.y == 2.0)
+    assert(scaled.x == 2.5 && scaled.y == 5.0)
+    assert(vec2_dot(a, b) == 11.0)
+    assert(vec2_len_sq(a) == 25.0)
+
+    let r1 = Rect { x: 10.0, y: 10.0, w: 40.0, h: 40.0 }
+    let r2 = Rect { x: 30.0, y: 30.0, w: 20.0, h: 20.0 }
+    let r3 = Rect { x: 100.0, y: 100.0, w: 10.0, h: 10.0 }
+    assert(rect_overlaps(r1, r2))
+    assert(!rect_overlaps(r1, r3))
+    assert(rect_contains_point(r1, 25.0, 25.0))
+    assert(!rect_contains_point(r1, 5.0, 25.0))
+}
+
+test "raylib FFI C-struct rect and color roundtrip" {
+    let buf = ffi.alloc(32)
+    let r_in = Rect { x: 12.5, y: -4.25, w: 64.0, h: 32.0 }
+    let c_in = color_rgba(10, 200, 150, 255)
+    rect_write_ffi(buf, 0, r_in)
+    color_write_ffi(buf, 16, c_in)
+
+    let r_out = rect_read_ffi(buf, 0)
+    let c_out = color_read_ffi(buf, 16)
+    ffi.free(buf)
+
+    assert(r_out.x == 12.5 && r_out.y == -4.25)
+    assert(r_out.w == 64.0 && r_out.h == 32.0)
+    assert(c_out.r == 10 && c_out.g == 200 && c_out.b == 150 && c_out.a == 255)
+}

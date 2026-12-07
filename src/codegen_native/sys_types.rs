@@ -330,10 +330,17 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
                     | crate::ir::FfiOpKind::Alloc
                     | crate::ir::FfiOpKind::ReadPtr => IrType::Ptr,
                     crate::ir::FfiOpKind::IsNull => IrType::Bool,
-                    crate::ir::FfiOpKind::ToInt | crate::ir::FfiOpKind::ReadI64 => IrType::I64,
+                    crate::ir::FfiOpKind::ToInt
+                    | crate::ir::FfiOpKind::ReadI64
+                    | crate::ir::FfiOpKind::ReadU32
+                    | crate::ir::FfiOpKind::ReadU8 => IrType::I64,
+                    crate::ir::FfiOpKind::ReadF32 => IrType::F32,
                     crate::ir::FfiOpKind::DlClose
                     | crate::ir::FfiOpKind::Free
                     | crate::ir::FfiOpKind::WriteI64
+                    | crate::ir::FfiOpKind::WriteF32
+                    | crate::ir::FfiOpKind::WriteU32
+                    | crate::ir::FfiOpKind::WriteU8
                     | crate::ir::FfiOpKind::WritePtr => IrType::Void,
                     crate::ir::FfiOpKind::BytesFromPtr => IrType::Bytes,
                 };

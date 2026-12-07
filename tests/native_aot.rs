@@ -5096,3 +5096,72 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
     assert_eq!(String::from_utf8_lossy(&nat.stdout), expected);
 }
+
+#[test]
+fn p67_ffi_f32_u32_u8_parity() {
+    let dir = std::env::temp_dir().join("mora_p67_ffi_f32_u32_u8");
+    let _ = fs::create_dir_all(&dir);
+    let mr = dir.join("ffi_game_struct.mr");
+    let bin = dir.join(if cfg!(windows) { "ffi_game_struct.exe" } else { "ffi_game_struct" });
+
+    fs::write(
+        &mr,
+        r#"
+fn main() {
+    let p = ffi.alloc(32)
+    ffi.write_f32(p, 0, 12.5)
+    ffi.write_f32(p, 4, -3.25)
+    ffi.write_u32(p, 8, 4294967295)
+    ffi.write_u8(p, 12, 255)
+    ffi.write_u8(p, 13, 128)
+    ffi.write_u8(p, 14, 64)
+    ffi.write_u8(p, 15, 255)
+    let x = ffi.read_f32(p, 0)
+    let y = ffi.read_f32(p, 4)
+    let flags = ffi.read_u32(p, 8)
+    let r = ffi.read_u8(p, 12)
+    let g = ffi.read_u8(p, 13)
+    let b = ffi.read_u8(p, 14)
+    let a = ffi.read_u8(p, 15)
+    ffi.free(p)
+    print(str(x) + "|" + str(y) + "|" + str(flags) + "|" + str(r) + "," + str(g) + "," + str(b) + "," + str(a))
+}
+"#,
+    )
+    .unwrap();
+
+    let interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr)
+        .output()
+        .unwrap();
+    assert!(
+        interp.status.success(),
+        "p67 interpreter failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "p67 native build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let nat = Command::new(&bin).output().unwrap();
+    assert!(
+        nat.status.success(),
+        "p67 native run failed: {}",
+        String::from_utf8_lossy(&nat.stderr)
+    );
+
+    let expected = "12.5|-3.25|4294967295|255,128,64,255\n";
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&nat.stdout), expected);
+}

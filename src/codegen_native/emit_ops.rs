@@ -1240,6 +1240,44 @@ pub(super) fn emit_stdlib_and_server_op(
                     let r3 = arg3.expect("ffi.write_i64 val");
                     let _ = writeln!(out, "    if (r{} && r{} >= 0) memcpy((uint8_t *)r{} + r{}, &r{}, sizeof(int64_t));", r1.0, r2.0, r1.0, r2.0, r3.0);
                 }
+                crate::ir::FfiOpKind::ReadF32 => {
+                    let r1 = arg.expect("ffi.read_f32 ptr");
+                    let r2 = arg2.expect("ffi.read_f32 off");
+                    if uses_autograd {
+                        let _ = writeln!(out, "    {{ float _fv = 0.0f; if (r{} && r{} >= 0) memcpy(&_fv, (const uint8_t *)r{} + r{}, sizeof(float)); r{} = (MoraAgF32){{ _fv, 0.0f, -1, false }}; }}", r1.0, r2.0, r1.0, r2.0, dst.0);
+                    } else {
+                        let _ = writeln!(out, "    {{ float _fv = 0.0f; if (r{} && r{} >= 0) memcpy(&_fv, (const uint8_t *)r{} + r{}, sizeof(float)); r{} = _fv; }}", r1.0, r2.0, r1.0, r2.0, dst.0);
+                    }
+                }
+                crate::ir::FfiOpKind::WriteF32 => {
+                    let r1 = arg.expect("ffi.write_f32 ptr");
+                    let r2 = arg2.expect("ffi.write_f32 off");
+                    let r3 = arg3.expect("ffi.write_f32 val");
+                    let fv = f_arg(r3);
+                    let _ = writeln!(out, "    {{ float _fv = {}; if (r{} && r{} >= 0) memcpy((uint8_t *)r{} + r{}, &_fv, sizeof(float)); }}", fv, r1.0, r2.0, r1.0, r2.0);
+                }
+                crate::ir::FfiOpKind::ReadU32 => {
+                    let r1 = arg.expect("ffi.read_u32 ptr");
+                    let r2 = arg2.expect("ffi.read_u32 off");
+                    let _ = writeln!(out, "    {{ uint32_t _fv = 0u; if (r{} && r{} >= 0) memcpy(&_fv, (const uint8_t *)r{} + r{}, sizeof(uint32_t)); r{} = (int64_t)_fv; }}", r1.0, r2.0, r1.0, r2.0, dst.0);
+                }
+                crate::ir::FfiOpKind::WriteU32 => {
+                    let r1 = arg.expect("ffi.write_u32 ptr");
+                    let r2 = arg2.expect("ffi.write_u32 off");
+                    let r3 = arg3.expect("ffi.write_u32 val");
+                    let _ = writeln!(out, "    {{ uint32_t _fv = (uint32_t)r{}; if (r{} && r{} >= 0) memcpy((uint8_t *)r{} + r{}, &_fv, sizeof(uint32_t)); }}", r3.0, r1.0, r2.0, r1.0, r2.0);
+                }
+                crate::ir::FfiOpKind::ReadU8 => {
+                    let r1 = arg.expect("ffi.read_u8 ptr");
+                    let r2 = arg2.expect("ffi.read_u8 off");
+                    let _ = writeln!(out, "    {{ uint8_t _fv = 0u; if (r{} && r{} >= 0) _fv = *((const uint8_t *)r{} + r{}); r{} = (int64_t)_fv; }}", r1.0, r2.0, r1.0, r2.0, dst.0);
+                }
+                crate::ir::FfiOpKind::WriteU8 => {
+                    let r1 = arg.expect("ffi.write_u8 ptr");
+                    let r2 = arg2.expect("ffi.write_u8 off");
+                    let r3 = arg3.expect("ffi.write_u8 val");
+                    let _ = writeln!(out, "    if (r{} && r{} >= 0) *((uint8_t *)r{} + r{}) = (uint8_t)r{};", r1.0, r2.0, r1.0, r2.0, r3.0);
+                }
                 crate::ir::FfiOpKind::ReadPtr => {
                     let r1 = arg.expect("ffi.read_ptr ptr");
                     let r2 = arg2.expect("ffi.read_ptr off");

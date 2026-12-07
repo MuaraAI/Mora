@@ -3148,6 +3148,93 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[2], &Type::I64, "val 'ffi.write_i64'", ctx);
                 Some(Type::Void)
             }
+            ("ffi", "read_f32") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.read_f32' membutuhkan 2 argumen (ptr: Ptr, offset: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Ptr, "ptr 'ffi.read_f32'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "offset 'ffi.read_f32'", ctx);
+                Some(Type::F32)
+            }
+            ("ffi", "write_f32") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.write_f32' membutuhkan 3 argumen (ptr: Ptr, offset: i64, val: f32), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Ptr, "ptr 'ffi.write_f32'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "offset 'ffi.write_f32'", ctx);
+                self.expect_arg_type(&args[2], &Type::F32, "val 'ffi.write_f32'", ctx);
+                Some(Type::Void)
+            }
+            ("ffi", "read_u32") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.read_u32' membutuhkan 2 argumen (ptr: Ptr, offset: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Ptr, "ptr 'ffi.read_u32'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "offset 'ffi.read_u32'", ctx);
+                Some(Type::I64)
+            }
+            ("ffi", "write_u32") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.write_u32' membutuhkan 3 argumen (ptr: Ptr, offset: i64, val: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Ptr, "ptr 'ffi.write_u32'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "offset 'ffi.write_u32'", ctx);
+                self.expect_arg_type(&args[2], &Type::I64, "val 'ffi.write_u32'", ctx);
+                Some(Type::Void)
+            }
+            ("ffi", "read_u8") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.read_u8' membutuhkan 2 argumen (ptr: Ptr, offset: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Ptr, "ptr 'ffi.read_u8'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "offset 'ffi.read_u8'", ctx);
+                Some(Type::I64)
+            }
+            ("ffi", "write_u8") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'ffi.write_u8' membutuhkan 3 argumen (ptr: Ptr, offset: i64, val: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Ptr, "ptr 'ffi.write_u8'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "offset 'ffi.write_u8'", ctx);
+                self.expect_arg_type(&args[2], &Type::I64, "val 'ffi.write_u8'", ctx);
+                Some(Type::Void)
+            }
             ("ffi", "read_ptr") => {
                 if args.len() != 2 {
                     self.error(
