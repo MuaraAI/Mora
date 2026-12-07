@@ -379,3 +379,4 @@ Seluruh panduan tersedia dalam Bahasa Indonesia (`*_ID.md`) dan Bahasa Inggris. 
 - Berkas khusus AI coding agent: [`SKILL.md`](SKILL.md) (spesifikasi bahasa ringkas berbahasa Inggris, 234 baris), [`skills/mora/SKILL.md`](skills/mora/SKILL.md) (paket 5 modul skill lewat `npx skills add MuaraAI/Mora`), dan [`llms.txt`](llms.txt) (indeks dokumentasi & kode diagnostik).
 - Tata kelola dan riwayat rilis: [`LICENSE`](LICENSE) (Apache License 2.0), [`NOTICE`](NOTICE), [`TRADEMARK.md`](TRADEMARK.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT_ID.md`](CODE_OF_CONDUCT_ID.md), [`SECURITY_ID.md`](SECURITY_ID.md), [`CHANGELOG_ID.md`](CHANGELOG_ID.md), dan [`docs/roadmap_ID.md`](docs/roadmap_ID.md).
 - Kontak: [admin@muaraai.com](mailto:admin@muaraai.com).
+- Dukungan & Donasi: [Saweria](https://saweria.co/MuaraAI) | [SociaBuzz](https://sociabuzz.com/muaraai).

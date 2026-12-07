@@ -1,3 +1,5 @@
 # github: [MuaraAI]
 # open_collective: muaraai
-# custom: ["https://sociabuzz.com/muaraai/tribe"]
+custom:
+  - "https://saweria.co/MuaraAI"
+  - "https://sociabuzz.com/muaraai"
