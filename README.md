@@ -380,3 +380,4 @@ Every guide ships in English and Bahasa Indonesia (`*_ID.md`). Agent Skills (`SK
 - Agent specifications: [`SKILL.md`](SKILL.md) (single-file English language spec, 234 lines), [`skills/mora/SKILL.md`](skills/mora/SKILL.md) (5-module skill pack installable via `npx skills add MuaraAI/Mora`), and [`llms.txt`](llms.txt) (documentation & diagnostic code index).
 - Governance and releases: [`LICENSE`](LICENSE) (Apache License 2.0), [`NOTICE`](NOTICE), [`TRADEMARK.md`](TRADEMARK.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), [`SECURITY.md`](SECURITY.md), [`CHANGELOG.md`](CHANGELOG.md), and [`docs/roadmap.md`](docs/roadmap.md).
 - Contact: [admin@muaraai.com](mailto:admin@muaraai.com).
+- Support & Donate: [Saweria](https://saweria.co/MuaraAI) | [SociaBuzz](https://sociabuzz.com/muaraai).
