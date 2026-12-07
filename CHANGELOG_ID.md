@@ -10,6 +10,16 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ---
 
+## [0.6.2] - 2026-12-07
+
+### Ditambahkan
+- **Pondasi Kriptografi & Web3 (PR #102-#103):** Menambahkan RFC 7748 X25519 pure-Rust & pure-C99 (`crypto.x25519_keypair`, `crypto.x25519_dh`), Ethereum Keccak-256 (`crypto.keccak256` padding `0x01`), serta `packages/web3` (`mora-web3` untuk selector ABI ERC-20, checksum EIP-55, encoding word ABI, RLP, dan JSON-RPC 2.0 EVM).
+- **Stdlib Matematika Skalar (`math.*`, PR #106):** Menambahkan `math.{pi, e, sin, cos, tan, asin, acos, atan, atan2, sqrt, pow, floor, ceil, round, abs, exp, ln, min, max, clamp}` di Checker, Interpreter, IR, Native C99 AOT (`<math.h>` + autograd `MoraAgF32`), dan LSP.
+- **Paket Verifikasi Formal & Agen AI 17-Role (PR #104-#105):** Menambahkan `packages/verify` (`mora-verify` orkestrator Lean 4 & Z3 dengan deteksi `sorry`/`admit` dan prompt perbaikan) dan `packages/agent` (`mora-agent` orkestrator 17 role, planner dependensi, executor, judge dengan eskalasi manusia, advisor council, dan guard budget).
+- **Roadmap Fase 8 (PR #101):** Menambahkan Fase 8.1-8.5 (`docs/roadmap_ID.md`) meliputi C99 bare-metal freestanding, primitif MMIO/atomics/inline-asm, target 5 OS (Linux/Windows/macOS/Android/iOS), multi-OS kernel personality, dan pondasi grafis 3D/CAD/DCC.
+
+---
+
 ## [0.6.1] - 2026-12-07
 
 ### Ditambahkan

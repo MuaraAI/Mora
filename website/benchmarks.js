@@ -5,7 +5,7 @@
 
   var BM_I18N = {
     en: {
-      "bm.eyebrow": "Benchmarks / v0.6.1",
+      "bm.eyebrow": "Benchmarks / v0.6.2",
       "bm.title": "Measured Runtime & Native Compute Benchmarks",
       "bm.lead": "End-to-end process timings, peak RSS memory, binary sizes, and code density across Mora, Rust, Go, Bun, Node, Python, Mojo, NumPy, C99, Julia, and PyTorch.",
       "bm.methTitle": "Hardware & Methodology Disclosure:",
@@ -17,7 +17,7 @@
       "bm.reproTitle": "Reproduce locally from the repository"
     },
     id: {
-      "bm.eyebrow": "Tolok Ukur / v0.6.1",
+      "bm.eyebrow": "Tolok Ukur / v0.6.2",
       "bm.title": "Tolok Ukur Runtime & Komputasi Native Terukur",
       "bm.lead": "Waktu proses end-to-end, peak RSS memori, ukuran biner, dan kepadatan kode antara Mora, Rust, Go, Bun, Node, Python, Mojo, NumPy, C99, Julia, dan PyTorch.",
       "bm.methTitle": "Pengungkapan Perangkat Keras & Metodologi:",
@@ -32,8 +32,8 @@
 
   var SUITES = {
     s4: {
-      titleEn: "Suite 4: High-Concurrency HTTP + SQLite CRUD Server (v0.6.1)",
-      titleId: "Suite 4: Server HTTP + SQLite CRUD Konkurensi Tinggi (v0.6.1)",
+      titleEn: "Suite 4: High-Concurrency HTTP + SQLite CRUD Server (v0.6.2)",
+      titleId: "Suite 4: Server HTTP + SQLite CRUD Konkurensi Tinggi (v0.6.2)",
       descEn: "16 concurrent keep-alive workers x 200 HTTP/1.1 requests (3,200 total requests across /health, POST /items, GET /items, GET /items/count) backed by SQLite WAL persistence (0 errors across all targets). Mora --native --lto beats Go on binary size, idle RSS, cold start, p50, p99, and req/sec.",
       descId: "16 worker keep-alive konkuren x 200 request HTTP/1.1 (3,200 request ke /health, POST /items, GET /items, GET /items/count) dengan persistensi SQLite WAL (0 error di seluruh target). Mora --native --lto mengungguli Go di ukuran biner, idle RSS, cold start, p50, p99, dan req/sec.",
       barsTitleEn: "Throughput (req/sec, higher is better)",

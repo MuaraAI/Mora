@@ -4,7 +4,7 @@
   "extension": ".mr",
   "organization": "MuaraAI",
   "license": "Apache-2.0",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "repository": {
     "url": "https://github.com/MuaraAI/Mora",
     "default_branch": "main",
@@ -362,6 +362,30 @@
       "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/sync/mora.toml",
       "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/sync/src/sync.mr",
       "description": "Go-style WaitGroup, Once, and bounded Semaphore concurrency primitives."
+    },
+    {
+      "name": "mora-web3",
+      "version": "0.6.1",
+      "path": "packages/web3",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/web3/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/web3/src/web3.mr",
+      "description": "Pure-Mora Web3 & EVM helpers (Keccak-256 ABI selectors, EIP-55 checksums, ABI words, RLP, JSON-RPC 2.0)."
+    },
+    {
+      "name": "mora-verify",
+      "version": "0.6.1",
+      "path": "packages/verify",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/verify/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/verify/src/verify.mr",
+      "description": "AI formal verification orchestrator for Lean 4 and Z3 with sorry/admit detection and repair prompt helpers."
+    },
+    {
+      "name": "mora-agent",
+      "version": "0.6.1",
+      "path": "packages/agent",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/agent/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/agent/src/agent.mr",
+      "description": "17-role AI agent orchestrator, dependency planner, executor, judge, advisor council, and budget guardrails."
     }
   ],
   "compiler": {
