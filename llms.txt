@@ -61,6 +61,9 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - `mora-protobuf` (`packages/protobuf`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/protobuf/src/protobuf.mr (Pure-Mora Protobuf wire format codec)
 - `mora-context` (`packages/context`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/context/src/context.mr (Pure-Mora context optimization, fail-open log/diff compression & CCR IDs)
 - `mora-graph` (`packages/graph`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/graph/src/graph.mr (Pure-Mora property graph, BFS & reverse impact analysis)
+- `mora-quickjs` (`packages/quickjs`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/quickjs/src/quickjs.mr (QuickJS C-ABI FFI bindings & JS challenge helper)
+- `mora-hls` (`packages/hls`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/hls/src/hls.mr (Pure-Mora HLS .m3u8 parser, chunked range planner & progress formatter)
+- `mora-tls-impersonate` (`packages/tls-impersonate`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/tls-impersonate/src/tls_impersonate.mr (libcurl-impersonate C-ABI FFI bindings & browser presets)
 
 ## Self-Hosting Compiler & Official Services (`compiler/`, `registry/`)
 - compiler/mora.toml & compiler/src/: Pure-Mora Stage 2c self-hosting compiler `morac` (13 `.mr` modules: `token`, `lexer`, `ast`, `parser`, `manifest`, `loader`, `shapes`, `checker`, `runtime_c`, `runtime_tensor_c`, `codegen_c`, `fmt`, `main`) supporting `impl` blocks/methods, passing 3-stage fixed-point bootstrap (`stage2.c == stage3.c`), `0o`/`0x` integer literals, `os.{pid, chmod}`, and `mora-pkg-v1` registry dependencies with SHA-256 cache/lockfile verification.

@@ -1,0 +1,7 @@
+import "../src/quickjs.mr"
+
+test "wrap_decipher_call formats safe JS invocation" {
+    let script = wrap_decipher_call("(s) => s.split('').reverse().join('')", "abc\"123")
+    assert(str.contains(script, "const _fn = (s) =>"))
+    assert(str.contains(script, "console.log(_fn(\"abc\\\"123\"));"))
+}

@@ -1,0 +1,4 @@
+[package]
+name = "mora-quickjs"
+version = "0.6.0"
+entry = "src/quickjs.mr"

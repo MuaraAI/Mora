@@ -314,6 +314,30 @@
       "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/graph/mora.toml",
       "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/graph/src/graph.mr",
       "description": "Pure-Mora property graph, neighborhood traversal, BFS, and reverse impact analysis."
+    },
+    {
+      "name": "mora-quickjs",
+      "version": "0.6.0",
+      "path": "packages/quickjs",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/quickjs/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/quickjs/src/quickjs.mr",
+      "description": "QuickJS C-ABI FFI bindings and JS challenge evaluation helper (--native --link quickjs)."
+    },
+    {
+      "name": "mora-hls",
+      "version": "0.6.0",
+      "path": "packages/hls",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/hls/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/hls/src/hls.mr",
+      "description": "Pure-Mora HLS (.m3u8) master/media playlist parser, chunked range planner, and progress formatter."
+    },
+    {
+      "name": "mora-tls-impersonate",
+      "version": "0.6.0",
+      "path": "packages/tls-impersonate",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/tls-impersonate/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/tls-impersonate/src/tls_impersonate.mr",
+      "description": "libcurl-impersonate C-ABI FFI bindings and browser TLS profile presets."
     }
   ],
   "compiler": {

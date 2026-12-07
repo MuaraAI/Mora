@@ -1,0 +1,4 @@
+[package]
+name = "mora-tls-impersonate"
+version = "0.6.0"
+entry = "src/tls_impersonate.mr"
