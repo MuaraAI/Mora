@@ -392,10 +392,19 @@ impl LspServer {
         if let (Some(src), Ok(checked)) = self.analyze_uri(uri) {
             let mline = merged_line_for_uri(&src, uri, line0 as usize);
             if let Some(ty) = checked.ident_types.get(&(mline, start_col)) {
+                let mut md = format!("```mora\n{}: {}\n```", ident, ty);
+                if let Type::Tensor(dims) = ty {
+                    let dim_strs: Vec<String> = dims.iter().map(|d| d.to_string()).collect();
+                    md.push_str(&format!(
+                        "\n\n**Tensor Shape:** `[{}]` (rank {}, dtype `f32`, status: `Shape Valid`)",
+                        dim_strs.join(", "),
+                        dims.len()
+                    ));
+                }
                 return json!({
                     "contents": {
                         "kind": "markdown",
-                        "value": format!("```mora\n{}: {}\n```", ident, ty),
+                        "value": md,
                     }
                 });
             }

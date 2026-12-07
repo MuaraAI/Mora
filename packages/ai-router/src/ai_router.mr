@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/ai-router: Pure-Mora LLM Provider Router, Capability-Aware Fallback,
+// Error Taxonomy, Circuit Breaker, Budget Guard & Fail-Open Context Middleware.
+
+schema ModelCapabilities {
+    streaming: bool
+    tools: bool
+    structured_output: bool
+    embeddings: bool
+    vision: bool
+    max_context: i64
+}
+
+schema ModelEntry {
+    alias: str
+    provider: str
+    model_id: str
+    base_url: str
+    api_key_env: str
+    input_cost_per_1k: f32
+    output_cost_per_1k: f32
+    caps: ModelCapabilities
+}
+
+schema RoutePolicy {
+    name: str
+    primary_alias: str
+    fallback_aliases: list[str]
+    max_attempts: i64
+    base_backoff_ms: i64
+    timeout_ms: i64
+    require_tools: bool
+    require_structured: bool
+    require_streaming: bool
+    require_embeddings: bool
+}
+
+schema RouterError {
+    category: str
+    status: i64
+    message: str
+    retry_after_ms: i64
+    retryable: bool
+    allow_fallback: bool
+}
+
+schema CircuitState {
+    provider: str
+    failures: i64
+    open_until_ms: i64
+}
+
+schema BudgetGuard {
+    daily_limit_usd: f32
+    spent_usd: f32
+    total_prompt_tokens: i64
+    total_completion_tokens: i64
+    total_requests: i64
+}
+
+schema RequestEvent {
+    route: str
+    selected_alias: str
+    provider: str
+    model_id: str
+    attempts: i64
+    fallback_reason: str
+    prompt_tokens: i64
+    completion_tokens: i64
+    estimated_cost_usd: f32
+    ok: bool
+    error_category: str
+}
+
+// Classify HTTP status / error message into a deterministic LLM error taxonomy.
+fn classify_llm_error(status: i64, message: str, retry_after_ms: i64) -> RouterError {
+    if status == 429 {
+        var wait_ms = retry_after_ms
+        if wait_ms <= 0 {
+            wait_ms = 1000
+        }
+        return RouterError {
+            category: "rate_limited",
+            status: status,
+            message: message,
+            retry_after_ms: wait_ms,
+            retryable: true,
+            allow_fallback: true
+        }
+    }
+    if status == 402 {
+        return RouterError {
+            category: "quota_exhausted",
+            status: status,
+            message: message,
+            retry_after_ms: 0,
+            retryable: false,
+            allow_fallback: true
+        }
+    }
+    if status == 401 || status == 403 {
+        return RouterError {
+            category: "auth_failure",
+            status: status,
+            message: message,
+            retry_after_ms: 0,
+            retryable: false,
+            allow_fallback: false
+        }
+    }
+    if status == 400 || status == 422 {
+        return RouterError {
+            category: "invalid_request",
+            status: status,
+            message: message,
+            retry_after_ms: 0,
+            retryable: false,
+            allow_fallback: false
+        }
+    }
+    if status == 404 || str.contains(str.lower(message), "model_not_found") {
+        return RouterError {
+            category: "model_unavailable",
+            status: status,
+            message: message,
+            retry_after_ms: 0,
+            retryable: false,
+            allow_fallback: true
+        }
+    }
+    if status == 408 || status == 504 || str.contains(str.lower(message), "timeout") {
+        return RouterError {
+            category: "network_timeout",
+            status: status,
+            message: message,
+            retry_after_ms: 500,
+            retryable: true,
+            allow_fallback: true
+        }
+    }
+    if status >= 500 && status < 600 {
+        return RouterError {
+            category: "transient_server",
+            status: status,
+            message: message,
+            retry_after_ms: 500,
+            retryable: true,
+            allow_fallback: true
+        }
+    }
+    return RouterError {
+        category: "unknown",
+        status: status,
+        message: message,
+        retry_after_ms: 0,
+        retryable: false,
+        allow_fallback: true
+    }
+}
+
+// Verify that a candidate model satisfies all required route capabilities.
+fn supports_route(entry: ModelEntry, policy: RoutePolicy) -> bool {
+    if policy.require_tools && !entry.caps.tools {
+        return false
+    }
+    if policy.require_structured && !entry.caps.structured_output {
+        return false
+    }
+    if policy.require_streaming && !entry.caps.streaming {
+        return false
+    }
+    if policy.require_embeddings && !entry.caps.embeddings {
+        return false
+    }
+    return true
+}
+
+// Compute bounded exponential backoff with deterministic jitter.
+fn compute_backoff_ms(base_ms: i64, attempt: i64, retry_after_ms: i64) -> i64 {
+    if retry_after_ms > 0 {
+        return retry_after_ms
+    }
+    var delay = base_ms
+    var i = 0
+    while i < attempt {
+        delay = delay * 2
+        i = i + 1
+    }
+    if delay > 30000 {
+        delay = 30000
+    }
+    let jitter = (attempt * 73 + 37) % 250
+    return delay + jitter
+}
+
+// Check if a provider circuit breaker is currently open.
+fn is_circuit_open(circuits: list[CircuitState], provider: str, now_ms: i64) -> bool {
+    for c in circuits {
+        if c.provider == provider {
+            return c.open_until_ms > now_ms
+        }
+    }
+    return false
+}
+
+// Record a provider failure and open circuit after threshold failures.
+fn record_circuit_failure(circuits: list[CircuitState], provider: str, now_ms: i64, threshold: i64, cooldown_ms: i64) -> list[CircuitState] {
+    var out: list[CircuitState] = []
+    var found = false
+    for c in circuits {
+        if c.provider == provider {
+            found = true
+            let next_fail = c.failures + 1
+            var until = c.open_until_ms
+            if next_fail >= threshold {
+                until = now_ms + cooldown_ms
+            }
+            out.push(CircuitState { provider: provider, failures: next_fail, open_until_ms: until })
+        } else {
+            out.push(c)
+        }
+    }
+    if !found {
+        var until = 0
+        if threshold <= 1 {
+            until = now_ms + cooldown_ms
+        }
+        out.push(CircuitState { provider: provider, failures: 1, open_until_ms: until })
+    }
+    return out
+}
+
+// Reset provider circuit on success.
+fn record_circuit_success(circuits: list[CircuitState], provider: str) -> list[CircuitState] {
+    var out: list[CircuitState] = []
+    for c in circuits {
+        if c.provider == provider {
+            out.push(CircuitState { provider: provider, failures: 0, open_until_ms: 0 })
+        } else {
+            out.push(c)
+        }
+    }
+    return out
+}
+
+// Select ordered candidate models for a route, filtering by capability and circuit state.
+fn select_candidates(catalog: list[ModelEntry], policy: RoutePolicy, circuits: list[CircuitState], now_ms: i64) -> list[ModelEntry] {
+    var wanted: list[str] = [policy.primary_alias]
+    for fb in policy.fallback_aliases {
+        wanted.push(fb)
+    }
+    var selected: list[ModelEntry] = []
+    for alias in wanted {
+        for entry in catalog {
+            if entry.alias == alias {
+                if supports_route(entry, policy) && !is_circuit_open(circuits, entry.provider, now_ms) {
+                    selected.push(entry)
+                }
+            }
+        }
+    }
+    return selected
+}
+
+// Estimate request cost in USD from token counts.
+fn estimate_cost_usd(entry: ModelEntry, prompt_tokens: i64, completion_tokens: i64) -> f32 {
+    let in_cost = (float(prompt_tokens) / 1000.0) * entry.input_cost_per_1k
+    let out_cost = (float(completion_tokens) / 1000.0) * entry.output_cost_per_1k
+    return in_cost + out_cost
+}
+
+// Check if budget allows another request.
+fn budget_allows(guard: BudgetGuard) -> bool {
+    if guard.daily_limit_usd <= 0.0 {
+        return true
+    }
+    return guard.spent_usd < guard.daily_limit_usd
+}
+
+// Update budget guard with usage from a completed request.
+fn record_usage(guard: BudgetGuard, entry: ModelEntry, prompt_tokens: i64, completion_tokens: i64) -> BudgetGuard {
+    let cost = estimate_cost_usd(entry, prompt_tokens, completion_tokens)
+    return BudgetGuard {
+        daily_limit_usd: guard.daily_limit_usd,
+        spent_usd: guard.spent_usd + cost,
+        total_prompt_tokens: guard.total_prompt_tokens + prompt_tokens,
+        total_completion_tokens: guard.total_completion_tokens + completion_tokens,
+        total_requests: guard.total_requests + 1
+    }
+}
+
+// Redact sensitive API keys/tokens from log strings.
+fn redact_secret(raw: str) -> str {
+    if len(raw) <= 8 {
+        return "***"
+    }
+    return str.slice(raw, 0, 4) + "***" + str.slice(raw, len(raw) - 2, len(raw))
+}
+
+// Fail-open tool-output compression middleware: trims redundant lines while preserving
+// head/tail context and never returning a string larger than the original.
+fn compress_tool_output(raw: str, max_lines: i64, enabled: bool) -> str {
+    if !enabled || max_lines <= 0 {
+        return raw
+    }
+    let lines = str.split(raw, "\n")
+    if len(lines) <= max_lines {
+        return raw
+    }
+    let head_count = max_lines / 2
+    let tail_count = max_lines - head_count
+    var out = ""
+    var i = 0
+    while i < head_count {
+        out = out + lines[i] + "\n"
+        i = i + 1
+    }
+    let omitted = len(lines) - head_count - tail_count
+    out = out + "... [" + str(omitted) + " lines omitted] ...\n"
+    var j = len(lines) - tail_count
+    while j < len(lines) {
+        out = out + lines[j]
+        if j + 1 < len(lines) {
+            out = out + "\n"
+        }
+        j = j + 1
+    }
+    if len(out) >= len(raw) {
+        return raw
+    }
+    return out
+}
