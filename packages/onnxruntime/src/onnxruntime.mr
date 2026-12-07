@@ -1,0 +1,135 @@
+trait InferenceBackend {
+    fn backend_name(self) -> str
+    fn is_loaded(self) -> bool
+}
+
+schema OrtTensorSpec {
+    name: str
+    shape: list[i64]
+    dtype: str
+}
+
+schema OrtTensorData {
+    name: str
+    shape: list[i64]
+    data: list[f32]
+}
+
+schema OrtSession {
+    model_path: str
+    api_version: i64
+    env_ptr: Ptr
+    session_ptr: Ptr
+    inputs: list[OrtTensorSpec]
+    outputs: list[OrtTensorSpec]
+}
+
+fn ort_session_new(model_path: str, api_version: i64) -> OrtSession {
+    let ins: list[OrtTensorSpec] = []
+    let outs: list[OrtTensorSpec] = []
+    return OrtSession {
+        model_path: model_path,
+        api_version: api_version,
+        env_ptr: ptr.null(),
+        session_ptr: ptr.null(),
+        inputs: ins,
+        outputs: outs
+    }
+}
+
+fn ort_session_with_ptrs(model_path: str, api_version: i64, env_ptr: Ptr, session_ptr: Ptr) -> OrtSession {
+    let ins: list[OrtTensorSpec] = []
+    let outs: list[OrtTensorSpec] = []
+    return OrtSession {
+        model_path: model_path,
+        api_version: api_version,
+        env_ptr: env_ptr,
+        session_ptr: session_ptr,
+        inputs: ins,
+        outputs: outs
+    }
+}
+
+impl InferenceBackend for OrtSession {
+    fn backend_name(self) -> str {
+        return "onnxruntime-v" + str(self.api_version)
+    }
+
+    fn is_loaded(self) -> bool {
+        return !ptr.is_null(self.session_ptr)
+    }
+}
+
+fn describe_backend[B: InferenceBackend](b: B) -> str {
+    var state = "unloaded"
+    if b.is_loaded() {
+        state = "loaded"
+    }
+    return b.backend_name() + ":" + state
+}
+
+fn ort_tensor_numel(shape: list[i64]) -> i64 {
+    if shape.len() == 0 {
+        return 0
+    }
+    var acc = 1
+    for d in shape {
+        acc = acc * d
+    }
+    return acc
+}
+
+fn ort_tensor_to_bytes(t: OrtTensorData) -> Bytes {
+    var out = bytes.alloc(0)
+    for v in t.data {
+        out = out + bytes.write_f32_le(v)
+    }
+    return out
+}
+
+fn ort_bytes_to_tensor(name: str, shape: list[i64], raw: Bytes) -> Result[OrtTensorData, str] {
+    let expected = ort_tensor_numel(shape)
+    if raw.len() != expected * 4 {
+        return Err("tensor byte length mismatch: expected " + str(expected * 4) + ", got " + str(raw.len()))
+    }
+    var vals: list[f32] = []
+    for i in 0..expected {
+        vals.push(bytes.read_f32_le(raw, i * 4))
+    }
+    return Ok(OrtTensorData { name: name, shape: shape, data: vals })
+}
+
+fn ort_tensor_data_ptr(raw: Bytes) -> Ptr {
+    return raw.as_ptr()
+}
+
+impl OrtSession {
+    fn add_input(var self, name: str, shape: list[i64], dtype: str) {
+        self.inputs.push(OrtTensorSpec { name: name, shape: shape, dtype: dtype })
+    }
+
+    fn add_output(var self, name: str, shape: list[i64], dtype: str) {
+        self.outputs.push(OrtTensorSpec { name: name, shape: shape, dtype: dtype })
+    }
+
+    fn validate_input(self, t: OrtTensorData) -> Result[bool, str] {
+        for spec in self.inputs {
+            if spec.name == t.name {
+                if spec.shape.len() != t.shape.len() {
+                    return Err("rank mismatch for input " + t.name)
+                }
+                for i in 0..spec.shape.len() {
+                    if spec.shape[i] > 0 && spec.shape[i] != t.shape[i] {
+                        return Err("dim mismatch at " + str(i) + " for input " + t.name)
+                    }
+                }
+                let expected = ort_tensor_numel(t.shape)
+                if t.data.len() != expected {
+                    return Err("element count mismatch for input " + t.name)
+                }
+                return Ok(true)
+            }
+        }
+        return Err("unknown input tensor: " + t.name)
+    }
+}

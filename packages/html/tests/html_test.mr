@@ -1,0 +1,34 @@
+import "../src/html.mr"
+
+test "html parse entities void tags and css selectors" {
+    let raw = "<!DOCTYPE html><html><body><!-- comment --><div id=\"main\" class=\"card primary\"><h1 class=\"title\">Hello &amp; Welcome</h1><p data-role=\"lead\">Mora <b>HTML</b></p><img src=\"logo.png\" alt=\"Mora\"/><a href=\"https://mora.dev\">Link</a></div></body></html>"
+    let doc = html_parse(raw)
+
+    let h1_id = match doc.select_first("div#main > h1.title") {
+        Some(id) => id
+        None => -1
+    }
+    assert(h1_id > 0)
+    assert_eq(doc.text_content(h1_id), "Hello & Welcome")
+
+    let p_id = match doc.select_first(".card [data-role=\"lead\"]") {
+        Some(id) => id
+        None => -1
+    }
+    assert(p_id > 0)
+    assert_eq(doc.text_content(p_id), "Mora HTML")
+
+    let img_id = match doc.select_first("img[alt]") {
+        Some(id) => id
+        None => -1
+    }
+    assert(img_id > 0)
+    let src_val = match doc.attr(img_id, "src") {
+        Some(v) => v
+        None => ""
+    }
+    assert_eq(src_val, "logo.png")
+
+    let cards = doc.select("div.card.primary")
+    assert_eq(cards.len(), 1)
+}
