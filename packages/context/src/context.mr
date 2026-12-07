@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/context: Pure-Mora Context Optimization Engine
+// (Content Detection, Fail-Open Log/Diff Compressors, & CCR Reference IDs).
+
+schema ContextResult {
+    content_type: str
+    output: str
+    original_len: i64
+    compressed_len: i64
+    ccr_id: str
+}
+
+fn detect_content_type(raw: str) -> str {
+    let trimmed = str.trim(raw)
+    if str.starts_with(trimmed, "{") || str.starts_with(trimmed, "[") {
+        return "json"
+    }
+    if str.contains(raw, "diff --git ") || (str.contains(raw, "--- ") && str.contains(raw, "+++ ") && str.contains(raw, "@@ ")) {
+        return "diff"
+    }
+    let lower = str.lower(raw)
+    if str.contains(lower, "error") || str.contains(lower, "warn") || str.contains(lower, "panic") || str.contains(lower, "traceback") {
+        return "log"
+    }
+    return "text"
+}
+
+fn is_important_log_line(line: str) -> bool {
+    let lower = str.lower(line)
+    return str.contains(lower, "error") || str.contains(lower, "warn") || str.contains(lower, "panic") || str.contains(lower, "fail") || str.contains(lower, "exception")
+}
+
+// Fail-open log compressor: keeps head, important error/warn lines, and tail.
+fn compress_log(raw: str, max_lines: i64) -> str {
+    if max_lines <= 0 {
+        return raw
+    }
+    let lines = str.split(raw, "\n")
+    if len(lines) <= max_lines {
+        return raw
+    }
+    var kept: list[str] = []
+    var i = 0
+    while i < len(lines) {
+        let line = lines[i]
+        if i < 2 || i >= len(lines) - 2 || is_important_log_line(line) {
+            kept.push(line)
+        }
+        i = i + 1
+    }
+    if len(kept) >= len(lines) {
+        return raw
+    }
+    let out = str.join(kept, "\n")
+    if len(out) >= len(raw) {
+        return raw
+    }
+    return out
+}
+
+// Fail-open diff compressor: preserves file/hunk headers and +/- changed lines.
+fn compress_diff(raw: str, max_lines: i64) -> str {
+    if max_lines <= 0 {
+        return raw
+    }
+    let lines = str.split(raw, "\n")
+    if len(lines) <= max_lines {
+        return raw
+    }
+    var kept: list[str] = []
+    for line in lines {
+        if str.starts_with(line, "diff ") || str.starts_with(line, "--- ") || str.starts_with(line, "+++ ") || str.starts_with(line, "@@ ") || str.starts_with(line, "+") || str.starts_with(line, "-") {
+            kept.push(line)
+        }
+    }
+    if len(kept) == 0 || len(kept) >= len(lines) {
+        return raw
+    }
+    let out = str.join(kept, "\n")
+    if len(out) >= len(raw) {
+        return raw
+    }
+    return out
+}
+
+fn optimize_context(raw: str, max_lines: i64) -> ContextResult {
+    let ctype = detect_content_type(raw)
+    let ccr_id = str.slice(crypto.sha256(raw), 0, 16)
+    var out = raw
+    if ctype == "log" {
+        out = compress_log(raw, max_lines)
+    } else if ctype == "diff" {
+        out = compress_diff(raw, max_lines)
+    }
+    return ContextResult {
+        content_type: ctype,
+        output: out,
+        original_len: len(raw),
+        compressed_len: len(out),
+        ccr_id: ccr_id
+    }
+}

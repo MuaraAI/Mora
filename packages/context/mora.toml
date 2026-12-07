@@ -1,0 +1,4 @@
+[package]
+name = "mora-context"
+version = "0.6.0"
+entry = "src/context.mr"

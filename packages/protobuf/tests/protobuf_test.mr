@@ -1,0 +1,28 @@
+import "../src/protobuf.mr"
+
+test "varint and zigzag roundtrip" {
+    let v0 = varint_encode(0)
+    assert_eq(v0.len(), 1)
+    assert_eq(varint_decode(v0, 0).value, 0)
+
+    let v300 = varint_encode(300)
+    let d300 = varint_decode(v300, 0)
+    assert(d300.ok)
+    assert_eq(d300.value, 300)
+
+    assert_eq(zigzag_encode(-1), 1)
+    assert_eq(zigzag_encode(1), 2)
+    assert_eq(zigzag_decode(zigzag_encode(-42)), -42)
+}
+
+test "protobuf multi-field message encode and decode" {
+    let msg = encode_varint_field(1, 150) + encode_string_field(2, "mora-proto")
+    let fields = decode_fields(msg)
+    assert_eq(fields.len(), 2)
+    assert_eq(fields[0].field_number, 1)
+    assert_eq(fields[0].wire_type, 0)
+    assert_eq(fields[0].varint_val, 150)
+    assert_eq(fields[1].field_number, 2)
+    assert_eq(fields[1].wire_type, 2)
+    assert_eq(fields[1].data.to_str(), "mora-proto")
+}

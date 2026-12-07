@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/graph: Pure-Mora Property Graph, Neighborhood Traversal, BFS & Impact Analysis.
+
+schema GraphNode {
+    id: str
+    kind: str
+    label: str
+}
+
+schema GraphEdge {
+    from_id: str
+    to_id: str
+    relation: str
+}
+
+schema PropertyGraph {
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
+}
+
+fn graph_new() -> PropertyGraph {
+    let ns: list[GraphNode] = []
+    let es: list[GraphEdge] = []
+    return PropertyGraph { nodes: ns, edges: es }
+}
+
+fn graph_add_node(g: PropertyGraph, id: str, kind: str, label: str) -> PropertyGraph {
+    var nodes = g.nodes
+    nodes.push(GraphNode { id: id, kind: kind, label: label })
+    return PropertyGraph { nodes: nodes, edges: g.edges }
+}
+
+fn graph_add_edge(g: PropertyGraph, from_id: str, to_id: str, relation: str) -> PropertyGraph {
+    var edges = g.edges
+    edges.push(GraphEdge { from_id: from_id, to_id: to_id, relation: relation })
+    return PropertyGraph { nodes: g.nodes, edges: edges }
+}
+
+fn list_has_str(xs: list[str], target: str) -> bool {
+    for x in xs {
+        if x == target {
+            return true
+        }
+    }
+    return false
+}
+
+fn graph_neighbors(g: PropertyGraph, id: str) -> list[str] {
+    var out: list[str] = []
+    for e in g.edges {
+        if e.from_id == id && !list_has_str(out, e.to_id) {
+            out.push(e.to_id)
+        }
+    }
+    return out
+}
+
+// Reverse edges: nodes that depend on `id` (e.to_id == id).
+fn graph_dependents(g: PropertyGraph, id: str) -> list[str] {
+    var out: list[str] = []
+    for e in g.edges {
+        if e.to_id == id && !list_has_str(out, e.from_id) {
+            out.push(e.from_id)
+        }
+    }
+    return out
+}
+
+fn graph_bfs(g: PropertyGraph, start_id: str, max_depth: i64) -> list[str] {
+    var visited: list[str] = [start_id]
+    var frontier: list[str] = [start_id]
+    var depth = 0
+    while depth < max_depth && len(frontier) > 0 {
+        var next_frontier: list[str] = []
+        for cur in frontier {
+            let nbrs = graph_neighbors(g, cur)
+            for nb in nbrs {
+                if !list_has_str(visited, nb) {
+                    visited.push(nb)
+                    next_frontier.push(nb)
+                }
+            }
+        }
+        frontier = next_frontier
+        depth = depth + 1
+    }
+    return visited
+}
+
+// Reverse BFS returning all upstream dependents impacted by changing `target_id`.
+fn graph_impact_analysis(g: PropertyGraph, target_id: str, max_depth: i64) -> list[str] {
+    var visited: list[str] = [target_id]
+    var impacted: list[str] = []
+    var frontier: list[str] = [target_id]
+    var depth = 0
+    while depth < max_depth && len(frontier) > 0 {
+        var next_frontier: list[str] = []
+        for cur in frontier {
+            let deps = graph_dependents(g, cur)
+            for d in deps {
+                if !list_has_str(visited, d) {
+                    visited.push(d)
+                    impacted.push(d)
+                    next_frontier.push(d)
+                }
+            }
+        }
+        frontier = next_frontier
+        depth = depth + 1
+    }
+    return impacted
+}
