@@ -122,6 +122,9 @@ pub enum Command {
         /// Emit native Windows x86-64 PE64 executable directly (Zero GCC / Zero LLVM)
         #[arg(long = "x64")]
         direct_x64: bool,
+        /// Compile to WebAssembly (via emcc / clang wasm32-wasi / MORA_WASM_CC, or C99 with --emit-c)
+        #[arg(long)]
+        wasm: bool,
         /// Build a Windows GUI subsystem executable (-mwindows / /SUBSYSTEM:WINDOWS, no console window)
         #[arg(long)]
         gui: bool,
@@ -835,6 +838,7 @@ fn execute_clap_cli() -> ExitCode {
             pure,
             no_cache,
             direct_x64,
+            wasm,
             gui,
             timings,
             emit_header,
@@ -864,7 +868,72 @@ fn execute_clap_cli() -> ExitCode {
                     || gpu.is_some()
                     || emit_gpu.is_some());
             let mut store_hit: Option<StoreHit> = None;
-            let res: Result<usize, BuildError> = if use_native {
+            let res: Result<usize, BuildError> = if wasm {
+                let mut wasm_opts = NativeBuildOptions {
+                    emit_c_only: true,
+                    portable: true,
+                    pure_imports: pure,
+                    no_cache,
+                    ..Default::default()
+                };
+                if emit_c {
+                    compile_native_with_report(&file, &output, &wasm_opts).map(|hit| {
+                        store_hit = hit;
+                        0
+                    })
+                } else {
+                    let tmp_c = std::env::temp_dir().join(format!(
+                        "mora_wasm_{}.c",
+                        std::process::id()
+                    ));
+                    wasm_opts.emit_c_only = true;
+                    compile_native_with_report(&file, &tmp_c, &wasm_opts).and_then(|hit| {
+                        store_hit = hit;
+                        let custom_cc = std::env::var("MORA_WASM_CC").ok().filter(|s| !s.is_empty());
+                        let status = if let Some(cc) = custom_cc {
+                            std::process::Command::new(&cc)
+                                .arg(&tmp_c)
+                                .arg("-O3")
+                                .arg("-std=c99")
+                                .arg("-o")
+                                .arg(&output)
+                                .arg("-lm")
+                                .status()
+                        } else if let Ok(st) = std::process::Command::new("emcc")
+                            .arg(&tmp_c)
+                            .arg("-O3")
+                            .arg("-std=c99")
+                            .arg("-o")
+                            .arg(&output)
+                            .arg("-lm")
+                            .status()
+                        {
+                            Ok(st)
+                        } else {
+                            std::process::Command::new("clang")
+                                .arg("--target=wasm32-wasi")
+                                .arg(&tmp_c)
+                                .arg("-O3")
+                                .arg("-std=c99")
+                                .arg("-o")
+                                .arg(&output)
+                                .arg("-lm")
+                                .status()
+                        };
+                        let _ = fs::remove_file(&tmp_c);
+                        match status {
+                            Ok(st) if st.success() => Ok(0),
+                            Ok(st) => Err(BuildError::Io(format!(
+                                "kompilasi WebAssembly gagal (exit {:?})",
+                                st.code()
+                            ))),
+                            Err(_) => Err(BuildError::Io(
+                                "compiler WebAssembly tidak ditemukan (`emcc`, `clang --target=wasm32-wasi`, atau `MORA_WASM_CC`); gunakan `--wasm --emit-c` untuk menghasilkan C99 siap-WASM".to_string(),
+                            )),
+                        }
+                    })
+                }
+            } else if use_native {
                 if slim || runtime_bin.is_some() {
                     Err(BuildError::Io(
                         "`--slim` dan `--runtime` hanya berlaku untuk bundle runtime `mora-rt`, bukan mode `--native`/`--shared`".to_string(),

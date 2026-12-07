@@ -1,0 +1,17 @@
+import "../src/webview.mr"
+
+test "webview config, html_document, and js_bridge_call" {
+    let cfg = default_webview_config("Mora Studio")
+    assert_eq(cfg.title, "Mora Studio")
+    assert_eq(cfg.width, 1024)
+    assert_eq(cfg.height, 720)
+    assert(cfg.resizable)
+
+    let doc = html_document("App", "<h1>Hello</h1>", "body{margin:0;}")
+    assert(str.contains(doc, "<title>App</title>"))
+    assert(str.contains(doc, "<h1>Hello</h1>"))
+    assert(str.contains(doc, "body{margin:0;}"))
+
+    let call = js_bridge_call("onEvent", "{\"ok\":true}")
+    assert_eq(call, "window.onEvent({\"ok\":true});")
+}

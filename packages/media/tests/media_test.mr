@@ -81,3 +81,26 @@ test "media non-destructive timeline" {
     assert(tl.remove_clip("c1"))
     assert_eq(tl.clips.len(), 1)
 }
+
+test "media chw f32 tensor roundtrip and grayscale" {
+    var img = image_new(2, 1, 255, 0, 0)
+    img = image_set_pixel(img, 1, 0, 0, 255, 0)
+    let chw = image_to_f32_chw(img)
+    assert_eq(chw.len(), 6)
+    // Channel R: pixel 0 = 1.0, pixel 1 = 0.0
+    assert(chw[0] > 0.99)
+    assert(chw[1] < 0.01)
+    // Channel G: pixel 0 = 0.0, pixel 1 = 1.0
+    assert(chw[2] < 0.01)
+    assert(chw[3] > 0.99)
+
+    let rt = f32_chw_to_image(chw, 2, 1)
+    assert_eq(image_get_pixel(rt, 0, 0)[0], 255)
+    assert_eq(image_get_pixel(rt, 1, 0)[1], 255)
+
+    let gray = image_grayscale(img)
+    let g0 = image_get_pixel(gray, 0, 0)
+    assert_eq(g0[0], g0[1])
+    assert_eq(g0[1], g0[2])
+    assert(g0[0] > 70 && g0[0] < 85)
+}

@@ -149,3 +149,57 @@ fn image_to_f32_list(img: ImageRgb) -> list[f32] {
     }
     return out
 }
+
+// Convert HWC ImageRgb into planar CHW [3, H, W] normalized f32 list [0.0, 1.0].
+fn image_to_f32_chw(img: ImageRgb) -> list[f32] {
+    let hw = img.width * img.height
+    var out: list[f32] = []
+    for c in 0..3 {
+        var idx = 0
+        while idx < hw {
+            let v = float(bytes.read_u8(img.data, idx * 3 + c)) / 255.0
+            out.push(v)
+            idx = idx + 1
+        }
+    }
+    return out
+}
+
+// Convert planar CHW [3, H, W] normalized f32 list back to ImageRgb (clamped 0..255).
+fn f32_chw_to_image(data: list[f32], width: i64, height: i64) -> ImageRgb {
+    let hw = width * height
+    var buf = bytes.alloc(hw * 3)
+    for idx in 0..hw {
+        for c in 0..3 {
+            var v = int(data[c * hw + idx] * 255.0 + 0.5)
+            if v < 0 {
+                v = 0
+            }
+            if v > 255 {
+                v = 255
+            }
+            buf.set(idx * 3 + c, v)
+        }
+    }
+    return ImageRgb { width: width, height: height, data: buf }
+}
+
+// Convert RGB image to Rec. 601 grayscale (replicated across R, G, B).
+fn image_grayscale(img: ImageRgb) -> ImageRgb {
+    let hw = img.width * img.height
+    var buf = bytes.alloc(hw * 3)
+    for idx in 0..hw {
+        let off = idx * 3
+        let r = float(bytes.read_u8(img.data, off))
+        let g = float(bytes.read_u8(img.data, off + 1))
+        let b = float(bytes.read_u8(img.data, off + 2))
+        var y = int(0.299 * r + 0.587 * g + 0.114 * b + 0.5)
+        if y > 255 {
+            y = 255
+        }
+        buf.set(off, y)
+        buf.set(off + 1, y)
+        buf.set(off + 2, y)
+    }
+    return ImageRgb { width: img.width, height: img.height, data: buf }
+}
