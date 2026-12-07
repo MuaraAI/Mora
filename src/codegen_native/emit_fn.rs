@@ -809,6 +809,20 @@ pub(super) fn emit_fn(
                         dst.0, args[0].0
                     );
                 }
+                StrOpKind::ToUtf16Bytes => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_str_to_utf16_bytes(r{});",
+                        dst.0, args[0].0
+                    );
+                }
+                StrOpKind::FromUtf16Bytes => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_str_from_utf16_bytes(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
+                    );
+                }
             },
             IrInstr::MapNew {
                 dst,

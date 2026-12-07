@@ -526,6 +526,8 @@ pub enum StrOpKind {
     Join,
     ByteAt,
     FromByte,
+    ToUtf16Bytes,
+    FromUtf16Bytes,
 }
 
 impl fmt::Display for StrOpKind {
@@ -543,6 +545,8 @@ impl fmt::Display for StrOpKind {
             StrOpKind::Join => write!(f, "JOIN"),
             StrOpKind::ByteAt => write!(f, "BYTE_AT"),
             StrOpKind::FromByte => write!(f, "FROM_BYTE"),
+            StrOpKind::ToUtf16Bytes => write!(f, "TO_UTF16_BYTES"),
+            StrOpKind::FromUtf16Bytes => write!(f, "FROM_UTF16_BYTES"),
         }
     }
 }
@@ -575,6 +579,12 @@ pub enum FfiOpKind {
     DlClose,
     BytesPtr,
     BytesFromPtr,
+    Alloc,
+    Free,
+    ReadI64,
+    WriteI64,
+    ReadPtr,
+    WritePtr,
 }
 
 impl fmt::Display for FfiOpKind {
@@ -589,6 +599,12 @@ impl fmt::Display for FfiOpKind {
             FfiOpKind::DlClose => write!(f, "DLCLOSE"),
             FfiOpKind::BytesPtr => write!(f, "BYTES_PTR"),
             FfiOpKind::BytesFromPtr => write!(f, "BYTES_FROM_PTR"),
+            FfiOpKind::Alloc => write!(f, "ALLOC"),
+            FfiOpKind::Free => write!(f, "FREE"),
+            FfiOpKind::ReadI64 => write!(f, "READ_I64"),
+            FfiOpKind::WriteI64 => write!(f, "WRITE_I64"),
+            FfiOpKind::ReadPtr => write!(f, "READ_PTR"),
+            FfiOpKind::WritePtr => write!(f, "WRITE_PTR"),
         }
     }
 }
@@ -1410,6 +1426,7 @@ pub enum IrInstr {
         op: FfiOpKind,
         arg: Option<Reg>,
         arg2: Option<Reg>,
+        arg3: Option<Reg>,
     },
     FfiCallback {
         dst: Reg,

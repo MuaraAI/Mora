@@ -88,6 +88,8 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "join"
                     | "byte_at"
                     | "from_byte"
+                    | "to_utf16_bytes"
+                    | "from_utf16_bytes"
             )
             | ("os", "args" | "exit" | "pid" | "chmod")
             | ("chan", "new")
@@ -112,7 +114,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
             | ("regex", "is_match" | "match" | "find" | "find_all" | "replace" | "captures")
             | ("gzip", "compress" | "decompress")
             | ("zip", "create" | "extract" | "list")
-            | ("ffi", "null" | "is_null" | "to_int" | "from_int" | "dlopen" | "dlsym" | "dlclose" | "bytes_ptr" | "bytes_from_ptr" | "callback")
+            | ("ffi", "null" | "is_null" | "to_int" | "from_int" | "dlopen" | "dlsym" | "dlclose" | "bytes_ptr" | "bytes_from_ptr" | "alloc" | "free" | "read_i64" | "write_i64" | "read_ptr" | "write_ptr" | "callback")
             | ("autograd", "reset" | "track" | "detach" | "backward" | "grad")
             | ("py", "eval" | "call")
     )
@@ -1230,6 +1232,33 @@ pub(super) fn call_namespace_sync(
             };
             Some(Ok(Value::Str(Rc::new(text.trim().to_string()))))
         }
+        ("str", "to_utf16_bytes") => {
+            let Value::Str(text) = &args[0] else {
+                return Some(Err(RuntimeError::new("runtime", "argumen str.to_utf16_bytes harus str").with_span(span)));
+            };
+            let mut out = Vec::with_capacity((text.len() + 1) * 2);
+            for u in text.encode_utf16() {
+                out.extend_from_slice(&u.to_le_bytes());
+            }
+            out.extend_from_slice(&0u16.to_le_bytes());
+            Some(Ok(Value::Bytes(Rc::new(out))))
+        }
+        ("str", "from_utf16_bytes") => {
+            let Value::Bytes(b) = &args[0] else {
+                return Some(Err(RuntimeError::new("runtime", "argumen str.from_utf16_bytes harus Bytes").with_span(span)));
+            };
+            let mut units = Vec::with_capacity(b.len() / 2);
+            let mut i = 0;
+            while i + 1 < b.len() {
+                let u = u16::from_le_bytes([b[i], b[i + 1]]);
+                if u == 0 {
+                    break;
+                }
+                units.push(u);
+                i += 2;
+            }
+            Some(Ok(Value::Str(Rc::new(String::from_utf16_lossy(&units)))))
+        }
         ("str", "replace") => {
             let (Value::Str(text), Value::Str(from), Value::Str(to)) =
                 (&args[0], &args[1], &args[2])
@@ -2341,6 +2370,85 @@ pub(super) fn call_namespace_sync(
                 let slice = unsafe { std::slice::from_raw_parts(*ptr as *const u8, *len as usize) };
                 Some(Ok(Value::Bytes(Rc::new(slice.to_vec()))))
             }
+        }
+        ("ffi", "alloc") => {
+            let Value::Int(sz) = &args[0] else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.alloc harus i64").with_span(span)));
+            };
+            if *sz <= 0 {
+                return Some(Ok(Value::Ptr(0)));
+            }
+            let total = (*sz as usize).saturating_add(8);
+            let Ok(layout) = std::alloc::Layout::from_size_align(total, 8) else {
+                return Some(Ok(Value::Ptr(0)));
+            };
+            let base = unsafe { std::alloc::alloc_zeroed(layout) };
+            if base.is_null() {
+                return Some(Ok(Value::Ptr(0)));
+            }
+            unsafe {
+                std::ptr::write_unaligned(base as *mut usize, total);
+                Some(Ok(Value::Ptr(base.add(8) as usize)))
+            }
+        }
+        ("ffi", "free") => {
+            let Value::Ptr(ptr) = &args[0] else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.free harus Ptr").with_span(span)));
+            };
+            if *ptr != 0 {
+                unsafe {
+                    let base = (*ptr as *mut u8).sub(8);
+                    let total = std::ptr::read_unaligned(base as *const usize);
+                    if let Ok(layout) = std::alloc::Layout::from_size_align(total, 8) {
+                        std::alloc::dealloc(base, layout);
+                    }
+                }
+            }
+            Some(Ok(Value::Void))
+        }
+        ("ffi", "read_i64") => {
+            let (Value::Ptr(ptr), Value::Int(off)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.read_i64 harus (Ptr, i64)").with_span(span)));
+            };
+            if *ptr == 0 || *off < 0 {
+                return Some(Err(RuntimeError::new("ffi", "pointer null atau offset negatif pada ffi.read_i64").with_span(span)));
+            }
+            let v = unsafe { std::ptr::read_unaligned((*ptr + *off as usize) as *const i64) };
+            Some(Ok(Value::Int(v)))
+        }
+        ("ffi", "write_i64") => {
+            let (Value::Ptr(ptr), Value::Int(off), Value::Int(val)) = (&args[0], &args[1], &args[2]) else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.write_i64 harus (Ptr, i64, i64)").with_span(span)));
+            };
+            if *ptr == 0 || *off < 0 {
+                return Some(Err(RuntimeError::new("ffi", "pointer null atau offset negatif pada ffi.write_i64").with_span(span)));
+            }
+            unsafe {
+                std::ptr::write_unaligned((*ptr + *off as usize) as *mut i64, *val);
+            }
+            Some(Ok(Value::Void))
+        }
+        ("ffi", "read_ptr") => {
+            let (Value::Ptr(ptr), Value::Int(off)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.read_ptr harus (Ptr, i64)").with_span(span)));
+            };
+            if *ptr == 0 || *off < 0 {
+                return Some(Err(RuntimeError::new("ffi", "pointer null atau offset negatif pada ffi.read_ptr").with_span(span)));
+            }
+            let v = unsafe { std::ptr::read_unaligned((*ptr + *off as usize) as *const usize) };
+            Some(Ok(Value::Ptr(v)))
+        }
+        ("ffi", "write_ptr") => {
+            let (Value::Ptr(ptr), Value::Int(off), Value::Ptr(val)) = (&args[0], &args[1], &args[2]) else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.write_ptr harus (Ptr, i64, Ptr)").with_span(span)));
+            };
+            if *ptr == 0 || *off < 0 {
+                return Some(Err(RuntimeError::new("ffi", "pointer null atau offset negatif pada ffi.write_ptr").with_span(span)));
+            }
+            unsafe {
+                std::ptr::write_unaligned((*ptr + *off as usize) as *mut usize, *val);
+            }
+            Some(Ok(Value::Void))
         }
         ("ffi", "callback") => Some(Err(RuntimeError::new(
             "native_only",

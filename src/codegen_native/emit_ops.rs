@@ -1183,7 +1183,7 @@ pub(super) fn emit_stdlib_and_server_op(
                     );
                 }
             },
-            IrInstr::FfiOp { dst, op, arg, arg2 } => match op {
+            IrInstr::FfiOp { dst, op, arg, arg2, arg3 } => match op {
                 crate::ir::FfiOpKind::Null => {
                     let _ = writeln!(out, "    r{} = NULL;", dst.0);
                 }
@@ -1220,6 +1220,36 @@ pub(super) fn emit_stdlib_and_server_op(
                     let r1 = arg.expect("ffi.bytes_from_ptr arg1");
                     let r2 = arg2.expect("ffi.bytes_from_ptr arg2");
                     let _ = writeln!(out, "    r{} = mora_ffi_bytes_from_ptr(r{}, r{});", dst.0, r1.0, r2.0);
+                }
+                crate::ir::FfiOpKind::Alloc => {
+                    let r = arg.expect("ffi.alloc arg");
+                    let _ = writeln!(out, "    r{} = (r{} > 0) ? calloc(1, (size_t)r{}) : NULL;", dst.0, r.0, r.0);
+                }
+                crate::ir::FfiOpKind::Free => {
+                    let r = arg.expect("ffi.free arg");
+                    let _ = writeln!(out, "    free(r{});", r.0);
+                }
+                crate::ir::FfiOpKind::ReadI64 => {
+                    let r1 = arg.expect("ffi.read_i64 ptr");
+                    let r2 = arg2.expect("ffi.read_i64 off");
+                    let _ = writeln!(out, "    {{ int64_t _fv = 0; if (r{} && r{} >= 0) memcpy(&_fv, (const uint8_t *)r{} + r{}, sizeof(int64_t)); r{} = _fv; }}", r1.0, r2.0, r1.0, r2.0, dst.0);
+                }
+                crate::ir::FfiOpKind::WriteI64 => {
+                    let r1 = arg.expect("ffi.write_i64 ptr");
+                    let r2 = arg2.expect("ffi.write_i64 off");
+                    let r3 = arg3.expect("ffi.write_i64 val");
+                    let _ = writeln!(out, "    if (r{} && r{} >= 0) memcpy((uint8_t *)r{} + r{}, &r{}, sizeof(int64_t));", r1.0, r2.0, r1.0, r2.0, r3.0);
+                }
+                crate::ir::FfiOpKind::ReadPtr => {
+                    let r1 = arg.expect("ffi.read_ptr ptr");
+                    let r2 = arg2.expect("ffi.read_ptr off");
+                    let _ = writeln!(out, "    {{ void *_fp = NULL; if (r{} && r{} >= 0) memcpy(&_fp, (const uint8_t *)r{} + r{}, sizeof(void *)); r{} = _fp; }}", r1.0, r2.0, r1.0, r2.0, dst.0);
+                }
+                crate::ir::FfiOpKind::WritePtr => {
+                    let r1 = arg.expect("ffi.write_ptr ptr");
+                    let r2 = arg2.expect("ffi.write_ptr off");
+                    let r3 = arg3.expect("ffi.write_ptr val");
+                    let _ = writeln!(out, "    if (r{} && r{} >= 0) memcpy((uint8_t *)r{} + r{}, &r{}, sizeof(void *));", r1.0, r2.0, r1.0, r2.0, r3.0);
                 }
             },
             IrInstr::FfiCallback {

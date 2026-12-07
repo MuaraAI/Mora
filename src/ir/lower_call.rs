@@ -309,6 +309,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                     "join" => (StrOpKind::Join, Type::Str, vec![Some(str_list_ty), None]),
                                     "byte_at" => (StrOpKind::ByteAt, Type::I64, vec![None, None]),
                                     "from_byte" => (StrOpKind::FromByte, Type::Str, vec![None]),
+                                    "to_utf16_bytes" => (StrOpKind::ToUtf16Bytes, Type::Bytes, vec![None]),
+                                    "from_utf16_bytes" => (StrOpKind::FromUtf16Bytes, Type::Str, vec![Some(Type::Bytes)]),
                                     _ => {
                                         self.parent.unsupported(span, &format!("str.{}()", member));
                                         return (self.alloc_reg(), Type::Void);
@@ -949,17 +951,23 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             return (dst, Type::Ptr);
                         }
                         ("ffi", member) => {
-                            let (op, out_sem, exp1, exp2): (FfiOpKind, Type, Option<Type>, Option<Type>) =
+                            let (op, out_sem, exp1, exp2, exp3): (FfiOpKind, Type, Option<Type>, Option<Type>, Option<Type>) =
                                 match member {
-                                    "null" => (FfiOpKind::Null, Type::Ptr, None, None),
-                                    "is_null" => (FfiOpKind::IsNull, Type::Bool, Some(Type::Ptr), None),
-                                    "to_int" => (FfiOpKind::ToInt, Type::I64, Some(Type::Ptr), None),
-                                    "from_int" => (FfiOpKind::FromInt, Type::Ptr, Some(Type::I64), None),
-                                    "dlopen" => (FfiOpKind::DlOpen, Type::Ptr, Some(Type::Str), None),
-                                    "dlsym" => (FfiOpKind::DlSym, Type::Ptr, Some(Type::Ptr), Some(Type::Str)),
-                                    "dlclose" => (FfiOpKind::DlClose, Type::Void, Some(Type::Ptr), None),
-                                    "bytes_ptr" => (FfiOpKind::BytesPtr, Type::Ptr, Some(Type::Bytes), None),
-                                    "bytes_from_ptr" => (FfiOpKind::BytesFromPtr, Type::Bytes, Some(Type::Ptr), Some(Type::I64)),
+                                    "null" => (FfiOpKind::Null, Type::Ptr, None, None, None),
+                                    "is_null" => (FfiOpKind::IsNull, Type::Bool, Some(Type::Ptr), None, None),
+                                    "to_int" => (FfiOpKind::ToInt, Type::I64, Some(Type::Ptr), None, None),
+                                    "from_int" => (FfiOpKind::FromInt, Type::Ptr, Some(Type::I64), None, None),
+                                    "dlopen" => (FfiOpKind::DlOpen, Type::Ptr, Some(Type::Str), None, None),
+                                    "dlsym" => (FfiOpKind::DlSym, Type::Ptr, Some(Type::Ptr), Some(Type::Str), None),
+                                    "dlclose" => (FfiOpKind::DlClose, Type::Void, Some(Type::Ptr), None, None),
+                                    "bytes_ptr" => (FfiOpKind::BytesPtr, Type::Ptr, Some(Type::Bytes), None, None),
+                                    "bytes_from_ptr" => (FfiOpKind::BytesFromPtr, Type::Bytes, Some(Type::Ptr), Some(Type::I64), None),
+                                    "alloc" => (FfiOpKind::Alloc, Type::Ptr, Some(Type::I64), None, None),
+                                    "free" => (FfiOpKind::Free, Type::Void, Some(Type::Ptr), None, None),
+                                    "read_i64" => (FfiOpKind::ReadI64, Type::I64, Some(Type::Ptr), Some(Type::I64), None),
+                                    "write_i64" => (FfiOpKind::WriteI64, Type::Void, Some(Type::Ptr), Some(Type::I64), Some(Type::I64)),
+                                    "read_ptr" => (FfiOpKind::ReadPtr, Type::Ptr, Some(Type::Ptr), Some(Type::I64), None),
+                                    "write_ptr" => (FfiOpKind::WritePtr, Type::Void, Some(Type::Ptr), Some(Type::I64), Some(Type::Ptr)),
                                     _ => {
                                         self.parent
                                             .unsupported(span, &format!("ffi.{}()", member));
@@ -968,8 +976,9 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 };
                             let arg = exp1.map(|e| self.lower_expr_expected(&args[0], Some(&e)).0);
                             let arg2 = exp2.map(|e| self.lower_expr_expected(&args[1], Some(&e)).0);
+                            let arg3 = exp3.map(|e| self.lower_expr_expected(&args[2], Some(&e)).0);
                             let dst = self.alloc_reg();
-                            self.instrs.push(IrInstr::FfiOp { dst, op, arg, arg2 });
+                            self.instrs.push(IrInstr::FfiOp { dst, op, arg, arg2, arg3 });
                             return (dst, out_sem);
                         }
                         ("http", "query_param") => {
