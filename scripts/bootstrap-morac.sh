@@ -80,6 +80,7 @@ echo "Fixed-point verified: morac_s2.c == morac_s3.c"
 "$OUT_DIR/morac_s3" build --staticlib examples/linear_relu.mr -o "$OUT_DIR/liblinear_relu.a"
 test -s "$OUT_DIR/liblinear_relu.a"
 "$OUT_DIR/morac_s3" test compiler/tests/v05_core_parity.mr
+"$OUT_DIR/morac_s3" test compiler/tests/v06_binary_path.mr
 
 T_ALL_END="$(now_ms)"
 echo "Total bootstrap + smoke time: $((T_ALL_END - T_ALL_START)) ms"
