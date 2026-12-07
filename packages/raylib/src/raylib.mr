@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/raylib: Zero-GC 2D/3D Game & Window Bindings for Raylib
+// (targets libraylib via `--native --lto --link raylib`).
+
+extern fn InitWindow(width: i64, height: i64, title: str)
+extern fn CloseWindow()
+extern fn WindowShouldClose() -> bool
+extern fn SetTargetFPS(fps: i64)
+extern fn GetFrameTime() -> f32
+extern fn BeginDrawing()
+extern fn EndDrawing()
+extern fn ClearBackground(color: i64)
+extern fn DrawRectangle(x: i64, y: i64, w: i64, h: i64, color: i64)
+extern fn DrawCircle(cx: i64, cy: i64, radius: f32, color: i64)
+extern fn DrawText(text: str, x: i64, y: i64, font_size: i64, color: i64)
+extern fn IsKeyDown(key: i64) -> bool
+extern fn IsKeyPressed(key: i64) -> bool
+
+schema Vec2 {
+    x: f32
+    y: f32
+}
+
+schema Vec3 {
+    x: f32
+    y: f32
+    z: f32
+}
+
+schema Rect {
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+}
+
+schema Color {
+    r: i64
+    g: i64
+    b: i64
+    a: i64
+}
+
+fn KEY_SPACE() -> i64 { return 32 }
+fn KEY_ESCAPE() -> i64 { return 256 }
+fn KEY_RIGHT() -> i64 { return 262 }
+fn KEY_LEFT() -> i64 { return 263 }
+fn KEY_DOWN() -> i64 { return 264 }
+fn KEY_UP() -> i64 { return 265 }
+
+fn color_rgba(r: i64, g: i64, b: i64, a: i64) -> Color {
+    return Color { r: r, g: g, b: b, a: a }
+}
+
+// Pack RGBA into little-endian 32-bit integer matching raylib's Color layout (R, G, B, A bytes).
+fn color_pack_u32(c: Color) -> i64 {
+    return (c.r & 255) | ((c.g & 255) << 8) | ((c.b & 255) << 16) | ((c.a & 255) << 24)
+}
+
+fn color_unpack_u32(packed: i64) -> Color {
+    return Color {
+        r: packed & 255,
+        g: (packed >> 8) & 255,
+        b: (packed >> 16) & 255,
+        a: (packed >> 24) & 255,
+    }
+}
+
+fn COLOR_RAYWHITE() -> i64 { return color_pack_u32(color_rgba(245, 245, 245, 255)) }
+fn COLOR_DARKGRAY() -> i64 { return color_pack_u32(color_rgba(80, 80, 80, 255)) }
+fn COLOR_RED() -> i64 { return color_pack_u32(color_rgba(230, 41, 55, 255)) }
+fn COLOR_GREEN() -> i64 { return color_pack_u32(color_rgba(0, 228, 48, 255)) }
+fn COLOR_BLUE() -> i64 { return color_pack_u32(color_rgba(0, 121, 241, 255)) }
+
+fn vec2_add(a: Vec2, b: Vec2) -> Vec2 {
+    return Vec2 { x: a.x + b.x, y: a.y + b.y }
+}
+
+fn vec2_sub(a: Vec2, b: Vec2) -> Vec2 {
+    return Vec2 { x: a.x - b.x, y: a.y - b.y }
+}
+
+fn vec2_scale(v: Vec2, s: f32) -> Vec2 {
+    return Vec2 { x: v.x * s, y: v.y * s }
+}
+
+fn vec2_dot(a: Vec2, b: Vec2) -> f32 {
+    return a.x * b.x + a.y * b.y
+}
+
+fn vec2_len_sq(v: Vec2) -> f32 {
+    return v.x * v.x + v.y * v.y
+}
+
+fn rect_overlaps(a: Rect, b: Rect) -> bool {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+fn rect_contains_point(r: Rect, px: f32, py: f32) -> bool {
+    return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h
+}
+
+// Write a 16-byte C `Rectangle { float x, y, width, height }` into an FFI buffer.
+fn rect_write_ffi(ptr: Ptr, off: i64, r: Rect) {
+    ffi.write_f32(ptr, off, r.x)
+    ffi.write_f32(ptr, off + 4, r.y)
+    ffi.write_f32(ptr, off + 8, r.w)
+    ffi.write_f32(ptr, off + 12, r.h)
+}
+
+fn rect_read_ffi(ptr: Ptr, off: i64) -> Rect {
+    return Rect {
+        x: ffi.read_f32(ptr, off),
+        y: ffi.read_f32(ptr, off + 4),
+        w: ffi.read_f32(ptr, off + 8),
+        h: ffi.read_f32(ptr, off + 12),
+    }
+}
+
+// Write a 4-byte C `Color { unsigned char r, g, b, a }` into an FFI buffer.
+fn color_write_ffi(ptr: Ptr, off: i64, c: Color) {
+    ffi.write_u8(ptr, off, c.r)
+    ffi.write_u8(ptr, off + 1, c.g)
+    ffi.write_u8(ptr, off + 2, c.b)
+    ffi.write_u8(ptr, off + 3, c.a)
+}
+
+fn color_read_ffi(ptr: Ptr, off: i64) -> Color {
+    return Color {
+        r: ffi.read_u8(ptr, off),
+        g: ffi.read_u8(ptr, off + 1),
+        b: ffi.read_u8(ptr, off + 2),
+        a: ffi.read_u8(ptr, off + 3),
+    }
+}

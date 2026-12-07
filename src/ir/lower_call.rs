@@ -966,6 +966,12 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                     "free" => (FfiOpKind::Free, Type::Void, Some(Type::Ptr), None, None),
                                     "read_i64" => (FfiOpKind::ReadI64, Type::I64, Some(Type::Ptr), Some(Type::I64), None),
                                     "write_i64" => (FfiOpKind::WriteI64, Type::Void, Some(Type::Ptr), Some(Type::I64), Some(Type::I64)),
+                                    "read_f32" => (FfiOpKind::ReadF32, Type::F32, Some(Type::Ptr), Some(Type::I64), None),
+                                    "write_f32" => (FfiOpKind::WriteF32, Type::Void, Some(Type::Ptr), Some(Type::I64), Some(Type::F32)),
+                                    "read_u32" => (FfiOpKind::ReadU32, Type::I64, Some(Type::Ptr), Some(Type::I64), None),
+                                    "write_u32" => (FfiOpKind::WriteU32, Type::Void, Some(Type::Ptr), Some(Type::I64), Some(Type::I64)),
+                                    "read_u8" => (FfiOpKind::ReadU8, Type::I64, Some(Type::Ptr), Some(Type::I64), None),
+                                    "write_u8" => (FfiOpKind::WriteU8, Type::Void, Some(Type::Ptr), Some(Type::I64), Some(Type::I64)),
                                     "read_ptr" => (FfiOpKind::ReadPtr, Type::Ptr, Some(Type::Ptr), Some(Type::I64), None),
                                     "write_ptr" => (FfiOpKind::WritePtr, Type::Void, Some(Type::Ptr), Some(Type::I64), Some(Type::Ptr)),
                                     _ => {

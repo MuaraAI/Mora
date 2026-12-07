@@ -134,7 +134,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
             | ("regex", "is_match" | "match" | "find" | "find_all" | "replace" | "captures")
             | ("gzip", "compress" | "decompress")
             | ("zip", "create" | "extract" | "list")
-            | ("ffi", "null" | "is_null" | "to_int" | "from_int" | "dlopen" | "dlsym" | "dlclose" | "bytes_ptr" | "bytes_from_ptr" | "alloc" | "free" | "read_i64" | "write_i64" | "read_ptr" | "write_ptr" | "callback")
+            | ("ffi", "null" | "is_null" | "to_int" | "from_int" | "dlopen" | "dlsym" | "dlclose" | "bytes_ptr" | "bytes_from_ptr" | "alloc" | "free" | "read_i64" | "write_i64" | "read_f32" | "write_f32" | "read_u32" | "write_u32" | "read_u8" | "write_u8" | "read_ptr" | "write_ptr" | "callback")
             | ("autograd", "reset" | "track" | "detach" | "backward" | "grad")
             | ("py", "eval" | "call")
     )
@@ -2577,6 +2577,72 @@ pub(super) fn call_namespace_sync(
             }
             unsafe {
                 std::ptr::write_unaligned((*ptr + *off as usize) as *mut i64, *val);
+            }
+            Some(Ok(Value::Void))
+        }
+        ("ffi", "read_f32") => {
+            let (Value::Ptr(ptr), Value::Int(off)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.read_f32 harus (Ptr, i64)").with_span(span)));
+            };
+            if *ptr == 0 || *off < 0 {
+                return Some(Err(RuntimeError::new("ffi", "pointer null atau offset negatif pada ffi.read_f32").with_span(span)));
+            }
+            let v = unsafe { std::ptr::read_unaligned((*ptr + *off as usize) as *const f32) };
+            Some(Ok(Value::Float(v, None)))
+        }
+        ("ffi", "write_f32") => {
+            let (Value::Ptr(ptr), Value::Int(off), Value::Float(val, _)) = (&args[0], &args[1], &args[2]) else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.write_f32 harus (Ptr, i64, f32)").with_span(span)));
+            };
+            if *ptr == 0 || *off < 0 {
+                return Some(Err(RuntimeError::new("ffi", "pointer null atau offset negatif pada ffi.write_f32").with_span(span)));
+            }
+            unsafe {
+                std::ptr::write_unaligned((*ptr + *off as usize) as *mut f32, *val);
+            }
+            Some(Ok(Value::Void))
+        }
+        ("ffi", "read_u32") => {
+            let (Value::Ptr(ptr), Value::Int(off)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.read_u32 harus (Ptr, i64)").with_span(span)));
+            };
+            if *ptr == 0 || *off < 0 {
+                return Some(Err(RuntimeError::new("ffi", "pointer null atau offset negatif pada ffi.read_u32").with_span(span)));
+            }
+            let v = unsafe { std::ptr::read_unaligned((*ptr + *off as usize) as *const u32) };
+            Some(Ok(Value::Int(v as i64)))
+        }
+        ("ffi", "write_u32") => {
+            let (Value::Ptr(ptr), Value::Int(off), Value::Int(val)) = (&args[0], &args[1], &args[2]) else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.write_u32 harus (Ptr, i64, i64)").with_span(span)));
+            };
+            if *ptr == 0 || *off < 0 {
+                return Some(Err(RuntimeError::new("ffi", "pointer null atau offset negatif pada ffi.write_u32").with_span(span)));
+            }
+            unsafe {
+                std::ptr::write_unaligned((*ptr + *off as usize) as *mut u32, *val as u32);
+            }
+            Some(Ok(Value::Void))
+        }
+        ("ffi", "read_u8") => {
+            let (Value::Ptr(ptr), Value::Int(off)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.read_u8 harus (Ptr, i64)").with_span(span)));
+            };
+            if *ptr == 0 || *off < 0 {
+                return Some(Err(RuntimeError::new("ffi", "pointer null atau offset negatif pada ffi.read_u8").with_span(span)));
+            }
+            let v = unsafe { std::ptr::read_unaligned((*ptr + *off as usize) as *const u8) };
+            Some(Ok(Value::Int(v as i64)))
+        }
+        ("ffi", "write_u8") => {
+            let (Value::Ptr(ptr), Value::Int(off), Value::Int(val)) = (&args[0], &args[1], &args[2]) else {
+                return Some(Err(RuntimeError::new("ffi", "argumen ffi.write_u8 harus (Ptr, i64, i64)").with_span(span)));
+            };
+            if *ptr == 0 || *off < 0 {
+                return Some(Err(RuntimeError::new("ffi", "pointer null atau offset negatif pada ffi.write_u8").with_span(span)));
+            }
+            unsafe {
+                std::ptr::write_unaligned((*ptr + *off as usize) as *mut u8, *val as u8);
             }
             Some(Ok(Value::Void))
         }
