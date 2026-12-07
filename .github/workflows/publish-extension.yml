@@ -43,9 +43,19 @@ jobs:
         shell: bash
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          with open("editors/vscode/package.json", encoding="utf-8") as f:
+          import json, os
+          pkg_path = "editors/vscode/package.json"
+          with open(pkg_path, encoding="utf-8") as f:
               pkg = json.load(f)
+          if os.environ.get("GITHUB_REF_TYPE") == "tag":
+              ref_name = os.environ.get("GITHUB_REF_NAME", "")
+              if ref_name.startswith("v") and len(ref_name) > 1:
+                  tag_ver = ref_name[1:]
+                  if pkg.get("version") != tag_ver:
+                      pkg["version"] = tag_ver
+                      with open(pkg_path, "w", encoding="utf-8") as wf:
+                          json.dump(pkg, wf, indent=2)
+                          wf.write("\n")
           name = pkg["name"]
           ver = pkg["version"]
           print(f"name={name}")
