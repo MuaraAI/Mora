@@ -1,0 +1,81 @@
+import "../src/postgres.mr"
+
+test "postgres wire v3 frontend encoding" {
+    let su = pg_startup_message("postgres", "mora_db")
+    assert_eq(bytes.read_u32_be(su, 0), su.len())
+    assert_eq(bytes.read_u32_be(su, 4), 196608)
+    assert(str.contains(su.to_hex(), "6d6f72615f6462"))
+
+    let q = pg_simple_query("SELECT 1")
+    assert_eq(bytes.read_u8(q, 0), 81)
+    assert_eq(bytes.read_u32_be(q, 1), 4 + 9)
+
+    let term = pg_terminate()
+    assert_eq(term.len(), 5)
+    assert_eq(bytes.read_u8(term, 0), 88)
+}
+
+test "postgres wire v3 backend framing and typed PgRow" {
+    var rd_body = bytes.write_u16_be(2)
+    rd_body = rd_body + bytes.from_str("id") + bytes.from_list([0]) + bytes.write_u32_be(0) + bytes.write_u16_be(0) + bytes.write_u32_be(23) + bytes.write_u16_be(4) + bytes.write_u32_be(0) + bytes.write_u16_be(0)
+    rd_body = rd_body + bytes.from_str("bio") + bytes.from_list([0]) + bytes.write_u32_be(0) + bytes.write_u16_be(0) + bytes.write_u32_be(25) + bytes.write_u16_be(0) + bytes.write_u32_be(0) + bytes.write_u16_be(0)
+    let f_rd = bytes.from_str("T") + bytes.write_u32_be(4 + rd_body.len()) + rd_body
+
+    var dr_body = bytes.write_u16_be(2)
+    dr_body = dr_body + bytes.write_u32_be(2) + bytes.from_str("42")
+    dr_body = dr_body + bytes.write_u32_be(4294967295)
+    let f_dr = bytes.from_str("D") + bytes.write_u32_be(4 + dr_body.len()) + dr_body
+
+    let f_rfq = bytes.from_str("Z") + bytes.write_u32_be(5) + bytes.from_str("I")
+    let err_payload = bytes.from_str("M") + bytes.from_str("syntax error") + bytes.from_list([0, 0])
+    let f_err = bytes.from_str("E") + bytes.write_u32_be(4 + err_payload.len()) + err_payload
+
+    let stream = f_rd + f_dr + f_rfq + f_err
+
+    let fr1 = match pg_read_frame(stream, 0) {
+        Ok(f) => f
+        Err(_) => PgFrame { tag: "", payload: bytes.alloc(0), next: 0 }
+    }
+    assert_eq(fr1.tag, "T")
+    let cols = match pg_decode_row_description(fr1.payload) {
+        Ok(cs) => cs
+        Err(_) => []
+    }
+    assert_eq(cols.len(), 2)
+    assert_eq(cols[0].name, "id")
+    assert_eq(cols[0].type_oid, 23)
+
+    let fr2 = match pg_read_frame(stream, fr1.next) {
+        Ok(f) => f
+        Err(_) => PgFrame { tag: "", payload: bytes.alloc(0), next: 0 }
+    }
+    assert_eq(fr2.tag, "D")
+    let row = match pg_decode_data_row(fr2.payload, cols) {
+        Ok(r) => r
+        Err(_) => PgRow { cols: [], values: [] }
+    }
+    let id_val = match row.get_i64("id") {
+        Ok(n) => n
+        Err(_) => -1
+    }
+    assert_eq(id_val, 42)
+    assert(row.is_null("bio"))
+
+    let fr3 = match pg_read_frame(stream, fr2.next) {
+        Ok(f) => f
+        Err(_) => PgFrame { tag: "", payload: bytes.alloc(0), next: 0 }
+    }
+    assert_eq(fr3.tag, "Z")
+    let rfq = match pg_decode_ready_for_query(fr3.payload) {
+        Ok(s) => s
+        Err(_) => ""
+    }
+    assert_eq(rfq, "I")
+
+    let fr4 = match pg_read_frame(stream, fr3.next) {
+        Ok(f) => f
+        Err(_) => PgFrame { tag: "", payload: bytes.alloc(0), next: 0 }
+    }
+    assert_eq(fr4.tag, "E")
+    assert_eq(pg_decode_error_message(fr4.payload), "syntax error")
+}
