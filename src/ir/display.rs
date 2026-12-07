@@ -585,6 +585,16 @@ impl fmt::Display for IrInstr {
                 let a: Vec<String> = args.iter().map(|r| r.to_string()).collect();
                 write!(f, "{} = TIME_{}({}) [{}]", dst, op, a.join(", "), region)
             }
+            IrInstr::MathOp {
+                dst,
+                op,
+                args,
+                region,
+                ..
+            } => {
+                let a: Vec<String> = args.iter().map(|r| r.to_string()).collect();
+                write!(f, "{} = MATH_{}({}) [{}]", dst, op, a.join(", "), region)
+            }
             IrInstr::CryptoOp {
                 dst,
                 op,

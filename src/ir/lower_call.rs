@@ -650,6 +650,50 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             self.instrs.push(IrInstr::IoWriteBytes { dst, data });
                             return (dst, Type::I64);
                         }
+                        ("math", member) => {
+                            let (op, arg_expected): (MathOpKind, Vec<Option<Type>>) = match member {
+                                "pi" => (MathOpKind::Pi, vec![]),
+                                "e" => (MathOpKind::E, vec![]),
+                                "sin" => (MathOpKind::Sin, vec![Some(Type::F32)]),
+                                "cos" => (MathOpKind::Cos, vec![Some(Type::F32)]),
+                                "tan" => (MathOpKind::Tan, vec![Some(Type::F32)]),
+                                "asin" => (MathOpKind::Asin, vec![Some(Type::F32)]),
+                                "acos" => (MathOpKind::Acos, vec![Some(Type::F32)]),
+                                "atan" => (MathOpKind::Atan, vec![Some(Type::F32)]),
+                                "atan2" => (MathOpKind::Atan2, vec![Some(Type::F32), Some(Type::F32)]),
+                                "sqrt" => (MathOpKind::Sqrt, vec![Some(Type::F32)]),
+                                "pow" => (MathOpKind::Pow, vec![Some(Type::F32), Some(Type::F32)]),
+                                "floor" => (MathOpKind::Floor, vec![Some(Type::F32)]),
+                                "ceil" => (MathOpKind::Ceil, vec![Some(Type::F32)]),
+                                "round" => (MathOpKind::Round, vec![Some(Type::F32)]),
+                                "abs" => (MathOpKind::Abs, vec![Some(Type::F32)]),
+                                "exp" => (MathOpKind::Exp, vec![Some(Type::F32)]),
+                                "ln" => (MathOpKind::Ln, vec![Some(Type::F32)]),
+                                "min" => (MathOpKind::Min, vec![Some(Type::F32), Some(Type::F32)]),
+                                "max" => (MathOpKind::Max, vec![Some(Type::F32), Some(Type::F32)]),
+                                "clamp" => (MathOpKind::Clamp, vec![Some(Type::F32), Some(Type::F32), Some(Type::F32)]),
+                                _ => {
+                                    self.parent
+                                        .unsupported(span, &format!("math.{}()", member));
+                                    return (self.alloc_reg(), Type::Void);
+                                }
+                            };
+                            let mut arg_regs = Vec::with_capacity(args.len());
+                            for (i, a) in args.iter().enumerate() {
+                                let exp = arg_expected.get(i).and_then(|e| e.as_ref());
+                                let (r, _) = self.lower_expr_expected(a, exp);
+                                arg_regs.push(r);
+                            }
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::MathOp {
+                                dst,
+                                op,
+                                args: arg_regs,
+                                out_ty: IrType::F32,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::F32);
+                        }
                         ("time", member) => {
                             let (op, out_sem, arg_expected): (TimeOpKind, Type, Vec<Option<Type>>) =
                                 match member {

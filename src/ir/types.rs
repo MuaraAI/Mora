@@ -552,6 +552,57 @@ impl fmt::Display for StrOpKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MathOpKind {
+    Pi,
+    E,
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan,
+    Atan2,
+    Sqrt,
+    Pow,
+    Floor,
+    Ceil,
+    Round,
+    Abs,
+    Exp,
+    Ln,
+    Min,
+    Max,
+    Clamp,
+}
+
+impl fmt::Display for MathOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MathOpKind::Pi => write!(f, "PI"),
+            MathOpKind::E => write!(f, "E"),
+            MathOpKind::Sin => write!(f, "SIN"),
+            MathOpKind::Cos => write!(f, "COS"),
+            MathOpKind::Tan => write!(f, "TAN"),
+            MathOpKind::Asin => write!(f, "ASIN"),
+            MathOpKind::Acos => write!(f, "ACOS"),
+            MathOpKind::Atan => write!(f, "ATAN"),
+            MathOpKind::Atan2 => write!(f, "ATAN2"),
+            MathOpKind::Sqrt => write!(f, "SQRT"),
+            MathOpKind::Pow => write!(f, "POW"),
+            MathOpKind::Floor => write!(f, "FLOOR"),
+            MathOpKind::Ceil => write!(f, "CEIL"),
+            MathOpKind::Round => write!(f, "ROUND"),
+            MathOpKind::Abs => write!(f, "ABS"),
+            MathOpKind::Exp => write!(f, "EXP"),
+            MathOpKind::Ln => write!(f, "LN"),
+            MathOpKind::Min => write!(f, "MIN"),
+            MathOpKind::Max => write!(f, "MAX"),
+            MathOpKind::Clamp => write!(f, "CLAMP"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeOpKind {
     NowMs,
     NowIso,
@@ -1455,6 +1506,13 @@ pub enum IrInstr {
     TimeOp {
         dst: Reg,
         op: TimeOpKind,
+        args: Vec<Reg>,
+        out_ty: IrType,
+        region: ArenaRegion,
+    },
+    MathOp {
+        dst: Reg,
+        op: MathOpKind,
         args: Vec<Reg>,
         out_ty: IrType,
         region: ArenaRegion,

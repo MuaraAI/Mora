@@ -239,6 +239,7 @@ impl<'a> Checker<'a> {
                 | "io"
                 | "db"
                 | "time"
+                | "math"
                 | "crypto"
                 | "regex"
                 | "gzip"

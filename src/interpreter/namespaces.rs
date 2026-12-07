@@ -116,6 +116,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
             | ("sync", "mutex")
             | ("proc", "run")
             | ("time", "now_ms" | "now_iso")
+            | ("math", "pi" | "e" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "sqrt" | "pow" | "floor" | "ceil" | "round" | "abs" | "exp" | "ln" | "min" | "max" | "clamp")
             | ("io", "eprint" | "read_line" | "read_exact" | "write_bytes")
             | (
                 "db",
@@ -1619,6 +1620,50 @@ pub(super) fn call_namespace_sync(
                             .with_span(span)
                     }),
             )
+        }
+        ("math", "pi") => Some(Ok(Value::Float(std::f32::consts::PI, None))),
+        ("math", "e") => Some(Ok(Value::Float(std::f32::consts::E, None))),
+        ("math", "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sqrt" | "floor" | "ceil" | "round" | "abs" | "exp" | "ln") => {
+            let Value::Float(x, _) = &args[0] else {
+                return Some(Err(RuntimeError::new("math", format!("argumen math.{} harus f32", method)).with_span(span)));
+            };
+            let v = match method {
+                "sin" => x.sin(),
+                "cos" => x.cos(),
+                "tan" => x.tan(),
+                "asin" => x.asin(),
+                "acos" => x.acos(),
+                "atan" => x.atan(),
+                "sqrt" => x.sqrt(),
+                "floor" => x.floor(),
+                "ceil" => x.ceil(),
+                "round" => x.round(),
+                "abs" => x.abs(),
+                "exp" => x.exp(),
+                "ln" => x.ln(),
+                _ => unreachable!(),
+            };
+            Some(Ok(Value::Float(v, None)))
+        }
+        ("math", "atan2" | "pow" | "min" | "max") => {
+            let (Value::Float(a, _), Value::Float(b, _)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("math", format!("argumen math.{} harus (f32, f32)", method)).with_span(span)));
+            };
+            let v = match method {
+                "atan2" => a.atan2(*b),
+                "pow" => a.powf(*b),
+                "min" => a.min(*b),
+                "max" => a.max(*b),
+                _ => unreachable!(),
+            };
+            Some(Ok(Value::Float(v, None)))
+        }
+        ("math", "clamp") => {
+            let (Value::Float(x, _), Value::Float(lo, _), Value::Float(hi, _)) = (&args[0], &args[1], &args[2]) else {
+                return Some(Err(RuntimeError::new("math", "argumen math.clamp harus (f32, f32, f32)").with_span(span)));
+            };
+            let (min_v, max_v) = if lo <= hi { (*lo, *hi) } else { (*hi, *lo) };
+            Some(Ok(Value::Float(x.clamp(min_v, max_v), None)))
         }
         ("time", "now_ms") => {
             let ms = std::time::SystemTime::now()

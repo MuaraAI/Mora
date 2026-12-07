@@ -957,6 +957,40 @@ pub(super) fn emit_stdlib_and_server_op(
                     let _ = writeln!(out, "    mora_time_sleep_ms(r{});", args[0].0);
                 }
             },
+            IrInstr::MathOp { dst, op, args, .. } => {
+                let expr = match op {
+                    crate::ir::MathOpKind::Pi => "3.14159265f".to_string(),
+                    crate::ir::MathOpKind::E => "2.71828183f".to_string(),
+                    crate::ir::MathOpKind::Sin => format!("sinf({})", f_arg(args[0])),
+                    crate::ir::MathOpKind::Cos => format!("cosf({})", f_arg(args[0])),
+                    crate::ir::MathOpKind::Tan => format!("tanf({})", f_arg(args[0])),
+                    crate::ir::MathOpKind::Asin => format!("asinf({})", f_arg(args[0])),
+                    crate::ir::MathOpKind::Acos => format!("acosf({})", f_arg(args[0])),
+                    crate::ir::MathOpKind::Atan => format!("atanf({})", f_arg(args[0])),
+                    crate::ir::MathOpKind::Atan2 => format!("atan2f({}, {})", f_arg(args[0]), f_arg(args[1])),
+                    crate::ir::MathOpKind::Sqrt => format!("sqrtf({})", f_arg(args[0])),
+                    crate::ir::MathOpKind::Pow => format!("powf({}, {})", f_arg(args[0]), f_arg(args[1])),
+                    crate::ir::MathOpKind::Floor => format!("floorf({})", f_arg(args[0])),
+                    crate::ir::MathOpKind::Ceil => format!("ceilf({})", f_arg(args[0])),
+                    crate::ir::MathOpKind::Round => format!("roundf({})", f_arg(args[0])),
+                    crate::ir::MathOpKind::Abs => format!("fabsf({})", f_arg(args[0])),
+                    crate::ir::MathOpKind::Exp => format!("expf({})", f_arg(args[0])),
+                    crate::ir::MathOpKind::Ln => format!("logf({})", f_arg(args[0])),
+                    crate::ir::MathOpKind::Min => format!("fminf({}, {})", f_arg(args[0]), f_arg(args[1])),
+                    crate::ir::MathOpKind::Max => format!("fmaxf({}, {})", f_arg(args[0]), f_arg(args[1])),
+                    crate::ir::MathOpKind::Clamp => {
+                        let x = f_arg(args[0]);
+                        let lo = f_arg(args[1]);
+                        let hi = f_arg(args[2]);
+                        format!("fminf(fmaxf({}, fminf({}, {})), fmaxf({}, {}))", x, lo, hi, lo, hi)
+                    }
+                };
+                if uses_autograd {
+                    let _ = writeln!(out, "    r{} = (MoraAgF32){{ {}, 0.0f, -1, false }};", dst.0, expr);
+                } else {
+                    let _ = writeln!(out, "    r{} = {};", dst.0, expr);
+                }
+            }
             IrInstr::CryptoOp { dst, op, args, .. } => match op {
                 crate::ir::CryptoOpKind::Sha256 => {
                     let _ = writeln!(
