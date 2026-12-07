@@ -1,0 +1,373 @@
+import "../../mcp/src/json.mr"
+
+schema WorkflowJob {
+    id: str
+    kind: str
+    payload: str
+    status: str
+    attempts: i64
+    max_attempts: i64
+    run_at: i64
+    backoff_ms: i64
+    last_error: str
+    result: str
+    idempotency_key: str
+    depends_on: list[str]
+}
+
+schema WorkflowEngine {
+    store_path: str
+    next_seq: i64
+    jobs: list[WorkflowJob]
+}
+
+fn wf_get_str(v: JsonVal, key: str, fallback: str) -> str {
+    return match json_get(v, key) {
+        Some(fv) => match json_as_str(fv) {
+            Some(s) => s
+            None => fallback
+        }
+        None => fallback
+    }
+}
+
+fn wf_get_i64(v: JsonVal, key: str, fallback: i64) -> i64 {
+    return match json_get(v, key) {
+        Some(fv) => match json_as_int(fv) {
+            Some(n) => n
+            None => fallback
+        }
+        None => fallback
+    }
+}
+
+fn wf_job_to_json(j: WorkflowJob) -> JsonVal {
+    var deps: list[JsonVal] = []
+    for d in j.depends_on {
+        deps.push(json_str(d))
+    }
+    var m: map[str, JsonVal] = {}
+    m["id"] = json_str(j.id)
+    m["kind"] = json_str(j.kind)
+    m["payload"] = json_str(j.payload)
+    m["status"] = json_str(j.status)
+    m["attempts"] = json_int(j.attempts)
+    m["max_attempts"] = json_int(j.max_attempts)
+    m["run_at"] = json_int(j.run_at)
+    m["backoff_ms"] = json_int(j.backoff_ms)
+    m["last_error"] = json_str(j.last_error)
+    m["result"] = json_str(j.result)
+    m["idempotency_key"] = json_str(j.idempotency_key)
+    m["depends_on"] = json_arr(deps)
+    return json_obj(m)
+}
+
+fn wf_job_from_json(v: JsonVal) -> WorkflowJob {
+    var deps: list[str] = []
+    match json_get(v, "depends_on") {
+        Some(dv) => {
+            match json_as_arr(dv) {
+                Some(arr) => {
+                    for it in arr {
+                        match json_as_str(it) {
+                            Some(ds) => {
+                                deps.push(ds)
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+    return WorkflowJob {
+        id: wf_get_str(v, "id", ""),
+        kind: wf_get_str(v, "kind", ""),
+        payload: wf_get_str(v, "payload", ""),
+        status: wf_get_str(v, "status", "pending"),
+        attempts: wf_get_i64(v, "attempts", 0),
+        max_attempts: wf_get_i64(v, "max_attempts", 1),
+        run_at: wf_get_i64(v, "run_at", 0),
+        backoff_ms: wf_get_i64(v, "backoff_ms", 0),
+        last_error: wf_get_str(v, "last_error", ""),
+        result: wf_get_str(v, "result", ""),
+        idempotency_key: wf_get_str(v, "idempotency_key", ""),
+        depends_on: deps
+    }
+}
+
+fn workflow_open(store_path: str) -> Result[WorkflowEngine, str] {
+    var jobs: list[WorkflowJob] = []
+    if store_path.len() > 0 && fs.exists(store_path) {
+        let raw = fs.read(store_path)
+        let root = json_parse(raw)?
+        let seq = wf_get_i64(root, "next_seq", 1)
+        match json_get(root, "jobs") {
+            Some(jv) => {
+                match json_as_arr(jv) {
+                    Some(arr) => {
+                        for item in arr {
+                            jobs.push(wf_job_from_json(item))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        return Ok(WorkflowEngine { store_path: store_path, next_seq: seq, jobs: jobs })
+    }
+    return Ok(WorkflowEngine { store_path: store_path, next_seq: 1, jobs: jobs })
+}
+
+impl WorkflowEngine {
+    fn save(self) {
+        if self.store_path.len() == 0 {
+            return
+        }
+        var jarr: list[JsonVal] = []
+        for j in self.jobs {
+            jarr.push(wf_job_to_json(j))
+        }
+        var root: map[str, JsonVal] = {}
+        root["next_seq"] = json_int(self.next_seq)
+        root["jobs"] = json_arr(jarr)
+        fs.atomic_write(self.store_path, json_stringify(json_obj(root)))
+    }
+
+    fn get_job(self, job_id: str) -> Option[WorkflowJob] {
+        for j in self.jobs {
+            if j.id == job_id {
+                return Some(j)
+            }
+        }
+        let none_j: Option[WorkflowJob] = None
+        return none_j
+    }
+
+    fn enqueue(var self, kind: str, payload: str, max_attempts: i64, backoff_ms: i64, run_at: i64, idempotency_key: str, depends_on: list[str]) -> str {
+        if idempotency_key.len() > 0 {
+            for j in self.jobs {
+                if j.idempotency_key == idempotency_key {
+                    return j.id
+                }
+            }
+        }
+        let jid = "job-" + str(self.next_seq)
+        self.next_seq = self.next_seq + 1
+        var ma = max_attempts
+        if ma < 1 {
+            ma = 1
+        }
+        let job = WorkflowJob {
+            id: jid,
+            kind: kind,
+            payload: payload,
+            status: "pending",
+            attempts: 0,
+            max_attempts: ma,
+            run_at: run_at,
+            backoff_ms: backoff_ms,
+            last_error: "",
+            result: "",
+            idempotency_key: idempotency_key,
+            depends_on: depends_on
+        }
+        self.jobs.push(job)
+        self.save()
+        return jid
+    }
+
+    fn deps_satisfied(self, deps: list[str]) -> bool {
+        for dep_id in deps {
+            var ok = false
+            for j in self.jobs {
+                if j.id == dep_id && j.status == "done" {
+                    ok = true
+                    break
+                }
+            }
+            if !ok {
+                return false
+            }
+        }
+        return true
+    }
+
+    fn claim_next(var self, now_ms: i64) -> Option[WorkflowJob] {
+        for i in 0..self.jobs.len() {
+            let j = self.jobs[i]
+            if j.status == "pending" && j.run_at <= now_ms && self.deps_satisfied(j.depends_on) {
+                let updated = WorkflowJob {
+                    id: j.id,
+                    kind: j.kind,
+                    payload: j.payload,
+                    status: "running",
+                    attempts: j.attempts + 1,
+                    max_attempts: j.max_attempts,
+                    run_at: j.run_at,
+                    backoff_ms: j.backoff_ms,
+                    last_error: j.last_error,
+                    result: j.result,
+                    idempotency_key: j.idempotency_key,
+                    depends_on: j.depends_on
+                }
+                self.jobs[i] = updated
+                self.save()
+                return Some(updated)
+            }
+        }
+        let none_j: Option[WorkflowJob] = None
+        return none_j
+    }
+
+    fn complete(var self, job_id: str, result: str) -> Result[bool, str] {
+        for i in 0..self.jobs.len() {
+            let j = self.jobs[i]
+            if j.id == job_id {
+                self.jobs[i] = WorkflowJob {
+                    id: j.id,
+                    kind: j.kind,
+                    payload: j.payload,
+                    status: "done",
+                    attempts: j.attempts,
+                    max_attempts: j.max_attempts,
+                    run_at: j.run_at,
+                    backoff_ms: j.backoff_ms,
+                    last_error: j.last_error,
+                    result: result,
+                    idempotency_key: j.idempotency_key,
+                    depends_on: j.depends_on
+                }
+                self.save()
+                return Ok(true)
+            }
+        }
+        return Err("job not found: " + job_id)
+    }
+
+    fn fail(var self, job_id: str, err: str, now_ms: i64) -> Result[str, str] {
+        for i in 0..self.jobs.len() {
+            let j = self.jobs[i]
+            if j.id == job_id {
+                var new_status = "dead"
+                var next_run = j.run_at
+                if j.attempts < j.max_attempts {
+                    new_status = "pending"
+                    var shift = j.attempts - 1
+                    if shift < 0 {
+                        shift = 0
+                    }
+                    if shift > 10 {
+                        shift = 10
+                    }
+                    let delay = j.backoff_ms * (1 << shift)
+                    next_run = now_ms + delay
+                }
+                self.jobs[i] = WorkflowJob {
+                    id: j.id,
+                    kind: j.kind,
+                    payload: j.payload,
+                    status: new_status,
+                    attempts: j.attempts,
+                    max_attempts: j.max_attempts,
+                    run_at: next_run,
+                    backoff_ms: j.backoff_ms,
+                    last_error: err,
+                    result: j.result,
+                    idempotency_key: j.idempotency_key,
+                    depends_on: j.depends_on
+                }
+                self.save()
+                if new_status == "pending" {
+                    return Ok("retrying")
+                }
+                return Ok("dead")
+            }
+        }
+        return Err("job not found: " + job_id)
+    }
+
+    fn cancel(var self, job_id: str) -> Result[bool, str] {
+        for i in 0..self.jobs.len() {
+            let j = self.jobs[i]
+            if j.id == job_id {
+                self.jobs[i] = WorkflowJob {
+                    id: j.id,
+                    kind: j.kind,
+                    payload: j.payload,
+                    status: "cancelled",
+                    attempts: j.attempts,
+                    max_attempts: j.max_attempts,
+                    run_at: j.run_at,
+                    backoff_ms: j.backoff_ms,
+                    last_error: j.last_error,
+                    result: j.result,
+                    idempotency_key: j.idempotency_key,
+                    depends_on: j.depends_on
+                }
+                self.save()
+                return Ok(true)
+            }
+        }
+        return Err("job not found: " + job_id)
+    }
+
+    fn recover_stale_running(var self, now_ms: i64) -> i64 {
+        var recovered = 0
+        for i in 0..self.jobs.len() {
+            let j = self.jobs[i]
+            if j.status == "running" {
+                var new_status = "dead"
+                if j.attempts < j.max_attempts {
+                    new_status = "pending"
+                }
+                self.jobs[i] = WorkflowJob {
+                    id: j.id,
+                    kind: j.kind,
+                    payload: j.payload,
+                    status: new_status,
+                    attempts: j.attempts,
+                    max_attempts: j.max_attempts,
+                    run_at: now_ms,
+                    backoff_ms: j.backoff_ms,
+                    last_error: "recovered after crash",
+                    result: j.result,
+                    idempotency_key: j.idempotency_key,
+                    depends_on: j.depends_on
+                }
+                recovered = recovered + 1
+            }
+        }
+        if recovered > 0 {
+            self.save()
+        }
+        return recovered
+    }
+
+    fn dead_letters(self) -> list[WorkflowJob] {
+        var out: list[WorkflowJob] = []
+        for j in self.jobs {
+            if j.status == "dead" {
+                out.push(j)
+            }
+        }
+        return out
+    }
+
+    fn stats(self) -> map[str, i64] {
+        var m: map[str, i64] = {}
+        m["pending"] = 0
+        m["running"] = 0
+        m["done"] = 0
+        m["dead"] = 0
+        m["cancelled"] = 0
+        m["total"] = self.jobs.len()
+        for j in self.jobs {
+            m[j.status] = m.get(j.status, 0) + 1
+        }
+        return m
+    }
+}
