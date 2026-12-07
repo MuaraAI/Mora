@@ -10,17 +10,13 @@ Mora adalah **bahasa AI-First General-Purpose Systems, CLI/Daemon & Production B
 
 > **Stabilitas Sintaks Inti (`v0.5+` -> `v1.0.0`):** Sintaks inti Mora sudah dibekukan dan berkembang secara aditif. Kode `.mr` yang ditulis hari ini tetap terkompilasi dan berjalan hingga `v1.0.0`. Lihat [Jaminan Stabilitas](docs/stability_ID.md).
 
-## Masalah yang Dipecahkan & Cara Kerja Mora
+## Keunggulan Utama & Platform 5 Pilar
 
-Membuat AI agent dan program tensor saat ini sering memaksa developer memilih satu dari tiga kekurangan:
+Mora dirancang dari awal sebagai platform yang ringkas, cepat dikompilasi, dan hemat memori untuk AI, sistem, dan backend produksi:
 
-Pertama, skrip Python memang ringkas, tetapi kesalahan dimensi matriks baru meledak saat runtime, sering kali setelah bobot model selesai dimuat atau request API terlanjur berjalan. Mengirim CLI agent Python juga membawa interpreter, virtualenv, dan pemakaian memori sekitar 60+ MiB.
-
-Kedua, bahasa terkompilasi seperti Go, Rust, atau TypeScript menghasilkan binary yang cepat, namun tidak mengecek shape tensor secara statis. Menulis retry JSON LLM, validasi skema, konkurensi, dan operasi matriks dari nol butuh sekitar 200 hingga 300+ baris kode tambahan.
-
-Ketiga, tool komputasi seperti PyTorch CPU, Julia, atau Mojo membawa runtime ratusan megabyte, jeda JIT awal, atau library `.so` eksternal padahal yang dibutuhkan hanya satu binary CPU kecil untuk berjalan offline.
-
-Mora menyelesaikan ketiga masalah tersebut dalam satu bahasa kecil. Sebelum mengeksekusi baris apa pun, `mora check` memverifikasi dimensi tensor secara simbolik (`Batch`, `D`, `D * 4`, `(H * Dh) / H`) dan menolak ukuran matriks yang salah dalam hitungan milidetik:
+- **Kompilasi Self-Hosting Cepat:** `mora check` memvalidasi tipe dan dimensi tensor simbolik dalam `~2.2 ms`, dan kompiler self-hosting `morac` me-rebuild dirinya secara native dalam `~10.7-12.6 s` dengan `MORA_OPT=-O0` (tanpa perlu rebuild `cargo`).
+- **Binary Native Mungil, Latensi & RAM Rendah:** Executable C99 `--native` berukuran `~49.4-74 KiB` (`6.30 ms` untuk training XOR 400 langkah di C99 native), bundel `--slim` `~1.20 MiB`, dan server MCP melakukan cold start dalam `6.03 ms` dengan jejak RAM minimal.
+- **Pengecekan Dimensi Tensor Simbolik Compile-Time:** Memverifikasi dimensi (`Batch`, `D`, `D * 4`, `(H * Dh) / H`, `?N`, matmul `@`) sebelum eksekusi dan langsung menolak ketidakcocokan:
 
 ```text
 fn linear_relu(
@@ -77,16 +73,24 @@ fn main() {
 }
 ```
 
-## Kapan Memilih Mora (dan Batasan Jujur v0.2)
+- **Konkurensi Terstruktur & Sintaks Inti Stabil (`v0.5+` -> `v1.0.0`):** `spawn`/`join`, `chan[T]`, `select`, `schema`, `enum`/`match`/`?`, `trait`/`impl`, generik `[T]`, `Bytes`, `Ptr`, `extern fn`, dan LIFO `defer` tanpa breaking change sebelum maupun saat `v1.0.0`.
+- **Platform Modular 5 Pilar (`packages/*`):**
+  1. **Mora Developer Platform:** Kompiler self-hosting `morac`, Bytecode VM, Native C99/direct AOT, LSP 3.17, `mora fmt`, `mora test`, dan `mora.toml`/`mora.lock`.
+  2. **Mora AI Runtime:** `llm.*`, `autograd.*`, `gguf`, `safetensors`, plus `packages/mcp` (client & server MCP stdio/HTTP) dan `packages/onnxruntime` (adapter FFI `InferenceBackend`).
+  3. **Mora Media Runtime:** `packages/media` (audio WAV/PCM16 + DSP, gambar BMP 24-bit + konversi tensor `f32`, `MediaTimeline` non-destruktif).
+  4. **Mora Application Runtime:** `http.*`, `ws.*`, `db.*` SQLite/vektor, `crypto.*` (SHA-256/512, BLAKE2b, Ed25519), plus `packages/cli`, `packages/http` (Router, OpenAPI 3.1, `CookieJar`, `RetryPolicy`), `packages/redis`, `packages/postgres`, dan `packages/html`.
+  5. **Mora Workflow Runtime:** `packages/workflow` (`WorkflowEngine` persisten atomik, enqueue idempoten, DAG `depends_on`, retry exponential backoff, crash recovery).
 
-Mora v0.2 cocok dipilih jika Anda sedang membangun:
+## Kapan Memilih Mora (dan Batasan Jujur v0.5 / v0.6-dev)
+
+Mora (`v0.5` / `v0.6-dev`) cocok dipilih jika Anda sedang membangun:
 
 1. **AI agent CLI, server MCP, dan AI Second Brain:** `mora build` membundel program `.mr` maupun paket `mora.toml` di atas runtime `mora-rt` menjadi executable mandiri (`~1.20 MiB` via `--slim` / `--no-default-features` atau `~3.74 MiB` dengan TLS + SQLite tersemat) lengkap dengan retry skema `llm.ask`, SSE streaming `llm.stream`, `spawn`/`join`, pool HTTP/1.1 keep-alive, `http.serve` multi-worker, SQLite + vector store (`db.*`), serta MCP server `stdio`/HTTP (`mcp.*`) (`6.03 ms` IDE cold start di Suite 3).
 2. **Binary inferensi CPU/GPU offline, autograd & model GGUF terkuantisasi:** `mora build --native` mengkompilasi logika tensor, loop training autograd, dan loader GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`) menjadi ELF mandiri `~49.4–74 KiB` bertenaga `pthread` multi-core serta AVX2/FMA atau ARM NEON (`6.30 ms` min untuk 400 epoch XOR di C99 native), sementara `--gpu=vulkan` menyematkan runtime GPU Vulkan 1.0 SPIR-V tanpa header (`63.2 KiB` ELF) dan `--gpu=cuda`/`--gpu=metal` menghasilkan runtime & kernel CUDA/Metal.
 3. **Kernel matematika untuk dipanggil dari C atau Python:** cek dimensi matriks di `.mr`, lalu ekspor `.so` + header `.h` lewat `mora build --shared --emit-header` untuk C, Rust, atau Python `ctypes`.
 4. **Proyek yang ditulis bersama AI coding agent:** spesifikasi ringkas `SKILL.md`, output diagnostik `mora check --json`, `mora fmt`, serta `mora lsp` (diagnostik, hover, definisi paket, rename lintas file, `codeAction` quick-fix, `semanticTokens`) membantu coding agent memperbaiki bug tensor sebelum kode dijalankan.
 
-Pertimbangkan juga batasan v0.2 berikut sebelum memakai Mora di produksi:
+Pertimbangkan juga batasan saat ini sebelum memakai Mora di produksi:
 
 - `--gpu=vulkan` mengeksekusi kernel SPIR-V Vulkan 1.0 secara live (dengan fallback CPU otomatis saat `MORA_GPU=0`), sedangkan `--gpu=cuda` dan `--gpu=metal` memancarkan kode `.cu`/`.mm` (kompilasi ke binary membutuhkan `nvcc` atau macOS Xcode SDK). Training multi-GPU terdistribusi dan serving GPU throughput tinggi masih lebih tepat di PyTorch, JAX, atau engine inferensi khusus.
 - `list[T]`, `map[K, V]`, `for-in`, `schema` penuh, `enum` (termasuk AST rekursif via `list[Self]` / `map[K, Self]`), `Option[T]`, `Result[T, E]`, `match` exhaustive, operator postfix `?`, `str.*`, `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`/`ProcResult`, dan `io.{eprint, read_line}` sudah dikompilasi langsung lewat `--native` (`E0501` di `--vm`), sedangkan modul jaringan/agent/DB/streaming (`llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, `json.*` non-literal, `toml.*`, `py.*`, `gguf.save`, `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `spawn`/`join`, `try/catch`) berjalan di mode Interpreter dan bundler `mora build` (`mora build` menyematkan binary AST tercek `MORA_BUNDLE_V02!` dengan checksum serta stream masking di atas `mora-rt`, sehingga eksekusi berjalan langsung tanpa parsing ulang source dan teks `.mr` mentah tidak bocor lewat `strings`, walau masking biner ini bukan DRM kriptografis; memakainya dengan `--vm`, `--native`, atau `--shared` ditolak bersih dengan kode `E0501`). Untuk program agent + komputasi campuran, `mora build --hybrid` dan `mora run --hybrid` otomatis meng-offload fungsi tensor murni ke worker C99 native lewat IPC biner tanpa `unsafe` (`MORA_HYBRID=0` untuk menonaktifkan, `MORA_HYBRID_TRACE=1` untuk melacak).

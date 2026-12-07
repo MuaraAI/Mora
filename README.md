@@ -10,17 +10,13 @@ Mora is an **AI-First General-Purpose Systems, CLI/Daemon & Production Backend L
 
 > **Core Syntax Stability (`v0.5+` -> `v1.0.0`):** Mora's core syntax is frozen and evolves strictly additively. Code written today continues to compile and run through `v1.0.0`. See [Stability Guarantee](docs/stability.md).
 
-## Why Mora Exists: Problem and Solution
+## Key Strengths & 5-Pillar Platform
 
-Building AI agents and tensor code today usually forces you into one of three compromises.
+Mora is designed from the ground up as a compact, fast-compiling, zero-dependency-bloat platform for AI, systems, and backend engineering:
 
-First, Python scripts are concise to write, yet shape bugs sit silent until runtime, often right after weights finish loading or an API request runs. Shipping a small Python CLI agent also drags in the Python interpreter, virtual environments, and ~60+ MiB of peak memory.
-
-Second, compiled languages like Go, Rust, or compiled TypeScript give you real binaries, yet they offer no static tensor shape checking. Writing typed LLM calls with JSON schema validation, retry loops, concurrency, and matrix math takes roughly 200 to 300+ lines of glue code.
-
-Third, heavy compute stacks like PyTorch CPU, Julia, or Mojo carry multi-hundred-megabyte memory footprints, cold JIT delays, or external shared libraries when you only need a small offline CPU binary.
-
-Mora solves all three from one small `.mr` codebase. Before running anything, `mora check` verifies matrix dimensions symbolically (`Batch`, `D`, `D * 4`, `(H * Dh) / H`) and rejects bad call sites in milliseconds:
+- **Fast Self-Hosting Compilation:** `mora check` validates types and symbolic tensor dimensions in `~2.2 ms`, and the self-hosting `morac` compiler rebuilds itself natively in `~10.7-12.6 s` with `MORA_OPT=-O0` (zero `cargo` rebuilds required).
+- **Tiny Native Binaries, Low Latency & Low RAM:** `--native` C99 executables start at `~49.4-74 KiB` (`6.30 ms` for 400-step XOR training in native C99), `--slim` app bundles are `~1.20 MiB`, and MCP servers cold-start in `6.03 ms` with minimal memory overhead.
+- **Compile-Time Symbolic Tensor Shape Checking:** Verifies dimensions (`Batch`, `D`, `D * 4`, `(H * Dh) / H`, `?N`, `@` matmul) before execution, rejecting mismatches immediately:
 
 ```text
 fn linear_relu(
@@ -77,16 +73,24 @@ fn main() {
 }
 ```
 
-## Who Should Use Mora (and Honest v0.2 Limits)
+- **Structured Concurrency & Frozen Core Syntax (`v0.5+` -> `v1.0.0`):** Built-in `spawn`/`join`, `chan[T]`, `select`, `schema`, `enum`/`match`/`?`, `trait`/`impl`, generics `[T]`, `Bytes`, `Ptr`, `extern fn`, and LIFO `defer` with no breaking syntax changes before or at `v1.0.0`.
+- **5 Modular Runtime Pillars (`packages/*`):**
+  1. **Mora Developer Platform:** Self-hosting `morac` compiler, Bytecode VM, Native C99/direct AOT, LSP 3.17, `mora fmt`, `mora test`, and `mora.toml`/`mora.lock`.
+  2. **Mora AI Runtime:** `llm.*`, `autograd.*`, `gguf`, `safetensors`, plus `packages/mcp` (MCP stdio/HTTP client & server) and `packages/onnxruntime` (`InferenceBackend` FFI adapter).
+  3. **Mora Media Runtime:** `packages/media` (WAV/PCM16 audio + DSP, 24-bit BMP + `f32` tensor conversion, non-destructive `MediaTimeline`).
+  4. **Mora Application Runtime:** `http.*`, `ws.*`, `db.*` SQLite/vectors, `crypto.*` (SHA-256/512, BLAKE2b, Ed25519), plus `packages/cli`, `packages/http` (Router, OpenAPI 3.1, `CookieJar`, `RetryPolicy`), `packages/redis`, `packages/postgres`, and `packages/html`.
+  5. **Mora Workflow Runtime:** `packages/workflow` (atomic durable `WorkflowEngine`, idempotent enqueue, DAG `depends_on`, exponential backoff retry, crash recovery).
 
-Mora v0.2 fits well if you are building:
+## Who Should Use Mora (and Honest v0.5 / v0.6-dev Limits)
+
+Mora (`v0.5` / `v0.6-dev`) fits well if you are building:
 
 1. **CLI AI agents, MCP servers, and AI Second Brain tools:** `mora build` compiles `.mr` apps and `mora.toml` packages against `mora-rt` into a standalone executable (`~1.20 MiB` with `--slim` / `--no-default-features` or `~3.74 MiB` with bundled TLS + SQLite) featuring `llm.ask` schema retries, `llm.stream` SSE streaming, cooperative `spawn`/`join`, persistent HTTP/1.1 keep-alive pooling, multi-worker `http.serve`, embedded SQLite + vector store (`db.*`), and first-class `mcp.*` stdio/HTTP MCP servers (`6.03 ms` IDE cold start in Suite 3 benchmarks).
 2. **Offline CPU/GPU inference, training & quantized GGUF tools:** `mora build --native` turns `.mr` tensor code, reverse-mode autograd loops, and GGUF loaders (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`) into a `~49.4–74 KiB` dependency-free executable using multi-core `pthread` and AVX2/FMA or ARM NEON (`6.30 ms` min for 400-step XOR training in native C99), while `--gpu=vulkan` adds zero-header live Vulkan 1.0 SPIR-V GPU offloading (`63.2 KiB` ELF) and `--gpu=cuda`/`--gpu=metal` emit CUDA/Metal runtimes & kernels.
 3. **Math kernels called from C or Python:** check tensor shapes in `.mr`, then export `.so` + `.h` headers via `mora build --shared --emit-header` for C, Rust, or Python `ctypes`.
 4. **Projects written with AI coding agents:** short `SKILL.md` rules, machine-readable `mora check --json` diagnostics, `mora fmt`, and `mora lsp` (diagnostics, hover, package-aware go-to-definition, cross-file rename, `codeAction` quick-fixes, `semanticTokens`) help coding agents catch and fix tensor errors before execution.
 
-Keep these v0.2 limits in mind before picking Mora for a workload:
+Keep these current limits in mind before picking Mora for a workload:
 
 - `--gpu=vulkan` runs live Vulkan 1.0 SPIR-V compute kernels (with automatic `MORA_GPU=0` CPU fallback), and `--gpu=cuda`/`--gpu=metal` emit standalone `.cu`/`.mm` host+kernel code (compiling CUDA or Metal binaries requires `nvcc` or macOS Xcode SDK). Distributed multi-GPU training and high-throughput LLM GPU serving still belong in PyTorch, JAX, or dedicated inference engines.
 - `list[T]`, `map[K, V]`, `for-in`, full `schema`, `enum` (including recursive ASTs via `list[Self]` / `map[K, Self]`), `Option[T]`, `Result[T, E]`, exhaustive `match`, postfix `?`, `str.*`, `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`/`ProcResult`, and `io.{eprint, read_line}` compile directly under `--native` (`E0501` under `--vm`), while network/agent/DB/streaming modules (`llm.*`, `http.*`, `mcp.*`, `db.*`, `time.*`, non-literal `json.*`, `toml.*`, `py.*`, `gguf.save`, `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `spawn`/`join`, `try/catch`) run in the Interpreter and `mora build` bundler (`mora build` appends a pre-checked, checksummed, stream-masked binary AST `MORA_BUNDLE_V02!` onto `mora-rt` and executes directly without re-parsing source or leaking raw `.mr` text via `strings`, though encoding/masking is not cryptographic DRM; calling those modules directly under `--vm`, `--native`, or `--shared` stops cleanly with `E0501`). For mixed agent + compute apps, `mora build --hybrid` / `mora run --hybrid` automatically extracts pure tensor functions into a native C99 worker process over zero-`unsafe` binary IPC (`MORA_HYBRID=0` to disable, `MORA_HYBRID_TRACE=1` to trace).
