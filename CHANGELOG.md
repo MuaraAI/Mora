@@ -10,6 +10,18 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ---
 
+## [0.6.1] - 2026-12-07
+
+### Added
+- **Tooling & Native Optimization (PR #96):** Added `mora build --native --lto` (whole-program `-flto` + `-Wl,-s` on Linux, `/GL` + `/LTCG` on MSVC) and `mora bench` built-in microbenchmark runner (`fn bench_*` with `--iters`, `--warmup`, `--filter`, `--json`).
+- **Desktop, Game & Win32 FFI Primitives (PRs #90, #98):** Added `ffi.{alloc, free, read_i64, write_i64, read_f32, write_f32, read_u32, write_u32, read_u8, write_u8, read_ptr, write_ptr}` and `str.{to_utf16_bytes, from_utf16_bytes}` across Interpreter, IR, C99 Native AOT, and LSP.
+- **Stdlib Parity & Modular Packages (PRs #91-#95, #98-#99):** Added `bytes.*` endian I/O, `Bytes.set`, `path.*` parity, `ai_router.call_chat`, plus 9 new official packages under `packages/` (`protobuf`, `context`, `graph`, `quickjs`, `hls`, `tls-impersonate`, `raylib`, `collections`, `sync`).
+
+### Performance
+- **SQLite Prepared Statement Cache & Suite 4 HTTP CRUD Benchmark (PR #97):** Added a 64-slot SQLite prepared statement cache in `src/codegen_native/runtime/db.c` and `serde_helpers.rs`. In Suite 4 (`16` concurrent keep-alive workers, `3,200` requests), `mora_native_lto` hits **`3,719.7 req/sec`**, `3.401 ms` p50, `14.503 ms` p99, `31.41 ms` cold start, `1.18 MiB` binary, and `3,812 KiB` idle RSS (beating `go_release` across every metric).
+
+---
+
 ## [0.6.0] - 2026-12-07
 
 ### Added

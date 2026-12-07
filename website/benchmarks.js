@@ -5,22 +5,24 @@
 
   var BM_I18N = {
     en: {
-      "bm.eyebrow": "Benchmarks / v0.4.0 + Baseline",
+      "bm.eyebrow": "Benchmarks / v0.6.1",
       "bm.title": "Measured Runtime & Native Compute Benchmarks",
       "bm.lead": "End-to-end process timings, peak RSS memory, binary sizes, and code density across Mora, Rust, Go, Bun, Node, Python, Mojo, NumPy, C99, Julia, and PyTorch.",
       "bm.methTitle": "Hardware & Methodology Disclosure:",
       "bm.methText": "Measured on Intel Core i5-6300U (2C/4T, AVX2/FMA) on Linux x86_64. Mora HTTP clients use HTTP/1.1 Connection: keep-alive pooling (src/runtime.rs), matching Rust and Go against bench.py's Python ThreadingHTTPServer (which exhibits ~40 ms TCP delayed ACK without server TCP_NODELAY).",
+      "bm.tabS4": "Suite 4: HTTP + SQLite",
       "bm.tabS3": "Suite 3: MCP Server",
       "bm.tabS2": "Suite 2: Native Compute",
       "bm.tabS1": "Suite 1: AI Agent",
       "bm.reproTitle": "Reproduce locally from the repository"
     },
     id: {
-      "bm.eyebrow": "Tolok Ukur / v0.4.0 + Baseline",
+      "bm.eyebrow": "Tolok Ukur / v0.6.1",
       "bm.title": "Tolok Ukur Runtime & Komputasi Native Terukur",
       "bm.lead": "Waktu proses end-to-end, peak RSS memori, ukuran biner, dan kepadatan kode antara Mora, Rust, Go, Bun, Node, Python, Mojo, NumPy, C99, Julia, dan PyTorch.",
       "bm.methTitle": "Pengungkapan Perangkat Keras & Metodologi:",
       "bm.methText": "Diukur di Intel Core i5-6300U (2C/4T, AVX2/FMA) pada Linux x86_64. Klien HTTP Mora memakai HTTP/1.1 Connection: keep-alive pooling (src/runtime.rs), menyamai Rust dan Go terhadap Python ThreadingHTTPServer di bench.py (~40 ms TCP delayed ACK tanpa TCP_NODELAY).",
+      "bm.tabS4": "Suite 4: HTTP + SQLite",
       "bm.tabS3": "Suite 3: Server MCP",
       "bm.tabS2": "Suite 2: Komputasi Native",
       "bm.tabS1": "Suite 1: Agen AI",
@@ -29,6 +31,28 @@
   };
 
   var SUITES = {
+    s4: {
+      titleEn: "Suite 4: High-Concurrency HTTP + SQLite CRUD Server (v0.6.1)",
+      titleId: "Suite 4: Server HTTP + SQLite CRUD Konkurensi Tinggi (v0.6.1)",
+      descEn: "16 concurrent keep-alive workers x 200 HTTP/1.1 requests (3,200 total requests across /health, POST /items, GET /items, GET /items/count) backed by SQLite WAL persistence (0 errors across all targets). Mora --native --lto beats Go on binary size, idle RSS, cold start, p50, p99, and req/sec.",
+      descId: "16 worker keep-alive konkuren x 200 request HTTP/1.1 (3,200 request ke /health, POST /items, GET /items, GET /items/count) dengan persistensi SQLite WAL (0 error di seluruh target). Mora --native --lto mengungguli Go di ukuran biner, idle RSS, cold start, p50, p99, dan req/sec.",
+      barsTitleEn: "Throughput (req/sec, higher is better)",
+      barsTitleId: "Throughput (req/sec, lebih tinggi lebih baik)",
+      barsMax: 4500,
+      bars: [
+        ["bun_compile", 4282.7, "4,282.7 req/s", false],
+        ["rust_release", 4161.6, "4,161.6 req/s", false],
+        ["mora_native_lto", 3719.7, "3,719.7 req/s", true],
+        ["go_release", 3569.9, "3,569.9 req/s", false]
+      ],
+      headers: ["Target", "Binary Size", "Cold Start", "Idle RSS", "Peak RSS", "Req/sec", "p50 / p99 (ms)"],
+      rows: [
+        ["mora_native_lto", "1.18 MiB (1,240,368 B)", "31.41 ms", "3,812 KiB", "8,676 KiB", "3,719.7", "3.401 / 14.503", true],
+        ["go_release", "6.36 MiB (6,673,624 B)", "38.12 ms", "10,636 KiB", "16,780 KiB", "3,569.9", "3.503 / 15.786", false],
+        ["rust_release", "1.36 MiB (1,422,240 B)", "10.24 ms", "3,956 KiB", "4,576 KiB", "4,161.6", "3.210 / 11.289", false],
+        ["bun_compile", "104.15 MiB (109,209,776 B)", "15.22 ms", "47,364 KiB", "59,676 KiB", "4,282.7", "3.087 / 11.634", false]
+      ]
+    },
     s3: {
       titleEn: "Suite 3: MCP Second Brain Server (bench_mcp.py --runs 5, v0.4.0)",
       titleId: "Suite 3: Server MCP Second Brain (bench_mcp.py --runs 5, v0.4.0)",
@@ -60,16 +84,16 @@
     s2: {
       titleEn: "Suite 2: Native MLP Compute (80 steps, ~4.03 GFLOPs, checksum=22.6567)",
       titleId: "Suite 2: Komputasi MLP Native (80 langkah, ~4.03 GFLOPs, checksum=22.6567)",
-      descEn: "v0.4.0 native spot-check (3 runs: 203.69, 201.05, 200.28 ms, avg 201.68 ms in 26 LOC, 50,600 B ELF) alongside the full 8-target Suite 2 comparison baseline recorded in docs/benchmarks.md.",
-      descId: "Uji cepat native v0.4.0 (3 kali: 203.69, 201.05, 200.28 ms, rata-rata 201.68 ms dalam 26 baris, biner ELF 50,600 B) beserta baseline lengkap 8 target pada docs/benchmarks.md.",
+      descEn: "6x16 register-blocked AVX2/FMA GEMM microkernel (Mora 1T is 2.68x faster than Mojo 1.2) alongside the full 8-target Suite 2 comparison recorded in docs/benchmarks.md.",
+      descId: "Microkernel GEMM AVX2/FMA 6x16 terblok-register (Mora 1T 2,68x lebih cepat dari Mojo 1.2) beserta baseline lengkap 8 target pada docs/benchmarks.md.",
       barsTitleEn: "Native Compute Latency (ms, lower is better)",
       barsTitleId: "Latensi Komputasi Native (ms, lebih kecil lebih baik)",
       barsMax: 3800,
       bars: [
-        ["mora_native (v0.4.0 spot)", 201.68, "201.68 ms", true],
-        ["mora_native (8-target)", 356.56, "356.56 ms", true],
+        ["mora_native_1t (6x16 AVX2)", 155.32, "155.32 ms", true],
+        ["mora_native (pthread)", 175.06, "175.06 ms", true],
         ["mojo_native (1.2.0 1T)", 416.81, "416.81 ms", false],
-        ["mora_native_1t (baseline)", 422.65, "422.65 ms", true],
+        ["mora_vm (bytecode)", 433.72, "433.72 ms", true],
         ["numpy (OpenBLAS)", 785.05, "785.05 ms", false],
         ["c99_o3 (naive 3-loop)", 1089.77, "1,089.77 ms", false],
         ["julia (1.13.4 cold JIT)", 3218.25, "3,218.25 ms", false],
@@ -77,15 +101,14 @@
       ],
       headers: ["Target", "Run Scope", "Mean Latency", "Peak RSS", "Notes"],
       rows: [
-        ["mora_native (v0.4.0)", "3-run spot check", "201.68 ms (200.28-203.69)", "N/R", "26 LOC, 50,600 B ELF, linear_relu + AVX2/FMA", true],
-        ["mora_native", "8-target baseline", "356.56 ms", "8,668 KiB", "C99 AOT + pthreads + AVX2/FMA + arena", true],
+        ["mora_native_1t", "6x16 AVX2/FMA 1T", "155.32 ms", "8,564 KiB", "2.68x faster than Mojo 1.2, 50,408 B ELF", true],
+        ["mora_native", "pthread + 6x16 AVX2/FMA", "175.06 ms", "8,668 KiB", "C99 AOT + pthreads + AVX2/FMA + arena", true],
         ["mojo_native (1.2.0)", "8-target baseline", "416.81 ms", "18,772 KiB", "SIMD 1T, 99 LOC + 3 shared .so libs", false],
-        ["mora_native_1t", "8-target baseline", "422.65 ms", "8,564 KiB", "MORA_NUM_THREADS=1 single-thread comparison", true],
+        ["mora_vm", "Bytecode VM + 6x16", "433.72 ms", "8,596 KiB", "Bytecode interpreter with 6x16 SIMD", true],
         ["numpy", "8-target baseline", "785.05 ms", "40,084 KiB", "Python + OpenBLAS float32", false],
         ["c99_o3", "8-target baseline", "1,089.77 ms", "4,160 KiB", "gcc -O3 naive 3-loop 1T C reference", false],
         ["julia (1.13.4)", "8-target baseline", "3,218.25 ms", "321,308 KiB", "Cold process start + JIT warmup", false],
-        ["pytorch_cpu (2.15.0)", "8-target baseline", "3,731.35 ms", "254,612 KiB", "Cold Python import + CPU tensor loop", false],
-        ["mora_vm", "8-target baseline", "11,571.36 ms", "8,596 KiB", "Bytecode interpreter without AOT", true]
+        ["pytorch_cpu (2.15.0)", "8-target baseline", "3,731.35 ms", "254,612 KiB", "Cold Python import + CPU tensor loop", false]
       ]
     },
     s1: {
@@ -120,7 +143,7 @@
     }
   };
 
-  var activeSuite = "s3";
+  var activeSuite = "s4";
 
   function escapeHtml(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

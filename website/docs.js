@@ -5,7 +5,7 @@
 
   var DOCS_I18N = {
     en: {
-      "docs.eyebrow": "Documentation / v0.5.0",
+      "docs.eyebrow": "Documentation / v0.6.1",
       "docs.title": "Learn the Mora Language",
       "docs.lead": "Syntax, static tensor shapes, impl methods, native C99 AOT vs VM execution, AI agents, stdio MCP servers, and CLI diagnostics.",
       "docs.searchLabel": "Filter documentation topics",
@@ -60,7 +60,7 @@
       "docs.e501": "Runtime/VM boundary errors (division by zero, file I/O, socket bounds)."
     },
     id: {
-      "docs.eyebrow": "Dokumentasi / v0.5.0",
+      "docs.eyebrow": "Dokumentasi / v0.6.1",
       "docs.title": "Pelajari Bahasa Mora",
       "docs.lead": "Sintaks, validasi dimensi tensor statis, metode impl, perbandingan Native C99 AOT vs VM, agen AI, server MCP stdio, dan diagnostik CLI.",
       "docs.searchLabel": "Saring topik dokumentasi",

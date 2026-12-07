@@ -5,7 +5,7 @@
 
   var STDLIB_I18N = {
     en: {
-      "std.eyebrow": "Standard Library / v0.5.0",
+      "std.eyebrow": "Standard Library / v0.6.1",
       "std.title": "Built-In Standard Library Reference",
       "std.lead": "Filter Mora stdlib modules across tensor compute, autograd, GGUF reading, AI agents, stdio MCP, SQLite, HTTP keep-alive, and OS utilities.",
       "std.searchLabel": "Search standard library modules or functions",
@@ -19,7 +19,7 @@
       "std.emptyDesc": "Clear the search query or switch back to the All category."
     },
     id: {
-      "std.eyebrow": "Pustaka Standar / v0.5.0",
+      "std.eyebrow": "Pustaka Standar / v0.6.1",
       "std.title": "Referensi Pustaka Standar Bawaan",
       "std.lead": "Saring modul pustaka Mora mulai dari komputasi tensor, autograd, GGUF, agen AI, MCP stdio, SQLite, HTTP keep-alive, hingga utilitas OS.",
       "std.searchLabel": "Cari modul atau fungsi pustaka standar",

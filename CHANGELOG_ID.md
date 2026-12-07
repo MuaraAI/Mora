@@ -10,6 +10,18 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ---
 
+## [0.6.1] - 2026-12-07
+
+### Ditambahkan
+- **Tooling & Optimasi Native (PR #96):** Menambahkan `mora build --native --lto` (LTO seluruh program `-flto` + `-Wl,-s` di Linux, `/GL` + `/LTCG` di MSVC) dan runner microbenchmark bawaan `mora bench` (`fn bench_*` dengan `--iters`, `--warmup`, `--filter`, `--json`).
+- **Primitif FFI Desktop, Game & Win32 (PR #90, #98):** Menambahkan `ffi.{alloc, free, read_i64, write_i64, read_f32, write_f32, read_u32, write_u32, read_u8, write_u8, read_ptr, write_ptr}` serta `str.{to_utf16_bytes, from_utf16_bytes}` di Interpreter, IR, Native C99 AOT, dan LSP.
+- **Paritas Stdlib & Paket Modular (PR #91-#95, #98-#99):** Menambahkan I/O biner endian `bytes.*`, `Bytes.set`, paritas `path.*`, `ai_router.call_chat`, serta 9 paket resmi baru di `packages/` (`protobuf`, `context`, `graph`, `quickjs`, `hls`, `tls-impersonate`, `raylib`, `collections`, `sync`).
+
+### Performa
+- **Cache Prepared Statement SQLite & Benchmark Suite 4 HTTP CRUD (PR #97):** Menambahkan cache 64-slot prepared statement SQLite di `src/codegen_native/runtime/db.c` dan `serde_helpers.rs`. Pada Suite 4 (`16` worker keep-alive konkuren, `3,200` request), `mora_native_lto` mencatat **`3,719.7 req/sec`**, p50 `3.401 ms`, p99 `14.503 ms`, cold start `31.41 ms`, binary `1.18 MiB`, dan idle RSS `3,812 KiB` (mengalahkan `go_release` di setiap metrik).
+
+---
+
 ## [0.6.0] - 2026-12-07
 
 ### Ditambahkan

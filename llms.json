@@ -4,7 +4,7 @@
   "extension": ".mr",
   "organization": "MuaraAI",
   "license": "Apache-2.0",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "repository": {
     "url": "https://github.com/MuaraAI/Mora",
     "default_branch": "main",
@@ -143,7 +143,7 @@
       "blob_url": "https://github.com/MuaraAI/Mora/blob/main/docs/benchmarks.md",
       "path_id": "docs/benchmarks_ID.md",
       "raw_url_id": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/benchmarks_ID.md",
-      "summary": "Suite 1 AI Agent, Suite 2 Compute (6x16 AVX2/FMA + Vulkan GPU), and Suite 3 MCP Server benchmark reports."
+      "summary": "Suite 1 AI Agent, Suite 2 Compute (6x16 AVX2/FMA + Vulkan GPU), Suite 3 MCP Server, and Suite 4 HTTP + SQLite CRUD benchmark reports."
     },
     {
       "id": "roadmap",
@@ -338,6 +338,30 @@
       "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/tls-impersonate/mora.toml",
       "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/tls-impersonate/src/tls_impersonate.mr",
       "description": "libcurl-impersonate C-ABI FFI bindings and browser TLS profile presets."
+    },
+    {
+      "name": "mora-raylib",
+      "version": "0.6.1",
+      "path": "packages/raylib",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/raylib/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/raylib/src/raylib.mr",
+      "description": "Zero-GC 2D/3D game, windowing, and C-struct FFI bindings for raylib (--native --lto --link raylib)."
+    },
+    {
+      "name": "mora-collections",
+      "version": "0.6.1",
+      "path": "packages/collections",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/collections/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/collections/src/collections.mr",
+      "description": "General-purpose StrSet, IntSet, and amortized O(1) StrQueue collections."
+    },
+    {
+      "name": "mora-sync",
+      "version": "0.6.1",
+      "path": "packages/sync",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/sync/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/sync/src/sync.mr",
+      "description": "Go-style WaitGroup, Once, and bounded Semaphore concurrency primitives."
     }
   ],
   "compiler": {
