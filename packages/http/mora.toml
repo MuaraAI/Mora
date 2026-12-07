@@ -1,0 +1,4 @@
+[package]
+name = "mora-http"
+version = "0.6.0"
+entry = "src/http.mr"

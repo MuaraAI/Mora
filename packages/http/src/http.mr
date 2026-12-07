@@ -1,0 +1,294 @@
+schema HttpRequest {
+    method: str
+    path: str
+    headers: map[str, str]
+    body: str
+}
+
+schema HttpResponse {
+    status: i64
+    headers: map[str, str]
+    body: str
+}
+
+fn http_response_ok(body: str) -> HttpResponse {
+    var h: map[str, str] = {}
+    h["Content-Type"] = "text/plain; charset=utf-8"
+    return HttpResponse { status: 200, headers: h, body: body }
+}
+
+fn http_response_json(status: i64, json_body: str) -> HttpResponse {
+    var h: map[str, str] = {}
+    h["Content-Type"] = "application/json"
+    return HttpResponse { status: status, headers: h, body: json_body }
+}
+
+fn http_response_err(status: i64, message: str) -> HttpResponse {
+    var h: map[str, str] = {}
+    h["Content-Type"] = "text/plain; charset=utf-8"
+    return HttpResponse { status: status, headers: h, body: message }
+}
+
+schema RouteDef {
+    method: str
+    pattern: str
+    handler_id: str
+    summary: str
+}
+
+schema RouteMatch {
+    handler_id: str
+    params: map[str, str]
+}
+
+schema HttpRouter {
+    routes: list[RouteDef]
+}
+
+fn http_router_new() -> HttpRouter {
+    let rs: list[RouteDef] = []
+    return HttpRouter { routes: rs }
+}
+
+fn http_split_path(p: str) -> list[str] {
+    var segs: list[str] = []
+    for s in str.split(p, "/") {
+        if s.len() > 0 {
+            segs.push(s)
+        }
+    }
+    return segs
+}
+
+fn http_json_escape(s: str) -> str {
+    var out: list[str] = ["\""]
+    var i = 0
+    while i < s.len() {
+        let b = str.byte_at(s, i)
+        if b == 34 {
+            out.push("\\\"")
+        } else if b == 92 {
+            out.push("\\\\")
+        } else if b == 10 {
+            out.push("\\n")
+        } else {
+            out.push(str.from_byte(b))
+        }
+        i = i + 1
+    }
+    out.push("\"")
+    return str.join(out, "")
+}
+
+impl HttpRouter {
+    fn add_route(var self, method: str, pattern: str, handler_id: str, summary: str) {
+        self.routes.push(RouteDef { method: str.upper(method), pattern: pattern, handler_id: handler_id, summary: summary })
+    }
+
+    fn match_route(self, method: str, req_path: str) -> Option[RouteMatch] {
+        let m = str.upper(method)
+        let req_segs = http_split_path(req_path)
+        for r in self.routes {
+            if r.method != m && r.method != "*" {
+                continue
+            }
+            let pat_segs = http_split_path(r.pattern)
+            var params: map[str, str] = {}
+            var matched = true
+            var pi = 0
+            var ri = 0
+            while pi < pat_segs.len() {
+                let pseg = pat_segs[pi]
+                if pseg == "*" {
+                    var tail: list[str] = []
+                    while ri < req_segs.len() {
+                        tail.push(req_segs[ri])
+                        ri = ri + 1
+                    }
+                    params["*"] = str.join(tail, "/")
+                    pi = pat_segs.len()
+                    break
+                }
+                if ri >= req_segs.len() {
+                    matched = false
+                    break
+                }
+                if str.starts_with(pseg, ":") {
+                    let pname = str.slice(pseg, 1, pseg.len())
+                    params[pname] = req_segs[ri]
+                } else if pseg != req_segs[ri] {
+                    matched = false
+                    break
+                }
+                pi = pi + 1
+                ri = ri + 1
+            }
+            if matched && pi == pat_segs.len() && ri == req_segs.len() {
+                return Some(RouteMatch { handler_id: r.handler_id, params: params })
+            }
+        }
+        let none_r: Option[RouteMatch] = None
+        return none_r
+    }
+
+    fn to_openapi_json(self, title: str, version: str) -> str {
+        var by_path: map[str, list[RouteDef]] = {}
+        for r in self.routes {
+            var oapi_segs: list[str] = []
+            for seg in http_split_path(r.pattern) {
+                if str.starts_with(seg, ":") {
+                    oapi_segs.push("{" + str.slice(seg, 1, seg.len()) + "}")
+                } else {
+                    oapi_segs.push(seg)
+                }
+            }
+            let oapi_path = "/" + str.join(oapi_segs, "/")
+            var lst = by_path.get(oapi_path, [])
+            lst.push(r)
+            by_path[oapi_path] = lst
+        }
+        var path_entries: list[str] = []
+        for p in by_path.keys() {
+            let rlist = by_path.get(p, [])
+            var meth_entries: list[str] = []
+            for r in rlist {
+                let lm = str.lower(r.method)
+                let entry = http_json_escape(lm) + ":{\"operationId\":" + http_json_escape(r.handler_id) + ",\"summary\":" + http_json_escape(r.summary) + ",\"responses\":{\"200\":{\"description\":\"OK\"}}}"
+                meth_entries.push(entry)
+            }
+            path_entries.push(http_json_escape(p) + ":{" + str.join(meth_entries, ",") + "}")
+        }
+        return "{\"openapi\":\"3.1.0\",\"info\":{\"title\":" + http_json_escape(title) + ",\"version\":" + http_json_escape(version) + "},\"paths\":{" + str.join(path_entries, ",") + "}}"
+    }
+}
+
+schema Cookie {
+    name: str
+    value: str
+    domain: str
+    path: str
+    secure: bool
+    http_only: bool
+}
+
+schema CookieJar {
+    cookies: list[Cookie]
+}
+
+fn cookie_jar_new() -> CookieJar {
+    let cs: list[Cookie] = []
+    return CookieJar { cookies: cs }
+}
+
+impl CookieJar {
+    fn parse_set_cookie(var self, host: str, header_val: str) {
+        let parts = str.split(header_val, ";")
+        if parts.len() == 0 {
+            return
+        }
+        let kv = str.trim(parts[0])
+        var eq = -1
+        for i in 0..kv.len() {
+            if str.byte_at(kv, i) == 61 {
+                eq = i
+                break
+            }
+        }
+        if eq <= 0 {
+            return
+        }
+        let cname = str.trim(str.slice(kv, 0, eq))
+        let cval = str.trim(str.slice(kv, eq + 1, kv.len()))
+        var cdom = host
+        var cpath = "/"
+        var csec = false
+        var chttp = false
+        for i in 1..parts.len() {
+            let attr = str.trim(parts[i])
+            let low = str.lower(attr)
+            if low == "secure" {
+                csec = true
+            } else if low == "httponly" {
+                chttp = true
+            } else if str.starts_with(low, "domain=") {
+                cdom = str.trim(str.slice(attr, 7, attr.len()))
+            } else if str.starts_with(low, "path=") {
+                cpath = str.trim(str.slice(attr, 5, attr.len()))
+            }
+        }
+        var updated = false
+        for i in 0..self.cookies.len() {
+            let cur = self.cookies[i]
+            if cur.name == cname && cur.domain == cdom && cur.path == cpath {
+                self.cookies[i] = Cookie { name: cname, value: cval, domain: cdom, path: cpath, secure: csec, http_only: chttp }
+                updated = true
+                break
+            }
+        }
+        if !updated {
+            self.cookies.push(Cookie { name: cname, value: cval, domain: cdom, path: cpath, secure: csec, http_only: chttp })
+        }
+    }
+
+    fn cookie_header(self, host: str, req_path: str) -> str {
+        var pairs: list[str] = []
+        for c in self.cookies {
+            let dom_ok = (c.domain == host) || (str.starts_with(c.domain, ".") && str.ends_with(host, c.domain))
+            let path_ok = str.starts_with(req_path, c.path)
+            if dom_ok && path_ok {
+                pairs.push(c.name + "=" + c.value)
+            }
+        }
+        return str.join(pairs, "; ")
+    }
+
+    fn get(self, name: str) -> Option[str] {
+        for c in self.cookies {
+            if c.name == name {
+                return Some(c.value)
+            }
+        }
+        let none_s: Option[str] = None
+        return none_s
+    }
+
+    fn clear(var self) {
+        let empty: list[Cookie] = []
+        self.cookies = empty
+    }
+}
+
+schema RetryPolicy {
+    max_attempts: i64
+    base_ms: i64
+    max_ms: i64
+}
+
+fn retry_policy_new(max_attempts: i64, base_ms: i64, max_ms: i64) -> RetryPolicy {
+    return RetryPolicy { max_attempts: max_attempts, base_ms: base_ms, max_ms: max_ms }
+}
+
+fn http_should_retry_status(status: i64) -> bool {
+    return status == 429 || status == 500 || status == 502 || status == 503 || status == 504
+}
+
+impl RetryPolicy {
+    fn delay_ms(self, attempt: i64) -> i64 {
+        if attempt <= 0 {
+            return 0
+        }
+        var d = self.base_ms
+        var i = 1
+        while i < attempt {
+            d = d * 2
+            if d >= self.max_ms {
+                return self.max_ms
+            }
+            i = i + 1
+        }
+        if d > self.max_ms {
+            return self.max_ms
+        }
+        return d
+    }
+}

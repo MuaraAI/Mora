@@ -1,0 +1,283 @@
+schema CliFlag {
+    name: str
+    short: str
+    description: str
+    is_bool: bool
+    required: bool
+    default_val: str
+}
+
+schema CliCommand {
+    name: str
+    description: str
+    flags: list[CliFlag]
+}
+
+schema CliApp {
+    name: str
+    version: str
+    description: str
+    flags: list[CliFlag]
+    commands: list[CliCommand]
+}
+
+schema CliParsed {
+    command: str
+    values: map[str, str]
+    bools: map[str, bool]
+    positionals: list[str]
+}
+
+fn cli_app_new(name: str, version: str, description: str) -> CliApp {
+    let fs: list[CliFlag] = []
+    let cs: list[CliCommand] = []
+    return CliApp { name: name, version: version, description: description, flags: fs, commands: cs }
+}
+
+fn cli_flag_new(name: str, short: str, description: str, required: bool, default_val: str) -> CliFlag {
+    return CliFlag { name: name, short: short, description: description, is_bool: false, required: required, default_val: default_val }
+}
+
+fn cli_bool_flag_new(name: str, short: str, description: str) -> CliFlag {
+    return CliFlag { name: name, short: short, description: description, is_bool: true, required: false, default_val: "" }
+}
+
+fn cli_command_new(name: str, description: str) -> CliCommand {
+    let fs: list[CliFlag] = []
+    return CliCommand { name: name, description: description, flags: fs }
+}
+
+impl CliCommand {
+    fn add_flag(var self, name: str, short: str, description: str, required: bool, default_val: str) {
+        self.flags.push(cli_flag_new(name, short, description, required, default_val))
+    }
+
+    fn add_bool_flag(var self, name: str, short: str, description: str) {
+        self.flags.push(cli_bool_flag_new(name, short, description))
+    }
+}
+
+impl CliParsed {
+    fn get_str(self, name: str, fallback: str) -> str {
+        return self.values.get(name, fallback)
+    }
+
+    fn get_bool(self, name: str) -> bool {
+        return self.bools.get(name, false)
+    }
+
+    fn get_i64(self, name: str) -> Result[i64, str] {
+        if !self.values.has(name) {
+            return Err("missing integer flag --" + name)
+        }
+        let s = self.values.get(name, "")
+        if s.len() == 0 {
+            return Err("empty integer flag --" + name)
+        }
+        var neg = false
+        var i = 0
+        if str.byte_at(s, 0) == 45 {
+            neg = true
+            i = 1
+        }
+        if i >= s.len() {
+            return Err("invalid integer for --" + name + ": " + s)
+        }
+        var acc = 0
+        while i < s.len() {
+            let b = str.byte_at(s, i)
+            if b < 48 || b > 57 {
+                return Err("invalid integer for --" + name + ": " + s)
+            }
+            acc = acc * 10 + (b - 48)
+            i = i + 1
+        }
+        if neg {
+            acc = 0 - acc
+        }
+        return Ok(acc)
+    }
+}
+
+fn cli_find_long(flags: list[CliFlag], name: str) -> Option[CliFlag] {
+    for f in flags {
+        if f.name == name {
+            return Some(f)
+        }
+    }
+    let none_f: Option[CliFlag] = None
+    return none_f
+}
+
+fn cli_find_short(flags: list[CliFlag], short: str) -> Option[CliFlag] {
+    for f in flags {
+        if f.short.len() > 0 && f.short == short {
+            return Some(f)
+        }
+    }
+    let none_f: Option[CliFlag] = None
+    return none_f
+}
+
+impl CliApp {
+    fn add_flag(var self, name: str, short: str, description: str, required: bool, default_val: str) {
+        self.flags.push(cli_flag_new(name, short, description, required, default_val))
+    }
+
+    fn add_bool_flag(var self, name: str, short: str, description: str) {
+        self.flags.push(cli_bool_flag_new(name, short, description))
+    }
+
+    fn add_command(var self, cmd: CliCommand) {
+        self.commands.push(cmd)
+    }
+
+    fn help_text(self) -> str {
+        var lines: list[str] = []
+        lines.push(self.name + " " + self.version)
+        if self.description.len() > 0 {
+            lines.push(self.description)
+        }
+        if self.commands.len() > 0 {
+            lines.push("Commands:")
+            for c in self.commands {
+                lines.push("  " + c.name + "  " + c.description)
+            }
+        }
+        if self.flags.len() > 0 {
+            lines.push("Flags:")
+            for f in self.flags {
+                var sh = ""
+                if f.short.len() > 0 {
+                    sh = "-" + f.short + ", "
+                }
+                lines.push("  " + sh + "--" + f.name + "  " + f.description)
+            }
+        }
+        return str.join(lines, "\n")
+    }
+
+    fn parse(self, argv: list[str]) -> Result[CliParsed, str] {
+        var values: map[str, str] = {}
+        var bools: map[str, bool] = {}
+        var positionals: list[str] = []
+        var active_flags: list[CliFlag] = []
+        for f in self.flags {
+            active_flags.push(f)
+        }
+
+        var cmd_name = ""
+        var i = 0
+        if argv.len() > 0 && !str.starts_with(argv[0], "-") {
+            for c in self.commands {
+                if c.name == argv[0] {
+                    cmd_name = c.name
+                    for cf in c.flags {
+                        active_flags.push(cf)
+                    }
+                    i = 1
+                    break
+                }
+            }
+        }
+
+        for f in active_flags {
+            if f.is_bool {
+                bools[f.name] = false
+            } else if f.default_val.len() > 0 {
+                values[f.name] = f.default_val
+            }
+        }
+
+        var rest_positional = false
+        while i < argv.len() {
+            let arg = argv[i]
+            if rest_positional {
+                positionals.push(arg)
+                i = i + 1
+                continue
+            }
+            if arg == "--" {
+                rest_positional = true
+                i = i + 1
+                continue
+            }
+            if str.starts_with(arg, "--") {
+                let body = str.slice(arg, 2, arg.len())
+                var eq_idx = -1
+                for k in 0..body.len() {
+                    if str.byte_at(body, k) == 61 {
+                        eq_idx = k
+                        break
+                    }
+                }
+                if eq_idx >= 0 {
+                    let fname = str.slice(body, 0, eq_idx)
+                    let fval = str.slice(body, eq_idx + 1, body.len())
+                    let fopt = cli_find_long(active_flags, fname)
+                    let flag = match fopt {
+                        Some(fl) => fl
+                        None => {
+                            return Err("unknown flag --" + fname)
+                        }
+                    }
+                    if flag.is_bool {
+                        bools[flag.name] = (fval == "true" || fval == "1")
+                    } else {
+                        values[flag.name] = fval
+                    }
+                } else {
+                    let fopt = cli_find_long(active_flags, body)
+                    let flag = match fopt {
+                        Some(fl) => fl
+                        None => {
+                            return Err("unknown flag --" + body)
+                        }
+                    }
+                    if flag.is_bool {
+                        bools[flag.name] = true
+                    } else {
+                        if i + 1 >= argv.len() {
+                            return Err("flag --" + body + " requires a value")
+                        }
+                        i = i + 1
+                        values[flag.name] = argv[i]
+                    }
+                }
+                i = i + 1
+                continue
+            }
+            if str.starts_with(arg, "-") && arg.len() == 2 {
+                let sh = str.slice(arg, 1, 2)
+                let fopt = cli_find_short(active_flags, sh)
+                let flag = match fopt {
+                    Some(fl) => fl
+                    None => {
+                        return Err("unknown flag -" + sh)
+                    }
+                }
+                if flag.is_bool {
+                    bools[flag.name] = true
+                } else {
+                    if i + 1 >= argv.len() {
+                        return Err("flag -" + sh + " requires a value")
+                    }
+                    i = i + 1
+                    values[flag.name] = argv[i]
+                }
+                i = i + 1
+                continue
+            }
+            positionals.push(arg)
+            i = i + 1
+        }
+
+        for f in active_flags {
+            if f.required && !f.is_bool && !values.has(f.name) {
+                return Err("missing required flag --" + f.name)
+            }
+        }
+
+        return Ok(CliParsed { command: cmd_name, values: values, bools: bools, positionals: positionals })
+    }
+}
