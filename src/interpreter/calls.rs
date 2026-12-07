@@ -446,6 +446,7 @@ pub(super) async fn eval_call(
             && (field == "push"
                 || field == "remove"
                 || field == "append"
+                || field == "set"
                 || field == "clear"
                 || shared
                     .method_receivers
@@ -555,6 +556,28 @@ pub(super) async fn eval_call(
                 };
                 return apply_bytes_append_method(env, &root_name, &steps, other, span);
             }
+            "set" => {
+                if let Value::Mutex(mu) = obj_val {
+                    let val = eval_expr(shared, &args[0], env).await?;
+                    mutex_lock_wait(&mu).await;
+                    *mu.value.borrow_mut() = val;
+                    mutex_unlock(&mu);
+                    return Ok(Value::Void);
+                }
+                if args.len() != 2 {
+                    return Err(RuntimeError::new("runtime", "Bytes.set membutuhkan 2 argumen (idx, val)").with_span(span));
+                }
+                let idx_val = eval_expr(shared.clone(), &args[0], env).await?;
+                let byte_val = eval_expr(shared.clone(), &args[1], env).await?;
+                let (root_name, steps) = if let Some(cached) = lvalue_cached.take() {
+                    cached
+                } else {
+                    let mut steps = Vec::new();
+                    let root_name = collect_lvalue_path(shared, object, env, &mut steps).await?;
+                    (root_name, steps)
+                };
+                return apply_bytes_set_method(env, &root_name, &steps, idx_val, byte_val, span);
+            }
             "clear" => {
                 let (root_name, steps) = if let Some(cached) = lvalue_cached.take() {
                     cached
@@ -564,16 +587,6 @@ pub(super) async fn eval_call(
                     (root_name, steps)
                 };
                 return apply_bytes_clear_method(env, &root_name, &steps, span);
-            }
-            "set" => {
-                let val = eval_expr(shared, &args[0], env).await?;
-                let Value::Mutex(mu) = obj_val else {
-                    return Err(RuntimeError::new("sync", "method '.set()' hanya untuk Mutex[T]").with_span(span));
-                };
-                mutex_lock_wait(&mu).await;
-                *mu.value.borrow_mut() = val;
-                mutex_unlock(&mu);
-                return Ok(Value::Void);
             }
             "swap" => {
                 let val = eval_expr(shared, &args[0], env).await?;
@@ -1373,6 +1386,33 @@ pub(super) fn apply_push_method(
         }
         _ => Err(RuntimeError::new("runtime", "target '.push' bukan list atau Bytes").with_span(span)),
     }
+}
+
+pub(super) fn apply_bytes_set_method(
+    env: &mut Env,
+    root_name: &str,
+    steps: &[super::eval::LValueStep],
+    idx_val: Value,
+    byte_val: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let (Value::Int(idx), Value::Int(val)) = (idx_val, byte_val) else {
+        return Err(RuntimeError::new("runtime", "argumen Bytes.set harus (i64, i64)").with_span(span));
+    };
+    let root_slot = env.get_mut(root_name).ok_or_else(|| {
+        RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", root_name))
+            .with_span(span)
+    })?;
+    let container = navigate_mut(root_slot, steps, span)?;
+    let Value::Bytes(bytes_rc) = container else {
+        return Err(RuntimeError::new("runtime", "target '.set' bukan Bytes").with_span(span));
+    };
+    let buf = Rc::make_mut(bytes_rc);
+    if idx < 0 || (idx as usize) >= buf.len() {
+        return Err(RuntimeError::new("runtime", format!("Bytes.set indeks {} di luar batas {}", idx, buf.len())).with_span(span));
+    }
+    buf[idx as usize] = (val & 0xFF) as u8;
+    Ok(Value::Void)
 }
 
 pub(super) fn apply_bytes_append_method(

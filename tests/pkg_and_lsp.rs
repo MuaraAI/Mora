@@ -1576,3 +1576,50 @@ fn p63_wasm_emit_c_and_packages_media_webview() {
     assert_eq!(val["ok"], true);
     assert_eq!(val["failed"], 0);
 }
+
+#[test]
+fn p65_bytes_endian_path_and_media_package() {
+    let media_out = Command::new(mora_bin())
+        .args(["test", "packages/media/tests/media_test.mr", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        media_out.status.success(),
+        "packages/media test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&media_out.stdout),
+        String::from_utf8_lossy(&media_out.stderr)
+    );
+    let val: Value = serde_json::from_slice(&media_out.stdout).unwrap();
+    assert_eq!(val["ok"], true);
+    assert_eq!(val["passed"], 4);
+    assert_eq!(val["failed"], 0);
+
+    let dir = std::env::temp_dir().join("mora_p65_path_bytes");
+    let _ = fs::create_dir_all(&dir);
+    let mr = dir.join("check_path_bytes.mr");
+    fs::write(
+        &mr,
+        r#"
+fn main() {
+    let p = path.normalize(path.join("/usr/local", "./bin/../lib/mora.mr"))
+    let b = bytes.write_u16_be(0x1234) + bytes.write_u32_be(0xdeadbeef)
+    print(p + "|" + path.basename(p) + "|" + path.extension(p) + "|" + str(path.is_abs(p)) + "|" + str(bytes.read_u16_be(b, 0)) + "|" + str(bytes.read_u32_be(b, 2)))
+}
+"#,
+    )
+    .unwrap();
+    let run_out = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr)
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "path/bytes run failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "/usr/local/lib/mora.mr|mora.mr|mr|true|4660|3735928559"
+    );
+}
