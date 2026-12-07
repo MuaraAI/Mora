@@ -1,0 +1,20 @@
+import "../src/verify.mr"
+
+test "verify detects sorry and admit placeholders" {
+    assert(has_incomplete_proof("theorem t : 1 = 1 := by\n  sorry\n"))
+    assert(has_incomplete_proof("theorem t2 : True := by admit"))
+    assert(!has_incomplete_proof("-- comment mentioning sorry\ntheorem t3 : 1 = 1 := rfl\n"))
+}
+
+test "verify extracts error lines and builds repair prompt" {
+    let raw = "info: checking\nMain.lean:4:2: error: type mismatch\nMain.lean:7:0: unknown identifier 'foo'\n"
+    let errs = extract_error_lines(raw)
+    assert(errs.len() == 2)
+    assert(str.contains(errs[0], "type mismatch"))
+    assert(str.contains(errs[1], "unknown identifier"))
+
+    let prompt = build_repair_prompt("comm_add", "theorem comm_add := by sorry", errs[0])
+    assert(str.contains(prompt, "comm_add"))
+    assert(str.contains(prompt, "type mismatch"))
+    assert(str.contains(prompt, "without 'sorry'"))
+}
