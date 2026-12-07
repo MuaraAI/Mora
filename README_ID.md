@@ -8,6 +8,8 @@
 
 Mora adalah **bahasa AI-First General-Purpose Systems, CLI/Daemon & Production Backend** dari MuaraAI (`v0.5`, Apache-2.0) untuk menulis layanan backend produksi, tool CLI, orkestrator daemon, AI agent, MCP server, dan komputasi tensor CPU/GPU dalam file `.mr`. Bahasa ini mengecek kesalahan ukuran matriks sebelum program dijalankan, menyediakan pemanggilan LLM terstruktur & tool-calling multi-turn (`schema`, `llm.ask`, `llm.chat`, `llm.stream`), blok `impl` & method pada `schema` / `enum` (`Type::fn`, `self`, `var self`, `Self`), tipe sum `enum` / `Option[T]` / `Result[T, E]` dengan `match` exhaustive serta propagasi `?`, konkurensi terstruktur (`spawn`/`join`, `chan[T]`, `select`), pipe stdio subproses (`proc.spawn`), Unix domain socket (`unix.*`), HTTP/SSE berkustomisasi header (`http.request`/`http.sse`), parser TOML (`toml.parse`), SQLite + vector store tersemat (`db.*`), MCP server (`mcp.*`), starter `mora init --template`, serta dependensi `mora.toml`/`mora.lock` (`path`, `git`, dan registry `mora publish`) langsung di inti bahasa, dilengkapi kompiler *self-hosting* `morac` 13 modul (`compiler/`), lalu mengkompilasinya menjadi bundel AST biner `mora-rt` mandiri (`1.60-4.14 MiB`) atau executable C99 native `~49 KiB` (`--native`, `pthread` POSIX & Win32 `_beginthreadex`).
 
+> **Stabilitas Sintaks Inti (`v0.5+` -> `v1.0.0`):** Sintaks inti Mora sudah dibekukan dan berkembang secara aditif. Kode `.mr` yang ditulis hari ini tetap terkompilasi dan berjalan hingga `v1.0.0`. Lihat [Jaminan Stabilitas](docs/stability_ID.md).
+
 ## Masalah yang Dipecahkan & Cara Kerja Mora
 
 Membuat AI agent dan program tensor saat ini sering memaksa developer memilih satu dari tiga kekurangan:

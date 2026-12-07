@@ -8,6 +8,8 @@
 
 Mora is an **AI-First General-Purpose Systems, CLI/Daemon & Production Backend Language** by MuaraAI (`v0.5`, Apache-2.0) built for writing production backend services, CLI tools, daemon orchestrators, AI agents, MCP servers, and CPU/GPU tensor programs in plain `.mr` files. It catches matrix shape mismatches before your code runs, builds structured LLM outputs & multi-turn tool calls (`schema`, `llm.ask`, `llm.chat`, `llm.stream`), `impl` blocks & methods on `schema` / `enum` (`Type::fn`, `self`, `var self`, `Self`), exhaustive `enum` / `Option[T]` / `Result[T, E]` sum types with `match` and `?` propagation, structured concurrency (`spawn`/`join`, `chan[T]`, `select`), subprocess stdio pipes (`proc.spawn`), Unix domain sockets (`unix.*`), custom-header HTTP/SSE (`http.request`/`http.sse`), TOML config parsing (`toml.parse`), embedded SQLite + vector store (`db.*`), MCP servers (`mcp.*`), `mora init --template` starters, and `mora.toml`/`mora.lock` (`path`, `git`, and `mora publish` registry) dependencies directly into the language, alongside the 13-module self-hosting `morac` compiler (`compiler/`), compiling either to a standalone `mora-rt` binary AST bundle (`1.60-4.14 MiB`) or a `~49 KiB` native C99 executable (`--native`, POSIX `pthread` & Win32 `_beginthreadex`).
 
+> **Core Syntax Stability (`v0.5+` -> `v1.0.0`):** Mora's core syntax is frozen and evolves strictly additively. Code written today continues to compile and run through `v1.0.0`. See [Stability Guarantee](docs/stability.md).
+
 ## Why Mora Exists: Problem and Solution
 
 Building AI agents and tensor code today usually forces you into one of three compromises.
