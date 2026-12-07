@@ -1015,7 +1015,92 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             let inner: list[MType] = [MType::TStr]
             return Ok(MType::TList(inner))
         }
+        if method == "stat" || method == "lstat" {
+            if args.len() != 1 {
+                return Err("fs." + method + " expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("fs." + method + " expects str")
+            }
+            let mp: list[MType] = [MType::TStr, MType::TI64]
+            return Ok(MType::TMap(mp))
+        }
+        if method == "copy" || method == "atomic_write" {
+            if args.len() != 2 {
+                return Err("fs." + method + " expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            if a0 != MType::TStr || a1 != MType::TStr {
+                return Err("fs." + method + " expects (str, str)")
+            }
+            return Ok(MType::TVoid)
+        }
+        if method == "atomic_write_bytes" {
+            if args.len() != 2 {
+                return Err("fs.atomic_write_bytes expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TBytes))?
+            if a0 != MType::TStr || a1 != MType::TBytes {
+                return Err("fs.atomic_write_bytes expects (str, Bytes)")
+            }
+            return Ok(MType::TVoid)
+        }
+        if method == "temp_dir" {
+            if args.len() != 0 {
+                return Err("fs.temp_dir expects 0 arguments")
+            }
+            return Ok(MType::TStr)
+        }
+        if method == "glob" {
+            if args.len() != 1 {
+                return Err("fs.glob expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("fs.glob expects str")
+            }
+            let inner: list[MType] = [MType::TStr]
+            return Ok(MType::TList(inner))
+        }
         return Err("unknown fs." + method + "()")
+    }
+
+    if ns == "crypto" {
+        if method == "random_bytes" {
+            if args.len() != 1 {
+                return Err("crypto.random_bytes expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+            if a0 != MType::TI64 {
+                return Err("crypto.random_bytes expects i64")
+            }
+            return Ok(MType::TBytes)
+        }
+        if method == "sha256" || method == "sha512" {
+            if args.len() != 1 {
+                return Err("crypto." + method + " expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
+            if a0 != MType::TBytes {
+                return Err("crypto." + method + " expects Bytes")
+            }
+            return Ok(MType::TStr)
+        }
+        if method == "blake2b" {
+            if args.len() != 2 {
+                return Err("crypto.blake2b expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TI64))?
+            if a0 != MType::TBytes || a1 != MType::TI64 {
+                return Err("crypto.blake2b expects (Bytes, i64)")
+            }
+            return Ok(MType::TStr)
+        }
+        return Err("unknown crypto." + method + "()")
     }
 
     if ns == "os" {

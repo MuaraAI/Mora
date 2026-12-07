@@ -968,6 +968,47 @@ fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, 
             stmts.push("    McList " + dst + " = mc_fs_list_dir(&g_mc_arena, " + c_args[0] + ");")
             return Ok(cg_expr_res(dst, rty, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
         }
+        if method == "stat" || method == "lstat" {
+            let dst = "_t" + str(cur_t)
+            let mp: list[MType] = [MType::TStr, MType::TI64]
+            let rty = MType::TMap(mp)
+            stmts.push("    McMap " + dst + " = mc_fs_" + method + "(" + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, rty, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "copy" || method == "atomic_write" || method == "atomic_write_bytes" {
+            stmts.push("    mc_fs_" + method + "(" + c_args[0] + ", " + c_args[1] + ");")
+            return Ok(cg_expr_res("", MType::TVoid, cur_t, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "temp_dir" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    const char *" + dst + " = mc_fs_temp_dir(&g_mc_arena);")
+            return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "glob" {
+            let dst = "_t" + str(cur_t)
+            let sl: list[MType] = [MType::TStr]
+            let rty = MType::TList(sl)
+            stmts.push("    McList " + dst + " = mc_fs_glob(&g_mc_arena, " + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, rty, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+    }
+
+    if ns == "crypto" {
+        if method == "random_bytes" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    McBytes " + dst + " = mc_crypto_random_bytes(" + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TBytes, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "sha256" || method == "sha512" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    const char *" + dst + " = mc_crypto_" + method + "(&g_mc_arena, " + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "blake2b" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    const char *" + dst + " = mc_crypto_blake2b(&g_mc_arena, " + c_args[0] + ", " + c_args[1] + ");")
+            return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
     }
 
     if ns == "os" {
