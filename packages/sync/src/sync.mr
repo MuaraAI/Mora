@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/sync: Go-style WaitGroup, Once, and Semaphore helpers for Mora.
+
+fn wg_new_count() -> Mutex[i64] {
+    return sync.mutex(0)
+}
+
+fn wg_new_ch() -> chan[i64] {
+    return chan.new(i64, 1)
+}
+
+fn wg_add(count: Mutex[i64], delta: i64) {
+    count.lock()
+    let next = count.get() + delta
+    count.set(next)
+    count.unlock()
+}
+
+fn wg_done(count: Mutex[i64], done_ch: chan[i64]) {
+    count.lock()
+    let next = count.get() - 1
+    count.set(next)
+    count.unlock()
+    if next == 0 {
+        done_ch.send(1)
+    }
+}
+
+fn wg_wait(count: Mutex[i64], done_ch: chan[i64]) {
+    if count.get() > 0 {
+        let _ = done_ch.recv()
+    }
+}
+
+fn once_new() -> Mutex[i64] {
+    return sync.mutex(0)
+}
+
+// Returns true exactly once; all subsequent calls return false.
+fn once_should_run(o: Mutex[i64]) -> bool {
+    return o.swap(1) == 0
+}
+
+fn sem_new(cap: i64) -> chan[i64] {
+    let ch: chan[i64] = chan.new(i64, cap)
+    var i = 0
+    while i < cap {
+        ch.send(1)
+        i = i + 1
+    }
+    return ch
+}
+
+fn sem_acquire(s: chan[i64]) {
+    let _ = s.recv()
+}
+
+fn sem_release(s: chan[i64]) {
+    s.send(1)
+}

@@ -1,0 +1,4 @@
+[package]
+name = "mora-collections"
+version = "0.6.1"
+entry = "src/collections.mr"

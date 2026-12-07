@@ -1,0 +1,38 @@
+import "../src/sync.mr"
+
+fn worker_task(wg_cnt: Mutex[i64], wg_ch: chan[i64], acc: Mutex[i64], val: i64) {
+    acc.lock()
+    acc.set(acc.get() + val)
+    acc.unlock()
+    wg_done(wg_cnt, wg_ch)
+}
+
+test "WaitGroup coordinates spawned workers" {
+    let wg_cnt = wg_new_count()
+    let wg_ch = wg_new_ch()
+    let acc = sync.mutex(0)
+    wg_add(wg_cnt, 3)
+    let _t1 = spawn worker_task(wg_cnt, wg_ch, acc, 10)
+    let _t2 = spawn worker_task(wg_cnt, wg_ch, acc, 20)
+    let _t3 = spawn worker_task(wg_cnt, wg_ch, acc, 12)
+    wg_wait(wg_cnt, wg_ch)
+    assert(acc.get() == 42)
+}
+
+test "Once runs exactly once" {
+    let o = once_new()
+    assert(once_should_run(o))
+    assert(!once_should_run(o))
+    assert(!once_should_run(o))
+}
+
+test "Semaphore acquire and release" {
+    let s = sem_new(2)
+    sem_acquire(s)
+    sem_acquire(s)
+    sem_release(s)
+    sem_acquire(s)
+    sem_release(s)
+    sem_release(s)
+    assert(s.len() == 2)
+}
