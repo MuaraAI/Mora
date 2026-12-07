@@ -180,6 +180,21 @@ impl<'a> Checker<'a> {
                     self.expect_arg_type(&args[0], &Type::Bytes, "argumen '.append'", ctx);
                     return Some(Type::Void);
                 }
+                (Type::Bytes, "set") => {
+                    self.check_root_mutable(object, object.span, ctx);
+                    if args.len() != 2 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!("method '.set()' membutuhkan 2 argumen (idx: i64, val: i64), ditemukan {}", args.len()),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::I64, "idx '.set'", ctx);
+                    self.expect_arg_type(&args[1], &Type::I64, "val '.set'", ctx);
+                    return Some(Type::Void);
+                }
                 (Type::Bytes, "clear") => {
                     self.check_root_mutable(object, object.span, ctx);
                     if !args.is_empty() {

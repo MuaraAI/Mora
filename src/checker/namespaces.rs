@@ -1267,6 +1267,88 @@ impl<'a> Checker<'a> {
                 );
                 Some(Type::Bytes)
             }
+            ("bytes", "read_u8" | "read_u16_le" | "read_u16_be" | "read_u32_le" | "read_u32_be" | "read_u64_le" | "read_u64_be") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'bytes.{}' membutuhkan 2 argumen (b: Bytes, offset: i64), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, &format!("bytes 'bytes.{}'", method), ctx);
+                self.expect_arg_type(&args[1], &Type::I64, &format!("offset 'bytes.{}'", method), ctx);
+                Some(Type::I64)
+            }
+            ("bytes", "write_u16_le" | "write_u16_be" | "write_u32_le" | "write_u32_be" | "write_u64_le" | "write_u64_be") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'bytes.{}' membutuhkan 1 argumen (val: i64), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, &format!("val 'bytes.{}'", method), ctx);
+                Some(Type::Bytes)
+            }
+            ("bytes", "patch") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'bytes.patch' membutuhkan 3 argumen (b: Bytes, offset: i64, patch: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "target 'bytes.patch'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "offset 'bytes.patch'", ctx);
+                self.expect_arg_type(&args[2], &Type::Bytes, "patch 'bytes.patch'", ctx);
+                Some(Type::Bytes)
+            }
+            ("path", "join") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'path.join' membutuhkan 2 argumen (a: str, b: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "argumen 1 'path.join'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "argumen 2 'path.join'", ctx);
+                Some(Type::Str)
+            }
+            ("path", "dirname" | "basename" | "extension" | "normalize") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'path.{}' membutuhkan 1 argumen (p: str), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, &format!("argumen 'path.{}'", method), ctx);
+                Some(Type::Str)
+            }
+            ("path", "is_abs") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'path.is_abs' membutuhkan 1 argumen (p: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "argumen 'path.is_abs'", ctx);
+                Some(Type::Bool)
+            }
             ("fs", "exists") => {
                 if args.len() != 1 {
                     self.error(

@@ -44,6 +44,30 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "mmap"
             )
             | ("sys", "hardware")
+            | ("path", "join" | "dirname" | "basename" | "extension" | "normalize" | "is_abs")
+            | (
+                "bytes",
+                "alloc"
+                    | "from_str"
+                    | "from_list"
+                    | "from_hex"
+                    | "from_base64"
+                    | "from_base64url"
+                    | "read_u8"
+                    | "read_u16_le"
+                    | "read_u16_be"
+                    | "read_u32_le"
+                    | "read_u32_be"
+                    | "read_u64_le"
+                    | "read_u64_be"
+                    | "write_u16_le"
+                    | "write_u16_be"
+                    | "write_u32_le"
+                    | "write_u32_be"
+                    | "write_u64_le"
+                    | "write_u64_be"
+                    | "patch"
+            )
             | ("safetensors", "read_header" | "load_bytes" | "save")
             | ("tok", "encode" | "decode")
             | (
@@ -69,10 +93,6 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "wait"
                     | "kill"
                     | "close"
-            )
-            | (
-                "bytes",
-                "alloc" | "from_str" | "from_list" | "from_hex" | "from_base64" | "from_base64url"
             )
             | (
                 "str",
@@ -712,6 +732,138 @@ pub(super) fn call_namespace_sync(
                 ));
             };
             Some(bytes_decode_base64(s.as_str(), true, span).map(|v| Value::Bytes(Rc::new(v))))
+        }
+        ("bytes", "read_u8") => {
+            let (Value::Bytes(b), Value::Int(off)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("runtime", "argumen bytes.read_u8 harus (Bytes, i64)").with_span(span)));
+            };
+            if *off < 0 || (*off as usize) >= b.len() {
+                return Some(Err(RuntimeError::new("runtime", format!("bytes.read_u8 offset {} di luar batas {}", off, b.len())).with_span(span)));
+            }
+            Some(Ok(Value::Int(b[*off as usize] as i64)))
+        }
+        ("bytes", "read_u16_le" | "read_u16_be" | "read_u32_le" | "read_u32_be" | "read_u64_le" | "read_u64_be") => {
+            let (Value::Bytes(b), Value::Int(off)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("runtime", format!("argumen bytes.{} harus (Bytes, i64)", method)).with_span(span)));
+            };
+            let width = if method.contains("16") { 2 } else if method.contains("32") { 4 } else { 8 };
+            if *off < 0 || (*off as usize).saturating_add(width) > b.len() {
+                return Some(Err(RuntimeError::new("runtime", format!("bytes.{} offset {} di luar batas {}", method, off, b.len())).with_span(span)));
+            }
+            let s = &b[*off as usize..*off as usize + width];
+            let val = match method {
+                "read_u16_le" => u16::from_le_bytes([s[0], s[1]]) as i64,
+                "read_u16_be" => u16::from_be_bytes([s[0], s[1]]) as i64,
+                "read_u32_le" => u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as i64,
+                "read_u32_be" => u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as i64,
+                "read_u64_le" => u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]) as i64,
+                "read_u64_be" => u64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]) as i64,
+                _ => unreachable!(),
+            };
+            Some(Ok(Value::Int(val)))
+        }
+        ("bytes", "write_u16_le" | "write_u16_be" | "write_u32_le" | "write_u32_be" | "write_u64_le" | "write_u64_be") => {
+            let Value::Int(v) = &args[0] else {
+                return Some(Err(RuntimeError::new("runtime", format!("argumen bytes.{} harus i64", method)).with_span(span)));
+            };
+            let buf = match method {
+                "write_u16_le" => (*v as u16).to_le_bytes().to_vec(),
+                "write_u16_be" => (*v as u16).to_be_bytes().to_vec(),
+                "write_u32_le" => (*v as u32).to_le_bytes().to_vec(),
+                "write_u32_be" => (*v as u32).to_be_bytes().to_vec(),
+                "write_u64_le" => (*v as u64).to_le_bytes().to_vec(),
+                "write_u64_be" => (*v as u64).to_be_bytes().to_vec(),
+                _ => unreachable!(),
+            };
+            Some(Ok(Value::Bytes(Rc::new(buf))))
+        }
+        ("bytes", "patch") => {
+            let (Value::Bytes(b), Value::Int(off), Value::Bytes(patch)) = (&args[0], &args[1], &args[2]) else {
+                return Some(Err(RuntimeError::new("runtime", "argumen bytes.patch harus (Bytes, i64, Bytes)").with_span(span)));
+            };
+            if *off < 0 || (*off as usize).saturating_add(patch.len()) > b.len() {
+                return Some(Err(RuntimeError::new("runtime", format!("bytes.patch offset {} + {} di luar batas {}", off, patch.len(), b.len())).with_span(span)));
+            }
+            let mut out = b.as_ref().clone();
+            out[*off as usize..*off as usize + patch.len()].copy_from_slice(patch.as_slice());
+            Some(Ok(Value::Bytes(Rc::new(out))))
+        }
+        ("path", "join") => {
+            let (Value::Str(a), Value::Str(b)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("runtime", "argumen path.join harus (str, str)").with_span(span)));
+            };
+            let joined = std::path::Path::new(a.as_str()).join(b.as_str());
+            Some(Ok(Value::Str(Rc::new(joined.to_string_lossy().into_owned()))))
+        }
+        ("path", "dirname") => {
+            let Value::Str(p) = &args[0] else {
+                return Some(Err(RuntimeError::new("runtime", "argumen path.dirname harus str").with_span(span)));
+            };
+            let d = std::path::Path::new(p.as_str())
+                .parent()
+                .map(|x| x.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Some(Ok(Value::Str(Rc::new(d))))
+        }
+        ("path", "basename") => {
+            let Value::Str(p) = &args[0] else {
+                return Some(Err(RuntimeError::new("runtime", "argumen path.basename harus str").with_span(span)));
+            };
+            let b = std::path::Path::new(p.as_str())
+                .file_name()
+                .map(|x| x.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Some(Ok(Value::Str(Rc::new(b))))
+        }
+        ("path", "extension") => {
+            let Value::Str(p) = &args[0] else {
+                return Some(Err(RuntimeError::new("runtime", "argumen path.extension harus str").with_span(span)));
+            };
+            let ext = std::path::Path::new(p.as_str())
+                .extension()
+                .map(|x| x.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Some(Ok(Value::Str(Rc::new(ext))))
+        }
+        ("path", "normalize") => {
+            let Value::Str(p) = &args[0] else {
+                return Some(Err(RuntimeError::new("runtime", "argumen path.normalize harus str").with_span(span)));
+            };
+            let mut comps: Vec<String> = Vec::new();
+            let mut is_root = false;
+            for c in std::path::Path::new(p.as_str()).components() {
+                match c {
+                    std::path::Component::RootDir => is_root = true,
+                    std::path::Component::CurDir => {}
+                    std::path::Component::ParentDir => {
+                        if let Some(last) = comps.last() {
+                            if last != ".." {
+                                comps.pop();
+                                continue;
+                            }
+                        }
+                        if !is_root {
+                            comps.push("..".to_string());
+                        }
+                    }
+                    std::path::Component::Normal(s) => comps.push(s.to_string_lossy().into_owned()),
+                    std::path::Component::Prefix(pre) => comps.push(pre.as_os_str().to_string_lossy().into_owned()),
+                }
+            }
+            let out = if is_root {
+                format!("/{}", comps.join("/"))
+            } else if comps.is_empty() {
+                ".".to_string()
+            } else {
+                comps.join("/")
+            };
+            Some(Ok(Value::Str(Rc::new(out))))
+        }
+        ("path", "is_abs") => {
+            let Value::Str(p) = &args[0] else {
+                return Some(Err(RuntimeError::new("runtime", "argumen path.is_abs harus str").with_span(span)));
+            };
+            Some(Ok(Value::Bool(std::path::Path::new(p.as_str()).is_absolute())))
         }
         ("fs", "exists") => {
             let Value::Str(path) = &args[0] else {
