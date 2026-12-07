@@ -1,6 +1,6 @@
 # Mora Programming Language
 
-> Statically typed programming language for native tensor compute, compile-time E0301 shape checking, AI agents, and stdio MCP servers in one standalone binary. Current release: v0.5.0 (Apache-2.0).
+> Statically typed programming language for native tensor compute, compile-time E0301 shape checking, AI agents, and stdio MCP servers in one standalone binary. Current release: v0.6.1 (Apache-2.0).
 
 ## Quick Install
 - Linux & macOS: `curl -fsSL https://mora.muaraai.com/install.sh | sh`

@@ -71,7 +71,7 @@ Dijalankan 1 run per target ke `http://localhost:20128/v1` (`cmc/deepseek/deepse
 Source dan harness lengkap: [`examples/compare/compute/README_ID.md`](../examples/compare/compute/README_ID.md) ([`bench_compute.py`](../examples/compare/compute/bench_compute.py)).
 
 > [!IMPORTANT]
-> **Keterbukaan Jumlah Thread & Optimasi:** `mora_native` (`356.56 ms`) memakai multi-core `pthread` + microkernel AVX2/FMA ter-tiling, sedangkan `c99_o3` (`1,089.77 ms` loop C 3-lapis naif tanpa OpenMP/tiling/BLAS) dan `mojo_native` (`416.81 ms` `mojo==1.2.0`) berjalan 1 thread. Gunakan **`mora_native_1t`** (`422.65 ms`, `MORA_NUM_THREADS=1`) sebagai pembanding 1-thread langsung terhadap `mojo_native`.
+> **Keterbukaan Jumlah Thread & Optimasi:** `mora_native` (`175.06 ms`, microkernel AVX2/FMA 6x16) memakai multi-core `pthread` + microkernel AVX2/FMA ter-tiling, sedangkan `c99_o3` (`1,089.77 ms` loop C 3-lapis naif tanpa OpenMP/tiling/BLAS) dan `mojo_native` (`416.81 ms` `mojo==1.2.0`) berjalan 1 thread. Gunakan **`mora_native_1t`** (`155.32 ms`, `MORA_NUM_THREADS=1`, **2,68x lebih cepat dari Mojo 1.2**) sebagai pembanding 1-thread langsung terhadap `mojo_native`.
 
 Beban kerja 80-iterasi MLP 2-layer `f32` deterministik (`~4.03 GFLOPs` total: `x[64,512] -> 512x512 SiLU -> 512x256 ReLU`, checksum `~22.657`, toleransi parity `< 1e-2`):
 
@@ -94,14 +94,14 @@ Beban kerja 80-iterasi MLP 2-layer `f32` deterministik (`~4.03 GFLOPs` total: `x
 
 | Target | Avg / Min / Max | Peak RSS Max / Avg | Checksum |
 | --- | --- | --- | --- |
-| **`mora_native`** (`pthread` + AVX2/FMA + arena) | **356.56 ms** (306.98 / 408.57) | 8,668 / 8,566 KiB | `22.656700` |
+| **`mora_native_1t`** (`MORA_NUM_THREADS=1`, 6x16 AVX2/FMA) | **155.32 ms** | 8,564 KiB | `22.656700` |
+| **`mora_native`** (`pthread` + 6x16 AVX2/FMA + arena) | **175.06 ms** | 8,668 KiB | `22.656700` |
 | **`mojo_native`** (`mojo 1.2.0` SIMD 1T) | 416.81 ms (271.83 / 707.32) | 18,772 / 17,850 KiB | `22.656755` |
-| **`mora_native_1t`** (`MORA_NUM_THREADS=1`) | 422.65 ms (347.30 / 481.04) | 8,564 / 8,526 KiB | `22.656700` |
+| **`mora_vm`** (`mora run --vm`) | 433.72 ms | 8,596 KiB | `22.656294` |
 | **`numpy`** (`OpenBLAS float32`) | 785.05 ms (521.65 / 1,303.77) | 40,084 / 39,946 KiB | `22.657161` |
 | **`c99_o3`** (`gcc -O3 -march=native`) | 1,089.77 ms (838.94 / 1,541.53) | **4,160 / 4,136 KiB** | `22.657182` |
 | **`julia`** (`1.13.4` cold startup + JIT, 3 run) | 3,218.25 ms (3,110.03 / 3,358.78) | 321,308 / 320,229 KiB | `22.657144` |
 | **`pytorch_cpu`** (`torch 2.15.0+cpu`) | 3,731.35 ms (3,457.35 / 4,132.20) | 254,612 / 254,493 KiB | `22.657185` |
-| **`mora_vm`** (`mora run --vm`, 1 run) | 11,571.36 ms | 8,596 KiB | `22.656294` |
 
 ### Paritas & Skalabilitas GPU Vulkan Compute (`--native --gpu=vulkan`)
 
@@ -155,4 +155,22 @@ python3 examples/compare/compute/bench_compute.py --runs 5
 
 # Suite 3: Benchmark AI Second Brain + MCP Server
 python3 examples/compare/mcp/bench_mcp.py --runs 5
+
+# Suite 4: Benchmark Server HTTP + SQLite CRUD Konkurensi Tinggi
+python3 examples/compare/http_crud/bench_http_crud.py
 ```
+
+---
+
+## Suite 4: Server HTTP + SQLite CRUD Konkurensi Tinggi (4 Target)
+
+Source, harness, dan hasil JSON lengkap: [`examples/compare/http_crud/bench_http_crud.py`](../examples/compare/http_crud/bench_http_crud.py) ([`results.json`](../examples/compare/http_crud/results.json)).
+
+16 worker keep-alive konkuren x 200 HTTP/1.1 request (total `3,200` request ke `GET /health`, `POST /items`, `GET /items`, `GET /items/count`) dengan persistensi SQLite WAL (`0` error di seluruh target):
+
+| Target | Binary | Cold Start | Idle RSS | Peak RSS | Req/sec | p50 (ms) | p99 (ms) | Error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`mora_native_lto`** (`mora build --native --lto`) | **1.18 MiB** (`1,240,368 B`) | 31.41 ms | **3,812 KiB** | 8,676 KiB | 3,719.7 | 3.401 | 14.503 | 0 |
+| `go_release` (`net/http` + CGo `libsqlite3`) | 6.36 MiB (`6,673,624 B`) | 38.12 ms | 10,636 KiB | 16,780 KiB | 3,569.9 | 3.503 | 15.786 | 0 |
+| `rust_release` (`TcpListener` + `rusqlite` LTO) | 1.36 MiB (`1,422,240 B`) | **10.24 ms** | 3,956 KiB | **4,576 KiB** | 4,161.6 | 3.210 | **11.289** | 0 |
+| `bun_compile` (`Bun.serve` + `bun:sqlite`) | 104.15 MiB (`109,209,776 B`) | 15.22 ms | 47,364 KiB | 59,676 KiB | **4,282.7** | **3.087** | 11.634 | 0 |

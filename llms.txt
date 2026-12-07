@@ -13,14 +13,14 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - llms.json: Machine-readable JSON index of repository URLs, raw endpoints, skills, docs, official packages, and diagnostic codes.
 - SKILL.md: Complete English MVP language reference for AI coding agents (syntax, shape rules, builtins, examples, common mistakes; `<= 400` lines).
 - DESIGN.md / DESIGN_ID.md: Brand & visual design system (Graphite & Vermilion palette, 64x64 G1-tangent flowing ribbon M, typography, anti-slop rules).
-- README.md / README_ID.md: Project overview (`v0.5.0`, Apache-2.0), AI-First General-Purpose Systems, CLI/Daemon & Production Backend positioning, execution modes, installation, CLI showcase, and verified benchmarks.
+- README.md / README_ID.md: Project overview (`v0.6.1`, Apache-2.0), AI-First General-Purpose Systems, CLI/Daemon & Production Backend positioning, execution modes, installation, CLI showcase, and verified benchmarks.
 - LICENSE: Apache License 2.0.
 - NOTICE: MuaraAI copyright notice.
 - TRADEMARK.md: MuaraAI & Mora trademark policy.
 - CONTRIBUTING.md: Contribution and coding guidelines.
 - CODE_OF_CONDUCT.md / CODE_OF_CONDUCT_ID.md: Contributor Covenant v2.1 community standards.
 - SECURITY.md / SECURITY_ID.md: Private vulnerability reporting via GitHub Security Advisories and secret hygiene.
-- CHANGELOG.md / CHANGELOG_ID.md: Keep a Changelog release notes (`v0.1.0`, `v0.2.0`, `v0.3.0`, `v0.3.1`, `v0.4.0`, `v0.4.1`, `v0.5.0`).
+- CHANGELOG.md / CHANGELOG_ID.md: Keep a Changelog release notes (`v0.1.0` through `v0.6.1`).
 - install.sh: One-line POSIX installer for Linux & macOS (`x86_64` & `ARM64`) with SHA-256 verification.
 - install.ps1: One-line PowerShell installer for Windows (`x86_64`) with SHA-256 verification and PATH registration.
 - packaging/README.md / packaging/README_ID.md: Multi-platform packaging scripts (`.deb`, Arch `pacman` `.pkg.tar.zst`, AUR `PKGBUILD`, Inno Setup `.exe`, Homebrew tap).
@@ -33,7 +33,7 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - docs/agents-and-stdlib.md / docs/agents-and-stdlib_ID.md: Structured `llm.ask`, multi-turn `llm.chat`, `llm.stream` SSE, `llm.embed*`, `mcp.*` (`dispatch_jsonrpc`), `db.*` SQLite/vectors (`load_vecs_by_keys`), `crypto.*` (`sha256`, `ct_eq`, `random_hex`, `uuid4`), `str.*`/`fs.*`/`time.*` (`now_iso`)/`io.*`, `os.*`, `proc.*`, `unix.*`, `spawn`/`join`/`chan[T]`/`select`, `http.serve`/`http.request`/`http.sse`/`http.query_param`, `json`/`toml.parse`, `env`, `py.*`, and `--trace` secret redaction.
 - docs/native-aot-and-vm.md / docs/native-aot-and-vm_ID.md: Backend support matrix (`E0501`), Mora IR, GPU subgraph fusion (`--gpu=vulkan|cuda|metal`, `--emit-gpu`), `--hybrid` offload, O(1) Arena Memory Planner, Bytecode VM (`--vm`), C99 multi-core AVX2/NEON AOT (`--native`/`--portable`, POSIX `pthread` & Win32 `_beginthreadex` + MSVC `cl`/`clang`/`gcc`/`MORA_CC`) with `C99_SYS_RUNTIME`/`C99_OS_RUNTIME` & sum types/`impl`, `extern fn`, `--shared`, conditional GGUF/autograd runtimes, and self-hosting `morac` (`compiler/`).
 - docs/cli-and-diagnostics.md / docs/cli-and-diagnostics_ID.md: Complete CLI command/flag reference (`init --template`, `pkg`, `publish`, `--slim`, `--hybrid`, `--runtime`, `--gpu`, `--emit-gpu`), env vars (`MORA_CC`, `MORA_RT_BIN`, `MORA_HTTP_WORKERS`, `MORA_GPU*`, `MORA_PKG_CACHE`, `MORA_REGISTRY_*`), `E0101`-`E0501` (`E0409` SQLite, `E0410` MCP), and full LSP 3.17 capabilities (`references`, `rename`, `workspaceSymbol`, quick-fix `codeAction`, `semanticTokens`).
-- docs/benchmarks.md / docs/benchmarks_ID.md: Methodology and full verified numbers for Suite 1 AI Agent, Suite 2 Native Compute (+ Vulkan iGPU scaling), Suite 3 AI Second Brain MCP benchmarks, and split `mora` / `mora-rt` binary sizes.
+- docs/benchmarks.md / docs/benchmarks_ID.md: Methodology and full verified numbers for Suite 1 AI Agent, Suite 2 Native Compute (6x16 AVX2/FMA + Vulkan iGPU), Suite 3 AI Second Brain MCP, and Suite 4 HTTP + SQLite CRUD benchmarks.
 - docs/roadmap.md / docs/roadmap_ID.md: Phase 6-7 (`v0.5`-`v0.6`), self-hosting `morac`, and 5 modular runtime pillars.
 - docs/stability.md / docs/stability_ID.md: Core syntax freeze (`v0.5+` -> `v1.0.0`) and backward-compatibility contract.
 
