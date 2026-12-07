@@ -1,0 +1,72 @@
+test "crypto sha256 sha512 blake2b and random_bytes" {
+    let empty = bytes.from_str("")
+    let abc = bytes.from_str("abc")
+
+    assert_eq(crypto.sha256(empty), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assert_eq(crypto.sha256(abc), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+    assert_eq(crypto.sha512(empty), "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e")
+    assert_eq(crypto.sha512(abc), "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f")
+
+    assert_eq(crypto.blake2b(empty, 64), "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce")
+    assert_eq(crypto.blake2b(abc, 64), "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923")
+    assert_eq(crypto.blake2b(abc, 32), "bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319")
+
+    let r1 = crypto.random_bytes(32)
+    let r2 = crypto.random_bytes(32)
+    assert_eq(r1.len(), 32)
+    assert_eq(r2.len(), 32)
+    assert(r1.to_hex() != r2.to_hex())
+}
+
+test "fs temp_dir atomic_write copy stat lstat and glob" {
+    let tmp = fs.temp_dir()
+    assert(tmp.len() > 0)
+    assert(fs.is_dir(tmp))
+
+    let work = path.join(tmp, "morac_v06_fs_test_" + str(os.pid()))
+    fs.mkdir(work)
+
+    let f1 = path.join(work, "hello.txt")
+    fs.atomic_write(f1, "hello mora")
+    assert(fs.exists(f1))
+    assert_eq(fs.read(f1), "hello mora")
+
+    let st1 = fs.stat(f1)
+    assert_eq(st1.get("size", -1), 10)
+    assert_eq(st1.get("is_file", 0), 1)
+    assert_eq(st1.get("is_dir", 0), 0)
+    assert(st1.get("mtime", 0) > 0)
+    assert(st1.get("mode", 0) > 0)
+
+    let lst1 = fs.lstat(f1)
+    assert_eq(lst1.get("size", -1), 10)
+
+    let f2 = path.join(work, "bin.dat")
+    let raw = bytes.from_list([0x4d, 0x4f, 0x52, 0x41])
+    fs.atomic_write_bytes(f2, raw)
+    let f3 = path.join(work, "bin_copy.dat")
+    fs.copy(f2, f3)
+    assert_eq(fs.read_bytes(f3).to_hex(), "4d4f5241")
+
+    fs.remove(work)
+
+    let tests = fs.glob("compiler/tests/*.mr")
+    assert(tests.len() >= 3)
+    var found_self = false
+    for p in tests {
+        if p == "compiler/tests/v06_fs_crypto.mr" {
+            found_self = true
+        }
+    }
+    assert(found_self)
+
+    let all_mr = fs.glob("compiler/**/*.mr")
+    var found_main = false
+    for p in all_mr {
+        if p == "compiler/src/main.mr" {
+            found_main = true
+        }
+    }
+    assert(found_main)
+}
