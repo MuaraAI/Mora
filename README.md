@@ -196,15 +196,25 @@ On Windows (`x86_64` PowerShell, adds binary directory to User `PATH`):
 irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
 ```
 
-You can also download the Windows 1-click GUI setup (`mora-0.4.0-setup-x86_64.exe`), Debian/Ubuntu `.deb` (`amd64` or `arm64`), Arch `pacman` package (`.pkg.tar.zst`), or `.tar.gz` archives directly from [GitHub Releases](https://github.com/MuaraAI/Mora/releases) (details in [`packaging/README.md`](packaging/README.md)). Note: release archives now include `mora`, `mora-rt`, and `mora-rt-slim`.
+You can also download the Windows 1-click GUI setup (`mora-0.5.0-setup-x86_64.exe`), Debian/Ubuntu `.deb` (`amd64` or `arm64`), Arch `pacman` package (`.pkg.tar.zst`), or `.tar.gz` archives directly from [GitHub Releases](https://github.com/MuaraAI/Mora/releases) (details in [`packaging/README.md`](packaging/README.md)). Note: release archives now include `mora`, `mora-rt`, and `mora-rt-slim`.
 
 ### Build from Source
 
-Requires Rust (optional `cc`/`gcc`/`clang` for `--native`/`--shared` and `python3` for `py.*`):
+**Zero-Rust Self-Hosting (`morac`, Recommended):** requires only a C99 compiler (`cc`/`gcc`/`clang`/`cl`) and an existing `morac` (or Stage 0 `mora` binary):
+
+```bash
+# Fast zero-Rust self-rebuild of morac (~11s, MORA_OPT=-O0 -> ~/.mora/bin/morac)
+./scripts/build-morac.sh
+
+# Full 3-stage deterministic fixed-point bootstrap + 13 package/compiler test suites
+./scripts/bootstrap-morac.sh
+```
+
+**Stage 0 Rust Toolchain (Optional - for `mora-rt` bundle runner, `--vm`, and `mora lsp`):**
 
 ```bash
 cargo build --release --bin mora --bin mora-rt
-# Optional 1.60 MiB slim runtime without reqwest TLS or bundled rusqlite:
+# Optional 1.20 MiB slim runtime without reqwest TLS or bundled rusqlite:
 # cargo build --release --no-default-features --bin mora-rt
 ```
 
@@ -241,7 +251,6 @@ export MORA_EMBED_MODEL="text-embedding-3-small"
 ./target/release/mora build examples/linear_relu.mr -o ./linear_relu_app
 ./target/release/mora build examples/linear_relu.mr -o ./linear_relu_slim --slim
 ./linear_relu_app
-```
 
 # Native C99 Auto-SIMD AOT (--native), live Vulkan GPU (--gpu=vulkan), portable binary, and C shared library (--shared)
 ./target/release/mora ir examples/mlp_bench.mr --gpu=vulkan
@@ -349,7 +358,8 @@ Every guide ships in English and Bahasa Indonesia (`*_ID.md`). Agent Skills (`SK
 | Native AOT, GPU, VM & C FFI | [docs/native-aot-and-vm.md](docs/native-aot-and-vm.md) | [docs/native-aot-and-vm_ID.md](docs/native-aot-and-vm_ID.md) | Mora IR, GPU fusion (`--gpu`), O(1) Arena Planner, `--vm`, `--native`, `--shared`, `extern fn` |
 | CLI, Diagnostics & LSP | [docs/cli-and-diagnostics.md](docs/cli-and-diagnostics.md) | [docs/cli-and-diagnostics_ID.md](docs/cli-and-diagnostics_ID.md) | Flags (`--gpu`, `--emit-gpu`), `--json`, `--trace`, `E0101`–`E0501`, LSP 3.17 |
 | Benchmarks & Methodology | [docs/benchmarks.md](docs/benchmarks.md) | [docs/benchmarks_ID.md](docs/benchmarks_ID.md) | Suite 1 Agent, Suite 2 Compute (+ Vulkan GPU), and Suite 3 MCP Server reports |
-| Scope & Roadmap | [docs/roadmap.md](docs/roadmap.md) | [docs/roadmap_ID.md](docs/roadmap_ID.md) | Phases 1-2 complete, honest limits, and Phase 3 `< 1 MB` `mora-rt` slim runtime plan |
+| Scope & Roadmap | [docs/roadmap.md](docs/roadmap.md) | [docs/roadmap_ID.md](docs/roadmap_ID.md) | Phase 6-7 (`v0.5`-`v0.6`), self-hosting `morac`, and 5 modular runtime pillars |
+| Language Stability | [docs/stability.md](docs/stability.md) | [docs/stability_ID.md](docs/stability_ID.md) | Core syntax freeze (`v0.5+` -> `v1.0.0`) & backward-compatibility contract |
 | Editor Integrations | [editors/README.md](editors/README.md) | [editors/README_ID.md](editors/README_ID.md) | VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs |
 | Brand & Design System | [DESIGN.md](DESIGN.md) | [DESIGN_ID.md](DESIGN_ID.md) | Graphite & Vermilion palette, WCAG 2.1 tokens, G1 logo specs |
 
