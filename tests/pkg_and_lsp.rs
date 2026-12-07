@@ -1623,3 +1623,89 @@ fn main() {
         "/usr/local/lib/mora.mr|mora.mr|mr|true|4660|3735928559"
     );
 }
+
+#[test]
+fn p66_lto_native_and_mora_bench() {
+    let dir = std::env::temp_dir().join("mora_p66_lto_bench");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    // 1. Verify `mora build --native --lto` produces a working native executable
+    let lto_mr = dir.join("lto_hello.mr");
+    let lto_bin = dir.join(if cfg!(windows) { "lto_hello.exe" } else { "lto_hello" });
+    fs::write(
+        &lto_mr,
+        r#"
+fn add(a: i64, b: i64) -> i64 {
+    return a + b
+}
+
+fn main() {
+    print("lto:" + str(add(19, 23)))
+}
+"#,
+    )
+    .unwrap();
+
+    let build_out = Command::new(mora_bin())
+        .args(["build", "--native", "--lto", "--no-cache", "-o"])
+        .arg(&lto_bin)
+        .arg(&lto_mr)
+        .output()
+        .unwrap();
+    assert!(
+        build_out.status.success(),
+        "mora build --native --lto failed: {}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+    let exec_out = Command::new(&lto_bin).output().unwrap();
+    assert!(
+        exec_out.status.success(),
+        "lto binary execution failed: {}",
+        String::from_utf8_lossy(&exec_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&exec_out.stdout).trim(), "lto:42");
+
+    // 2. Verify `mora bench` runs `fn bench_*` and emits structured JSON
+    let bench_mr = dir.join("micro.mr");
+    fs::write(
+        &bench_mr,
+        r#"
+fn bench_sum() {
+    var acc = 0
+    var i = 0
+    while i < 200 {
+        acc = acc + i
+        i = i + 1
+    }
+}
+
+fn helper_ignored() {
+    let x = 1 + 1
+}
+"#,
+    )
+    .unwrap();
+
+    let bench_out = Command::new(mora_bin())
+        .args(["bench"])
+        .arg(&bench_mr)
+        .args(["--iters", "10", "--warmup", "2", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        bench_out.status.success(),
+        "mora bench failed: {}",
+        String::from_utf8_lossy(&bench_out.stderr)
+    );
+    let val: Value = serde_json::from_slice(&bench_out.stdout).unwrap();
+    assert_eq!(val["total"], 1);
+    let benches = val["benchmarks"].as_array().unwrap();
+    assert_eq!(benches.len(), 1);
+    assert_eq!(benches[0]["name"], "bench_sum");
+    assert_eq!(benches[0]["iters"], 10);
+    assert!(benches[0]["avg_ns"].as_f64().unwrap() > 0.0);
+    assert!(benches[0]["ops_per_sec"].as_f64().unwrap() > 0.0);
+
+    let _ = fs::remove_dir_all(&dir);
+}

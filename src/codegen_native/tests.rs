@@ -384,6 +384,7 @@ fn main() {
             false,
             false,
             false,
+            false,
             &["user32".to_string()],
             crate::gpu::GpuTarget::None,
         );
@@ -407,6 +408,7 @@ fn main() {
             Path::new("out"),
             false,
             true,
+            false,
             false,
             false,
             &[],
@@ -433,6 +435,7 @@ fn main() {
             false,
             true,
             false,
+            false,
             &[],
             crate::gpu::GpuTarget::None,
         );
@@ -453,6 +456,7 @@ fn main() {
             false,
             false,
             true,
+            false,
             false,
             &[],
             crate::gpu::GpuTarget::None,
@@ -568,6 +572,7 @@ fn main() {
             false,
             false,
             false,
+            false,
             &[
                 "/I/inc/sqlite".to_string(),
                 "rt.obj".to_string(),
@@ -642,6 +647,7 @@ fn main() {
             false,
             false,
             false,
+            false,
             &[
                 "-I/inc/a".to_string(),
                 "-DFOO=2".to_string(),
@@ -670,6 +676,7 @@ fn main() {
             std::path::Path::new("out"),
             false,
             true,
+            false,
             false,
             false,
             &["-framework".to_string(), "Foundation".to_string()],
@@ -795,6 +802,7 @@ fn main() {
             false,
             false,
             false,
+            false,
             true,
             &[],
             crate::gpu::GpuTarget::None,
@@ -814,6 +822,7 @@ fn main() {
             true,
             std::path::Path::new("tmp.c"),
             std::path::Path::new("app.exe"),
+            false,
             false,
             false,
             false,
@@ -837,6 +846,7 @@ fn main() {
             false,
             false,
             false,
+            false,
             true,
             &[],
             crate::gpu::GpuTarget::None,
@@ -846,6 +856,52 @@ fn main() {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert!(!linux_args.contains(&"-mwindows".to_string()));
+
+        let mut lto_posix = std::process::Command::new("cc");
+        super::driver::configure_c_compiler_args(
+            &mut lto_posix,
+            false,
+            false,
+            std::path::Path::new("tmp.c"),
+            std::path::Path::new("app"),
+            false,
+            false,
+            false,
+            true,
+            false,
+            &[],
+            crate::gpu::GpuTarget::None,
+        );
+        let lto_posix_args: Vec<String> = lto_posix
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(lto_posix_args.contains(&"-flto".to_string()));
+        if !cfg!(target_os = "macos") {
+            assert!(lto_posix_args.contains(&"-Wl,-s".to_string()));
+        }
+
+        let mut lto_msvc = std::process::Command::new("cl.exe");
+        super::driver::configure_c_compiler_args(
+            &mut lto_msvc,
+            true,
+            true,
+            std::path::Path::new("tmp.c"),
+            std::path::Path::new("app.exe"),
+            false,
+            false,
+            false,
+            true,
+            false,
+            &[],
+            crate::gpu::GpuTarget::None,
+        );
+        let lto_msvc_args: Vec<String> = lto_msvc
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(lto_msvc_args.contains(&"/GL".to_string()));
+        assert!(lto_msvc_args.contains(&"/LTCG".to_string()));
 
         let code = r#"
 fn main() {
