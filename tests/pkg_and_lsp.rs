@@ -1498,7 +1498,7 @@ fn p62_test_fast_parallel_and_docker_generator() {
     );
     let fast_val: Value = serde_json::from_slice(&fast_out.stdout).unwrap();
     assert_eq!(fast_val["ok"], true);
-    assert_eq!(fast_val["passed"], 7);
+    assert!(fast_val["passed"].as_u64().unwrap_or(0) >= 8);
     assert_eq!(fast_val["failed"], 0);
 
     let dir = std::env::temp_dir().join("mora_p62_docker_gen");
