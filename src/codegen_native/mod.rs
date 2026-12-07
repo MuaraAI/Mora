@@ -57,6 +57,7 @@ pub struct NativeBuildOptions {
     pub staticlib: bool,
     pub portable: bool,
     pub fast: bool,
+    pub lto: bool,
     pub pure_imports: bool,
     pub no_cache: bool,
     pub direct_x64: bool,

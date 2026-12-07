@@ -23,7 +23,7 @@ use crate::diagnostic::{codes, Diagnostic, Severity};
 use crate::fmt::format_source;
 use crate::gpu::{plan_gpu_offload, GpuTarget};
 use crate::hybrid::HybridNativeArtifact;
-use crate::interpreter::{run_program, run_tests_for_file};
+use crate::interpreter::{run_bench_for_file, run_program, run_tests_for_file};
 use crate::ir::lower_program;
 use crate::lexer::lex;
 use crate::manifest::{
@@ -113,6 +113,9 @@ pub enum Command {
         /// Compile native user C99 with -O1 against cached -O3 runtime for Go-like build speed
         #[arg(long)]
         fast: bool,
+        /// Enable whole-program Link Time Optimization (-flto / /LTCG) and symbol stripping for native binaries
+        #[arg(long, conflicts_with = "fast")]
+        lto: bool,
         /// Pure-include mode: resolve local .mr imports only, ignore mora.toml/registry
         #[arg(long)]
         pure: bool,
@@ -224,6 +227,23 @@ pub enum Command {
         #[arg(long)]
         fast: bool,
         /// Emit machine-readable JSON test summary to stdout (and diagnostics to stderr)
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run microbenchmarks (`fn bench_*`) in .mr files
+    Bench {
+        /// Target .mr files or directories to search (defaults to current directory)
+        paths: Vec<PathBuf>,
+        /// Only run benchmarks whose name contains this substring
+        #[arg(long)]
+        filter: Option<String>,
+        /// Number of measured iterations per benchmark
+        #[arg(long, default_value_t = 100)]
+        iters: usize,
+        /// Number of untimed warmup iterations per benchmark
+        #[arg(long, default_value_t = 5)]
+        warmup: usize,
+        /// Emit machine-readable JSON benchmark results to stdout
         #[arg(long)]
         json: bool,
     },
@@ -835,6 +855,7 @@ fn execute_clap_cli() -> ExitCode {
             staticlib,
             portable,
             fast,
+            lto,
             pure,
             no_cache,
             direct_x64,
@@ -967,6 +988,7 @@ fn execute_clap_cli() -> ExitCode {
                             staticlib,
                             portable,
                             fast,
+                            lto,
                             pure_imports: pure,
                             no_cache,
                             direct_x64,
@@ -1429,6 +1451,102 @@ fn execute_clap_cli() -> ExitCode {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(1)
+            }
+        }
+        Command::Bench {
+            paths,
+            filter,
+            iters,
+            warmup,
+            json,
+        } => {
+            load_dotenv_for_target(paths.first().map(|p| p.as_path()));
+            let (files, discovery_errors) = discover_test_files(&paths);
+            let mut had_error = !discovery_errors.is_empty();
+            for (path_str, msg) in discovery_errors {
+                emit_simple_error(codes::E0401_RUNTIME, "io", &path_str, msg, json);
+            }
+
+            let mut json_benches: Vec<serde_json::Value> = Vec::new();
+            for (file, explicit) in files {
+                let filename = file.to_string_lossy().into_owned();
+                if !explicit {
+                    if let Ok(raw) = fs::read_to_string(&file) {
+                        let sf = SourceFile::new(&filename, &raw);
+                        if let Ok(tokens) = lex(&sf) {
+                            if let Ok(prog) = parse(&sf, &tokens) {
+                                let has_bench = prog.items.iter().any(|it| {
+                                    matches!(it, Item::Fn(f) if f.name.starts_with("bench_") && f.params.is_empty())
+                                });
+                                if !has_bench {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+                let (src_file, checked) = match crate::check_file(&file) {
+                    Ok(v) => v,
+                    Err(diags) => {
+                        emit_diagnostics(&diags, json);
+                        had_error = true;
+                        continue;
+                    }
+                };
+                match run_bench_for_file(
+                    &src_file,
+                    &checked,
+                    &src_file.name,
+                    filter.as_deref(),
+                    warmup,
+                    iters,
+                    RuntimeConfig {
+                        trace: false,
+                        ..Default::default()
+                    },
+                ) {
+                    Ok(results) => {
+                        for r in results {
+                            if !json {
+                                println!(
+                                    "  BENCH {} :: {:<32} {:>6} iters  {:>12.2} ns/op  {:>12.2} ops/sec",
+                                    filename, r.name, r.iters, r.avg_ns, r.ops_per_sec
+                                );
+                            }
+                            json_benches.push(serde_json::json!({
+                                "file": filename,
+                                "name": r.name,
+                                "iters": r.iters,
+                                "total_ns": r.total_ns as u64,
+                                "avg_ns": r.avg_ns,
+                                "min_ns": r.min_ns as u64,
+                                "max_ns": r.max_ns as u64,
+                                "ops_per_sec": r.ops_per_sec,
+                            }));
+                        }
+                    }
+                    Err(err) => {
+                        let diag = err.to_diagnostic(Some(&src_file));
+                        emit_diagnostics(&[diag], json);
+                        had_error = true;
+                    }
+                }
+            }
+
+            if json {
+                let summary = serde_json::json!({
+                    "benchmarks": json_benches,
+                    "total": json_benches.len(),
+                });
+                println!("{}", summary);
+            } else {
+                println!("bench result: {} benchmark(s) completed", json_benches.len());
+            }
+
+            if had_error {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
             }
         }
         Command::Lsp => ExitCode::from(crate::lsp::run_lsp_stdio() as u8),

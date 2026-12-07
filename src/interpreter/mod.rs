@@ -543,6 +543,99 @@ pub struct TestCaseResult {
     pub error: Option<RuntimeError>,
 }
 
+pub struct BenchResult {
+    pub name: String,
+    pub iters: usize,
+    pub total_ns: u128,
+    pub avg_ns: f64,
+    pub min_ns: u128,
+    pub max_ns: u128,
+    pub ops_per_sec: f64,
+}
+
+pub fn run_bench_for_file(
+    source: &crate::span::SourceFile,
+    checked: &CheckedProgram,
+    target_file: &str,
+    filter: Option<&str>,
+    warmup: usize,
+    iters: usize,
+    config: RuntimeConfig,
+) -> Result<Vec<BenchResult>, RuntimeError> {
+    let target_norm = std::path::Path::new(target_file);
+    let mut benches = Vec::new();
+    for item in &checked.program.items {
+        if let Item::Fn(f) = item {
+            if !f.name.starts_with("bench_") || !f.params.is_empty() {
+                continue;
+            }
+            let (decl_file, _) = source.locate_line(f.span.line);
+            if decl_file != target_file && std::path::Path::new(decl_file) != target_norm {
+                continue;
+            }
+            if let Some(pat) = filter {
+                if !f.name.contains(pat) {
+                    continue;
+                }
+            }
+            benches.push(f.clone());
+        }
+    }
+
+    if benches.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| RuntimeError::new("runtime", format!("gagal membuat Tokio runtime: {}", e)))?;
+    let local = LocalSet::new();
+    let effective_iters = iters.max(1);
+    local.block_on(&rt, async move {
+        let shared = build_shared_state(checked, &config, Box::new(VecSink(Vec::new())))?;
+        let mut results = Vec::with_capacity(benches.len());
+        for f in benches {
+            for _ in 0..warmup {
+                let mut env = Env::new();
+                eval_block(Rc::clone(&shared), &f.body, &mut env).await?;
+            }
+            let mut total_ns: u128 = 0;
+            let mut min_ns: u128 = u128::MAX;
+            let mut max_ns: u128 = 0;
+            for _ in 0..effective_iters {
+                let mut env = Env::new();
+                let t0 = std::time::Instant::now();
+                eval_block(Rc::clone(&shared), &f.body, &mut env).await?;
+                let ns = t0.elapsed().as_nanos();
+                total_ns = total_ns.saturating_add(ns);
+                if ns < min_ns {
+                    min_ns = ns;
+                }
+                if ns > max_ns {
+                    max_ns = ns;
+                }
+            }
+            let avg_ns = (total_ns as f64) / (effective_iters as f64);
+            let ops_per_sec = if total_ns > 0 {
+                (effective_iters as f64) * 1_000_000_000.0 / (total_ns as f64)
+            } else {
+                0.0
+            };
+            results.push(BenchResult {
+                name: f.name,
+                iters: effective_iters,
+                total_ns,
+                avg_ns,
+                min_ns,
+                max_ns,
+                ops_per_sec,
+            });
+        }
+        Ok(results)
+    })
+}
+
 pub fn run_tests_for_file(
     source: &crate::span::SourceFile,
     checked: &CheckedProgram,

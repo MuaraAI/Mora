@@ -68,6 +68,9 @@ pub fn compile_native_with_report(
         if opts.gui && is_windows {
             rt_fp.push_str("-gui");
         }
+        if opts.lto && !opts.fast {
+            rt_fp.push_str("-lto");
+        }
         if let Ok(key) = store::compute_build_input_key(
             &src_file.content,
             if opts.direct_x64 && !opts.gui { "mora-x64" } else { &cc_bin },
@@ -297,7 +300,7 @@ pub fn compile_native_with_report(
         );
     }
 
-    if !opts.gpu.is_enabled() && !opts.staticlib {
+    if !opts.gpu.is_enabled() && !opts.staticlib && !opts.lto {
         let rt_obj =
             ensure_cached_runtime_obj(&cc_bin, is_msvc, is_windows, opts.shared, opts.portable)?;
         let t_emit = std::time::Instant::now();
@@ -316,6 +319,7 @@ pub fn compile_native_with_report(
             opts.shared,
             opts.portable,
             opts.fast,
+            opts.lto,
             opts.gui,
             &links_with_rt,
             opts.gpu,
@@ -356,6 +360,7 @@ pub fn compile_native_with_report(
             opts.shared,
             opts.portable,
             opts.fast,
+            opts.lto,
             opts.gui,
             &effective_links,
             opts.gpu,
@@ -422,6 +427,7 @@ pub(crate) fn configure_c_compiler_args(
     shared: bool,
     portable: bool,
     fast: bool,
+    lto: bool,
     gui: bool,
     links: &[String],
     gpu: GpuTarget,
@@ -430,12 +436,18 @@ pub(crate) fn configure_c_compiler_args(
         cmd.arg("/nologo")
             .arg(if fast { "/O1" } else { "/O2" })
             .arg("/std:c11");
+        if lto && !fast {
+            cmd.arg("/GL");
+        }
         if shared {
             cmd.arg("/LD");
         }
         cmd.arg(format!("/Fe:{}", output_path.display()));
         cmd.arg(tmp_c);
         let mut linker_flags = Vec::new();
+        if lto && !fast {
+            linker_flags.push("/LTCG".to_string());
+        }
         if gui && !shared && is_windows {
             linker_flags.push("/SUBSYSTEM:WINDOWS".to_string());
             linker_flags.push("/ENTRY:mainCRTStartup".to_string());
@@ -473,6 +485,12 @@ pub(crate) fn configure_c_compiler_args(
     }
 
     cmd.arg("-std=c99").arg(if fast { "-O1" } else { "-O3" });
+    if lto && !fast {
+        cmd.arg("-flto");
+        if !shared && !is_windows && !cfg!(target_os = "macos") {
+            cmd.arg("-Wl,-s");
+        }
+    }
     if !is_windows {
         cmd.arg("-pthread");
     }
@@ -883,6 +901,7 @@ pub(super) fn invoke_c_compiler_with(
     shared: bool,
     portable: bool,
     fast: bool,
+    lto: bool,
     gui: bool,
     links: &[String],
     gpu: GpuTarget,
@@ -959,6 +978,7 @@ pub(super) fn invoke_c_compiler_with(
                 shared,
                 portable,
                 fast,
+                lto,
                 gui,
                 links,
                 gpu,
@@ -1032,6 +1052,7 @@ pub(super) fn invoke_c_compiler(
         output_path,
         shared,
         portable,
+        false,
         false,
         false,
         links,
