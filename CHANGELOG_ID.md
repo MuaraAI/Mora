@@ -10,6 +10,19 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ---
 
+## [0.6.0] - 2026-12-07
+
+### Ditambahkan
+- **Cutover Self-Hosting `morac` Tahap 3 & CI Cepat (PR #64):** Menyelesaikan bootstrap self-hosting tahap 3 (`morac 0.6.0-dev`), `scripts/build-morac.sh` rebuild tanpa Rust, dan jalur cepat PR zero-Rust di CI.
+- **Stdlib Track 1 & 12 Paket Modular Resmi (PR #65-#74, #83-#84, #86):** Menambahkan `bytes.*` I/O biner endian, `path.*`, `fs.{stat, lstat, copy, temp_dir, atomic_write, glob}`, `crypto.{random_bytes, sha512, blake2b, ed25519_*}`, `proc.{spawn_ex, kill_tree, read_stdout, read_stderr}`, serta 12 paket pure-`.mr`/FFI di `packages/` (`cli`, `http`, `mcp`, `workflow`, `media`, `redis`, `postgres`, `html`, `onnxruntime`, `ai-router`, `optim`, `webview`).
+- **Op Tensor/ML, DX, WebAssembly & LSP (PR #83-#86):** Menambahkan `reshape`, `permute`, `concat`, dan `split` di Interpreter/`--vm`/`--native`, runner paralel `mora test --fast`, generator `mora docker`, target `mora build --wasm`, test kompatibilitas 9Router/OpenAI, serta hover bentuk tensor di `mora lsp`.
+- **Pembekuan Sintaks Inti, `llms.json` & Workflow Prerelease (PR #75-#78, #81-#82):** Meresmikan stabilitas sintaks `v0.5+` -> `v1.0.0` (`docs/stability.md`), menambahkan index `llms.json` + link GitHub/raw di seluruh skill, dan mendukung tag prerelease `build-dev-YYYY-MM-DD-HH-MM`.
+
+### Performa
+- **Microkernel GEMM AVX2/FMA 6x16 (PR #79-#80):** Mempercepat Suite 2 `mora_native_1t` dari `422.65 ms` menjadi `155.32 ms` (2,68x lebih cepat dari Mojo 1.2 1T), `mora_native` menjadi `175.06 ms`, dan `mora_vm` menjadi `433.72 ms` (26,7x lebih cepat), serta Suite 3 `mora_native` MCP + SQLite mencatat cold start `3.21 ms` dan sesi 33-msg `5.52 ms` (mengungguli Rust `rusqlite`).
+
+---
+
 ## [0.5.0] - 2026-12-06
 
 ### Ditambahkan
