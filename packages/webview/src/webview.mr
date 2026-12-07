@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/webview: Lightweight Desktop WebView C-ABI FFI & HTML Shell Helpers
+// (targets libwebview / WebView2 / WebKitGTK via `--native --link webview`).
+
+extern fn webview_create(debug: i64, window: Ptr) -> Ptr
+extern fn webview_set_title(w: Ptr, title: str)
+extern fn webview_set_size(w: Ptr, width: i64, height: i64, hints: i64)
+extern fn webview_set_html(w: Ptr, html: str)
+extern fn webview_navigate(w: Ptr, url: str)
+extern fn webview_eval(w: Ptr, js: str)
+extern fn webview_run(w: Ptr)
+extern fn webview_terminate(w: Ptr)
+extern fn webview_destroy(w: Ptr)
+
+schema WebViewConfig {
+    title: str
+    width: i64
+    height: i64
+    resizable: bool
+    debug: bool
+}
+
+fn default_webview_config(title: str) -> WebViewConfig {
+    return WebViewConfig {
+        title: title,
+        width: 1024,
+        height: 720,
+        resizable: true,
+        debug: false
+    }
+}
+
+// Build a self-contained HTML5 document for WebView rendering.
+fn html_document(title: str, body: str, css: str) -> str {
+    return "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>" + title + "</title><style>" + css + "</style></head><body>" + body + "</body></html>"
+}
+
+// Format a safe JS bridge invocation string for `webview_eval`.
+fn js_bridge_call(fn_name: str, payload_json: str) -> str {
+    return "window." + fn_name + "(" + payload_json + ");"
+}

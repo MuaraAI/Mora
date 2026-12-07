@@ -1,0 +1,4 @@
+[package]
+name = "mora-webview"
+version = "0.6.0"
+entry = "src/webview.mr"

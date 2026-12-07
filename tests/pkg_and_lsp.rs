@@ -1534,3 +1534,45 @@ fn p62_test_fast_parallel_and_docker_generator() {
     assert!(df.contains("EXPOSE 9000"));
     assert!(df.contains("USER mora"));
 }
+
+#[test]
+fn p63_wasm_emit_c_and_packages_media_webview() {
+    let dir = std::env::temp_dir().join("mora_p63_wasm_emit_c");
+    let _ = fs::create_dir_all(&dir);
+    let mr = dir.join("app.mr");
+    let out_c = dir.join("app_wasm.c");
+    fs::write(&mr, "fn main() { print(\"wasm-ready\") }\n").unwrap();
+
+    let out = Command::new(mora_bin())
+        .args(["build"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&out_c)
+        .args(["--wasm", "--emit-c"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "mora build --wasm --emit-c failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let c_src = fs::read_to_string(&out_c).unwrap();
+    assert!(c_src.contains("mora_fn_main"));
+
+    let test_out = Command::new(mora_bin())
+        .args([
+            "test",
+            "packages/webview/tests/webview_test.mr",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        test_out.status.success(),
+        "webview test failed: {}",
+        String::from_utf8_lossy(&test_out.stderr)
+    );
+    let val: Value = serde_json::from_slice(&test_out.stdout).unwrap();
+    assert_eq!(val["ok"], true);
+    assert_eq!(val["failed"], 0);
+}
