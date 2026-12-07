@@ -31,6 +31,7 @@ TS_NODE = MCP_COMPARE_DIR / "ts" / "second_brain_node.ts"
 BUN_EXE = shutil.which("bun") or "/home/curzy/.bun/bin/bun"
 BUN_COMPILED_BIN = Path("/tmp/mora_compare_mcp_build/bun_mcp")
 MORA_BUNDLE_BIN = Path("/tmp/mora_compare_mcp_build/mora_mcp_bundle")
+MORA_NATIVE_BIN = Path("/tmp/mora_compare_mcp_build/mora_mcp_native")
 PY_MCP = MCP_COMPARE_DIR / "python" / "second_brain.py"
 
 RSS_PROBE_C = Path("/tmp/mora_compare_mcp_build/rss_probe_mcp.c")
@@ -158,6 +159,11 @@ def ensure_artifacts() -> dict:
     if res.returncode != 0:
         raise RuntimeError(f"mora build failed: {res.stderr}")
 
+    # 1b. Mora native
+    res = subprocess.run([str(MORA_BIN), "build", str(MORA_MCP), "-o", str(MORA_NATIVE_BIN), "--native"], capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"mora build --native failed: {res.stderr}")
+
     # 2. Rust release binary (offline using crates in ~/.cargo)
     env_rust = dict(os.environ)
     env_rust["CARGO_TARGET_DIR"] = str(RUST_TARGET_DIR)
@@ -200,7 +206,7 @@ def ensure_artifacts() -> dict:
     py_tot, py_code = count_loc(PY_MCP, "python")
 
     return {
-        "mora": {"code_lines": mora_code, "total_lines": mora_tot, "external_pkgs": 0, "binary_bytes": MORA_BUNDLE_BIN.stat().st_size},
+        "mora": {"code_lines": mora_code, "total_lines": mora_tot, "external_pkgs": 0, "binary_bytes": MORA_BUNDLE_BIN.stat().st_size, "mora_native_bytes": MORA_NATIVE_BIN.stat().st_size},
         "rust": {"code_lines": rust_code, "total_lines": rust_tot, "external_pkgs": 3, "binary_bytes": RUST_BIN.stat().st_size},
         "go": {"code_lines": go_code, "total_lines": go_tot, "external_pkgs": 0, "binary_bytes": GO_BIN.stat().st_size},
         "bun": {"code_lines": bun_code, "total_lines": bun_tot, "external_pkgs": 0, "binary_bytes": BUN_COMPILED_BIN.stat().st_size},
@@ -442,6 +448,7 @@ def main() -> int:
 
     static_metrics = ensure_artifacts()
     targets = [
+        ("mora_native", [str(MORA_NATIVE_BIN)]),
         ("mora_bundle", [str(MORA_BUNDLE_BIN)]),
         ("mora_run", [str(MORA_BIN), "run", str(MORA_MCP)]),
         ("rust_release", [str(RUST_BIN)]),

@@ -313,17 +313,17 @@ Beban kerja: 80 iterasi MLP 2-layer deterministik (`64x512 -> 512x512 SiLU -> 51
 
 | Target | LOC | Binary / Runtime | Bug Shape (`[64,512]@[256,256]`) | Avg Waktu (`5` run) | Peak RSS Max | Checksum |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`mora_native`** (`--native`) | **26 / 28** | **50,408 B** (~49.2 KiB ELF) | **Compile-time (`E0301`, `2.56 ms`)** | **356.56 ms** | 8,668 KiB | `22.656700` |
+| **`mora_native_1t`** (`MORA_NUM_THREADS=1`) | **26 / 28** | **50,408 B** (~49.2 KiB ELF) | **Compile-time (`E0301`)** | **155.32 ms** | 8,564 KiB | `22.656700` |
+| **`mora_native`** (`--native`) | **26 / 28** | **50,408 B** (~49.2 KiB ELF) | **Compile-time (`E0301`, `2.56 ms`)** | **175.06 ms** | 8,668 KiB | `22.656700` |
 | `mojo_native` (`mojo 1.2.0` 1T SIMD) | 99 / 119 | 63,152 B + 3 `.so` Modular | Indeks pointer manual | 416.81 ms | 18,772 KiB | `22.656755` |
-| `mora_native_1t` (`MORA_NUM_THREADS=1`) | **26 / 28** | **50,408 B** (~49.2 KiB ELF) | **Compile-time (`E0301`)** | 422.65 ms | 8,564 KiB | `22.656700` |
+| `mora_vm` (`mora run --vm`, 1 run) | **26 / 28** | CLI `mora` bersama | **Compile-time (`E0301`)** | 433.72 ms | 8,596 KiB | `22.656294` |
 | `numpy` (`2.5.4` OpenBLAS) | 26 / 37 | Python + OpenBLAS | Error runtime | 785.05 ms | 40,084 KiB | `22.657161` |
 | `c99_o3` (`gcc 16.2.1 -O3 -march=native`) | 99 / 112 | **16,288 B** ELF | Indeks loop manual | 1,089.77 ms | **4,160 KiB** | `22.657182` |
 | `julia` (`1.13.4` cold JIT, 3 run) | 31 / 39 | Julia JIT + depot | Error runtime | 3,218.25 ms | 321,308 KiB | `22.657144` |
 | `pytorch_cpu` (`2.15.0+cpu`) | 27 / 38 | Python + Torch CPU | Error runtime | 3,731.35 ms | 254,612 KiB | `22.657185` |
-| `mora_vm` (`mora run --vm`, 1 run) | **26 / 28** | CLI `mora` bersama | **Compile-time (`E0301`)** | 11,571.36 ms | 8,596 KiB | `22.656294` |
 
 > [!NOTE]
-> **Keterbukaan Metodologi Suite 2:** `mora_native` (`356.56 ms`) memakai multi-core `pthread` + microkernel AVX2/FMA ter-tiling, sedangkan `c99_o3` (`1,089.77 ms` loop 3-lapis naif) dan `mojo_native` (`416.81 ms` `mojo 1.2` standalone) berjalan 1 thread. Saat dikunci sama-sama 1 thread (`MORA_NUM_THREADS=1`), `mora_native_1t` (`422.65 ms`) berada tipis di belakang `mojo_native` (`416.81 ms`) namun tanpa ketergantungan library `.so` eksternal Modular.
+> **Keterbukaan Metodologi Suite 2:** `mora_native` (`175.06 ms`) memakai multi-core `pthread` + microkernel AVX2/FMA 6x16 ter-tiling, sedangkan `c99_o3` (`1,089.77 ms` loop 3-lapis naif) dan `mojo_native` (`416.81 ms` `mojo 1.2` standalone) berjalan 1 thread. Saat dikunci sama-sama 1 thread (`MORA_NUM_THREADS=1`), `mora_native_1t` (`155.32 ms`) mengungguli `mojo_native` (`416.81 ms`) sebesar 2,68x tanpa ketergantungan library `.so` eksternal Modular.
 
 ### 3. AI Second Brain + MCP Server (5 Bahasa / 8 Target Eksekusi)
 
@@ -335,9 +335,10 @@ Beban kerja: server MCP stdio JSON-RPC 2.0 berbasis persistensi WAL SQLite nyata
 
 | Target | LOC (kode / total) | Binary / Dependensi | Cold Start (`5` run) | Cold RSS Maks | Sesi 33-msg | Session RSS Maks |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`mora_bundle`** (`mora build`) | **92 / 103** | `4,447,447 B` (0 paket) | **6.03 ms** | 6,508 KiB | **24.93 ms** | 7,536 KiB |
-| **`mora_run`** (`mora run`) | **92 / 103** | CLI `mora` bersama | **6.89 ms** | 6,556 KiB | **32.94 ms** | 7,400 KiB |
-| `rust_release` (`rusqlite`) | 343 / 366 | **`1,448,888 B`** (3 crate) | **3.50 ms** | **3,548 KiB** | **6.62 ms** | **3,476 KiB** |
+| **`mora_native`** (`mora build --native`) | **92 / 103** | **`1,377,712 B`** (0 paket) | **3.21 ms** | **3,452 KiB** | **5.52 ms** | 3,620 KiB |
+| `rust_release` (`rusqlite`) | 343 / 366 | `1,448,888 B` (3 crate) | 3.50 ms | 3,548 KiB | 6.62 ms | **3,476 KiB** |
+| **`mora_bundle`** (`mora build`) | **92 / 103** | `4,447,447 B` (0 paket) | 6.03 ms | 6,508 KiB | 24.93 ms | 7,536 KiB |
+| **`mora_run`** (`mora run`) | **92 / 103** | CLI `mora` bersama | 6.89 ms | 6,556 KiB | 32.94 ms | 7,400 KiB |
 | `go_release` (CGo `libsqlite3`) | 327 / 363 | `2,668,856 B` (link `.so`) | 8.80 ms | 10,728 KiB | 14.20 ms | 10,984 KiB |
 | `bun_compile` (`bun:sqlite`) | 211 / 224 | `109,213,872 B` (0 paket) | 50.89 ms | 35,144 KiB | 54.51 ms | 40,776 KiB |
 | `bun_ts` (`bun run`) | 211 / 224 | Runtime Bun 1.4.5 | 94.53 ms | 38,096 KiB | 69.08 ms | 43,428 KiB |
