@@ -1,0 +1,57 @@
+import "../src/agent.mr"
+
+test "agent 17 role specs and model overrides" {
+    let roles = [
+        "default", "slow", "smol", "tiny", "plan", "execute", "commit",
+        "vision", "memory", "task", "advisor", "judge", "widget",
+        "image", "web", "speech", "dictation"
+    ]
+    for r in roles {
+        let spec = default_role_spec(r)
+        assert(spec.role == r)
+        assert(spec.max_tokens > 0)
+    }
+
+    let overrides: map[str, str] = {
+        "execute": "claude-sonnet-4",
+        "tiny": "gemini-flash-lite",
+    }
+    assert(resolve_role_model("execute", overrides) == "claude-sonnet-4")
+    assert(resolve_role_model("tiny", overrides) == "gemini-flash-lite")
+    assert(resolve_role_model("judge", overrides) == "reasoning")
+}
+
+test "agent planner, executor, judge, advisor, and budget" {
+    let tasks = [
+        AgentTask { id: "t1", title: "Plan schema", role: "plan", status: "done", depends_on: "" },
+        AgentTask { id: "t2", title: "Implement API", role: "execute", status: "pending", depends_on: "t1" },
+        AgentTask { id: "t3", title: "Write commit", role: "commit", status: "pending", depends_on: "t2" },
+    ]
+    let ready = plan_next_ready(tasks)
+    assert(ready.len() == 1 && ready[0].id == "t2")
+    assert(plan_progress_pct(tasks) == 33)
+
+    let prompt = build_execute_prompt(ready[0], "Use Mora native C99")
+    assert(str.contains(prompt, "[Role: execute"))
+    assert(str.contains(prompt, "Implement API"))
+
+    let opts = [
+        DecisionOption { id: "a", label: "Option A", score: 0.72, confidence: 0.90, rationale: "Safe" },
+        DecisionOption { id: "b", label: "Option B", score: 0.91, confidence: 0.65, rationale: "Fast" },
+    ]
+    let v1 = decide_best(opts, 0.80)
+    assert(v1.chosen_id == "b" && v1.needs_human)
+    let v2 = decide_best(opts, 0.60)
+    assert(v2.chosen_id == "b" && !v2.needs_human)
+
+    let opinions = [
+        AdvisorOpinion { advisor: "security", stance: "approve", note: "OK" },
+        AdvisorOpinion { advisor: "architect", stance: "approve", note: "Clean" },
+    ]
+    let summary = council_summarize(opinions)
+    assert(summary.approvals == 2 && summary.rejections == 0 && summary.consensus)
+
+    let b = OrchestratorBudget { max_steps: 10, max_tokens: 50000 }
+    assert(budget_can_continue(b, 3, 12000))
+    assert(!budget_can_continue(b, 10, 12000))
+}
