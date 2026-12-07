@@ -184,4 +184,8 @@ Extend Mora's Zero-GC O(1) Arena + C99 AOT architecture so developers can build 
 4. **8.4 Multi-OS Kernel Personality Foundation (`packages/*`):**
    - Reusable executable format parsers & loaders for **ELF64** (Linux/Android), **PE32+** (Windows), **Mach-O** (macOS/iOS), and **DEX/APK** (Android).
    - Per-process syscall personality dispatch tables (Linux ABI, Win32/NT subsystem, Darwin/Mach trap translation) plus Hypervisor/VirtIO-GPU/Audio bridge hooks for isolating proprietary OS workloads inside a unified native OS/kernel.
+5. **8.5 3D Graphics, CAD & DCC Foundation (Blender-class Apps):**
+   - Double-precision `f64` scalar/vector math and complete `math.{sin, cos, tan, atan2, acos, sqrt, pow, floor, ceil, abs, clamp}` stdlib across Interpreter, VM, and Native C99 AOT.
+   - `@repr(C)` contiguous flat struct buffers and zero-copy slices for direct GPU VBO/IBO mesh uploads (`5-10M+` vertices).
+   - Official C-ABI FFI packages for Graphics Pipelines (`packages/wgpu` / `packages/vulkan` swapchain + PBR/BVH), Docking/Node-Editor UI (`packages/imgui`), and 3D Asset/HDR I/O (`packages/gltf`, `PNG/EXR/HDR`).
 

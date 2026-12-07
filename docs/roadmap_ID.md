@@ -184,4 +184,8 @@ Memperluas arsitektur Zero-GC O(1) Arena + C99 AOT Mora agar developer dapat mem
 4. **8.4 Pondasi Multi-OS Kernel Personality (`packages/*`):**
    - Parser & loader format executable untuk **ELF64** (Linux/Android), **PE32+** (Windows), **Mach-O** (macOS/iOS), dan **DEX/APK** (Android).
    - Tabel dispatch syscall per-proses (Linux ABI, subsistem Win32/NT, Darwin/Mach trap) serta bridge Hypervisor/VirtIO-GPU/Audio untuk mengisolasi aplikasi OS proprietary di dalam satu OS/kernel native terpadu.
+5. **8.5 Pondasi Grafis 3D, CAD & DCC (Aplikasi Kelas Blender):**
+   - Presisi ganda `f64` dan stdlib matematika lengkap `math.{sin, cos, tan, atan2, acos, sqrt, pow, floor, ceil, abs, clamp}` di Interpreter, VM, dan Native C99 AOT.
+   - Buffer struct flat `@repr(C)` dan zero-copy slice untuk upload mesh VBO/IBO langsung ke GPU (`5-10M+` vertex).
+   - Paket FFI C-ABI resmi untuk Graphics Pipeline (`packages/wgpu` / `packages/vulkan` swapchain + PBR/BVH), UI Docking/Node-Editor (`packages/imgui`), serta I/O Aset 3D/HDR (`packages/gltf`, `PNG/EXR/HDR`).
 
