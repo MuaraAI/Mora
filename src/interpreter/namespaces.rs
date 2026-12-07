@@ -130,7 +130,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "vec_keys"
                     | "delete_vec"
             )
-            | ("crypto", "sha256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "aes_cbc_encrypt" | "aes_cbc_decrypt" | "hkdf_sha256" | "pbkdf2_sha256" | "scrypt" | "argon2id" | "p256_keypair" | "p256_sign" | "p256_verify" | "p256_ecdh" | "x25519_keypair" | "x25519_dh" | "ct_eq" | "random_hex" | "uuid4")
+            | ("crypto", "sha256" | "keccak256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "aes_cbc_encrypt" | "aes_cbc_decrypt" | "hkdf_sha256" | "pbkdf2_sha256" | "scrypt" | "argon2id" | "p256_keypair" | "p256_sign" | "p256_verify" | "p256_ecdh" | "x25519_keypair" | "x25519_dh" | "ct_eq" | "random_hex" | "uuid4")
             | ("regex", "is_match" | "match" | "find" | "find_all" | "replace" | "captures")
             | ("gzip", "compress" | "decompress")
             | ("zip", "create" | "extract" | "list")
@@ -1921,6 +1921,17 @@ pub(super) fn call_namespace_sync(
                 .with_span(span)));
             };
             let hex = crate::manifest::sha256_hex(input.as_str().as_bytes());
+            Some(Ok(Value::Str(Rc::new(hex))))
+        }
+        ("crypto", "keccak256") => {
+            let Value::Bytes(data) = &args[0] else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.keccak256 harus Bytes",
+                )
+                .with_span(span)));
+            };
+            let hex = crate::keccak::keccak256_hex(data.as_slice());
             Some(Ok(Value::Str(Rc::new(hex))))
         }
         ("crypto", "ct_eq") => {

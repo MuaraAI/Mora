@@ -2556,6 +2556,19 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[0], &Type::Str, "input 'crypto.sha256'", ctx);
                 Some(Type::Str)
             }
+            ("crypto", "keccak256") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.keccak256' membutuhkan 1 argumen (data: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "data 'crypto.keccak256'", ctx);
+                Some(Type::Str)
+            }
             ("crypto", "ct_eq") => {
                 if args.len() != 2 {
                     self.error(

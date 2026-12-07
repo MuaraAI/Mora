@@ -965,6 +965,13 @@ pub(super) fn emit_stdlib_and_server_op(
                         dst.0, args[0].0
                     );
                 }
+                crate::ir::CryptoOpKind::Keccak256 => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_keccak256(&g_mora_sys_arena, r{});",
+                        dst.0, args[0].0
+                    );
+                }
                 crate::ir::CryptoOpKind::Sha1 => {
                     let _ = writeln!(
                         out,

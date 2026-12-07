@@ -1,0 +1,33 @@
+import "../src/web3.mr"
+
+test "web3 ERC-20 ABI selector and encoding" {
+    assert(abi_selector("transfer(address,uint256)") == "0xa9059cbb")
+    assert(abi_selector("balanceOf(address)") == "0x70a08231")
+
+    let word_addr = abi_encode_address("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed")
+    assert(len(word_addr) == 64)
+    assert(str.starts_with(word_addr, "0000000000000000000000005aaeb605"))
+
+    let word_amt = abi_encode_uint256_i64(1000)
+    assert(len(word_amt) == 64)
+    assert(str.ends_with(word_amt, "00000000000003e8"))
+}
+
+test "web3 EIP-55 checksum address" {
+    let chk = eip55_checksum("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed")
+    assert(chk == "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed")
+}
+
+test "web3 RLP encode bytes and JSON-RPC payload" {
+    let single = rlp_encode_bytes(bytes.from_list([65]))
+    assert(single.to_hex() == "41")
+
+    let dog = rlp_encode_bytes(bytes.from_str("dog"))
+    assert(dog.to_hex() == "83646f67")
+
+    let empty = rlp_encode_bytes(bytes.from_list([]))
+    assert(empty.to_hex() == "80")
+
+    let rpc = evm_rpc_payload(1, "eth_blockNumber", "[]")
+    assert(str.contains(rpc, "\"method\":\"eth_blockNumber\""))
+}

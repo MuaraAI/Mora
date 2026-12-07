@@ -172,6 +172,7 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("time", "now_iso") => Some("```mora\ntime.now_iso() -> str  (UTC RFC-3339 YYYY-MM-DDTHH:MM:SS.mmmZ)\n```"),
         ("time", "sleep_ms") => Some("```mora\ntime.sleep_ms(ms: i64) -> void\n```"),
         ("crypto", "sha256") => Some("```mora\ncrypto.sha256(text: str) -> str\n```"),
+        ("crypto", "keccak256") => Some("```mora\ncrypto.keccak256(data: Bytes) -> str\n```\nCompute 64-char hex Ethereum Keccak-256 digest."),
         ("crypto", "ct_eq") => Some("```mora\ncrypto.ct_eq(a: str, b: str) -> bool\n```"),
         ("crypto", "random_hex") => Some("```mora\ncrypto.random_hex(n_bytes: i64) -> str  (1..=1024)\n```"),
         ("crypto", "uuid4") => Some("```mora\ncrypto.uuid4() -> str\n```"),
@@ -420,6 +421,7 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
         ],
         "crypto" => vec![
             ("sha256", "crypto.sha256(text) -> str"),
+            ("keccak256", "crypto.keccak256(data) -> str"),
             ("sha1", "crypto.sha1(text) -> str"),
             ("hmac_sha256", "crypto.hmac_sha256(key, msg) -> str"),
             ("jwt_sign", "crypto.jwt_sign(payload_json, secret) -> str"),

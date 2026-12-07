@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/web3: Pure-Mora EVM/Web3 helpers (Keccak-256 ABI selectors,
+// EIP-55 checksum addresses, ABI word encoding, RLP byte encoding, and JSON-RPC 2.0).
+
+// Compute 4-byte EVM ABI function selector (e.g. "transfer(address,uint256)" -> "0xa9059cbb").
+fn abi_selector(sig: str) -> str {
+    let h = crypto.keccak256(bytes.from_str(sig))
+    return "0x" + str.slice(h, 0, 8)
+}
+
+fn strip_0x(s: str) -> str {
+    if str.starts_with(s, "0x") || str.starts_with(s, "0X") {
+        return str.slice(s, 2, len(s))
+    }
+    return s
+}
+
+// Compute EIP-55 mixed-case checksum address from a 20-byte hex Ethereum address.
+fn eip55_checksum(addr: str) -> str {
+    let clean = str.lower(strip_0x(addr))
+    let h = crypto.keccak256(bytes.from_str(clean))
+    var out = "0x"
+    var i = 0
+    while i < len(clean) {
+        let ch = str.slice(clean, i, i + 1)
+        let hc = str.byte_at(h, i)
+        // Hex digit '8'..'f' in keccak hash -> ASCII >= 56 ('8') -> uppercase a..f
+        let is_hex_alpha = ch == "a" || ch == "b" || ch == "c" || ch == "d" || ch == "e" || ch == "f"
+        if is_hex_alpha && hc >= 56 {
+            out = out + str.upper(ch)
+        } else {
+            out = out + ch
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// Encode a 20-byte Ethereum address as a 64-char left-zero-padded ABI word.
+fn abi_encode_address(addr: str) -> str {
+    let clean = str.lower(strip_0x(addr))
+    var pad = ""
+    var i = 0
+    while i < 64 - len(clean) {
+        pad = pad + "0"
+        i = i + 1
+    }
+    return pad + clean
+}
+
+// Encode a non-negative i64 as a 64-char big-endian uint256 ABI hex word.
+fn abi_encode_uint256_i64(v: i64) -> str {
+    let raw = bytes.write_u64_be(v)
+    let hex8 = raw.to_hex()
+    var pad = ""
+    var i = 0
+    while i < 48 {
+        pad = pad + "0"
+        i = i + 1
+    }
+    return pad + hex8
+}
+
+// Encode raw Bytes as an Ethereum RLP byte string.
+fn rlp_encode_bytes(data: Bytes) -> Bytes {
+    let n = data.len()
+    if n == 1 && data[0] < 128 {
+        return data
+    }
+    if n <= 55 {
+        return bytes.from_list([128 + n]) + data
+    }
+    var len_be: list[i64] = []
+    var rem = n
+    while rem > 0 {
+        len_be.push(rem % 256)
+        rem = rem / 256
+    }
+    var rev: list[i64] = []
+    var i = len_be.len() - 1
+    while i >= 0 {
+        rev.push(len_be[i])
+        i = i - 1
+    }
+    return bytes.from_list([183 + rev.len()]) + bytes.from_list(rev) + data
+}
+
+// Build an EVM JSON-RPC 2.0 request payload.
+fn evm_rpc_payload(id: i64, method: str, params_json: str) -> str {
+    return "{\"jsonrpc\":\"2.0\",\"id\":" + str(id) + ",\"method\":\"" + method + "\",\"params\":" + params_json + "}"
+}
