@@ -4948,3 +4948,88 @@ fn main() {
         "42|ok|Box[User(Mora)]|User(Mora)&User(Mora)\n"
     );
 }
+
+#[test]
+fn p61_tensor_reshape_permute_concat_split_parity() {
+    let dir = std::env::temp_dir().join("mora_p61_tensor_ops");
+    let _ = fs::create_dir_all(&dir);
+    let mr_vm = dir.join("ops_vm.mr");
+    let code_vm = r#"
+fn main() {
+    let t = json.parse("[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]", f32[2, 3])
+    let r = reshape(t, 3, 2)
+    let p = permute(t, 1, 0)
+    let c = concat(t, t, 0)
+    print(str(r.shape) + "|" + str(p.shape) + "|" + str(c.shape) + "|" + str(sum(p)) + "|" + str(sum(c)))
+}
+"#;
+    fs::write(&mr_vm, code_vm).unwrap();
+
+    let interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr_vm)
+        .output()
+        .unwrap();
+    assert!(interp.status.success(), "interp failed: {}", String::from_utf8_lossy(&interp.stderr));
+
+    let vm = Command::new(mora_bin())
+        .args(["run", "--vm"])
+        .arg(&mr_vm)
+        .output()
+        .unwrap();
+    assert!(vm.status.success(), "vm failed: {}", String::from_utf8_lossy(&vm.stderr));
+
+    let bin_vm = dir.join(format!("ops_vm{}", std::env::consts::EXE_SUFFIX));
+    let build = Command::new(mora_bin())
+        .args(["build"])
+        .arg(&mr_vm)
+        .arg("-o")
+        .arg(&bin_vm)
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "native build failed: {}", String::from_utf8_lossy(&build.stderr));
+
+    let nat = Command::new(&bin_vm).output().unwrap();
+    assert!(nat.status.success(), "native run failed: {}", String::from_utf8_lossy(&nat.stderr));
+
+    let expected = "[3, 2]|[3, 2]|[4, 3]|21|42\n";
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&vm.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&nat.stdout), expected);
+
+    let mr_split = dir.join("ops_split.mr");
+    let code_split = r#"
+fn main() {
+    let t = json.parse("[[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]]", f32[2, 4])
+    let parts = split(t, 1, 2)
+    print(str(len(parts)) + "|" + str(parts[0].shape) + "|" + str(sum(parts[0])) + "|" + str(sum(parts[1])))
+}
+"#;
+    fs::write(&mr_split, code_split).unwrap();
+
+    let sp_interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr_split)
+        .output()
+        .unwrap();
+    assert!(sp_interp.status.success(), "split interp failed: {}", String::from_utf8_lossy(&sp_interp.stderr));
+
+    let bin_split = dir.join(format!("ops_split{}", std::env::consts::EXE_SUFFIX));
+    let sp_build = Command::new(mora_bin())
+        .args(["build"])
+        .arg(&mr_split)
+        .arg("-o")
+        .arg(&bin_split)
+        .arg("--native")
+        .output()
+        .unwrap();
+    assert!(sp_build.status.success(), "split native build failed: {}", String::from_utf8_lossy(&sp_build.stderr));
+
+    let sp_nat = Command::new(&bin_split).output().unwrap();
+    assert!(sp_nat.status.success(), "split native run failed: {}", String::from_utf8_lossy(&sp_nat.stderr));
+
+    let sp_expected = "2|[2, 2]|14|22\n";
+    assert_eq!(String::from_utf8_lossy(&sp_interp.stdout), sp_expected);
+    assert_eq!(String::from_utf8_lossy(&sp_nat.stdout), sp_expected);
+}

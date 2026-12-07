@@ -170,6 +170,28 @@ pub enum VmOp {
         dst: Reg,
         src: Reg,
     },
+    TensorReshape {
+        dst: Reg,
+        src: Reg,
+        dims: Vec<Reg>,
+    },
+    TensorPermute {
+        dst: Reg,
+        src: Reg,
+        axes: Vec<Reg>,
+    },
+    TensorConcat {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+        axis: Reg,
+    },
+    TensorSplit {
+        dst: Reg,
+        src: Reg,
+        axis: Reg,
+        chunks: Reg,
+    },
     TensorExp {
         dst: Reg,
         src: Reg,
@@ -500,6 +522,36 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                     code.push(VmOp::TensorTranspose {
                         dst: *dst,
                         src: *src,
+                    });
+                }
+                IrInstr::TensorReshape { dst, src, dims, .. } => {
+                    code.push(VmOp::TensorReshape {
+                        dst: *dst,
+                        src: *src,
+                        dims: dims.clone(),
+                    });
+                }
+                IrInstr::TensorPermute { dst, src, axes, .. } => {
+                    code.push(VmOp::TensorPermute {
+                        dst: *dst,
+                        src: *src,
+                        axes: axes.clone(),
+                    });
+                }
+                IrInstr::TensorConcat { dst, a, b, axis, .. } => {
+                    code.push(VmOp::TensorConcat {
+                        dst: *dst,
+                        a: *a,
+                        b: *b,
+                        axis: *axis,
+                    });
+                }
+                IrInstr::TensorSplit { dst, src, axis, chunks, .. } => {
+                    code.push(VmOp::TensorSplit {
+                        dst: *dst,
+                        src: *src,
+                        axis: *axis,
+                        chunks: *chunks,
                     });
                 }
                 IrInstr::TensorExp { dst, src, .. } => {
@@ -1271,6 +1323,58 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                     out.grad = Some(gref);
                 }
                 frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
+            }
+            VmOp::TensorReshape { dst, src, dims } => {
+                let VmVal::Tensor(ref t) = frame.regs[src.0] else {
+                    return Err(RuntimeError::new("runtime", "reshape VM butuh tensor"));
+                };
+                let mut shape = Vec::with_capacity(dims.len());
+                for r in dims {
+                    let VmVal::Int(d) = frame.regs[r.0] else {
+                        return Err(RuntimeError::new("runtime", "dimensi reshape harus i64"));
+                    };
+                    if d <= 0 {
+                        return Err(RuntimeError::new("shape", format!("dimensi reshape harus > 0, ditemukan {}", d)));
+                    }
+                    shape.push(d as usize);
+                }
+                let out = t.reshape(shape)?;
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
+            }
+            VmOp::TensorPermute { dst, src, axes } => {
+                let VmVal::Tensor(ref t) = frame.regs[src.0] else {
+                    return Err(RuntimeError::new("runtime", "permute VM butuh tensor"));
+                };
+                let mut ax_vec = Vec::with_capacity(axes.len());
+                for r in axes {
+                    let VmVal::Int(ax) = frame.regs[r.0] else {
+                        return Err(RuntimeError::new("runtime", "sumbu permute harus i64"));
+                    };
+                    if ax < 0 {
+                        return Err(RuntimeError::new("shape", format!("sumbu permute negatif: {}", ax)));
+                    }
+                    ax_vec.push(ax as usize);
+                }
+                let out = t.permute(&ax_vec)?;
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
+            }
+            VmOp::TensorConcat { dst, a, b, axis } => {
+                let (VmVal::Tensor(ref ta), VmVal::Tensor(ref tb), VmVal::Int(ax)) =
+                    (&frame.regs[a.0], &frame.regs[b.0], &frame.regs[axis.0])
+                else {
+                    return Err(RuntimeError::new("runtime", "concat VM butuh (tensor, tensor, i64)"));
+                };
+                if *ax < 0 {
+                    return Err(RuntimeError::new("shape", format!("axis concat negatif: {}", ax)));
+                }
+                let out = Tensor::concat(ta, tb, *ax as usize)?;
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
+            }
+            VmOp::TensorSplit { .. } => {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    "error[E0501]: 'split' mengembalikan list[Tensor] dan belum didukung di --vm; gunakan `mora run` atau `--native`",
+                ));
             }
             VmOp::GpuMatmulFused {
                 dst,

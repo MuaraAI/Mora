@@ -570,6 +570,172 @@ impl Tensor {
         })
     }
 
+    pub fn reshape(&self, new_shape: Vec<usize>) -> Result<Self, RuntimeError> {
+        if new_shape.is_empty() || new_shape.contains(&0) {
+            return Err(RuntimeError::new(
+                "shape",
+                format!("reshape membutuhkan dimensi > 0, ditemukan {:?}", new_shape),
+            ));
+        }
+        let expected: usize = new_shape.iter().product();
+        if expected != self.data.len() {
+            return Err(RuntimeError::new(
+                "shape",
+                format!(
+                    "reshape tidak cocok: jumlah elemen {:?} ({}) != {:?} ({})",
+                    self.shape,
+                    self.data.len(),
+                    new_shape,
+                    expected
+                ),
+            ));
+        }
+        Ok(Self {
+            shape: new_shape,
+            data: self.data.clone(),
+            grad: None,
+        })
+    }
+
+    pub fn permute(&self, axes: &[usize]) -> Result<Self, RuntimeError> {
+        let rank = self.shape.len();
+        if axes.len() != rank {
+            return Err(RuntimeError::new(
+                "shape",
+                format!(
+                    "permute membutuhkan {} sumbu untuk tensor rank {}, ditemukan {}",
+                    rank,
+                    rank,
+                    axes.len()
+                ),
+            ));
+        }
+        let mut seen = vec![false; rank];
+        for &ax in axes {
+            if ax >= rank || seen[ax] {
+                return Err(RuntimeError::new(
+                    "shape",
+                    format!("sumbu permute {:?} tidak valid untuk rank {}", axes, rank),
+                ));
+            }
+            seen[ax] = true;
+        }
+        let out_shape: Vec<usize> = axes.iter().map(|&ax| self.shape[ax]).collect();
+        let mut in_strides = vec![1usize; rank];
+        for i in (0..rank.saturating_sub(1)).rev() {
+            in_strides[i] = in_strides[i + 1] * self.shape[i + 1];
+        }
+        let mut out_strides = vec![1usize; rank];
+        for i in (0..rank.saturating_sub(1)).rev() {
+            out_strides[i] = out_strides[i + 1] * out_shape[i + 1];
+        }
+        let total = self.data.len();
+        let mut out = vec![0.0f32; total];
+        for (out_idx, out_slot) in out.iter_mut().enumerate() {
+            let mut rem = out_idx;
+            let mut in_idx = 0usize;
+            for d in 0..rank {
+                let coord = rem / out_strides[d];
+                rem %= out_strides[d];
+                in_idx += coord * in_strides[axes[d]];
+            }
+            *out_slot = self.data[in_idx];
+        }
+        Ok(Self {
+            shape: out_shape,
+            data: out,
+            grad: None,
+        })
+    }
+
+    pub fn concat(a: &Self, b: &Self, axis: usize) -> Result<Self, RuntimeError> {
+        if a.shape.len() != b.shape.len() {
+            return Err(RuntimeError::new(
+                "shape",
+                format!(
+                    "concat membutuhkan rank yang sama, ditemukan {:?} vs {:?}",
+                    a.shape, b.shape
+                ),
+            ));
+        }
+        let rank = a.shape.len();
+        if axis >= rank {
+            return Err(RuntimeError::new(
+                "shape",
+                format!("sumbu concat {} di luar rank {}", axis, rank),
+            ));
+        }
+        for d in 0..rank {
+            if d != axis && a.shape[d] != b.shape[d] {
+                return Err(RuntimeError::new(
+                    "shape",
+                    format!(
+                        "concat dimensi sumbu {} tidak cocok: {:?} vs {:?}",
+                        d, a.shape, b.shape
+                    ),
+                ));
+            }
+        }
+        let mut out_shape = a.shape.clone();
+        out_shape[axis] = a.shape[axis] + b.shape[axis];
+        let outer: usize = a.shape[..axis].iter().product();
+        let inner: usize = a.shape[axis + 1..].iter().product();
+        let a_chunk = a.shape[axis] * inner;
+        let b_chunk = b.shape[axis] * inner;
+        let mut out = Vec::with_capacity(outer * (a_chunk + b_chunk));
+        for o in 0..outer {
+            let a_off = o * a_chunk;
+            let b_off = o * b_chunk;
+            out.extend_from_slice(&a.data[a_off..a_off + a_chunk]);
+            out.extend_from_slice(&b.data[b_off..b_off + b_chunk]);
+        }
+        Ok(Self {
+            shape: out_shape,
+            data: out,
+            grad: None,
+        })
+    }
+
+    pub fn split(&self, axis: usize, chunks: usize) -> Result<Vec<Self>, RuntimeError> {
+        let rank = self.shape.len();
+        if axis >= rank {
+            return Err(RuntimeError::new(
+                "shape",
+                format!("sumbu split {} di luar rank {}", axis, rank),
+            ));
+        }
+        if chunks == 0 || !self.shape[axis].is_multiple_of(chunks) {
+            return Err(RuntimeError::new(
+                "shape",
+                format!(
+                    "split dimensi {} ({}) tidak habis dibagi {}",
+                    axis, self.shape[axis], chunks
+                ),
+            ));
+        }
+        let chunk_dim = self.shape[axis] / chunks;
+        let mut part_shape = self.shape.clone();
+        part_shape[axis] = chunk_dim;
+        let outer: usize = self.shape[..axis].iter().product();
+        let inner: usize = self.shape[axis + 1..].iter().product();
+        let full_axis_stride = self.shape[axis] * inner;
+        let part_chunk = chunk_dim * inner;
+        let mut out = Vec::with_capacity(chunks);
+        for c in 0..chunks {
+            let mut data = Vec::with_capacity(outer * part_chunk);
+            for o in 0..outer {
+                let start = o * full_axis_stride + c * part_chunk;
+                data.extend_from_slice(&self.data[start..start + part_chunk]);
+            }
+            out.push(Self {
+                shape: part_shape.clone(),
+                data,
+                grad: None,
+            });
+        }
+        Ok(out)
+    }
+
     pub fn softmax(&self) -> Result<Self, RuntimeError> {
         let (rows, cols) = match self.shape.as_slice() {
             [d] => (1usize, *d),

@@ -113,6 +113,10 @@ fn instr_uses_tensor_compute(instr: &IrInstr) -> bool {
         | IrInstr::TensorRand { .. }
         | IrInstr::TensorRelu { .. }
         | IrInstr::TensorTranspose { .. }
+        | IrInstr::TensorReshape { .. }
+        | IrInstr::TensorPermute { .. }
+        | IrInstr::TensorConcat { .. }
+        | IrInstr::TensorSplit { .. }
         | IrInstr::TensorExp { .. }
         | IrInstr::TensorLog { .. }
         | IrInstr::TensorSigmoid { .. }

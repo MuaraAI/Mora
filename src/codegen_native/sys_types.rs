@@ -124,6 +124,18 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::TensorTranspose { dst, .. } => {
                 types[dst.0] = IrType::Tensor { rank: 2 };
             }
+            IrInstr::TensorReshape { dst, dims, .. } => {
+                types[dst.0] = IrType::Tensor { rank: dims.len() };
+            }
+            IrInstr::TensorPermute { dst, axes, .. } => {
+                types[dst.0] = IrType::Tensor { rank: axes.len() };
+            }
+            IrInstr::TensorConcat { dst, a, .. } => {
+                types[dst.0] = types[a.0].clone();
+            }
+            IrInstr::TensorSplit { dst, src, .. } => {
+                types[dst.0] = IrType::List(Box::new(types[src.0].clone()));
+            }
             IrInstr::TensorRelu { dst, src, .. }
             | IrInstr::TensorExp { dst, src, .. }
             | IrInstr::TensorLog { dst, src, .. }

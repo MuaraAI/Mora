@@ -28,6 +28,10 @@ fn instr_allocates_frame(instr: &IrInstr) -> bool {
         | IrInstr::TensorRand { region, .. }
         | IrInstr::TensorRelu { region, .. }
         | IrInstr::TensorTranspose { region, .. }
+        | IrInstr::TensorReshape { region, .. }
+        | IrInstr::TensorPermute { region, .. }
+        | IrInstr::TensorConcat { region, .. }
+        | IrInstr::TensorSplit { region, .. }
         | IrInstr::TensorExp { region, .. }
         | IrInstr::TensorLog { region, .. }
         | IrInstr::TensorSigmoid { region, .. }

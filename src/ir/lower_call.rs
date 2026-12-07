@@ -3330,6 +3330,82 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 };
                 (dst, out_ty)
             }
+            "reshape" => {
+                let (src, _) = self.lower_expr(&args[0]);
+                let mut dims = Vec::with_capacity(args.len() - 1);
+                let mut dim_anns = Vec::with_capacity(args.len() - 1);
+                for arg in &args[1..] {
+                    let (r, _) = self.lower_expr(arg);
+                    dims.push(r);
+                    if let ExprKind::IntLit(n) = arg.kind {
+                        dim_anns.push(Dim::Lit(n as usize));
+                    } else {
+                        dim_anns.push(Dim::Runtime("_reshape".to_string()));
+                    }
+                }
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorReshape {
+                    dst,
+                    src,
+                    dims,
+                    region: ArenaRegion::Frame,
+                });
+                (dst, Type::Tensor(dim_anns))
+            }
+            "permute" => {
+                let (src, ty) = self.lower_expr(&args[0]);
+                let mut axes = Vec::with_capacity(args.len() - 1);
+                let mut axis_lits = Vec::with_capacity(args.len() - 1);
+                for arg in &args[1..] {
+                    let (r, _) = self.lower_expr(arg);
+                    axes.push(r);
+                    if let ExprKind::IntLit(ax) = arg.kind {
+                        axis_lits.push(ax as usize);
+                    }
+                }
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorPermute {
+                    dst,
+                    src,
+                    axes,
+                    region: ArenaRegion::Frame,
+                });
+                let out_ty = match ty {
+                    Type::Tensor(d) if axis_lits.len() == d.len() => {
+                        Type::Tensor(axis_lits.iter().map(|&ax| d[ax].clone()).collect())
+                    }
+                    other => other,
+                };
+                (dst, out_ty)
+            }
+            "concat" => {
+                let (a, ta) = self.lower_expr(&args[0]);
+                let (b, _) = self.lower_expr(&args[1]);
+                let (axis, _) = self.lower_expr(&args[2]);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorConcat {
+                    dst,
+                    a,
+                    b,
+                    axis,
+                    region: ArenaRegion::Frame,
+                });
+                (dst, ta)
+            }
+            "split" => {
+                let (src, ty) = self.lower_expr(&args[0]);
+                let (axis, _) = self.lower_expr(&args[1]);
+                let (chunks, _) = self.lower_expr(&args[2]);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::TensorSplit {
+                    dst,
+                    src,
+                    axis,
+                    chunks,
+                    region: ArenaRegion::Frame,
+                });
+                (dst, Type::List(Box::new(ty)))
+            }
             "argmax" => {
                 let (src, _) = self.lower_expr(&args[0]);
                 let dst = self.alloc_reg();
