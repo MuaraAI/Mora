@@ -144,3 +144,22 @@ Mora berkembang sebagai platform aplikasi general-purpose AI-first dengan inti k
 #### Batas Cakupan Kompiler Inti
 - Mora menyelesaikan integrasi ekosistem C/C++ melalui C-ABI FFI kelas satu (`[native]`, `extern fn`, `Ptr`, callback) dan target WASM/WebView daripada menanamkan engine pihak ketiga raksasa ke dalam kompiler inti.
 - Tetap di luar cakupan kompiler inti: membuat fork/rewrite engine browser penuh (Chromium/Gecko), membangun ulang UI rendering GPU (scene graph Vulkan/Metal/Skia + text shaping) dari nol, atau menargetkan firmware MCU bare-metal `no_std` tanpa alokator OS.
+
+---
+
+### Fase 7.1 (`v0.6.1-dev`): FFI Win32/GUI, Paritas Kompiler, AI/PQC & Web/Benchmark
+
+Build dev memakai tag prerelease berbasis waktu (`build-dev-YYYY-MM-DD-HH-MM` di `.github/workflows/release.yml`) tanpa menaikkan angka versi SemVer sebelum rilis milestone:
+
+1. **Ergonomi FFI Win32 & GUI (Weave & Aplikasi Desktop):**
+   - Helper string `UTF-16` (`str.to_utf16_bytes`, `str.from_utf16_bytes`) untuk API Win32 `*W` (`CreateWindowExW`, DirectWrite, dll).
+   - Helper marshaling `out-ptr` / COM (`ffi.alloc`, `ffi.free`, `ffi.read_i64`, `ffi.write_i64`, `ffi.read_ptr`) untuk struct `MSG`, `RECT`, dan `HRESULT` tanpa glue C.
+2. **Paritas Kompiler (`mora` <-> `morac`) & Direct Backend:**
+   - Sinkronkan `bytes.read_u*`/`write_u*` dan `path.*` di kompiler Rust `mora` agar seluruh 13 paket `packages/*` (termasuk `packages/media`) lulus `mora test` di `mora` maupun `morac`.
+   - Perluas direct backend zero-GCC `--x64` untuk menghasilkan binary Linux ELF `x86-64`.
+3. **Pendalaman AI Runtime & PQC:**
+   - Wrapper eksekusi end-to-end `ai_router.call_chat(...)` di `packages/ai-router` yang menggabungkan `http.request_ex`, fallback sadar capability, backoff terbatas, dan circuit breaker.
+   - Opsi `ML-KEM-768` pure-Mora di `packages/pqc` melengkapi binding C-ABI `liboqs`.
+4. **Web, Media & Pembaruan Benchmark:**
+   - Perluas helper interop JS/DOM pada target `--wasm` untuk frontend browser melengkapi stack backend web Mora (`http.*`, `ws.*`, `packages/http`, `packages/html`).
+   - Regenerate grafik `examples/compare/compute/compute_benchmark.svg` & `examples/compare/mcp/mcp_benchmark.svg` sesuai angka 6x16 AVX2/FMA dan `mora_native` MCP terbaru, serta tambah benchmark throughput HTTP + SQLite CRUD (`req/sec`, p99 latency).
