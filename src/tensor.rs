@@ -1028,16 +1028,7 @@ impl Tensor {
                 }
                 let (m, k, n) = (*m, *k1, *n);
                 let mut out = vec![0.0f32; m * n];
-                for i in 0..m {
-                    for p in 0..k {
-                        let a_ip = self.data[i * k + p];
-                        let row_b = p * n;
-                        let row_c = i * n;
-                        for j in 0..n {
-                            out[row_c + j] += a_ip * rhs.data[row_b + j];
-                        }
-                    }
-                }
+                matmul_2d_f32(&self.data, &rhs.data, &mut out, m, k, n);
                 Ok(MatmulOut::Tensor(Self {
                     shape: vec![m, n],
                     data: out,
@@ -1133,6 +1124,164 @@ pub fn broadcast_strides(shape: &[usize], max_rank: usize) -> Vec<usize> {
     let offset = max_rank - rank;
     padded[offset..(rank + offset)].copy_from_slice(&raw_strides[..rank]);
     padded
+}
+
+fn matmul_2d_f32(a: &[f32], b: &[f32], out: &mut [f32], m: usize, k: usize, n: usize) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // Safety: CPUID verified AVX2 + FMA support, and all slice bounds are checked.
+            unsafe {
+                matmul_2d_avx2_fma(a, b, out, m, k, n);
+            }
+            return;
+        }
+    }
+    matmul_2d_tiled_scalar(a, b, out, m, k, n);
+}
+
+fn matmul_2d_tiled_scalar(a: &[f32], b: &[f32], out: &mut [f32], m: usize, k: usize, n: usize) {
+    const BM: usize = 32;
+    const BK: usize = 64;
+    const BN: usize = 64;
+    for ii in (0..m).step_by(BM) {
+        let i_end = (ii + BM).min(m);
+        for pp in (0..k).step_by(BK) {
+            let p_end = (pp + BK).min(k);
+            for jj in (0..n).step_by(BN) {
+                let j_end = (jj + BN).min(n);
+                for i in ii..i_end {
+                    let row_c = &mut out[i * n + jj..i * n + j_end];
+                    let row_a = &a[i * k + pp..i * k + p_end];
+                    for (p_off, &a_ip) in row_a.iter().enumerate() {
+                        let p = pp + p_off;
+                        let row_b = &b[p * n + jj..p * n + j_end];
+                        for (c_val, &b_pj) in row_c.iter_mut().zip(row_b.iter()) {
+                            *c_val += a_ip * b_pj;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn matmul_2d_avx2_fma(
+    a: &[f32],
+    b: &[f32],
+    out: &mut [f32],
+    m: usize,
+    k: usize,
+    n: usize,
+) {
+    use std::arch::x86_64::*;
+
+    assert!(a.len() >= m * k && b.len() >= k * n && out.len() >= m * n);
+    const BM: usize = 48;
+    const BK: usize = 64;
+    const BN: usize = 64;
+
+    let pa = a.as_ptr();
+    let pb = b.as_ptr();
+    let pc = out.as_mut_ptr();
+
+    for ii in (0..m).step_by(BM) {
+        let i_end = (ii + BM).min(m);
+        for pp in (0..k).step_by(BK) {
+            let p_end = (pp + BK).min(k);
+            for jj in (0..n).step_by(BN) {
+                let j_end = (jj + BN).min(n);
+                let mut i = ii;
+                while i + 6 <= i_end {
+                    let mut j = jj;
+                    while j + 16 <= j_end {
+                        let c0 = pc.add(i * n + j);
+                        let c1 = pc.add((i + 1) * n + j);
+                        let c2 = pc.add((i + 2) * n + j);
+                        let c3 = pc.add((i + 3) * n + j);
+                        let c4 = pc.add((i + 4) * n + j);
+                        let c5 = pc.add((i + 5) * n + j);
+
+                        let mut c00 = _mm256_loadu_ps(c0);
+                        let mut c01 = _mm256_loadu_ps(c0.add(8));
+                        let mut c10 = _mm256_loadu_ps(c1);
+                        let mut c11 = _mm256_loadu_ps(c1.add(8));
+                        let mut c20 = _mm256_loadu_ps(c2);
+                        let mut c21 = _mm256_loadu_ps(c2.add(8));
+                        let mut c30 = _mm256_loadu_ps(c3);
+                        let mut c31 = _mm256_loadu_ps(c3.add(8));
+                        let mut c40 = _mm256_loadu_ps(c4);
+                        let mut c41 = _mm256_loadu_ps(c4.add(8));
+                        let mut c50 = _mm256_loadu_ps(c5);
+                        let mut c51 = _mm256_loadu_ps(c5.add(8));
+
+                        for p in pp..p_end {
+                            let bp = pb.add(p * n + j);
+                            let b0 = _mm256_loadu_ps(bp);
+                            let b1 = _mm256_loadu_ps(bp.add(8));
+
+                            let va0 = _mm256_set1_ps(*pa.add(i * k + p));
+                            let va1 = _mm256_set1_ps(*pa.add((i + 1) * k + p));
+                            let va2 = _mm256_set1_ps(*pa.add((i + 2) * k + p));
+                            let va3 = _mm256_set1_ps(*pa.add((i + 3) * k + p));
+                            let va4 = _mm256_set1_ps(*pa.add((i + 4) * k + p));
+                            let va5 = _mm256_set1_ps(*pa.add((i + 5) * k + p));
+
+                            c00 = _mm256_fmadd_ps(va0, b0, c00);
+                            c01 = _mm256_fmadd_ps(va0, b1, c01);
+                            c10 = _mm256_fmadd_ps(va1, b0, c10);
+                            c11 = _mm256_fmadd_ps(va1, b1, c11);
+                            c20 = _mm256_fmadd_ps(va2, b0, c20);
+                            c21 = _mm256_fmadd_ps(va2, b1, c21);
+                            c30 = _mm256_fmadd_ps(va3, b0, c30);
+                            c31 = _mm256_fmadd_ps(va3, b1, c31);
+                            c40 = _mm256_fmadd_ps(va4, b0, c40);
+                            c41 = _mm256_fmadd_ps(va4, b1, c41);
+                            c50 = _mm256_fmadd_ps(va5, b0, c50);
+                            c51 = _mm256_fmadd_ps(va5, b1, c51);
+                        }
+
+                        _mm256_storeu_ps(c0, c00);
+                        _mm256_storeu_ps(c0.add(8), c01);
+                        _mm256_storeu_ps(c1, c10);
+                        _mm256_storeu_ps(c1.add(8), c11);
+                        _mm256_storeu_ps(c2, c20);
+                        _mm256_storeu_ps(c2.add(8), c21);
+                        _mm256_storeu_ps(c3, c30);
+                        _mm256_storeu_ps(c3.add(8), c31);
+                        _mm256_storeu_ps(c4, c40);
+                        _mm256_storeu_ps(c4.add(8), c41);
+                        _mm256_storeu_ps(c5, c50);
+                        _mm256_storeu_ps(c5.add(8), c51);
+
+                        j += 16;
+                    }
+                    if j < j_end {
+                        for r in 0..6 {
+                            for p in pp..p_end {
+                                let a_ip = *pa.add((i + r) * k + p);
+                                for jj_rem in j..j_end {
+                                    *pc.add((i + r) * n + jj_rem) += a_ip * *pb.add(p * n + jj_rem);
+                                }
+                            }
+                        }
+                    }
+                    i += 6;
+                }
+                while i < i_end {
+                    for p in pp..p_end {
+                        let a_ip = *pa.add(i * k + p);
+                        for j in jj..j_end {
+                            *pc.add(i * n + j) += a_ip * *pb.add(p * n + j);
+                        }
+                    }
+                    i += 1;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

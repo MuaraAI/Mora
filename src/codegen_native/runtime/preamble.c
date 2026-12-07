@@ -921,18 +921,114 @@ static size_t mora_num_threads(void) {
     return 1u;
 }
 
+#if defined(__AVX2__)
+static void mora_gemm_micro_6x16_avx2(
+    const float * MORA_RESTRICT pa,
+    const float * MORA_RESTRICT pb,
+    float * MORA_RESTRICT pc,
+    size_t k,
+    size_t n,
+    size_t p_start,
+    size_t p_end,
+    size_t i0,
+    size_t j0
+) {
+    float *c0 = pc + (i0 + 0u) * n + j0;
+    float *c1 = pc + (i0 + 1u) * n + j0;
+    float *c2 = pc + (i0 + 2u) * n + j0;
+    float *c3 = pc + (i0 + 3u) * n + j0;
+    float *c4 = pc + (i0 + 4u) * n + j0;
+    float *c5 = pc + (i0 + 5u) * n + j0;
+
+    __m256 c00 = _mm256_loadu_ps(c0), c01 = _mm256_loadu_ps(c0 + 8);
+    __m256 c10 = _mm256_loadu_ps(c1), c11 = _mm256_loadu_ps(c1 + 8);
+    __m256 c20 = _mm256_loadu_ps(c2), c21 = _mm256_loadu_ps(c2 + 8);
+    __m256 c30 = _mm256_loadu_ps(c3), c31 = _mm256_loadu_ps(c3 + 8);
+    __m256 c40 = _mm256_loadu_ps(c4), c41 = _mm256_loadu_ps(c4 + 8);
+    __m256 c50 = _mm256_loadu_ps(c5), c51 = _mm256_loadu_ps(c5 + 8);
+
+    const float *a0 = pa + (i0 + 0u) * k;
+    const float *a1 = pa + (i0 + 1u) * k;
+    const float *a2 = pa + (i0 + 2u) * k;
+    const float *a3 = pa + (i0 + 3u) * k;
+    const float *a4 = pa + (i0 + 4u) * k;
+    const float *a5 = pa + (i0 + 5u) * k;
+
+    for (size_t p = p_start; p < p_end; p++) {
+        const float *bp = pb + p * n + j0;
+        __m256 b0 = _mm256_loadu_ps(bp);
+        __m256 b1 = _mm256_loadu_ps(bp + 8);
+
+        __m256 va0 = _mm256_set1_ps(a0[p]);
+        __m256 va1 = _mm256_set1_ps(a1[p]);
+        __m256 va2 = _mm256_set1_ps(a2[p]);
+        __m256 va3 = _mm256_set1_ps(a3[p]);
+        __m256 va4 = _mm256_set1_ps(a4[p]);
+        __m256 va5 = _mm256_set1_ps(a5[p]);
+
+#if defined(__FMA__)
+        c00 = _mm256_fmadd_ps(va0, b0, c00); c01 = _mm256_fmadd_ps(va0, b1, c01);
+        c10 = _mm256_fmadd_ps(va1, b0, c10); c11 = _mm256_fmadd_ps(va1, b1, c11);
+        c20 = _mm256_fmadd_ps(va2, b0, c20); c21 = _mm256_fmadd_ps(va2, b1, c21);
+        c30 = _mm256_fmadd_ps(va3, b0, c30); c31 = _mm256_fmadd_ps(va3, b1, c31);
+        c40 = _mm256_fmadd_ps(va4, b0, c40); c41 = _mm256_fmadd_ps(va4, b1, c41);
+        c50 = _mm256_fmadd_ps(va5, b0, c50); c51 = _mm256_fmadd_ps(va5, b1, c51);
+#else
+        c00 = _mm256_add_ps(c00, _mm256_mul_ps(va0, b0)); c01 = _mm256_add_ps(c01, _mm256_mul_ps(va0, b1));
+        c10 = _mm256_add_ps(c10, _mm256_mul_ps(va1, b0)); c11 = _mm256_add_ps(c11, _mm256_mul_ps(va1, b1));
+        c20 = _mm256_add_ps(c20, _mm256_mul_ps(va2, b0)); c21 = _mm256_add_ps(c21, _mm256_mul_ps(va2, b1));
+        c30 = _mm256_add_ps(c30, _mm256_mul_ps(va3, b0)); c31 = _mm256_add_ps(c31, _mm256_mul_ps(va3, b1));
+        c40 = _mm256_add_ps(c40, _mm256_mul_ps(va4, b0)); c41 = _mm256_add_ps(c41, _mm256_mul_ps(va4, b1));
+        c50 = _mm256_add_ps(c50, _mm256_mul_ps(va5, b0)); c51 = _mm256_add_ps(c51, _mm256_mul_ps(va5, b1));
+#endif
+    }
+
+    _mm256_storeu_ps(c0, c00); _mm256_storeu_ps(c0 + 8, c01);
+    _mm256_storeu_ps(c1, c10); _mm256_storeu_ps(c1 + 8, c11);
+    _mm256_storeu_ps(c2, c20); _mm256_storeu_ps(c2 + 8, c21);
+    _mm256_storeu_ps(c3, c30); _mm256_storeu_ps(c3 + 8, c31);
+    _mm256_storeu_ps(c4, c40); _mm256_storeu_ps(c4 + 8, c41);
+    _mm256_storeu_ps(c5, c50); _mm256_storeu_ps(c5 + 8, c51);
+}
+#endif
+
 static void mora_matmul_2d_stripe(const MoraMatmulTask *task) {
     const float * MORA_RESTRICT pa = task->pa;
     const float * MORA_RESTRICT pb = task->pb;
     float * MORA_RESTRICT pc = task->pc;
     size_t k = task->k, n = task->n;
-    const size_t BM = 32, BK = 64, BN = 64;
+    const size_t BM = 48, BK = 64, BN = 64;
     for (size_t ii = task->row_start; ii < task->row_end; ii += BM) {
         size_t i_end = ii + BM < task->row_end ? ii + BM : task->row_end;
         for (size_t pp = 0; pp < k; pp += BK) {
             size_t p_end = pp + BK < k ? pp + BK : k;
             for (size_t jj = 0; jj < n; jj += BN) {
                 size_t j_end = jj + BN < n ? jj + BN : n;
+#if defined(__AVX2__)
+                size_t i = ii;
+                for (; i + 6u <= i_end; i += 6u) {
+                    size_t j = jj;
+                    for (; j + 16u <= j_end; j += 16u) {
+                        mora_gemm_micro_6x16_avx2(pa, pb, pc, k, n, pp, p_end, i, j);
+                    }
+                    if (j < j_end) {
+                        size_t nj_rem = j_end - j;
+                        for (size_t r = 0; r < 6u; r++) {
+                            float * MORA_RESTRICT row_c = pc + (i + r) * n + j;
+                            for (size_t p = pp; p < p_end; p++) {
+                                mora_vec_fma_scalar(row_c, pb + p * n + j, pa[(i + r) * k + p], nj_rem);
+                            }
+                        }
+                    }
+                }
+                size_t nj = j_end - jj;
+                for (; i < i_end; i++) {
+                    float * MORA_RESTRICT row_c = pc + i * n + jj;
+                    for (size_t p = pp; p < p_end; p++) {
+                        mora_vec_fma_scalar(row_c, pb + p * n + jj, pa[i * k + p], nj);
+                    }
+                }
+#else
                 size_t nj = j_end - jj;
                 for (size_t i = ii; i < i_end; i++) {
                     float * MORA_RESTRICT row_c = pc + i * n + jj;
@@ -940,6 +1036,7 @@ static void mora_matmul_2d_stripe(const MoraMatmulTask *task) {
                         mora_vec_fma_scalar(row_c, pb + p * n + jj, pa[i * k + p], nj);
                     }
                 }
+#endif
             }
         }
     }
