@@ -14,6 +14,7 @@ Before planning, writing `.mr` code, or editing the compiler, read the files mat
 | Task Area | Read These Files First | What You Will Find |
 | --- | --- | --- |
 | **Roadmap & Scope** | `docs/roadmap.md`, `docs/roadmap_ID.md` | Phase 6 (`v0.5`) completed Priorities 1–8, Phase 7 (`v0.6`) tracks, Core Compiler Scope Boundaries |
+| **Language Stability** | `docs/stability.md`, `docs/stability_ID.md` | Core syntax freeze (`v0.5+` -> `v1.0.0`), additive-only rule, backward-compatibility CI contract |
 | **Onboarding & Docs Hub** | `docs/README.md`, `docs/getting-started.md` (`*_ID.md`) | Full bilingual documentation index, installation, quickstart, first project setup |
 | **Syntax, Types, Generics & Traits** | `docs/language-guide.md` (`*_ID.md`), `SKILL.md` | `{ }` syntax, `schema`, `enum`/`match`/`?`, `trait`, `impl`, generics `[T: Trait]`, `Bytes`, `defer`, mutability |
 | **Tensors, Shapes & Autograd** | `docs/tensors-and-autograd.md` (`*_ID.md`) | Symbolic dims (`Batch`, `?N`), `@` / broadcasting rules, Transformer ops, `autograd.*`, GGUF |
@@ -56,6 +57,8 @@ Before planning, writing `.mr` code, or editing the compiler, read the files mat
    - Zero unapproved external crates: do NOT add, upgrade, or modify crates in `Cargo.toml` or `Cargo.lock` unless the user explicitly approves adding a dependency.
    - Any approved code or dependency must remain compatible with permissive licenses (MIT / Apache-2.0 / BSD). Never copy GPL/AGPL code.
    - Keep Cargo feature gates working both with defaults (`default = ["cli", "tls", "sqlite"]`) and minimal bundle builds (`--no-default-features --bin mora-rt`).
+4. **Core Syntax Freeze (`v0.5+` -> `v1.0.0`):**
+   - Do NOT introduce breaking changes to frozen `.mr` syntax or semantics documented in `docs/stability.md`. All language/stdlib changes must be strictly additive or internal, and all `compiler/tests/v05_*.mr`, `compiler/tests/v06_*.mr`, and `packages/*/tests/*.mr` compatibility tests must continue to pass without relaxing assertions.
 
 ---
 
