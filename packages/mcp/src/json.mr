@@ -1,0 +1,357 @@
+enum JsonVal {
+    JNull
+    JBool(bool)
+    JNum(str)
+    JStr(str)
+    JArr(list[JsonVal])
+    JObj(map[str, JsonVal])
+}
+
+schema JsonParseRes {
+    val: JsonVal
+    next: i64
+}
+
+fn json_null() -> JsonVal {
+    return JsonVal::JNull
+}
+
+fn json_bool(b: bool) -> JsonVal {
+    return JsonVal::JBool(b)
+}
+
+fn json_int(n: i64) -> JsonVal {
+    return JsonVal::JNum(str(n))
+}
+
+fn json_str(s: str) -> JsonVal {
+    return JsonVal::JStr(s)
+}
+
+fn json_arr(items: list[JsonVal]) -> JsonVal {
+    return JsonVal::JArr(items)
+}
+
+fn json_obj(fields: map[str, JsonVal]) -> JsonVal {
+    return JsonVal::JObj(fields)
+}
+
+fn json_get(v: JsonVal, key: str) -> Option[JsonVal] {
+    match v {
+        JsonVal::JObj(m) => {
+            if m.has(key) {
+                return Some(m.get(key, JsonVal::JNull))
+            }
+            let none_v: Option[JsonVal] = None
+            return none_v
+        }
+        _ => {
+            let none_v: Option[JsonVal] = None
+            return none_v
+        }
+    }
+}
+
+fn json_as_str(v: JsonVal) -> Option[str] {
+    return match v {
+        JsonVal::JStr(s) => Some(s)
+        _ => {
+            let n: Option[str] = None
+            return n
+        }
+    }
+}
+
+fn json_as_int(v: JsonVal) -> Option[i64] {
+    match v {
+        JsonVal::JNum(s) => {
+            if s.len() == 0 {
+                let n: Option[i64] = None
+                return n
+            }
+            var neg = false
+            var i = 0
+            if str.byte_at(s, 0) == 45 {
+                neg = true
+                i = 1
+            }
+            if i >= s.len() {
+                let n: Option[i64] = None
+                return n
+            }
+            var acc = 0
+            while i < s.len() {
+                let b = str.byte_at(s, i)
+                if b < 48 || b > 57 {
+                    let n: Option[i64] = None
+                    return n
+                }
+                acc = acc * 10 + (b - 48)
+                i = i + 1
+            }
+            if neg {
+                acc = 0 - acc
+            }
+            return Some(acc)
+        }
+        _ => {
+            let n: Option[i64] = None
+            return n
+        }
+    }
+}
+
+fn json_as_arr(v: JsonVal) -> Option[list[JsonVal]] {
+    return match v {
+        JsonVal::JArr(xs) => Some(xs)
+        _ => {
+            let n: Option[list[JsonVal]] = None
+            return n
+        }
+    }
+}
+
+fn json_as_obj(v: JsonVal) -> Option[map[str, JsonVal]] {
+    return match v {
+        JsonVal::JObj(m) => Some(m)
+        _ => {
+            let n: Option[map[str, JsonVal]] = None
+            return n
+        }
+    }
+}
+
+fn json_escape_str(s: str) -> str {
+    var out: list[str] = ["\""]
+    var i = 0
+    while i < s.len() {
+        let b = str.byte_at(s, i)
+        if b == 34 {
+            out.push("\\\"")
+        } else if b == 92 {
+            out.push("\\\\")
+        } else if b == 10 {
+            out.push("\\n")
+        } else if b == 13 {
+            out.push("\\r")
+        } else if b == 9 {
+            out.push("\\t")
+        } else {
+            out.push(str.from_byte(b))
+        }
+        i = i + 1
+    }
+    out.push("\"")
+    return str.join(out, "")
+}
+
+fn json_stringify(v: JsonVal) -> str {
+    return match v {
+        JsonVal::JNull => "null"
+        JsonVal::JBool(b) => {
+            if b {
+                return "true"
+            }
+            return "false"
+        }
+        JsonVal::JNum(s) => s
+        JsonVal::JStr(s) => json_escape_str(s)
+        JsonVal::JArr(items) => {
+            var parts: list[str] = []
+            for it in items {
+                parts.push(json_stringify(it))
+            }
+            return "[" + str.join(parts, ",") + "]"
+        }
+        JsonVal::JObj(m) => {
+            var parts: list[str] = []
+            for k in m.keys() {
+                let kv = m.get(k, JsonVal::JNull)
+                parts.push(json_escape_str(k) + ":" + json_stringify(kv))
+            }
+            return "{" + str.join(parts, ",") + "}"
+        }
+    }
+}
+
+fn jp_skip_ws(s: str, pos: i64) -> i64 {
+    var p = pos
+    while p < s.len() {
+        let b = str.byte_at(s, p)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            p = p + 1
+        } else {
+            break
+        }
+    }
+    return p
+}
+
+fn jp_parse_str(s: str, pos: i64) -> Result[JsonParseRes, str] {
+    if pos >= s.len() || str.byte_at(s, pos) != 34 {
+        return Err("expected '\"' at " + str(pos))
+    }
+    var p = pos + 1
+    var out: list[str] = []
+    while p < s.len() {
+        let b = str.byte_at(s, p)
+        if b == 34 {
+            return Ok(JsonParseRes { val: JsonVal::JStr(str.join(out, "")), next: p + 1 })
+        }
+        if b == 92 {
+            p = p + 1
+            if p >= s.len() {
+                return Err("unterminated escape in json string")
+            }
+            let e = str.byte_at(s, p)
+            if e == 34 {
+                out.push("\"")
+            } else if e == 92 {
+                out.push("\\")
+            } else if e == 47 {
+                out.push("/")
+            } else if e == 110 {
+                out.push("\n")
+            } else if e == 114 {
+                out.push("\r")
+            } else if e == 116 {
+                out.push("\t")
+            } else {
+                out.push(str.from_byte(e))
+            }
+            p = p + 1
+        } else {
+            out.push(str.from_byte(b))
+            p = p + 1
+        }
+    }
+    return Err("unterminated json string")
+}
+
+fn jp_parse_num(s: str, pos: i64) -> Result[JsonParseRes, str] {
+    var p = pos
+    if p < s.len() && str.byte_at(s, p) == 45 {
+        p = p + 1
+    }
+    let start_digits = p
+    while p < s.len() {
+        let b = str.byte_at(s, p)
+        if b >= 48 && b <= 57 {
+            p = p + 1
+        } else {
+            break
+        }
+    }
+    if p == start_digits {
+        return Err("invalid json number at " + str(pos))
+    }
+    if p < s.len() && str.byte_at(s, p) == 46 {
+        p = p + 1
+        while p < s.len() {
+            let b = str.byte_at(s, p)
+            if b >= 48 && b <= 57 {
+                p = p + 1
+            } else {
+                break
+            }
+        }
+    }
+    if p < s.len() && (str.byte_at(s, p) == 101 || str.byte_at(s, p) == 69) {
+        p = p + 1
+        if p < s.len() && (str.byte_at(s, p) == 43 || str.byte_at(s, p) == 45) {
+            p = p + 1
+        }
+        while p < s.len() {
+            let b = str.byte_at(s, p)
+            if b >= 48 && b <= 57 {
+                p = p + 1
+            } else {
+                break
+            }
+        }
+    }
+    return Ok(JsonParseRes { val: JsonVal::JNum(str.slice(s, pos, p)), next: p })
+}
+
+fn jp_parse_val(s: str, pos: i64) -> Result[JsonParseRes, str] {
+    let p = jp_skip_ws(s, pos)
+    if p >= s.len() {
+        return Err("unexpected end of json")
+    }
+    let b = str.byte_at(s, p)
+    if b == 34 {
+        return jp_parse_str(s, p)
+    }
+    if b == 123 {
+        var cur = jp_skip_ws(s, p + 1)
+        var obj: map[str, JsonVal] = {}
+        if cur < s.len() && str.byte_at(s, cur) == 125 {
+            return Ok(JsonParseRes { val: JsonVal::JObj(obj), next: cur + 1 })
+        }
+        while true {
+            cur = jp_skip_ws(s, cur)
+            let kr = jp_parse_str(s, cur)?
+            let key = match kr.val {
+                JsonVal::JStr(ks) => ks
+                _ => ""
+            }
+            cur = jp_skip_ws(s, kr.next)
+            if cur >= s.len() || str.byte_at(s, cur) != 58 {
+                return Err("expected ':' at " + str(cur))
+            }
+            let vr = jp_parse_val(s, cur + 1)?
+            obj[key] = vr.val
+            cur = jp_skip_ws(s, vr.next)
+            if cur < s.len() && str.byte_at(s, cur) == 44 {
+                cur = cur + 1
+            } else if cur < s.len() && str.byte_at(s, cur) == 125 {
+                return Ok(JsonParseRes { val: JsonVal::JObj(obj), next: cur + 1 })
+            } else {
+                return Err("expected ',' or '}' at " + str(cur))
+            }
+        }
+        return Err("unreachable")
+    }
+    if b == 91 {
+        var cur = jp_skip_ws(s, p + 1)
+        var arr: list[JsonVal] = []
+        if cur < s.len() && str.byte_at(s, cur) == 93 {
+            return Ok(JsonParseRes { val: JsonVal::JArr(arr), next: cur + 1 })
+        }
+        while true {
+            let vr = jp_parse_val(s, cur)?
+            arr.push(vr.val)
+            cur = jp_skip_ws(s, vr.next)
+            if cur < s.len() && str.byte_at(s, cur) == 44 {
+                cur = cur + 1
+            } else if cur < s.len() && str.byte_at(s, cur) == 93 {
+                return Ok(JsonParseRes { val: JsonVal::JArr(arr), next: cur + 1 })
+            } else {
+                return Err("expected ',' or ']' at " + str(cur))
+            }
+        }
+        return Err("unreachable")
+    }
+    if p + 4 <= s.len() && str.slice(s, p, p + 4) == "null" {
+        return Ok(JsonParseRes { val: JsonVal::JNull, next: p + 4 })
+    }
+    if p + 4 <= s.len() && str.slice(s, p, p + 4) == "true" {
+        return Ok(JsonParseRes { val: JsonVal::JBool(true), next: p + 4 })
+    }
+    if p + 5 <= s.len() && str.slice(s, p, p + 5) == "false" {
+        return Ok(JsonParseRes { val: JsonVal::JBool(false), next: p + 5 })
+    }
+    if b == 45 || (b >= 48 && b <= 57) {
+        return jp_parse_num(s, p)
+    }
+    return Err("unexpected token at " + str(p))
+}
+
+fn json_parse(input: str) -> Result[JsonVal, str] {
+    let res = jp_parse_val(input, 0)?
+    let end_p = jp_skip_ws(input, res.next)
+    if end_p != input.len() {
+        return Err("trailing characters at " + str(end_p))
+    }
+    return Ok(res.val)
+}
