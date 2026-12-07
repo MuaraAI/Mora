@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/protobuf: Pure-Mora Protobuf Wire Format Codec
+// (Varint, ZigZag, Wire Type 0 Varint & Wire Type 2 Length-Delimited Fields).
+
+schema VarintResult {
+    value: i64
+    next_offset: i64
+    ok: bool
+}
+
+schema ProtoField {
+    field_number: i64
+    wire_type: i64
+    varint_val: i64
+    data: Bytes
+}
+
+fn zigzag_encode(val: i64) -> i64 {
+    return (val << 1) ^ (val >> 63)
+}
+
+fn zigzag_decode(val: i64) -> i64 {
+    let u = val >> 1
+    let sign = -(val & 1)
+    return u ^ sign
+}
+
+fn varint_encode(val: i64) -> Bytes {
+    if val == 0 {
+        return bytes.from_list([0])
+    }
+    var out: list[i64] = []
+    var v = val
+    var steps = 0
+    while v != 0 && steps < 10 {
+        let low = v & 127
+        // Unsigned shift right by 7 using mask to clear sign bit if negative
+        let next = (v >> 7) & 144115188075855871
+        if next != 0 {
+            out.push(low | 128)
+        } else {
+            out.push(low)
+        }
+        v = next
+        steps = steps + 1
+    }
+    return bytes.from_list(out)
+}
+
+fn varint_decode(buf: Bytes, offset: i64) -> VarintResult {
+    var result: i64 = 0
+    var shift = 0
+    var pos = offset
+    while pos < buf.len() && shift < 64 {
+        let b = bytes.read_u8(buf, pos)
+        pos = pos + 1
+        result = result | ((b & 127) << shift)
+        if (b & 128) == 0 {
+            return VarintResult { value: result, next_offset: pos, ok: true }
+        }
+        shift = shift + 7
+    }
+    return VarintResult { value: 0, next_offset: offset, ok: false }
+}
+
+fn encode_varint_field(field_num: i64, val: i64) -> Bytes {
+    let tag = (field_num << 3) | 0
+    return varint_encode(tag) + varint_encode(val)
+}
+
+fn encode_bytes_field(field_num: i64, payload: Bytes) -> Bytes {
+    let tag = (field_num << 3) | 2
+    return varint_encode(tag) + varint_encode(payload.len()) + payload
+}
+
+fn encode_string_field(field_num: i64, s: str) -> Bytes {
+    return encode_bytes_field(field_num, bytes.from_str(s))
+}
+
+fn decode_fields(buf: Bytes) -> list[ProtoField] {
+    var out: list[ProtoField] = []
+    var pos = 0
+    while pos < buf.len() {
+        let tag_res = varint_decode(buf, pos)
+        if !tag_res.ok {
+            break
+        }
+        pos = tag_res.next_offset
+        let field_num = tag_res.value >> 3
+        let wire_type = tag_res.value & 7
+        if wire_type == 0 {
+            let vres = varint_decode(buf, pos)
+            if !vres.ok {
+                break
+            }
+            pos = vres.next_offset
+            out.push(ProtoField {
+                field_number: field_num,
+                wire_type: 0,
+                varint_val: vres.value,
+                data: bytes.alloc(0)
+            })
+        } else if wire_type == 2 {
+            let lres = varint_decode(buf, pos)
+            if !lres.ok || lres.value < 0 || lres.next_offset + lres.value > buf.len() {
+                break
+            }
+            let start = lres.next_offset
+            let end = start + lres.value
+            let slice = buf.slice(start, end)
+            pos = end
+            out.push(ProtoField {
+                field_number: field_num,
+                wire_type: 2,
+                varint_val: 0,
+                data: slice
+            })
+        } else {
+            break
+        }
+    }
+    return out
+}

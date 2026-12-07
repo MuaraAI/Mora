@@ -1,0 +1,25 @@
+import "../src/graph.mr"
+
+test "property graph nodes, neighbors, bfs, and reverse impact analysis" {
+    var g = graph_new()
+    g = graph_add_node(g, "core", "module", "Core")
+    g = graph_add_node(g, "auth", "module", "Auth")
+    g = graph_add_node(g, "api", "module", "API")
+    g = graph_add_node(g, "cli", "module", "CLI")
+    g = graph_add_edge(g, "auth", "core", "imports")
+    g = graph_add_edge(g, "api", "auth", "imports")
+    g = graph_add_edge(g, "cli", "api", "imports")
+
+    let nbrs = graph_neighbors(g, "api")
+    assert_eq(len(nbrs), 1)
+    assert_eq(nbrs[0], "auth")
+
+    let bfs1 = graph_bfs(g, "cli", 1)
+    assert_eq(len(bfs1), 2)
+
+    let impacted = graph_impact_analysis(g, "core", 3)
+    assert_eq(len(impacted), 3)
+    assert_eq(impacted[0], "auth")
+    assert_eq(impacted[1], "api")
+    assert_eq(impacted[2], "cli")
+}

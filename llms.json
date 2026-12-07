@@ -290,6 +290,30 @@
       "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/pqc/mora.toml",
       "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/pqc/src/pqc.mr",
       "description": "Post-Quantum Cryptography (NIST FIPS 203 ML-KEM & FIPS 204 ML-DSA liboqs C-ABI FFI + hybrid AES-256-GCM envelope)."
+    },
+    {
+      "name": "mora-protobuf",
+      "version": "0.6.0",
+      "path": "packages/protobuf",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/protobuf/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/protobuf/src/protobuf.mr",
+      "description": "Pure-Mora Protobuf wire format codec (Varint, ZigZag, varint/length-delimited fields)."
+    },
+    {
+      "name": "mora-context",
+      "version": "0.6.0",
+      "path": "packages/context",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/context/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/context/src/context.mr",
+      "description": "Pure-Mora context optimization engine (content detection, fail-open log/diff compression, CCR IDs)."
+    },
+    {
+      "name": "mora-graph",
+      "version": "0.6.0",
+      "path": "packages/graph",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/graph/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/graph/src/graph.mr",
+      "description": "Pure-Mora property graph, neighborhood traversal, BFS, and reverse impact analysis."
     }
   ],
   "compiler": {
