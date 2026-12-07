@@ -1653,6 +1653,10 @@ pub(super) fn is_sync_builtin(name: &str) -> bool {
             | "silu"
             | "tanh"
             | "transpose"
+            | "reshape"
+            | "permute"
+            | "concat"
+            | "split"
             | "softmax"
             | "argmax"
             | "sum"
@@ -1843,6 +1847,60 @@ pub(super) fn eval_builtin_sync(
                 out.grad = Some(gref);
             }
             Ok(Value::Tensor(Rc::new(out)))
+        }
+        "reshape" => {
+            let Value::Tensor(t) = &arg_vals[0] else {
+                return Err(RuntimeError::new("runtime", "reshape mengharapkan tensor").with_span(span));
+            };
+            let mut dims = Vec::with_capacity(arg_vals.len() - 1);
+            for v in &arg_vals[1..] {
+                let Value::Int(d) = v else {
+                    return Err(RuntimeError::new("runtime", "dimensi reshape harus i64").with_span(span));
+                };
+                if *d <= 0 {
+                    return Err(RuntimeError::new("shape", format!("dimensi reshape harus > 0, ditemukan {}", d)).with_span(span));
+                }
+                dims.push(*d as usize);
+            }
+            let out = t.reshape(dims).map_err(|e| e.with_span(span))?;
+            Ok(Value::Tensor(Rc::new(out)))
+        }
+        "permute" => {
+            let Value::Tensor(t) = &arg_vals[0] else {
+                return Err(RuntimeError::new("runtime", "permute mengharapkan tensor").with_span(span));
+            };
+            let mut axes = Vec::with_capacity(arg_vals.len() - 1);
+            for v in &arg_vals[1..] {
+                let Value::Int(ax) = v else {
+                    return Err(RuntimeError::new("runtime", "sumbu permute harus i64").with_span(span));
+                };
+                if *ax < 0 {
+                    return Err(RuntimeError::new("shape", format!("sumbu permute tidak boleh negatif: {}", ax)).with_span(span));
+                }
+                axes.push(*ax as usize);
+            }
+            let out = t.permute(&axes).map_err(|e| e.with_span(span))?;
+            Ok(Value::Tensor(Rc::new(out)))
+        }
+        "concat" => {
+            let (Value::Tensor(a), Value::Tensor(b), Value::Int(ax)) = (&arg_vals[0], &arg_vals[1], &arg_vals[2]) else {
+                return Err(RuntimeError::new("runtime", "concat mengharapkan (tensor, tensor, i64)").with_span(span));
+            };
+            if *ax < 0 {
+                return Err(RuntimeError::new("shape", format!("axis concat tidak boleh negatif: {}", ax)).with_span(span));
+            }
+            let out = Tensor::concat(a, b, *ax as usize).map_err(|e| e.with_span(span))?;
+            Ok(Value::Tensor(Rc::new(out)))
+        }
+        "split" => {
+            let (Value::Tensor(t), Value::Int(ax), Value::Int(ch)) = (&arg_vals[0], &arg_vals[1], &arg_vals[2]) else {
+                return Err(RuntimeError::new("runtime", "split mengharapkan (tensor, i64, i64)").with_span(span));
+            };
+            if *ax < 0 || *ch <= 0 {
+                return Err(RuntimeError::new("shape", "split axis >= 0 dan chunks > 0").with_span(span));
+            }
+            let parts = t.split(*ax as usize, *ch as usize).map_err(|e| e.with_span(span))?;
+            Ok(Value::List(Rc::new(parts.into_iter().map(|p| Value::Tensor(Rc::new(p))).collect())))
         }
         "argmax" => {
             let Value::Tensor(t) = &arg_vals[0] else {

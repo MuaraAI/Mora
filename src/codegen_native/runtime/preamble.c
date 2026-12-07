@@ -324,6 +324,98 @@ MORA_RT_API MoraTensor mora_tensor_transpose(MoraArena *a, MoraTensor src) {
     return out;
 }
 
+MORA_RT_API MoraTensor mora_tensor_reshape(MoraArena *a, MoraTensor src, size_t rank, const int64_t *dims) {
+    if (rank == 0 || rank > 8) {
+        fprintf(stderr, "error[E0402]: reshape rank %zu tidak didukung\n", rank);
+        exit(1);
+    }
+    size_t prod = 1;
+    for (size_t i = 0; i < rank; i++) {
+        if (dims[i] <= 0) {
+            fprintf(stderr, "error[E0402]: dimensi reshape harus > 0\n");
+            exit(1);
+        }
+        prod *= (size_t)dims[i];
+    }
+    if (prod != src.len) {
+        fprintf(stderr, "error[E0402]: reshape jumlah elemen %zu != %zu\n", src.len, prod);
+        exit(1);
+    }
+    MoraTensor out = mora_tensor_alloc(a, rank, dims);
+    memcpy(out.data, src.data, src.len * sizeof(float));
+    return out;
+}
+
+MORA_RT_API MoraTensor mora_tensor_permute(MoraArena *a, MoraTensor src, size_t rank, const int64_t *axes) {
+    if (rank != src.rank || rank > 8) {
+        fprintf(stderr, "error[E0402]: permute rank %zu != %zu\n", rank, src.rank);
+        exit(1);
+    }
+    int seen[8] = {0};
+    int64_t out_dims[8] = {0};
+    for (size_t i = 0; i < rank; i++) {
+        int64_t ax = axes[i];
+        if (ax < 0 || (size_t)ax >= rank || seen[ax]) {
+            fprintf(stderr, "error[E0402]: sumbu permute tidak valid\n");
+            exit(1);
+        }
+        seen[ax] = 1;
+        out_dims[i] = src.dims[ax];
+    }
+    size_t in_strides[8] = {0};
+    size_t out_strides[8] = {0};
+    size_t si = 1, so = 1;
+    for (size_t i = rank; i-- > 0;) {
+        in_strides[i] = si;
+        si *= (size_t)src.dims[i];
+        out_strides[i] = so;
+        so *= (size_t)out_dims[i];
+    }
+    MoraTensor out = mora_tensor_alloc(a, rank, out_dims);
+    for (size_t oi = 0; oi < out.len; oi++) {
+        size_t rem = oi;
+        size_t ii = 0;
+        for (size_t d = 0; d < rank; d++) {
+            size_t coord = rem / out_strides[d];
+            rem %= out_strides[d];
+            ii += coord * in_strides[axes[d]];
+        }
+        out.data[oi] = src.data[ii];
+    }
+    return out;
+}
+
+MORA_RT_API MoraTensor mora_tensor_concat(MoraArena *a, MoraTensor ta, MoraTensor tb, int64_t axis) {
+    if (ta.rank != tb.rank || axis < 0 || (size_t)axis >= ta.rank) {
+        fprintf(stderr, "error[E0402]: concat rank/axis tidak cocok\n");
+        exit(1);
+    }
+    size_t ax = (size_t)axis;
+    int64_t out_dims[8] = {0};
+    for (size_t d = 0; d < ta.rank; d++) {
+        if (d == ax) {
+            out_dims[d] = ta.dims[d] + tb.dims[d];
+        } else {
+            if (ta.dims[d] != tb.dims[d]) {
+                fprintf(stderr, "error[E0402]: concat dimensi tidak cocok\n");
+                exit(1);
+            }
+            out_dims[d] = ta.dims[d];
+        }
+    }
+    size_t outer = 1, inner = 1;
+    for (size_t d = 0; d < ax; d++) outer *= (size_t)ta.dims[d];
+    for (size_t d = ax + 1; d < ta.rank; d++) inner *= (size_t)ta.dims[d];
+    size_t ac = (size_t)ta.dims[ax] * inner;
+    size_t bc = (size_t)tb.dims[ax] * inner;
+    MoraTensor out = mora_tensor_alloc(a, ta.rank, out_dims);
+    for (size_t o = 0; o < outer; o++) {
+        memcpy(out.data + o * (ac + bc), ta.data + o * ac, ac * sizeof(float));
+        memcpy(out.data + o * (ac + bc) + ac, tb.data + o * bc, bc * sizeof(float));
+    }
+    return out;
+}
+
 MORA_RT_API MoraTensor mora_tensor_exp(MoraArena *a, MoraTensor src) {
     MoraTensor out = mora_tensor_alloc(a, src.rank, src.dims);
     const float * MORA_RESTRICT ps = src.data;

@@ -1,0 +1,45 @@
+import "../src/optim.mr"
+
+test "cosine_lr handles warmup and cosine decay" {
+    let w0 = cosine_lr(0.01, 0.001, 0, 2, 10)
+    assert_near(w0, 0.005, 0.0001)
+
+    let peak = cosine_lr(0.01, 0.001, 2, 2, 10)
+    assert_near(peak, 0.01, 0.0001)
+
+    let mid = cosine_lr(0.01, 0.001, 6, 2, 10)
+    assert_near(mid, 0.0055, 0.0005)
+
+    let end_lr = cosine_lr(0.01, 0.001, 10, 2, 10)
+    assert_near(end_lr, 0.001, 0.0002)
+}
+
+test "clip_grad_norm scales down oversized gradients" {
+    let g = ones(2, 2) * 3.0 // L2 norm = sqrt(4 * 9) = 6.0
+    assert_near(grad_l2_norm(g), 6.0, 0.001)
+
+    let clipped = clip_grad_norm(g, 3.0)
+    assert_near(grad_l2_norm(clipped), 3.0, 0.01)
+
+    let untouched = clip_grad_norm(g, 10.0)
+    assert_near(grad_l2_norm(untouched), 6.0, 0.001)
+}
+
+test "adamw_update_weight converges on simple quadratic objective" {
+    let cfg = default_adamw_config(0.1)
+    var w = autograd.track(ones(2, 2) * 2.0)
+    var m = zeros(2, 2)
+    var v = zeros(2, 2)
+
+    for step in 1..25 {
+        let loss = mse_loss(w, zeros(2, 2))
+        autograd.backward(loss)
+        let g = clip_grad_norm(autograd.grad(w), 1.0)
+        m = adamw_next_m(m, g, cfg.beta1)
+        v = adamw_next_v(v, g, cfg.beta2)
+        let next_w = adamw_update_weight(autograd.detach(w), m, v, cfg, step)
+        autograd.reset()
+        w = autograd.track(next_w)
+    }
+    assert(mean(w) < 0.5)
+}

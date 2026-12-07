@@ -152,6 +152,28 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                     bump(*d);
                 }
             }
+            IrInstr::TensorReshape { src, dims, .. } => {
+                bump(*src);
+                for d in dims {
+                    bump(*d);
+                }
+            }
+            IrInstr::TensorPermute { src, axes, .. } => {
+                bump(*src);
+                for a in axes {
+                    bump(*a);
+                }
+            }
+            IrInstr::TensorConcat { a, b, axis, .. } => {
+                bump(*a);
+                bump(*b);
+                bump(*axis);
+            }
+            IrInstr::TensorSplit { src, axis, chunks, .. } => {
+                bump(*src);
+                bump(*axis);
+                bump(*chunks);
+            }
             IrInstr::TensorRmsNorm { x, weight, eps, .. } => {
                 bump(*x);
                 bump(*weight);

@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/optim: Pure-Mora AdamW Optimizer, Cosine Annealing LR Scheduler,
+// and Global L2 Gradient Norm Clipping (works across Interpreter, --vm, and --native).
+
+schema AdamWConfig {
+    lr: f32
+    beta1: f32
+    beta2: f32
+    eps: f32
+    weight_decay: f32
+}
+
+fn default_adamw_config(lr: f32) -> AdamWConfig {
+    return AdamWConfig {
+        lr: lr,
+        beta1: 0.9,
+        beta2: 0.999,
+        eps: 0.00000001,
+        weight_decay: 0.01
+    }
+}
+
+// Fast pure-Mora scalar sqrt using Newton-Raphson (8 iterations).
+fn scalar_sqrt(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0
+    }
+    var g = x
+    if g < 1.0 {
+        g = 1.0
+    }
+    var i = 0
+    while i < 12 {
+        g = 0.5 * (g + x / g)
+        i = i + 1
+    }
+    return g
+}
+
+// Pure-Mora cos(x) for x in [0, pi] via 7th-order even Taylor polynomial.
+fn scalar_cos_pi(progress: f32) -> f32 {
+    var p = progress
+    if p < 0.0 {
+        p = 0.0
+    }
+    if p > 1.0 {
+        p = 1.0
+    }
+    let pi: f32 = 3.14159265
+    let x = pi * p
+    let x2 = x * x
+    let x4 = x2 * x2
+    let x6 = x4 * x2
+    let x8 = x4 * x4
+    return 1.0 - x2 / 2.0 + x4 / 24.0 - x6 / 720.0 + x8 / 40320.0
+}
+
+// Cosine annealing learning rate schedule with optional linear warmup.
+fn cosine_lr(base_lr: f32, min_lr: f32, step: i64, warmup_steps: i64, total_steps: i64) -> f32 {
+    if total_steps <= 0 {
+        return base_lr
+    }
+    if warmup_steps > 0 && step < warmup_steps {
+        return base_lr * (float(step + 1) / float(warmup_steps))
+    }
+    let denom = total_steps - warmup_steps
+    if denom <= 0 {
+        return min_lr
+    }
+    let progress = float(step - warmup_steps) / float(denom)
+    let c = scalar_cos_pi(progress)
+    return min_lr + 0.5 * (base_lr - min_lr) * (1.0 + c)
+}
+
+// Compute L2 norm of a gradient tensor.
+fn grad_l2_norm(grad: f32[M, N]) -> f32 {
+    return scalar_sqrt(sum(grad * grad))
+}
+
+// Clip a 2D gradient tensor by L2 norm (returns scaled grad if norm > max_norm).
+fn clip_grad_norm(grad: f32[M, N], max_norm: f32) -> f32[M, N] {
+    if max_norm <= 0.0 {
+        return grad
+    }
+    let norm = grad_l2_norm(grad)
+    if norm <= max_norm {
+        return grad
+    }
+    let scale = max_norm / (norm + 0.000001)
+    return grad * scale
+}
+
+// Compute AdamW parameter update given (weight, m, v, grad, cfg, step >= 1).
+// Returns updated weight; callers also update m and v with adamw_next_m / adamw_next_v.
+fn adamw_next_m(m: f32[M, N], grad: f32[M, N], beta1: f32) -> f32[M, N] {
+    return beta1 * m + (1.0 - beta1) * grad
+}
+
+fn adamw_next_v(v: f32[M, N], grad: f32[M, N], beta2: f32) -> f32[M, N] {
+    return beta2 * v + (1.0 - beta2) * (grad * grad)
+}
+
+fn pow_f32(base: f32, exp_n: i64) -> f32 {
+    var acc: f32 = 1.0
+    var i = 0
+    while i < exp_n {
+        acc = acc * base
+        i = i + 1
+    }
+    return acc
+}
+
+// Elementwise tensor sqrt via Newton-Raphson (6 iterations).
+fn tensor_sqrt(t: f32[M, N]) -> f32[M, N] {
+    var g = t * 0.5 + 0.5
+    var i = 0
+    while i < 6 {
+        g = 0.5 * (g + t / (g + 0.00000001))
+        i = i + 1
+    }
+    return g
+}
+
+fn adamw_update_weight(
+    w: f32[M, N],
+    m_next: f32[M, N],
+    v_next: f32[M, N],
+    cfg: AdamWConfig,
+    step: i64
+) -> f32[M, N] {
+    let b1_pow = pow_f32(cfg.beta1, step)
+    let b2_pow = pow_f32(cfg.beta2, step)
+    let m_hat = m_next / (1.0 - b1_pow)
+    let v_hat = v_next / (1.0 - b2_pow)
+    let decayed = w * (1.0 - cfg.lr * cfg.weight_decay)
+    return decayed - cfg.lr * (m_hat / (tensor_sqrt(v_hat) + cfg.eps))
+}

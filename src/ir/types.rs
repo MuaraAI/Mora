@@ -923,6 +923,32 @@ pub enum IrInstr {
         src: Reg,
         region: ArenaRegion,
     },
+    TensorReshape {
+        dst: Reg,
+        src: Reg,
+        dims: Vec<Reg>,
+        region: ArenaRegion,
+    },
+    TensorPermute {
+        dst: Reg,
+        src: Reg,
+        axes: Vec<Reg>,
+        region: ArenaRegion,
+    },
+    TensorConcat {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+        axis: Reg,
+        region: ArenaRegion,
+    },
+    TensorSplit {
+        dst: Reg,
+        src: Reg,
+        axis: Reg,
+        chunks: Reg,
+        region: ArenaRegion,
+    },
     TensorExp {
         dst: Reg,
         src: Reg,

@@ -114,6 +114,34 @@ static MoraList mora_list_new(size_t elem_size, size_t len) {
     return l;
 }
 
+static MoraList mora_tensor_split(MoraArena *a, MoraTensor src, int64_t axis, int64_t chunks) {
+    if (axis < 0 || (size_t)axis >= src.rank || chunks <= 0 || src.dims[axis] % chunks != 0) {
+        fprintf(stderr, "error[E0402]: split axis/chunks tidak valid\n");
+        exit(1);
+    }
+    size_t ax = (size_t)axis;
+    size_t ch = (size_t)chunks;
+    int64_t part_dim = src.dims[ax] / chunks;
+    int64_t part_dims[8] = {0};
+    for (size_t d = 0; d < src.rank; d++) part_dims[d] = src.dims[d];
+    part_dims[ax] = part_dim;
+    size_t outer = 1, inner = 1;
+    for (size_t d = 0; d < ax; d++) outer *= (size_t)src.dims[d];
+    for (size_t d = ax + 1; d < src.rank; d++) inner *= (size_t)src.dims[d];
+    size_t full_stride = (size_t)src.dims[ax] * inner;
+    size_t part_chunk = (size_t)part_dim * inner;
+    MoraList out = mora_list_new(sizeof(MoraTensor), ch);
+    MoraTensor *items = (MoraTensor *)out.buf->data;
+    for (size_t c = 0; c < ch; c++) {
+        MoraTensor p = mora_tensor_alloc(a, src.rank, part_dims);
+        for (size_t o = 0; o < outer; o++) {
+            memcpy(p.data + o * part_chunk, src.data + o * full_stride + c * part_chunk, part_chunk * sizeof(float));
+        }
+        items[c] = p;
+    }
+    return out;
+}
+
 static void mora_list_ensure_unique(MoraList *l, size_t elem_size, void (*mark_elem)(void *)) {
     size_t es = elem_size == 0 ? 1 : elem_size;
     if (!l->buf) {

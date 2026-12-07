@@ -1888,6 +1888,302 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            "reshape" => {
+                if args.len() < 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'reshape' membutuhkan minimal 2 argumen (tensor, d1, ...), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let t = self.check_expr(&args[0], None, ctx)?;
+                let Type::Tensor(src_dims) = t else {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("'reshape' mengharapkan tensor, ditemukan {}", t),
+                        None,
+                    );
+                    return None;
+                };
+                let mut dst_dims = Vec::with_capacity(args.len() - 1);
+                let mut dst_lits = Vec::with_capacity(args.len() - 1);
+                let mut all_dst_lit = true;
+                for (idx, arg) in args[1..].iter().enumerate() {
+                    let dt = self.check_expr(arg, Some(&Type::I64), ctx)?;
+                    if dt != Type::I64 {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            arg.span,
+                            format!("dimensi reshape harus bertipe i64, ditemukan {}", dt),
+                            None,
+                        );
+                        return None;
+                    }
+                    if let ExprKind::IntLit(n) = arg.kind {
+                        if n <= 0 {
+                            self.shape_error(
+                                codes::E0302_BROADCAST_SHAPE,
+                                arg.span,
+                                format!("dimensi reshape harus > 0, ditemukan {}", n),
+                                None,
+                            );
+                            return None;
+                        }
+                        dst_dims.push(Dim::Lit(n as usize));
+                        dst_lits.push(n as usize);
+                    } else {
+                        all_dst_lit = false;
+                        dst_dims.push(Dim::Runtime(format!("_reshape_{}", idx)));
+                    }
+                }
+                if all_dst_lit && src_dims.iter().all(|d| matches!(d, Dim::Lit(_))) {
+                    let src_prod: usize = src_dims
+                        .iter()
+                        .map(|d| match d {
+                            Dim::Lit(n) => *n,
+                            _ => 1,
+                        })
+                        .product();
+                    let dst_prod: usize = dst_lits.iter().product();
+                    if src_prod != dst_prod {
+                        self.shape_error(
+                            codes::E0302_BROADCAST_SHAPE,
+                            span,
+                            format!(
+                                "'reshape' jumlah elemen tidak cocok: {} ({}) != {} ({})",
+                                format_shape(&src_dims),
+                                src_prod,
+                                format_shape(&dst_dims),
+                                dst_prod
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                }
+                return Some(Type::Tensor(dst_dims));
+            }
+            "permute" => {
+                if args.len() < 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'permute' membutuhkan tensor dan daftar sumbu, ditemukan {} argumen", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let t = self.check_expr(&args[0], None, ctx)?;
+                let Type::Tensor(src_dims) = t else {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("'permute' mengharapkan tensor, ditemukan {}", t),
+                        None,
+                    );
+                    return None;
+                };
+                let rank = src_dims.len();
+                if args.len() != 1 + rank {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'permute' untuk tensor rank {} membutuhkan {} argumen, ditemukan {}", rank, 1 + rank, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let mut axes = Vec::with_capacity(rank);
+                let mut seen = vec![false; rank];
+                for arg in &args[1..] {
+                    let dt = self.check_expr(arg, Some(&Type::I64), ctx)?;
+                    if dt != Type::I64 {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            arg.span,
+                            format!("sumbu permute harus i64, ditemukan {}", dt),
+                            None,
+                        );
+                        return None;
+                    }
+                    let ExprKind::IntLit(ax) = arg.kind else {
+                        self.shape_error(
+                            codes::E0302_BROADCAST_SHAPE,
+                            arg.span,
+                            "sumbu 'permute' harus berupa literal integer agar shape output dapat diverifikasi compile-time".to_string(),
+                            None,
+                        );
+                        return None;
+                    };
+                    if ax < 0 || (ax as usize) >= rank || seen[ax as usize] {
+                        self.shape_error(
+                            codes::E0302_BROADCAST_SHAPE,
+                            arg.span,
+                            format!("sumbu 'permute' {} tidak valid atau duplikat untuk rank {}", ax, rank),
+                            None,
+                        );
+                        return None;
+                    }
+                    seen[ax as usize] = true;
+                    axes.push(ax as usize);
+                }
+                let out_dims = axes.iter().map(|&ax| src_dims[ax].clone()).collect();
+                return Some(Type::Tensor(out_dims));
+            }
+            "concat" => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'concat' membutuhkan 3 argumen (a, b, axis), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let ta = self.check_expr(&args[0], None, ctx)?;
+                let tb = self.check_expr(&args[1], None, ctx)?;
+                let tax = self.check_expr(&args[2], Some(&Type::I64), ctx)?;
+                if tax != Type::I64 {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[2].span,
+                        format!("axis 'concat' harus i64, ditemukan {}", tax),
+                        None,
+                    );
+                    return None;
+                }
+                let (Type::Tensor(da), Type::Tensor(db)) = (ta, tb) else {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        span,
+                        "'concat' mengharapkan dua argumen tensor".to_string(),
+                        None,
+                    );
+                    return None;
+                };
+                if da.len() != db.len() {
+                    self.shape_error(
+                        codes::E0302_BROADCAST_SHAPE,
+                        span,
+                        format!("'concat' membutuhkan rank yang sama: {} vs {}", format_shape(&da), format_shape(&db)),
+                        None,
+                    );
+                    return None;
+                }
+                let ExprKind::IntLit(ax) = args[2].kind else {
+                    self.shape_error(
+                        codes::E0302_BROADCAST_SHAPE,
+                        args[2].span,
+                        "axis 'concat' harus literal integer untuk verifikasi shape compile-time".to_string(),
+                        None,
+                    );
+                    return None;
+                };
+                if ax < 0 || (ax as usize) >= da.len() {
+                    self.shape_error(
+                        codes::E0302_BROADCAST_SHAPE,
+                        args[2].span,
+                        format!("axis 'concat' {} di luar rank {}", ax, da.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let ax = ax as usize;
+                let mut out_dims = Vec::with_capacity(da.len());
+                for d in 0..da.len() {
+                    if d == ax {
+                        let sum_dim = match (&da[d], &db[d]) {
+                            (Dim::Lit(x), Dim::Lit(y)) => Dim::Lit(x + y),
+                            _ => Dim::bin_op(crate::ast::DimOp::Add, da[d].clone(), db[d].clone()),
+                        };
+                        out_dims.push(sum_dim);
+                    } else {
+                        if da[d] != db[d] {
+                            self.shape_error(
+                                codes::E0302_BROADCAST_SHAPE,
+                                span,
+                                format!("dimensi sumbu {} 'concat' tidak cocok: {} vs {}", d, da[d], db[d]),
+                                None,
+                            );
+                            return None;
+                        }
+                        out_dims.push(da[d].clone());
+                    }
+                }
+                return Some(Type::Tensor(out_dims));
+            }
+            "split" => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'split' membutuhkan 3 argumen (tensor, axis, chunks), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let t = self.check_expr(&args[0], None, ctx)?;
+                let tax = self.check_expr(&args[1], Some(&Type::I64), ctx)?;
+                let tch = self.check_expr(&args[2], Some(&Type::I64), ctx)?;
+                if tax != Type::I64 || tch != Type::I64 {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        span,
+                        "'split' mengharapkan axis dan chunks bertipe i64".to_string(),
+                        None,
+                    );
+                    return None;
+                }
+                let Type::Tensor(dims) = t else {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("'split' mengharapkan tensor, ditemukan {}", t),
+                        None,
+                    );
+                    return None;
+                };
+                let (ExprKind::IntLit(ax), ExprKind::IntLit(ch)) = (&args[1].kind, &args[2].kind) else {
+                    self.shape_error(
+                        codes::E0302_BROADCAST_SHAPE,
+                        span,
+                        "'split' axis dan chunks harus literal integer".to_string(),
+                        None,
+                    );
+                    return None;
+                };
+                if *ax < 0 || (*ax as usize) >= dims.len() || *ch <= 0 {
+                    self.shape_error(
+                        codes::E0302_BROADCAST_SHAPE,
+                        span,
+                        format!("argumen 'split' tidak valid: axis={}, chunks={} untuk rank {}", ax, ch, dims.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let ax = *ax as usize;
+                let ch = *ch as usize;
+                let mut out_dims = dims.clone();
+                out_dims[ax] = match &dims[ax] {
+                    Dim::Lit(d) => {
+                        if d % ch != 0 {
+                            self.shape_error(
+                                codes::E0302_BROADCAST_SHAPE,
+                                span,
+                                format!("dimensi sumbu {} ({}) tidak habis dibagi {}", ax, d, ch),
+                                None,
+                            );
+                            return None;
+                        }
+                        Dim::Lit(d / ch)
+                    }
+                    other => Dim::bin_op(crate::ast::DimOp::Div, other.clone(), Dim::Lit(ch)),
+                };
+                return Some(Type::List(Box::new(Type::Tensor(out_dims))));
+            }
             "softmax" => {
                 if args.len() != 1 {
                     self.error(

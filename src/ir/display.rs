@@ -108,6 +108,20 @@ impl fmt::Display for IrInstr {
             IrInstr::TensorTranspose { dst, src, region } => {
                 write!(f, "{} = TENSOR_TRANSPOSE {} [{}]", dst, src, region)
             }
+            IrInstr::TensorReshape { dst, src, dims, region } => {
+                let d: Vec<String> = dims.iter().map(|r| r.to_string()).collect();
+                write!(f, "{} = TENSOR_RESHAPE {}, [{}] [{}]", dst, src, d.join(", "), region)
+            }
+            IrInstr::TensorPermute { dst, src, axes, region } => {
+                let a: Vec<String> = axes.iter().map(|r| r.to_string()).collect();
+                write!(f, "{} = TENSOR_PERMUTE {}, [{}] [{}]", dst, src, a.join(", "), region)
+            }
+            IrInstr::TensorConcat { dst, a, b, axis, region } => {
+                write!(f, "{} = TENSOR_CONCAT {}, {}, {} [{}]", dst, a, b, axis, region)
+            }
+            IrInstr::TensorSplit { dst, src, axis, chunks, region } => {
+                write!(f, "{} = TENSOR_SPLIT {}, {}, {} [{}]", dst, src, axis, chunks, region)
+            }
             IrInstr::TensorExp { dst, src, region } => {
                 write!(f, "{} = TENSOR_EXP {} [{}]", dst, src, region)
             }

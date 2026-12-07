@@ -1,0 +1,4 @@
+[package]
+name = "mora-optim"
+version = "0.6.0"
+entry = "src/optim.mr"

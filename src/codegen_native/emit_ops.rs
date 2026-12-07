@@ -136,6 +136,56 @@ pub(super) fn emit_tensor_and_autograd_op(
                     src.0
                 );
             }
+            IrInstr::TensorReshape { dst, src, dims, region } => {
+                let args: Vec<String> = dims.iter().map(|r| format!("r{}", r.0)).collect();
+                let _ = writeln!(
+                    out,
+                    "    {{ int64_t _rd{}[] = {{ {} }}; r{} = mora_tensor_reshape({}, r{}, {}, _rd{}); }}",
+                    dst.0,
+                    args.join(", "),
+                    dst.0,
+                    arena_expr(*region),
+                    src.0,
+                    dims.len(),
+                    dst.0
+                );
+            }
+            IrInstr::TensorPermute { dst, src, axes, region } => {
+                let args: Vec<String> = axes.iter().map(|r| format!("r{}", r.0)).collect();
+                let _ = writeln!(
+                    out,
+                    "    {{ int64_t _pa{}[] = {{ {} }}; r{} = mora_tensor_permute({}, r{}, {}, _pa{}); }}",
+                    dst.0,
+                    args.join(", "),
+                    dst.0,
+                    arena_expr(*region),
+                    src.0,
+                    axes.len(),
+                    dst.0
+                );
+            }
+            IrInstr::TensorConcat { dst, a, b, axis, region } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_tensor_concat({}, r{}, r{}, r{});",
+                    dst.0,
+                    arena_expr(*region),
+                    a.0,
+                    b.0,
+                    axis.0
+                );
+            }
+            IrInstr::TensorSplit { dst, src, axis, chunks, region } => {
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_tensor_split({}, r{}, r{}, r{});",
+                    dst.0,
+                    arena_expr(*region),
+                    src.0,
+                    axis.0,
+                    chunks.0
+                );
+            }
             IrInstr::TensorExp { dst, src, region } => {
                 let _ = writeln!(
                     out,
