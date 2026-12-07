@@ -1,0 +1,172 @@
+schema AudioBuffer {
+    sample_rate: i64
+    channels: i64
+    samples: list[i64]
+}
+
+fn audio_new(sample_rate: i64, channels: i64, samples: list[i64]) -> AudioBuffer {
+    return AudioBuffer { sample_rate: sample_rate, channels: channels, samples: samples }
+}
+
+fn audio_clamp16(v: i64) -> i64 {
+    if v < -32768 {
+        return -32768
+    }
+    if v > 32767 {
+        return 32767
+    }
+    return v
+}
+
+fn audio_duration_ms(buf: AudioBuffer) -> i64 {
+    if buf.sample_rate <= 0 || buf.channels <= 0 {
+        return 0
+    }
+    let frames = buf.samples.len() / buf.channels
+    return (frames * 1000) / buf.sample_rate
+}
+
+fn audio_gain(buf: AudioBuffer, num: i64, den: i64) -> AudioBuffer {
+    var out: list[i64] = []
+    if den == 0 {
+        return AudioBuffer { sample_rate: buf.sample_rate, channels: buf.channels, samples: out }
+    }
+    for s in buf.samples {
+        out.push(audio_clamp16((s * num) / den))
+    }
+    return AudioBuffer { sample_rate: buf.sample_rate, channels: buf.channels, samples: out }
+}
+
+fn audio_slice(buf: AudioBuffer, start_frame: i64, end_frame: i64) -> AudioBuffer {
+    var out: list[i64] = []
+    let ch = buf.channels
+    if ch <= 0 {
+        return AudioBuffer { sample_rate: buf.sample_rate, channels: buf.channels, samples: out }
+    }
+    let total_frames = buf.samples.len() / ch
+    var sf = start_frame
+    var ef = end_frame
+    if sf < 0 {
+        sf = 0
+    }
+    if ef > total_frames {
+        ef = total_frames
+    }
+    if ef <= sf {
+        return AudioBuffer { sample_rate: buf.sample_rate, channels: ch, samples: out }
+    }
+    for i in (sf * ch)..(ef * ch) {
+        out.push(buf.samples[i])
+    }
+    return AudioBuffer { sample_rate: buf.sample_rate, channels: ch, samples: out }
+}
+
+fn audio_mix(a: AudioBuffer, b: AudioBuffer) -> Result[AudioBuffer, str] {
+    if a.sample_rate != b.sample_rate || a.channels != b.channels {
+        return Err("audio_mix sample_rate/channels mismatch")
+    }
+    var n = a.samples.len()
+    if b.samples.len() > n {
+        n = b.samples.len()
+    }
+    var out: list[i64] = []
+    for i in 0..n {
+        var sa = 0
+        if i < a.samples.len() {
+            sa = a.samples[i]
+        }
+        var sb = 0
+        if i < b.samples.len() {
+            sb = b.samples[i]
+        }
+        out.push(audio_clamp16(sa + sb))
+    }
+    return Ok(AudioBuffer { sample_rate: a.sample_rate, channels: a.channels, samples: out })
+}
+
+fn wav_encode(buf: AudioBuffer) -> Bytes {
+    let data_size = buf.samples.len() * 2
+    let riff_size = 36 + data_size
+    let byte_rate = buf.sample_rate * buf.channels * 2
+    let block_align = buf.channels * 2
+
+    var out = bytes.from_str("RIFF")
+    out = out + bytes.write_u32_le(riff_size)
+    out = out + bytes.from_str("WAVE")
+    out = out + bytes.from_str("fmt ")
+    out = out + bytes.write_u32_le(16)
+    out = out + bytes.write_u16_le(1)
+    out = out + bytes.write_u16_le(buf.channels)
+    out = out + bytes.write_u32_le(buf.sample_rate)
+    out = out + bytes.write_u32_le(byte_rate)
+    out = out + bytes.write_u16_le(block_align)
+    out = out + bytes.write_u16_le(16)
+    out = out + bytes.from_str("data")
+    out = out + bytes.write_u32_le(data_size)
+
+    for s in buf.samples {
+        out = out + bytes.write_u16_le(audio_clamp16(s))
+    }
+    return out
+}
+
+fn wav_decode(data: Bytes) -> Result[AudioBuffer, str] {
+    if data.len() < 44 {
+        return Err("wav too short")
+    }
+    if data.slice(0, 4).to_str() != "RIFF" || data.slice(8, 12).to_str() != "WAVE" {
+        return Err("invalid RIFF/WAVE header")
+    }
+    var pos = 12
+    var channels = 0
+    var sample_rate = 0
+    var bits = 0
+    var found_fmt = false
+    var samples: list[i64] = []
+    var found_data = false
+
+    while pos + 8 <= data.len() {
+        let cid = data.slice(pos, pos + 4).to_str()
+        let csize = bytes.read_u32_le(data, pos + 4)
+        let body = pos + 8
+        if body + csize > data.len() {
+            return Err("truncated wav chunk: " + cid)
+        }
+        if cid == "fmt " {
+            if csize < 16 {
+                return Err("fmt chunk too short")
+            }
+            let fmt_tag = bytes.read_u16_le(data, body)
+            if fmt_tag != 1 {
+                return Err("unsupported wav format (only PCM=1)")
+            }
+            channels = bytes.read_u16_le(data, body + 2)
+            sample_rate = bytes.read_u32_le(data, body + 4)
+            bits = bytes.read_u16_le(data, body + 14)
+            if bits != 16 {
+                return Err("unsupported bits_per_sample (only 16)")
+            }
+            found_fmt = true
+        } else if cid == "data" {
+            var p = body
+            while p + 2 <= body + csize {
+                var v = bytes.read_u16_le(data, p)
+                if v >= 32768 {
+                    v = v - 65536
+                }
+                samples.push(v)
+                p = p + 2
+            }
+            found_data = true
+            break
+        }
+        pos = body + csize
+        if (csize & 1) == 1 {
+            pos = pos + 1
+        }
+    }
+    if !found_fmt || !found_data {
+        return Err("wav missing fmt or data chunk")
+    }
+    return Ok(AudioBuffer { sample_rate: sample_rate, channels: channels, samples: samples })
+}

@@ -1,0 +1,151 @@
+schema ImageRgb {
+    width: i64
+    height: i64
+    data: Bytes
+}
+
+fn image_new(width: i64, height: i64, r: i64, g: i64, b: i64) -> ImageRgb {
+    let n = width * height * 3
+    var buf = bytes.alloc(n)
+    var i = 0
+    while i < n {
+        buf.set(i, r & 255)
+        buf.set(i + 1, g & 255)
+        buf.set(i + 2, b & 255)
+        i = i + 3
+    }
+    return ImageRgb { width: width, height: height, data: buf }
+}
+
+fn image_get_pixel(img: ImageRgb, x: i64, y: i64) -> list[i64] {
+    let off = (y * img.width + x) * 3
+    return [bytes.read_u8(img.data, off), bytes.read_u8(img.data, off + 1), bytes.read_u8(img.data, off + 2)]
+}
+
+fn image_set_pixel(img: ImageRgb, x: i64, y: i64, r: i64, g: i64, b: i64) -> ImageRgb {
+    let off = (y * img.width + x) * 3
+    let px = bytes.from_list([r & 255, g & 255, b & 255])
+    let nd = bytes.patch(img.data, off, px)
+    return ImageRgb { width: img.width, height: img.height, data: nd }
+}
+
+fn bmp_encode(img: ImageRgb) -> Bytes {
+    let row_stride = ((img.width * 3 + 3) / 4) * 4
+    let pad = row_stride - img.width * 3
+    let pixel_size = row_stride * img.height
+    let file_size = 54 + pixel_size
+
+    var out = bytes.from_str("BM")
+    out = out + bytes.write_u32_le(file_size)
+    out = out + bytes.write_u32_le(0)
+    out = out + bytes.write_u32_le(54)
+    out = out + bytes.write_u32_le(40)
+    out = out + bytes.write_u32_le(img.width)
+    out = out + bytes.write_u32_le(img.height)
+    out = out + bytes.write_u16_le(1)
+    out = out + bytes.write_u16_le(24)
+    out = out + bytes.write_u32_le(0)
+    out = out + bytes.write_u32_le(pixel_size)
+    out = out + bytes.write_u32_le(2835)
+    out = out + bytes.write_u32_le(2835)
+    out = out + bytes.write_u32_le(0)
+    out = out + bytes.write_u32_le(0)
+
+    var row_buf = bytes.alloc(pixel_size)
+    var dst = 0
+    var y = img.height - 1
+    while y >= 0 {
+        for x in 0..img.width {
+            let src = (y * img.width + x) * 3
+            row_buf.set(dst, bytes.read_u8(img.data, src + 2))
+            row_buf.set(dst + 1, bytes.read_u8(img.data, src + 1))
+            row_buf.set(dst + 2, bytes.read_u8(img.data, src))
+            dst = dst + 3
+        }
+        dst = dst + pad
+        y = y - 1
+    }
+    return out + row_buf
+}
+
+fn bmp_decode(raw: Bytes) -> Result[ImageRgb, str] {
+    if raw.len() < 54 {
+        return Err("bmp too short")
+    }
+    if bytes.read_u8(raw, 0) != 66 || bytes.read_u8(raw, 1) != 77 {
+        return Err("invalid BM magic")
+    }
+    let data_off = bytes.read_u32_le(raw, 10)
+    let w = bytes.read_u32_le(raw, 18)
+    let h = bytes.read_u32_le(raw, 22)
+    let bpp = bytes.read_u16_le(raw, 28)
+    let comp = bytes.read_u32_le(raw, 30)
+    if bpp != 24 || comp != 0 || w <= 0 || h <= 0 {
+        return Err("unsupported bmp format (only uncompressed 24-bit top-positive)")
+    }
+    let row_stride = ((w * 3 + 3) / 4) * 4
+    if data_off + row_stride * h > raw.len() {
+        return Err("truncated bmp pixel data")
+    }
+    var out = bytes.alloc(w * h * 3)
+    var y = h - 1
+    var row_idx = 0
+    while y >= 0 {
+        let row_base = data_off + row_idx * row_stride
+        for x in 0..w {
+            let src = row_base + x * 3
+            let dst = (y * w + x) * 3
+            out.set(dst, bytes.read_u8(raw, src + 2))
+            out.set(dst + 1, bytes.read_u8(raw, src + 1))
+            out.set(dst + 2, bytes.read_u8(raw, src))
+        }
+        y = y - 1
+        row_idx = row_idx + 1
+    }
+    return Ok(ImageRgb { width: w, height: h, data: out })
+}
+
+fn image_crop(img: ImageRgb, x: i64, y: i64, w: i64, h: i64) -> Result[ImageRgb, str] {
+    if x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > img.width || y + h > img.height {
+        return Err("crop region out of bounds")
+    }
+    var out = bytes.alloc(w * h * 3)
+    for dy in 0..h {
+        for dx in 0..w {
+            let src = ((y + dy) * img.width + (x + dx)) * 3
+            let dst = (dy * w + dx) * 3
+            out.set(dst, bytes.read_u8(img.data, src))
+            out.set(dst + 1, bytes.read_u8(img.data, src + 1))
+            out.set(dst + 2, bytes.read_u8(img.data, src + 2))
+        }
+    }
+    return Ok(ImageRgb { width: w, height: h, data: out })
+}
+
+fn image_resize_nearest(img: ImageRgb, new_w: i64, new_h: i64) -> Result[ImageRgb, str] {
+    if new_w <= 0 || new_h <= 0 || img.width <= 0 || img.height <= 0 {
+        return Err("invalid resize dimensions")
+    }
+    var out = bytes.alloc(new_w * new_h * 3)
+    for ny in 0..new_h {
+        let sy = (ny * img.height) / new_h
+        for nx in 0..new_w {
+            let sx = (nx * img.width) / new_w
+            let src = (sy * img.width + sx) * 3
+            let dst = (ny * new_w + nx) * 3
+            out.set(dst, bytes.read_u8(img.data, src))
+            out.set(dst + 1, bytes.read_u8(img.data, src + 1))
+            out.set(dst + 2, bytes.read_u8(img.data, src + 2))
+        }
+    }
+    return Ok(ImageRgb { width: new_w, height: new_h, data: out })
+}
+
+fn image_to_f32_list(img: ImageRgb) -> list[f32] {
+    var out: list[f32] = []
+    let n = img.data.len()
+    for i in 0..n {
+        out.push(float(bytes.read_u8(img.data, i)) / 255.0)
+    }
+    return out
+}

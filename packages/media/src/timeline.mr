@@ -1,0 +1,79 @@
+schema MediaClip {
+    id: str
+    track: str
+    source: str
+    start_ms: i64
+    duration_ms: i64
+    in_ms: i64
+    gain_pct: i64
+}
+
+schema MediaTimeline {
+    fps: i64
+    clips: list[MediaClip]
+}
+
+fn timeline_new(fps: i64) -> MediaTimeline {
+    let cs: list[MediaClip] = []
+    return MediaTimeline { fps: fps, clips: cs }
+}
+
+impl MediaTimeline {
+    fn add_clip(var self, id: str, track: str, source: str, start_ms: i64, duration_ms: i64, in_ms: i64, gain_pct: i64) {
+        self.clips.push(MediaClip { id: id, track: track, source: source, start_ms: start_ms, duration_ms: duration_ms, in_ms: in_ms, gain_pct: gain_pct })
+    }
+
+    fn remove_clip(var self, id: str) -> bool {
+        var next: list[MediaClip] = []
+        var removed = false
+        for c in self.clips {
+            if c.id == id {
+                removed = true
+            } else {
+                next.push(c)
+            }
+        }
+        self.clips = next
+        return removed
+    }
+
+    fn trim_clip(var self, id: str, new_in_ms: i64, new_duration_ms: i64) -> bool {
+        for i in 0..self.clips.len() {
+            let c = self.clips[i]
+            if c.id == id {
+                self.clips[i] = MediaClip {
+                    id: c.id,
+                    track: c.track,
+                    source: c.source,
+                    start_ms: c.start_ms,
+                    duration_ms: new_duration_ms,
+                    in_ms: new_in_ms,
+                    gain_pct: c.gain_pct
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    fn total_duration_ms(self) -> i64 {
+        var max_end = 0
+        for c in self.clips {
+            let end_t = c.start_ms + c.duration_ms
+            if end_t > max_end {
+                max_end = end_t
+            }
+        }
+        return max_end
+    }
+
+    fn active_clips_at(self, time_ms: i64) -> list[MediaClip] {
+        var out: list[MediaClip] = []
+        for c in self.clips {
+            if time_ms >= c.start_ms && time_ms < c.start_ms + c.duration_ms {
+                out.push(c)
+            }
+        }
+        return out
+    }
+}
