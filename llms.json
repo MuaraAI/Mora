@@ -1,0 +1,286 @@
+{
+  "schema_version": "1.0",
+  "name": "Mora",
+  "extension": ".mr",
+  "organization": "MuaraAI",
+  "license": "Apache-2.0",
+  "version": "0.5",
+  "repository": {
+    "url": "https://github.com/MuaraAI/Mora",
+    "default_branch": "main",
+    "raw_base": "https://raw.githubusercontent.com/MuaraAI/Mora/main",
+    "blob_base": "https://github.com/MuaraAI/Mora/blob/main",
+    "api_tree": "https://api.github.com/repos/MuaraAI/Mora/git/trees/main?recursive=1",
+    "api_contents": "https://api.github.com/repos/MuaraAI/Mora/contents",
+    "llms_txt": "https://raw.githubusercontent.com/MuaraAI/Mora/main/llms.txt",
+    "llms_json": "https://raw.githubusercontent.com/MuaraAI/Mora/main/llms.json"
+  },
+  "skills": [
+    {
+      "name": "mora-root",
+      "path": "SKILL.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/SKILL.md",
+      "description": "Single-file language reference for AI coding agents (syntax, tensor shape rules, builtins, examples, common mistakes; <= 400 lines)."
+    },
+    {
+      "name": "mora",
+      "path": "skills/mora/SKILL.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/skills/mora/SKILL.md",
+      "description": "Agent Skill router and selective installer (npx skills add MuaraAI/Mora)."
+    },
+    {
+      "name": "mora-lang",
+      "path": "skills/mora-lang/SKILL.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/skills/mora-lang/SKILL.md",
+      "description": "Core .mr syntax, generics & traits, impl methods, enum/match/?, tensor shape rules, Transformer ops, and autograd."
+    },
+    {
+      "name": "mora-agents",
+      "path": "skills/mora-agents/SKILL.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/skills/mora-agents/SKILL.md",
+      "description": "LLM agents (llm.*), MCP servers, SQLite vectors (db.*), HTTP/SSE, chan/select, crypto, fs/path/proc, and Python interop."
+    },
+    {
+      "name": "mora-native",
+      "path": "skills/mora-native/SKILL.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/skills/mora-native/SKILL.md",
+      "description": "Bytecode VM (--vm), C99 Native AOT (--native/--shared/--staticlib), GPU offload (--gpu), Arena IR, C FFI, and GGUF."
+    },
+    {
+      "name": "mora-compiler",
+      "path": "skills/mora-compiler/SKILL.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/skills/mora-compiler/SKILL.md",
+      "description": "Core Team Rust compiler (src/) and self-hosted morac (compiler/) architecture, invariants, and verification gate."
+    }
+  ],
+  "install_command": "npx skills add MuaraAI/Mora",
+  "docs": [
+    {
+      "id": "readme",
+      "title": "Project Overview",
+      "path": "README.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/README.md",
+      "blob_url": "https://github.com/MuaraAI/Mora/blob/main/README.md",
+      "path_id": "README_ID.md",
+      "raw_url_id": "https://raw.githubusercontent.com/MuaraAI/Mora/main/README_ID.md",
+      "summary": "Project overview, 5 modular runtime pillars, execution modes, installation, CLI showcase, and verified benchmarks."
+    },
+    {
+      "id": "docs-hub",
+      "title": "Documentation Hub",
+      "path": "docs/README.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/README.md",
+      "blob_url": "https://github.com/MuaraAI/Mora/blob/main/docs/README.md",
+      "path_id": "docs/README_ID.md",
+      "raw_url_id": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/README_ID.md",
+      "summary": "Role-based reading paths and complete index of all technical guides."
+    },
+    {
+      "id": "getting-started",
+      "title": "Getting Started",
+      "path": "docs/getting-started.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/getting-started.md",
+      "blob_url": "https://github.com/MuaraAI/Mora/blob/main/docs/getting-started.md",
+      "path_id": "docs/getting-started_ID.md",
+      "raw_url_id": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/getting-started_ID.md",
+      "summary": "Building from source, 5-minute check/run/test/build/native tour, and .env configuration."
+    },
+    {
+      "id": "language-guide",
+      "title": "Language Guide",
+      "path": "docs/language-guide.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/language-guide.md",
+      "blob_url": "https://github.com/MuaraAI/Mora/blob/main/docs/language-guide.md",
+      "path_id": "docs/language-guide_ID.md",
+      "raw_url_id": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/language-guide_ID.md",
+      "summary": "{ } syntax, import + mora.toml/mora.lock, generics & traits, schema/enum/impl, Option/Result/match/?, CoW semantics, test, fmt."
+    },
+    {
+      "id": "tensors-and-autograd",
+      "title": "Tensors, Transformer & Autograd",
+      "path": "docs/tensors-and-autograd.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/tensors-and-autograd.md",
+      "blob_url": "https://github.com/MuaraAI/Mora/blob/main/docs/tensors-and-autograd.md",
+      "path_id": "docs/tensors-and-autograd_ID.md",
+      "raw_url_id": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/tensors-and-autograd_ID.md",
+      "summary": "Compile-time shape checking, ?N runtime dims, @ matmul, broadcasting, 7 Transformer ops, autograd, and GGUF."
+    },
+    {
+      "id": "agents-and-stdlib",
+      "title": "AI Agents & Stdlib",
+      "path": "docs/agents-and-stdlib.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/agents-and-stdlib.md",
+      "blob_url": "https://github.com/MuaraAI/Mora/blob/main/docs/agents-and-stdlib.md",
+      "path_id": "docs/agents-and-stdlib_ID.md",
+      "raw_url_id": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/agents-and-stdlib_ID.md",
+      "summary": "llm.*, mcp.*, db.*, http.*, chan/Mutex/select, crypto.*, fs.*/path.*/bytes.*, proc.*, unix.*/net.*/ws.*, term.*/pty.*, py.*."
+    },
+    {
+      "id": "native-aot-and-vm",
+      "title": "Native AOT, GPU, VM & C FFI",
+      "path": "docs/native-aot-and-vm.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/native-aot-and-vm.md",
+      "blob_url": "https://github.com/MuaraAI/Mora/blob/main/docs/native-aot-and-vm.md",
+      "path_id": "docs/native-aot-and-vm_ID.md",
+      "raw_url_id": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/native-aot-and-vm_ID.md",
+      "summary": "Mora IR, GPU fusion (--gpu), O(1) Arena Planner, --vm, --native/--shared/--staticlib, extern fn, and self-hosted morac."
+    },
+    {
+      "id": "cli-and-diagnostics",
+      "title": "CLI, Diagnostics & LSP",
+      "path": "docs/cli-and-diagnostics.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/cli-and-diagnostics.md",
+      "blob_url": "https://github.com/MuaraAI/Mora/blob/main/docs/cli-and-diagnostics.md",
+      "path_id": "docs/cli-and-diagnostics_ID.md",
+      "raw_url_id": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/cli-and-diagnostics_ID.md",
+      "summary": "Complete CLI subcommands/flags, env vars, E0101-E0501 diagnostics, --json, --trace, and LSP 3.17."
+    },
+    {
+      "id": "benchmarks",
+      "title": "Benchmarks & Methodology",
+      "path": "docs/benchmarks.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/benchmarks.md",
+      "blob_url": "https://github.com/MuaraAI/Mora/blob/main/docs/benchmarks.md",
+      "path_id": "docs/benchmarks_ID.md",
+      "raw_url_id": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/benchmarks_ID.md",
+      "summary": "Suite 1 AI Agent, Suite 2 Compute (6x16 AVX2/FMA + Vulkan GPU), and Suite 3 MCP Server benchmark reports."
+    },
+    {
+      "id": "roadmap",
+      "title": "Scope & Roadmap",
+      "path": "docs/roadmap.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/roadmap.md",
+      "blob_url": "https://github.com/MuaraAI/Mora/blob/main/docs/roadmap.md",
+      "path_id": "docs/roadmap_ID.md",
+      "raw_url_id": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/roadmap_ID.md",
+      "summary": "Phase 6-7 (v0.5-v0.6), self-hosting morac, and 5 modular runtime pillars."
+    },
+    {
+      "id": "stability",
+      "title": "Language Stability",
+      "path": "docs/stability.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/stability.md",
+      "blob_url": "https://github.com/MuaraAI/Mora/blob/main/docs/stability.md",
+      "path_id": "docs/stability_ID.md",
+      "raw_url_id": "https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/stability_ID.md",
+      "summary": "Core syntax freeze (v0.5+ -> v1.0.0) and backward-compatibility contract."
+    },
+    {
+      "id": "editors",
+      "title": "Editor Integrations",
+      "path": "editors/README.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/editors/README.md",
+      "blob_url": "https://github.com/MuaraAI/Mora/blob/main/editors/README.md",
+      "path_id": "editors/README_ID.md",
+      "raw_url_id": "https://raw.githubusercontent.com/MuaraAI/Mora/main/editors/README_ID.md",
+      "summary": "VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, and Emacs integrations powered by mora lsp."
+    },
+    {
+      "id": "evals",
+      "title": "AI Agent Evaluation Tasks",
+      "path": "evals/tasks.md",
+      "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/evals/tasks.md",
+      "blob_url": "https://github.com/MuaraAI/Mora/blob/main/evals/tasks.md",
+      "path_id": "evals/tasks_ID.md",
+      "raw_url_id": "https://raw.githubusercontent.com/MuaraAI/Mora/main/evals/tasks_ID.md",
+      "summary": "5-task blind AI coding agent evaluation suite using SKILL.md."
+    }
+  ],
+  "packages": [
+    {
+      "name": "mora-cli",
+      "version": "0.6.0",
+      "path": "packages/cli",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/cli/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/cli/src/cli.mr",
+      "description": "CLI argument and flag parser."
+    },
+    {
+      "name": "mora-http",
+      "version": "0.6.0",
+      "path": "packages/http",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/http/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/http/src/http.mr",
+      "description": "HTTP router and middleware."
+    },
+    {
+      "name": "mora-mcp",
+      "version": "0.6.0",
+      "path": "packages/mcp",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/mcp/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/mcp/src/mcp.mr",
+      "description": "MCP protocol helpers."
+    },
+    {
+      "name": "mora-workflow",
+      "version": "0.6.0",
+      "path": "packages/workflow",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/workflow/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/workflow/src/workflow.mr",
+      "description": "DAG workflow engine (Pillar 5)."
+    },
+    {
+      "name": "mora-media",
+      "version": "0.6.0",
+      "path": "packages/media",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/media/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/media/src/media.mr",
+      "description": "Pure-Mora image and media codec (Pillar 3)."
+    },
+    {
+      "name": "mora-redis",
+      "version": "0.6.0",
+      "path": "packages/redis",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/redis/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/redis/src/redis.mr",
+      "description": "Pure-Mora RESP2/RESP3 Redis client."
+    },
+    {
+      "name": "mora-postgres",
+      "version": "0.6.0",
+      "path": "packages/postgres",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/postgres/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/postgres/src/postgres.mr",
+      "description": "Pure-Mora PostgreSQL wire protocol v3 client."
+    },
+    {
+      "name": "mora-html",
+      "version": "0.6.0",
+      "path": "packages/html",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/html/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/html/src/html.mr",
+      "description": "Pure-Mora HTML tokenizer and CSS selector."
+    },
+    {
+      "name": "mora-onnxruntime",
+      "version": "0.6.0",
+      "path": "packages/onnxruntime",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/onnxruntime/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/onnxruntime/src/onnxruntime.mr",
+      "description": "FFI ML adapter for ONNX Runtime."
+    }
+  ],
+  "compiler": {
+    "self_hosted_path": "compiler/mora.toml",
+    "raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/compiler/mora.toml",
+    "registry_path": "registry/"
+  },
+  "error_codes": {
+    "E0101-E0104": "Lexer errors (unexpected char, unterminated string/escape, invalid number, unterminated comment).",
+    "E0201-E0203": "Parser syntax errors (unexpected token, expected element, invalid assignment target).",
+    "E0204": "Module import error (missing module path, cyclic import dependency, or unresolved import).",
+    "E0301": "Matmul (@) dimension mismatch.",
+    "E0302": "Elementwise/broadcasting/loss dimension mismatch.",
+    "E0303": "Symbolic dimension conflict (at call site or between distinct symbols in body).",
+    "E0304": "Unannotated boundary tensor (llm.embed, llm.embed_one, gguf.load, db.*_vec*, or non-literal zeros/ones/rand).",
+    "E0305": "Unbound dimension or invalid ?N usage.",
+    "E0306": "Static type mismatch (including invalid extern fn C ABI types).",
+    "E0307": "Undefined symbol, field, schema, or function.",
+    "E0308": "Immutability violation (let vs var).",
+    "E0309": "Duplicate declaration or field.",
+    "E0310": "Control flow error or non-exhaustive match.",
+    "E0311": "Invalid call arity or builtin arguments.",
+    "E0401-E0410": "Runtime & assertion errors (runtime, shape, json, http, llm, python, autograd, assertion, db, mcp).",
+    "E0501": "Feature not yet supported by native AOT / Bytecode VM (--native / --emit-c / --shared / --vm); use mora run."
+  }
+}

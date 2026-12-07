@@ -2,7 +2,15 @@
 
 Mora is an AI-first language from MuaraAI with compile-time tensor shape checking and native agent primitives. All public documentation pages are bilingual (`<NAME>.md` in English and `<NAME>_ID.md` in Indonesian), while AI agent skill files (`SKILL.md` and `skills/*/SKILL.md`) are English-only.
 
+## Repository & Machine-Readable Endpoints
+- Repository: https://github.com/MuaraAI/Mora
+- JSON Index (`llms.json`): https://raw.githubusercontent.com/MuaraAI/Mora/main/llms.json
+- Text Index (`llms.txt`): https://raw.githubusercontent.com/MuaraAI/Mora/main/llms.txt
+- Raw Docs Base: https://raw.githubusercontent.com/MuaraAI/Mora/main/
+- GitHub API Tree (for crawlers/LLMs): https://api.github.com/repos/MuaraAI/Mora/git/trees/main?recursive=1
+
 ## Core Files
+- llms.json: Machine-readable JSON index of repository URLs, raw endpoints, skills, docs, official packages, and diagnostic codes.
 - SKILL.md: Complete English MVP language reference for AI coding agents (syntax, shape rules, builtins, examples, common mistakes; `<= 400` lines).
 - DESIGN.md / DESIGN_ID.md: Brand & visual design system (Graphite & Vermilion palette, 64x64 G1-tangent flowing ribbon M, typography, anti-slop rules).
 - README.md / README_ID.md: Project overview (`v0.5.0`, Apache-2.0), AI-First General-Purpose Systems, CLI/Daemon & Production Backend positioning, execution modes, installation, CLI showcase, and verified benchmarks.
@@ -26,7 +34,8 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - docs/native-aot-and-vm.md / docs/native-aot-and-vm_ID.md: Backend support matrix (`E0501`), Mora IR, GPU subgraph fusion (`--gpu=vulkan|cuda|metal`, `--emit-gpu`), `--hybrid` offload, O(1) Arena Memory Planner, Bytecode VM (`--vm`), C99 multi-core AVX2/NEON AOT (`--native`/`--portable`, POSIX `pthread` & Win32 `_beginthreadex` + MSVC `cl`/`clang`/`gcc`/`MORA_CC`) with `C99_SYS_RUNTIME`/`C99_OS_RUNTIME` & sum types/`impl`, `extern fn`, `--shared`, conditional GGUF/autograd runtimes, and self-hosting `morac` (`compiler/`).
 - docs/cli-and-diagnostics.md / docs/cli-and-diagnostics_ID.md: Complete CLI command/flag reference (`init --template`, `pkg`, `publish`, `--slim`, `--hybrid`, `--runtime`, `--gpu`, `--emit-gpu`), env vars (`MORA_CC`, `MORA_RT_BIN`, `MORA_HTTP_WORKERS`, `MORA_GPU*`, `MORA_PKG_CACHE`, `MORA_REGISTRY_*`), `E0101`-`E0501` (`E0409` SQLite, `E0410` MCP), and full LSP 3.17 capabilities (`references`, `rename`, `workspaceSymbol`, quick-fix `codeAction`, `semanticTokens`).
 - docs/benchmarks.md / docs/benchmarks_ID.md: Methodology and full verified numbers for Suite 1 AI Agent, Suite 2 Native Compute (+ Vulkan iGPU scaling), Suite 3 AI Second Brain MCP benchmarks, and split `mora` / `mora-rt` binary sizes.
-- docs/roadmap.md / docs/roadmap_ID.md: Honest `v0.4.1` scope, completed Phase 1-4 summaries, and Phase 5 ecosystem/ergonomics (`mora init --template`, `mora-registry` production pack, Win32 native driver, `impl` methods on `schema`/`enum`, second-brain stdlib primitives, and Homebrew/AUR distribution).
+- docs/roadmap.md / docs/roadmap_ID.md: Phase 6-7 (`v0.5`-`v0.6`), self-hosting `morac`, and 5 modular runtime pillars.
+- docs/stability.md / docs/stability_ID.md: Core syntax freeze (`v0.5+` -> `v1.0.0`) and backward-compatibility contract.
 
 ## Agent Skills (`skills/`, English-only)
 - skills/mora/SKILL.md: Skill router & selective installer (`npx skills add MuaraAI/Mora`) for AI agents and developers.
@@ -34,6 +43,17 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - skills/mora-agents/SKILL.md: `llm.ask`/`chat`/`stream`/`embed`, `chan[T]`/`select`, `http.request`/`sse`/`serve`, `toml.parse`, `proc.spawn`/`os.*`/`unix.*`, `mcp.*`, `db.*`, `str.*`, `fs.*`, `env.*`, and Python interop (`py.*`).
 - skills/mora-native/SKILL.md: Bytecode VM (`--vm`), `--hybrid` offload, C99 multi-core AOT (`--native`/`--shared`, `C99_SYS_RUNTIME`, `C99_OS_RUNTIME`, sum types, `MORA_NUM_THREADS`), `extern fn`, Arena IR, GGUF, and self-hosting `morac` (`compiler/`).
 - skills/mora-compiler/SKILL.md: Core Team Rust compiler playbook (`src/` modular architecture + 13-module `compiler/`, `MORA_BUNDLE_V02!`, vertical feature checklist, `E01xx`-`E05xx`).
+
+## Official Modular Packages (`packages/`)
+- `mora-cli` (`packages/cli`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/cli/src/cli.mr (CLI argument & flag parser)
+- `mora-http` (`packages/http`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/http/src/http.mr (HTTP router and middleware)
+- `mora-mcp` (`packages/mcp`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/mcp/src/mcp.mr (MCP protocol helpers)
+- `mora-workflow` (`packages/workflow`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/workflow/src/workflow.mr (DAG workflow engine, Pillar 5)
+- `mora-media` (`packages/media`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/media/src/media.mr (Pure-Mora image & media codec, Pillar 3)
+- `mora-redis` (`packages/redis`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/redis/src/redis.mr (Pure-Mora RESP2/RESP3 Redis client)
+- `mora-postgres` (`packages/postgres`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/postgres/src/postgres.mr (Pure-Mora PostgreSQL wire protocol v3 client)
+- `mora-html` (`packages/html`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/html/src/html.mr (Pure-Mora HTML tokenizer and CSS selector)
+- `mora-onnxruntime` (`packages/onnxruntime`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/onnxruntime/src/onnxruntime.mr (FFI ML adapter for ONNX Runtime)
 
 ## Self-Hosting Compiler & Official Services (`compiler/`, `registry/`)
 - compiler/mora.toml & compiler/src/: Pure-Mora Stage 2c self-hosting compiler `morac` (13 `.mr` modules: `token`, `lexer`, `ast`, `parser`, `manifest`, `loader`, `shapes`, `checker`, `runtime_c`, `runtime_tensor_c`, `codegen_c`, `fmt`, `main`) supporting `impl` blocks/methods, passing 3-stage fixed-point bootstrap (`stage2.c == stage3.c`), `0o`/`0x` integer literals, `os.{pid, chmod}`, and `mora-pkg-v1` registry dependencies with SHA-256 cache/lockfile verification.

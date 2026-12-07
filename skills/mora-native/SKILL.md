@@ -10,6 +10,12 @@ Use this skill for Tokio-free execution via **Mora Bytecode VM (`--vm`)**, **Mul
 
 - For core `.mr` syntax, `import`, and the 7 Transformer primitives: use `mora-lang`.
 
+## Repository & Machine-Readable Docs
+
+- **Repo:** https://github.com/MuaraAI/Mora
+- **JSON Index (`llms.json`):** https://raw.githubusercontent.com/MuaraAI/Mora/main/llms.json
+- **Native AOT & VM Guide:** https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/native-aot-and-vm.md
+
 ## Build & Execution Targets
 
 ```bash
@@ -56,7 +62,7 @@ Note: The self-hosting 13-module `morac` compiler (`compiler/`) compiles pure `.
 
 ## Multi-Core Threading (`pthread` / Win32) & Arena Memory Model
 
-- **Multi-core matmul:** 2D×2D matrix multiplication in C99 uses cache-blocked kernels with **AVX2/FMA** or **ARM NEON** auto-SIMD and spawns worker threads (`pthread_create` on POSIX, `_beginthreadex` / `InitOnceExecuteOnce` on Windows; auto-detects MSVC `cl`, `clang`, `gcc`, or `MORA_CC`) when `threads > 1 && m >= 16 && (m * k * n) >= 262144`.
+- **Multi-core matmul:** 2D×2D matrix multiplication in C99 uses cache-blocked **6x16 AVX2/FMA** or **ARM NEON** auto-SIMD microkernels and spawns worker threads (`pthread_create` on POSIX, `_beginthreadex` / `InitOnceExecuteOnce` on Windows; auto-detects MSVC `cl`, `clang`, `gcc`, or `MORA_CC`) when `threads > 1 && m >= 16 && (m * k * n) >= 262144`.
 - Tune worker threads with **`MORA_NUM_THREADS`** (`1..=32`; defaults to `_SC_NPROCESSORS_ONLN`, fallback `1`).
 - **O(1) Arena Lifetime:** `arena_planner` inserts `ARENA_MARK`/`ARENA_RESET` per loop iteration whenever no arena variable escapes the loop or comes from parameters, and promotes returned values via `PROMOTE_TO_CALLER`.
 
@@ -64,7 +70,7 @@ Note: The self-hosting 13-module `morac` compiler (`compiler/`) compiles pure `.
 
 - Allowed C ABI types in `extern fn` and exported non-`main` functions under `--shared` / `--staticlib`: `i64` (`int64_t`), `f32` (`float`), `bool`, `str` (`const char *`), `Ptr` (`void *`), `void`, `f32[...]` (`MoraTensor`), and flat C-ABI `schema`s.
 - `--shared` and `--staticlib` export runtime helpers `mora_tensor_view(...)` and `mora_free_tensor(...)` alongside user `mora_<fn_name>(...)` functions (full prototypes generated via `--emit-header`).
-- Dynamic loading & zero-copy `Bytes`: `ffi.dlopen(path)`, `ffi.dlsym(h, sym)`, `ffi.dlclose(h)`, `ffi.bytes_ptr(b)`, `ffi.bytes_from_ptr(p, len)`. Official starter packages live in `examples/packages/` (`redis`, `postgres`, `treesitter`, `ghostty_vt`, `whisper`, `ffmpeg`).
+- Dynamic loading & zero-copy `Bytes`: `ffi.dlopen(path)`, `ffi.dlsym(h, sym)`, `ffi.dlclose(h)`, `ffi.bytes_ptr(b)`, `ffi.bytes_from_ptr(p, len)`. Official starter & FFI packages live in `examples/packages/` (`redis`, `postgres`, `treesitter`, `ghostty_vt`, `whisper`, `ffmpeg`) and `packages/onnxruntime`.
 
 ## Local GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`)
 

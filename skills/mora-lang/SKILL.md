@@ -11,6 +11,12 @@ Guide for writing valid **Mora** code that passes `mora check` on the first run 
 - For LLM agents, HTTP servers, JSON, `fs.*`, or Python bridge: use `mora-agents`.
 - For Bytecode VM (`--vm`), `--native`/`--shared`, C FFI, and quantized GGUF: use `mora-native`.
 
+## Repository & Machine-Readable Docs
+
+- **Repo:** https://github.com/MuaraAI/Mora
+- **JSON Index (`llms.json`):** https://raw.githubusercontent.com/MuaraAI/Mora/main/llms.json
+- **Guides:** [Language Guide](https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/language-guide.md), [Tensors & Autograd](https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/tensors-and-autograd.md), [Language Stability](https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/stability.md)
+
 ## Core CLI
 
 ```bash
@@ -54,7 +60,7 @@ mora lsp                                    # LSP 3.17 server over stdio (used b
   - Empty lists and empty maps MUST declare an explicit type: `var items: list[str] = []`, `var counts: map[str, i64] = {}`.
   - Function parameters are always immutable; copy to `var tmp = param` if local mutation is needed.
 - **Control flow & `defer`:** `if / else if / else`, `while cond { ... }`, `for x in xs { ... }`, `for i in 0..n { ... }`, `break`, `continue`, `return`, `defer expr` / `defer { ... }` (LIFO on scope exit/`return`/`break`/`continue`/`?`), `try { ... } catch e { ... }` (`e.kind` includes `"llm"`, `"http"`, `"json"`, `"toml"`, `"yaml"`, `"shape"`, `"python"`, `"autograd"`, `"assertion"`, `"db"`, `"mcp"`, `"proc"`, `"chan"`, `"os"`, `"unix"`, `"net"`, `"ws"`, `"term"`, `"pty"`, `"crypto"`, `"regex"`, `"zip"`, `"ffi"`, `"runtime"`).
-- **Binary, Regex, YAML & Archives:** `bytes.{from_str, from_list, len, slice, concat, to_str, to_list, hex, from_hex, base64, from_base64, base64url, from_base64url}`, `regex.{is_match, match, find, find_all, replace, captures}`, `yaml.parse(raw, TargetType)`, `gzip.{compress, decompress}`, `zip.{create, list, extract}`.
+- **Binary, Path, Regex, YAML & Archives:** `path.{join, dirname, basename, ext, normalize, is_abs}`, `bytes.{from_str, from_list, len, slice, concat, to_str, to_list, hex, from_hex, base64, from_base64, base64url, from_base64url, read_u16_be/le, read_u32_be/le, read_u64_be/le, write_u16_be/le, write_u32_be/le, write_u64_be/le}`, `regex.{is_match, match, find, find_all, replace, captures}`, `yaml.parse(raw, TargetType)`, `gzip.{compress, decompress}`, `zip.{create, list, extract}`.
 
 ## Tensor Shape & Dimension Rules (Mandatory)
 
