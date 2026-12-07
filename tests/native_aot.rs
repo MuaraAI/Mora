@@ -5165,3 +5165,65 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
     assert_eq!(String::from_utf8_lossy(&nat.stdout), expected);
 }
+
+#[test]
+fn p68_x25519_rfc7748_parity() {
+    let dir = std::env::temp_dir().join("mora_p68_x25519");
+    let _ = fs::create_dir_all(&dir);
+    let mr = dir.join("x25519_check.mr");
+    let bin = dir.join(if cfg!(windows) { "x25519_check.exe" } else { "x25519_check" });
+
+    fs::write(
+        &mr,
+        r#"
+fn main() {
+    let a_priv = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"
+    let b_pub  = "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"
+    let rfc_sec = crypto.x25519_dh(a_priv, b_pub)
+
+    let kp1 = crypto.x25519_keypair()
+    let kp2 = crypto.x25519_keypair()
+    let s12 = crypto.x25519_dh(kp1["private"], kp2["public"])
+    let s21 = crypto.x25519_dh(kp2["private"], kp1["public"])
+    let eq = crypto.ct_eq(s12.to_hex(), s21.to_hex())
+    print(rfc_sec.to_hex() + "|" + str(eq) + "|" + str(len(kp1["public"])))
+}
+"#,
+    )
+    .unwrap();
+
+    let interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr)
+        .output()
+        .unwrap();
+    assert!(
+        interp.status.success(),
+        "p68 interpreter failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "p68 native build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let nat = Command::new(&bin).output().unwrap();
+    assert!(
+        nat.status.success(),
+        "p68 native run failed: {}",
+        String::from_utf8_lossy(&nat.stderr)
+    );
+
+    let expected = "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742|true|64\n";
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&nat.stdout), expected);
+}

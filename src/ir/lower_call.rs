@@ -783,6 +783,16 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                         Type::Bytes,
                                         vec![Some(Type::Str), Some(Type::Str)],
                                     ),
+                                    "x25519_keypair" => (
+                                        CryptoOpKind::X25519Keypair,
+                                        Type::Map(Box::new(Type::Str), Box::new(Type::Str)),
+                                        vec![],
+                                    ),
+                                    "x25519_dh" => (
+                                        CryptoOpKind::X25519Dh,
+                                        Type::Bytes,
+                                        vec![Some(Type::Str), Some(Type::Str)],
+                                    ),
                                     "aes_cbc_encrypt" => (
                                         CryptoOpKind::AesCbcEncrypt,
                                         Type::Bytes,
