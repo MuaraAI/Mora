@@ -2,7 +2,7 @@
   "name": "mora-lang",
   "displayName": "Mora Language",
   "description": "Graphite & Vermilion theme, syntax highlighting, and LSP 3.17 support for the Mora (.mr) programming language",
-  "version": "0.5.0",
+  "version": "0.6.2",
   "publisher": "MuaraAI",
   "license": "Apache-2.0",
   "keywords": [
