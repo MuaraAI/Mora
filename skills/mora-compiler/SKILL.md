@@ -8,6 +8,12 @@ license: Apache-2.0
 
 Engineering playbook for the **Mora** Rust compiler and runtime (no unnecessary third-party crates).
 
+## Repository & Machine-Readable Docs
+
+- **Repo:** https://github.com/MuaraAI/Mora
+- **JSON Index (`llms.json`):** https://raw.githubusercontent.com/MuaraAI/Mora/main/llms.json
+- **GitHub API Tree (recursive):** https://api.github.com/repos/MuaraAI/Mora/git/trees/main?recursive=1
+
 ## Strict Governance Rules (`CONTRIBUTING.md`)
 
 1. **Authorship:** Source changes in the official repository are restricted to **MuaraAI** Core Team members.

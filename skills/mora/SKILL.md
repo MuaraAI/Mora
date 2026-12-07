@@ -19,15 +19,19 @@ license: Apache-2.0
 
 ## Repository Reference Map
 
-- **Agent Engineering Guide & Onboarding CTAs:** `AGENT.md`
-- **Full Documentation Hub & Roadmap (`docs/`):** `docs/README.md`, `docs/roadmap.md` (`*_ID.md` Indonesian mirrors)
-- **AI Agent Evaluation Tasks (`evals/`):** `evals/tasks.md` (`evals/tasks_ID.md`)
-- **Single-File Quick Reference:** `SKILL.md` (at repo root, strictly `<= 400` lines, English-only)
-- **Official C-FFI & Wire-Protocol Starter Packages:** `examples/packages/` (`redis`, `postgres`, `treesitter`, `ghostty_vt`, `whisper`, `ffmpeg`)
-- **Documentation & Error Code Index:** `llms.txt`
-- **Multi-Editor Integrations (`vscode`, `antigravity`, `zed`, `fluxcode`, `neovim`, `helix`, `sublime`, `emacs`):** `editors/README.md` (`mora lsp`)
-- **CLI Guide & Measured Benchmarks:** `README.md`, `examples/compare/README.md`, `examples/compare/compute/README.md`
-- **Licensing & Governance:** `LICENSE` (Apache-2.0), `NOTICE`, `TRADEMARK.md`, `CONTRIBUTING.md`
+- **Canonical GitHub Repository:** https://github.com/MuaraAI/Mora
+- **Machine-Readable JSON Index (for LLM & GitHub crawlers):** https://raw.githubusercontent.com/MuaraAI/Mora/main/llms.json
+- **Documentation & Error Code Text Index:** https://raw.githubusercontent.com/MuaraAI/Mora/main/llms.txt
+- **GitHub API File Tree (recursive):** https://api.github.com/repos/MuaraAI/Mora/git/trees/main?recursive=1
+- **Agent Engineering Guide & Onboarding CTAs:** [`AGENT.md`](https://raw.githubusercontent.com/MuaraAI/Mora/main/AGENT.md)
+- **Full Documentation Hub, Roadmap & Stability (`docs/`):** [`docs/README.md`](https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/README.md), [`docs/roadmap.md`](https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/roadmap.md), [`docs/stability.md`](https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/stability.md) (`*_ID.md` Indonesian mirrors)
+- **AI Agent Evaluation Tasks (`evals/`):** [`evals/tasks.md`](https://raw.githubusercontent.com/MuaraAI/Mora/main/evals/tasks.md) (`evals/tasks_ID.md`)
+- **Single-File Quick Reference:** [`SKILL.md`](https://raw.githubusercontent.com/MuaraAI/Mora/main/SKILL.md) (at repo root, strictly `<= 400` lines, English-only)
+- **Official Modular Packages (`packages/`):** `cli`, `http`, `mcp`, `workflow`, `media`, `redis`, `postgres`, `html`, `onnxruntime` (see `llms.json` for raw URLs)
+- **Official C-FFI & Wire-Protocol Starter Packages:** [`examples/packages/`](https://github.com/MuaraAI/Mora/tree/main/examples/packages) (`redis`, `postgres`, `treesitter`, `ghostty_vt`, `whisper`, `ffmpeg`)
+- **Multi-Editor Integrations (`vscode`, `antigravity`, `zed`, `fluxcode`, `neovim`, `helix`, `sublime`, `emacs`):** [`editors/README.md`](https://raw.githubusercontent.com/MuaraAI/Mora/main/editors/README.md) (`mora lsp`)
+- **CLI Guide & Measured Benchmarks:** [`README.md`](https://raw.githubusercontent.com/MuaraAI/Mora/main/README.md), [`docs/benchmarks.md`](https://raw.githubusercontent.com/MuaraAI/Mora/main/docs/benchmarks.md)
+- **Licensing & Governance:** [`LICENSE`](https://raw.githubusercontent.com/MuaraAI/Mora/main/LICENSE) (Apache-2.0), [`NOTICE`](https://raw.githubusercontent.com/MuaraAI/Mora/main/NOTICE), [`TRADEMARK.md`](https://raw.githubusercontent.com/MuaraAI/Mora/main/TRADEMARK.md), [`CONTRIBUTING.md`](https://raw.githubusercontent.com/MuaraAI/Mora/main/CONTRIBUTING.md)
 
 ## Install Skills into Your AI Agent
 
