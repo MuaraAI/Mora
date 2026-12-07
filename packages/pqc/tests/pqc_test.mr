@@ -1,0 +1,52 @@
+import "../src/pqc.mr"
+
+test "NIST FIPS 203 ML-KEM and FIPS 204 ML-DSA parameter sizes" {
+    let k512 = ml_kem_params("ML-KEM-512")
+    assert_eq(k512.public_key_bytes, 800)
+    assert_eq(k512.ciphertext_bytes, 768)
+
+    let k768 = ml_kem_params("ML-KEM-768")
+    assert_eq(k768.public_key_bytes, 1184)
+    assert_eq(k768.secret_key_bytes, 2400)
+    assert_eq(k768.ciphertext_bytes, 1088)
+    assert_eq(k768.shared_secret_bytes, 32)
+
+    let k1024 = ml_kem_params("ML-KEM-1024")
+    assert_eq(k1024.public_key_bytes, 1568)
+    assert_eq(k1024.ciphertext_bytes, 1568)
+
+    let d44 = ml_dsa_params("ML-DSA-44")
+    assert_eq(d44.public_key_bytes, 1312)
+    assert_eq(d44.max_signature_bytes, 2420)
+
+    let d65 = ml_dsa_params("ML-DSA-65")
+    assert_eq(d65.public_key_bytes, 1952)
+    assert_eq(d65.secret_key_bytes, 4032)
+    assert_eq(d65.max_signature_bytes, 3309)
+
+    let d87 = ml_dsa_params("ML-DSA-87")
+    assert_eq(d87.public_key_bytes, 2592)
+    assert_eq(d87.max_signature_bytes, 4627)
+}
+
+test "hybrid_combine_secrets is deterministic and domain-separated" {
+    let c = "aa11bb22cc33dd44"
+    let pq = "0099887766554433"
+    let k1 = hybrid_combine_secrets(c, pq, "mora-pqc-v1")
+    let k2 = hybrid_combine_secrets(c, pq, "mora-pqc-v1")
+    let k3 = hybrid_combine_secrets(c, pq, "other-domain")
+    assert_eq(len(k1), 64)
+    assert_eq(k1, k2)
+    assert(k1 != k3)
+}
+
+test "hybrid AES-256-GCM envelope seal and open roundtrip" {
+    let c_secret = "11112222333344445555666677778888"
+    let pq_secret = "aaaabbbbccccddddeeeeffff00001111"
+    let env = seal_hybrid_envelope("ML-KEM-768", "P-256", c_secret, pq_secret, "mora-session", "post-quantum-ok")
+    assert_eq(env.kem_alg, "ML-KEM-768")
+    assert_eq(env.classical_alg, "P-256")
+    assert_eq(len(env.nonce_hex), 24)
+    let plain = open_hybrid_envelope(env, c_secret, pq_secret, "mora-session")
+    assert_eq(plain, "post-quantum-ok")
+}

@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/pqc: Post-Quantum Cryptography (NIST FIPS 203 ML-KEM & FIPS 204 ML-DSA)
+// C-ABI liboqs FFI bindings + Pure-Mora Hybrid Key Combiner & AES-256-GCM Envelope.
+
+// liboqs C-ABI FFI bindings (link via `--native --link oqs`)
+extern fn OQS_KEM_new(method_name: str) -> Ptr
+extern fn OQS_KEM_keypair(kem: Ptr, public_key: Ptr, secret_key: Ptr) -> i64
+extern fn OQS_KEM_encaps(kem: Ptr, ciphertext: Ptr, shared_secret: Ptr, public_key: Ptr) -> i64
+extern fn OQS_KEM_decaps(kem: Ptr, shared_secret: Ptr, ciphertext: Ptr, secret_key: Ptr) -> i64
+extern fn OQS_KEM_free(kem: Ptr)
+
+extern fn OQS_SIG_new(method_name: str) -> Ptr
+extern fn OQS_SIG_keypair(sig: Ptr, public_key: Ptr, secret_key: Ptr) -> i64
+extern fn OQS_SIG_sign(sig: Ptr, signature: Ptr, sig_len_out: Ptr, msg: Ptr, msg_len: i64, secret_key: Ptr) -> i64
+extern fn OQS_SIG_verify(sig: Ptr, msg: Ptr, msg_len: i64, signature: Ptr, sig_len: i64, public_key: Ptr) -> i64
+extern fn OQS_SIG_free(sig: Ptr)
+
+schema KemParams {
+    algorithm: str
+    public_key_bytes: i64
+    secret_key_bytes: i64
+    ciphertext_bytes: i64
+    shared_secret_bytes: i64
+}
+
+schema DsaParams {
+    algorithm: str
+    public_key_bytes: i64
+    secret_key_bytes: i64
+    max_signature_bytes: i64
+}
+
+schema HybridEnvelope {
+    kem_alg: str
+    classical_alg: str
+    nonce_hex: str
+    ciphertext_hex: str
+}
+
+// Return NIST FIPS 203 ML-KEM parameter sizes ("ML-KEM-512", "ML-KEM-768", "ML-KEM-1024").
+fn ml_kem_params(level: str) -> KemParams {
+    if level == "ML-KEM-512" {
+        return KemParams {
+            algorithm: "ML-KEM-512",
+            public_key_bytes: 800,
+            secret_key_bytes: 1632,
+            ciphertext_bytes: 768,
+            shared_secret_bytes: 32
+        }
+    }
+    if level == "ML-KEM-1024" {
+        return KemParams {
+            algorithm: "ML-KEM-1024",
+            public_key_bytes: 1568,
+            secret_key_bytes: 3168,
+            ciphertext_bytes: 1568,
+            shared_secret_bytes: 32
+        }
+    }
+    return KemParams {
+        algorithm: "ML-KEM-768",
+        public_key_bytes: 1184,
+        secret_key_bytes: 2400,
+        ciphertext_bytes: 1088,
+        shared_secret_bytes: 32
+    }
+}
+
+// Return NIST FIPS 204 ML-DSA parameter sizes ("ML-DSA-44", "ML-DSA-65", "ML-DSA-87").
+fn ml_dsa_params(level: str) -> DsaParams {
+    if level == "ML-DSA-44" {
+        return DsaParams {
+            algorithm: "ML-DSA-44",
+            public_key_bytes: 1312,
+            secret_key_bytes: 2560,
+            max_signature_bytes: 2420
+        }
+    }
+    if level == "ML-DSA-87" {
+        return DsaParams {
+            algorithm: "ML-DSA-87",
+            public_key_bytes: 2592,
+            secret_key_bytes: 4896,
+            max_signature_bytes: 4627
+        }
+    }
+    return DsaParams {
+        algorithm: "ML-DSA-65",
+        public_key_bytes: 1952,
+        secret_key_bytes: 4032,
+        max_signature_bytes: 3309
+    }
+}
+
+// Combine classical (e.g. P-256 ECDH) and post-quantum (ML-KEM) shared secrets
+// using domain-separated SHA-256 transcript binding -> 64-char hex (256-bit key).
+fn hybrid_combine_secrets(classical_hex: str, pq_hex: str, domain_sep: str) -> str {
+    let transcript = domain_sep + "|" + classical_hex + "|" + pq_hex
+    return crypto.sha256(transcript)
+}
+
+// Seal plaintext in a Hybrid AES-256-GCM envelope keyed by combined classical + PQC secret.
+fn seal_hybrid_envelope(
+    kem_alg: str,
+    classical_alg: str,
+    classical_hex: str,
+    pq_hex: str,
+    domain_sep: str,
+    plaintext: str
+) -> HybridEnvelope {
+    let key_hex = hybrid_combine_secrets(classical_hex, pq_hex, domain_sep)
+    let key_bytes = bytes.from_hex(key_hex)
+    let nonce_hex = crypto.random_hex(12)
+    let nonce_bytes = bytes.from_hex(nonce_hex)
+    let aad = bytes.from_str(kem_alg + "|" + classical_alg + "|" + domain_sep)
+    let ct = crypto.aes_gcm_encrypt(key_bytes, nonce_bytes, bytes.from_str(plaintext), aad)
+    return HybridEnvelope {
+        kem_alg: kem_alg,
+        classical_alg: classical_alg,
+        nonce_hex: nonce_hex,
+        ciphertext_hex: ct.to_hex()
+    }
+}
+
+// Open a Hybrid AES-256-GCM envelope using the combined classical + PQC shared secret.
+fn open_hybrid_envelope(
+    env: HybridEnvelope,
+    classical_hex: str,
+    pq_hex: str,
+    domain_sep: str
+) -> str {
+    let key_hex = hybrid_combine_secrets(classical_hex, pq_hex, domain_sep)
+    let key_bytes = bytes.from_hex(key_hex)
+    let nonce_bytes = bytes.from_hex(env.nonce_hex)
+    let ct_bytes = bytes.from_hex(env.ciphertext_hex)
+    let aad = bytes.from_str(env.kem_alg + "|" + env.classical_alg + "|" + domain_sep)
+    let pt = crypto.aes_gcm_decrypt(key_bytes, nonce_bytes, ct_bytes, aad)
+    return match pt {
+        Some(b) => b.to_str(),
+        None => ""
+    }
+}

@@ -282,6 +282,14 @@
       "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/webview/mora.toml",
       "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/webview/src/webview.mr",
       "description": "Lightweight desktop WebView C-ABI FFI bindings and HTML shell helpers."
+    },
+    {
+      "name": "mora-pqc",
+      "version": "0.6.0",
+      "path": "packages/pqc",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/pqc/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/pqc/src/pqc.mr",
+      "description": "Post-Quantum Cryptography (NIST FIPS 203 ML-KEM & FIPS 204 ML-DSA liboqs C-ABI FFI + hybrid AES-256-GCM envelope)."
     }
   ],
   "compiler": {
