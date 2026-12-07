@@ -196,15 +196,25 @@ Di Windows (`x86_64` PowerShell, otomatis menambahkan lokasi ke User `PATH`):
 irm https://raw.githubusercontent.com/MuaraAI/Mora/main/install.ps1 | iex
 ```
 
-Tersedia juga installer GUI Windows (`mora-0.4.0-setup-x86_64.exe`), paket `.deb` (`amd64` atau `arm64`), paket `pacman` Arch/CachyOS (`.pkg.tar.zst`), dan arsip `.tar.gz` di halaman [GitHub Releases](https://github.com/MuaraAI/Mora/releases) (rincian lengkap di [`packaging/README_ID.md`](packaging/README_ID.md)). Catatan: arsip rilis kini ikut menyertakan `mora`, `mora-rt`, dan `mora-rt-slim`.
+Tersedia juga installer GUI Windows (`mora-0.5.0-setup-x86_64.exe`), paket `.deb` (`amd64` atau `arm64`), paket `pacman` Arch/CachyOS (`.pkg.tar.zst`), dan arsip `.tar.gz` di halaman [GitHub Releases](https://github.com/MuaraAI/Mora/releases) (rincian lengkap di [`packaging/README_ID.md`](packaging/README_ID.md)). Catatan: arsip rilis kini ikut menyertakan `mora`, `mora-rt`, dan `mora-rt-slim`.
 
 ### Build dari Source
 
-Membutuhkan Rust (serta opsional `cc`/`gcc`/`clang` untuk `--native`/`--shared` dan `python3` untuk `py.*`):
+**Self-Hosting Zero-Rust (`morac`, Direkomendasikan):** cukup memakai kompiler C99 (`cc`/`gcc`/`clang`/`cl`) dan binary `morac` (atau `mora` Stage 0) yang sudah terpasang:
+
+```bash
+# Rebuild cepat morac tanpa Rust (~11 detik, MORA_OPT=-O0 -> ~/.mora/bin/morac)
+./scripts/build-morac.sh
+
+# Bootstrap 3-tahap deterministik fixed-point + seluruh 13 suite tes kompiler & paket
+./scripts/bootstrap-morac.sh
+```
+
+**Toolchain Rust Stage 0 (Opsional - khusus runner bundel `mora-rt`, `--vm`, dan `mora lsp`):**
 
 ```bash
 cargo build --release --bin mora --bin mora-rt
-# Opsional runtime ramping 1.60 MiB tanpa reqwest TLS maupun rusqlite:
+# Opsional runtime ramping 1.20 MiB tanpa reqwest TLS maupun rusqlite:
 # cargo build --release --no-default-features --bin mora-rt
 ```
 
@@ -348,7 +358,8 @@ Seluruh panduan tersedia dalam Bahasa Indonesia (`*_ID.md`) dan Bahasa Inggris. 
 | Native AOT, GPU, VM & C FFI | [docs/native-aot-and-vm_ID.md](docs/native-aot-and-vm_ID.md) | [docs/native-aot-and-vm.md](docs/native-aot-and-vm.md) | Mora IR, fusi GPU (`--gpu`), Arena Planner O(1), `--vm`, `--native`, `--shared`, `extern fn` |
 | CLI, Diagnostik & LSP | [docs/cli-and-diagnostics_ID.md](docs/cli-and-diagnostics_ID.md) | [docs/cli-and-diagnostics.md](docs/cli-and-diagnostics.md) | Flag (`--gpu`, `--emit-gpu`), `--json`, `--trace`, `E0101`–`E0501`, LSP 3.17 |
 | Benchmark & Metodologi | [docs/benchmarks_ID.md](docs/benchmarks_ID.md) | [docs/benchmarks.md](docs/benchmarks.md) | Laporan Suite 1 Agent, Suite 2 Compute (+ Vulkan GPU), & Suite 3 MCP Server |
-| Cakupan v0.2 & Roadmap | [docs/roadmap_ID.md](docs/roadmap_ID.md) | [docs/roadmap.md](docs/roadmap.md) | Fase 1-3 selesai, Fase 4 (Tahap 0.1-0.2b), batasan jujur & rencana berikutnya |
+| Cakupan & Roadmap | [docs/roadmap_ID.md](docs/roadmap_ID.md) | [docs/roadmap.md](docs/roadmap.md) | Fase 6-7 (`v0.5`-`v0.6`), `morac` self-hosting, dan 5 pilar runtime modular |
+| Stabilitas Bahasa | [docs/stability_ID.md](docs/stability_ID.md) | [docs/stability.md](docs/stability.md) | Pembekuan sintaks inti (`v0.5+` -> `v1.0.0`) & kontrak kompatibilitas |
 | Integrasi Editor | [editors/README_ID.md](editors/README_ID.md) | [editors/README.md](editors/README.md) | VS Code, Antigravity, Zed, FluxCode, Neovim, Helix, Sublime, Emacs |
 | Sistem Desain Visual | [DESIGN_ID.md](DESIGN_ID.md) | [DESIGN.md](DESIGN.md) | Palet Graphite & Vermilion, token WCAG 2.1, geometri logo G1 |
 
