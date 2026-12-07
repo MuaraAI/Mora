@@ -757,6 +757,95 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             }
             return Ok(MType::TBytes)
         }
+        if method == "read_u8" || method == "read_u16_le" || method == "read_u16_be" || method == "read_u32_le" || method == "read_u32_be" || method == "read_u64_le" || method == "read_u64_be" {
+            if args.len() != 2 {
+                return Err("bytes." + method + " expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TI64))?
+            if a0 != MType::TBytes || a1 != MType::TI64 {
+                return Err("bytes." + method + " expects (Bytes, i64)")
+            }
+            return Ok(MType::TI64)
+        }
+        if method == "read_f32_le" || method == "read_f32_be" {
+            if args.len() != 2 {
+                return Err("bytes." + method + " expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TI64))?
+            if a0 != MType::TBytes || a1 != MType::TI64 {
+                return Err("bytes." + method + " expects (Bytes, i64)")
+            }
+            return Ok(MType::TF32)
+        }
+        if method == "read_leb128" {
+            if args.len() != 2 {
+                return Err("bytes.read_leb128 expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TI64))?
+            if a0 != MType::TBytes || a1 != MType::TI64 {
+                return Err("bytes.read_leb128 expects (Bytes, i64)")
+            }
+            let li: list[MType] = [MType::TI64]
+            return Ok(MType::TList(li))
+        }
+        if method == "write_u16_le" || method == "write_u16_be" || method == "write_u32_le" || method == "write_u32_be" || method == "write_u64_le" || method == "write_u64_be" {
+            if args.len() != 1 {
+                return Err("bytes." + method + " expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+            if a0 != MType::TI64 {
+                return Err("bytes." + method + " expects i64")
+            }
+            return Ok(MType::TBytes)
+        }
+        if method == "write_f32_le" || method == "write_f32_be" {
+            if args.len() != 1 {
+                return Err("bytes." + method + " expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TF32))?
+            if a0 != MType::TF32 {
+                return Err("bytes." + method + " expects f32")
+            }
+            return Ok(MType::TBytes)
+        }
+        if method == "patch" {
+            if args.len() != 3 {
+                return Err("bytes.patch expects 3 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TI64))?
+            let a2 = c_check_expr(ctx, args[2], Some(MType::TBytes))?
+            if a0 != MType::TBytes || a1 != MType::TI64 || a2 != MType::TBytes {
+                return Err("bytes.patch expects (Bytes, i64, Bytes)")
+            }
+            return Ok(MType::TBytes)
+        }
+    }
+    if ns == "path" {
+        if method == "join" || method == "relative" {
+            if args.len() != 2 {
+                return Err("path." + method + " expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            if a0 != MType::TStr || a1 != MType::TStr {
+                return Err("path." + method + " expects (str, str)")
+            }
+            return Ok(MType::TStr)
+        }
+        if method == "dirname" || method == "basename" || method == "extension" || method == "normalize" || method == "canonicalize" {
+            if args.len() != 1 {
+                return Err("path." + method + " expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("path." + method + " expects str")
+            }
+            return Ok(MType::TStr)
+        }
     }
     if ns == "str" {
         if method == "split" {

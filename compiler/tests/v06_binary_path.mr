@@ -1,0 +1,111 @@
+test "bytes endian-aware read and write roundtrips" {
+    let u16le = bytes.write_u16_le(0x1234)
+    assert_eq(u16le.len(), 2)
+    assert_eq(bytes.read_u8(u16le, 0), 0x34)
+    assert_eq(bytes.read_u8(u16le, 1), 0x12)
+    assert_eq(bytes.read_u16_le(u16le, 0), 0x1234)
+
+    let u16be = bytes.write_u16_be(0x1234)
+    assert_eq(bytes.read_u8(u16be, 0), 0x12)
+    assert_eq(bytes.read_u8(u16be, 1), 0x34)
+    assert_eq(bytes.read_u16_be(u16be, 0), 0x1234)
+
+    let u32le = bytes.write_u32_le(0x01020304)
+    assert_eq(u32le.len(), 4)
+    assert_eq(bytes.read_u32_le(u32le, 0), 0x01020304)
+    assert_eq(bytes.read_u8(u32le, 0), 0x04)
+
+    let u32be = bytes.write_u32_be(0x01020304)
+    assert_eq(bytes.read_u32_be(u32be, 0), 0x01020304)
+    assert_eq(bytes.read_u8(u32be, 0), 0x01)
+
+    let u64le = bytes.write_u64_le(0x0102030405060708)
+    assert_eq(u64le.len(), 8)
+    assert_eq(bytes.read_u64_le(u64le, 0), 0x0102030405060708)
+    assert_eq(bytes.read_u8(u64le, 0), 0x08)
+
+    let u64be = bytes.write_u64_be(0x0102030405060708)
+    assert_eq(bytes.read_u64_be(u64be, 0), 0x0102030405060708)
+    assert_eq(bytes.read_u8(u64be, 0), 0x01)
+
+    let f32le = bytes.write_f32_le(3.5)
+    assert_eq(f32le.len(), 4)
+    assert(bytes.read_f32_le(f32le, 0) == 3.5)
+
+    let f32be = bytes.write_f32_be(-2.25)
+    assert_eq(f32be.len(), 4)
+    assert(bytes.read_f32_be(f32be, 0) == -2.25)
+}
+
+test "bytes read_leb128 and CoW patch" {
+    let leb_data = bytes.from_list([0x00, 0x7F, 0x80, 0x01, 0xAC, 0x02, 0xE5, 0x8E, 0x26])
+    let r0 = bytes.read_leb128(leb_data, 0)
+    assert_eq(r0[0], 0)
+    assert_eq(r0[1], 1)
+
+    let r1 = bytes.read_leb128(leb_data, 1)
+    assert_eq(r1[0], 127)
+    assert_eq(r1[1], 1)
+
+    let r2 = bytes.read_leb128(leb_data, 2)
+    assert_eq(r2[0], 128)
+    assert_eq(r2[1], 2)
+
+    let r3 = bytes.read_leb128(leb_data, 4)
+    assert_eq(r3[0], 300)
+    assert_eq(r3[1], 2)
+
+    let r4 = bytes.read_leb128(leb_data, 6)
+    assert_eq(r4[0], 624485)
+    assert_eq(r4[1], 3)
+
+    let orig = bytes.from_list([1, 2, 3, 4, 5])
+    let repl = bytes.from_list([99, 100])
+    let patched = bytes.patch(orig, 2, repl)
+    assert_eq(bytes.read_u8(orig, 2), 3)
+    assert_eq(bytes.read_u8(orig, 3), 4)
+    assert_eq(bytes.read_u8(patched, 0), 1)
+    assert_eq(bytes.read_u8(patched, 2), 99)
+    assert_eq(bytes.read_u8(patched, 3), 100)
+    assert_eq(bytes.read_u8(patched, 4), 5)
+}
+
+test "path utilities join dirname basename extension normalize relative canonicalize" {
+    assert_eq(path.join("a", "b"), "a/b")
+    assert_eq(path.join("a/", "b"), "a/b")
+    assert_eq(path.join("", "b"), "b")
+    assert_eq(path.join("a", ""), "a")
+    assert_eq(path.join("a", "/abs/x"), "/abs/x")
+    assert_eq(path.join("/", "etc"), "/etc")
+
+    assert_eq(path.dirname("a/b/c.mr"), "a/b")
+    assert_eq(path.dirname("a/b/"), "a")
+    assert_eq(path.dirname("/a"), "/")
+    assert_eq(path.dirname("/"), "/")
+    assert_eq(path.dirname("foo.mr"), ".")
+
+    assert_eq(path.basename("a/b/c.mr"), "c.mr")
+    assert_eq(path.basename("a/b/"), "b")
+    assert_eq(path.basename("/"), "/")
+    assert_eq(path.basename("foo.mr"), "foo.mr")
+
+    assert_eq(path.extension("a/b.tar.gz"), "gz")
+    assert_eq(path.extension(".gitignore"), "")
+    assert_eq(path.extension("a.b/c"), "")
+    assert_eq(path.extension("main.mr"), "mr")
+
+    assert_eq(path.normalize("a/./b/../c//d/"), "a/c/d")
+    assert_eq(path.normalize("/a/../../b"), "/b")
+    assert_eq(path.normalize("../../a"), "../../a")
+    assert_eq(path.normalize(""), ".")
+    assert_eq(path.normalize("a\\b\\c"), "a/b/c")
+
+    assert_eq(path.relative("/a/b/c", "/a/d/e"), "../../d/e")
+    assert_eq(path.relative("a/b", "a/b"), ".")
+    assert_eq(path.relative("/a/b", "/a/b/c/d"), "c/d")
+
+    let c_dot = path.canonicalize(".")
+    assert(c_dot.len() > 0)
+    let c_main = path.canonicalize("compiler/src/../src/main.mr")
+    assert(str.ends_with(c_main, "compiler/src/main.mr"))
+}
