@@ -11,21 +11,21 @@
   <line x1="40" y1="98" x2="1160" y2="98" stroke="#2A2F37" stroke-width="1"/>
   <g transform="translate(40 116)">
     <rect width="265" height="80" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
-    <text x="18" y="34" fill="#F2643D" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="24" font-weight="700">6.03 ms</text>
-    <text x="18" y="54" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600">IDE MCP Cold Start</text>
-    <text x="18" y="70" fill="#A1A7B0" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">8.4x faster vs Bun · 18.8x vs Python</text>
+    <text x="18" y="34" fill="#F2643D" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="24" font-weight="700">3.21 ms</text>
+    <text x="18" y="54" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600">IDE MCP Cold Start (--native)</text>
+    <text x="18" y="70" fill="#A1A7B0" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">15.8x faster vs Bun · 35.3x vs Python</text>
   </g>
   <g transform="translate(325 116)">
     <rect width="265" height="80" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
-    <text x="18" y="34" fill="#F2F0EC" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="24" font-weight="700">24.93 ms</text>
+    <text x="18" y="34" fill="#F2F0EC" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="24" font-weight="700">5.52 ms</text>
     <text x="18" y="54" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600">33-Message Vector Session</text>
     <text x="18" y="70" fill="#A1A7B0" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">20 SQLite saves + 10 Top-K searches</text>
   </g>
   <g transform="translate(610 116)">
     <rect width="265" height="80" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
-    <text x="18" y="34" fill="#F2F0EC" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="24" font-weight="700">6.4 MiB</text>
+    <text x="18" y="34" fill="#F2F0EC" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="24" font-weight="700">3.4 MiB</text>
     <text x="18" y="54" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600">Cold Start Peak RSS</text>
-    <text x="18" y="70" fill="#A1A7B0" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">Bundle 4.45 MB (SQLite included)</text>
+    <text x="18" y="70" fill="#A1A7B0" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11">Native 1.38 MB (SQLite included)</text>
   </g>
   <g transform="translate(895 116)">
     <rect width="265" height="80" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
@@ -36,9 +36,9 @@
   <rect x="40" y="220" width="545" height="350" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
   <text x="64" y="252" fill="#F2F0EC" font-family="'Space Grotesk', 'Inter', 'DejaVu Sans', sans-serif" font-size="15.5" font-weight="700">Scenario A: IDE MCP Cold-Start (initialize + tools/list)</text>
   <text x="64" y="271" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="11.5">Average ms across 5 runs (lower is better)</text>
-  <text x="64" y="310" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12" font-weight="500">Mora bundle</text>
-  <rect x="185" y="298" width="8" height="16" rx="3" fill="#E5481F"/>
-  <text x="203" y="310" fill="#F2643D" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="600">6.03 ms</text>
+  <text x="64" y="310" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12" font-weight="500">Mora --native</text>
+  <rect x="185" y="298" width="6" height="16" rx="3" fill="#E5481F"/>
+  <text x="203" y="310" fill="#F2643D" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="600">3.21 ms</text>
   <text x="64" y="342" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12" font-weight="500">Mora run</text>
   <rect x="185" y="330" width="8" height="16" rx="3" fill="#F2643D"/>
   <text x="203" y="342" fill="#F2643D" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="600">6.89 ms</text>
@@ -63,9 +63,9 @@
   <rect x="615" y="220" width="545" height="350" rx="6" fill="#16191D" stroke="#2A2F37" stroke-width="1"/>
   <text x="639" y="252" fill="#F2F0EC" font-family="'Space Grotesk', 'Inter', 'DejaVu Sans', sans-serif" font-size="15.5" font-weight="700">Scenario B: Full Session (20 Saves + 10 Cosine Top-K)</text>
   <text x="639" y="271" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="11.5">33 JSON-RPC messages · Average ms across 5 runs</text>
-  <text x="639" y="310" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12" font-weight="500">Mora bundle</text>
-  <rect x="760" y="298" width="21" height="16" rx="3" fill="#E5481F"/>
-  <text x="791" y="310" fill="#F2643D" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="600">24.93 ms</text>
+  <text x="639" y="310" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12" font-weight="500">Mora --native</text>
+  <rect x="760" y="298" width="7" height="16" rx="3" fill="#E5481F"/>
+  <text x="777" y="310" fill="#F2643D" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="600">5.52 ms</text>
   <text x="639" y="342" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12" font-weight="500">Mora run</text>
   <rect x="760" y="330" width="27" height="16" rx="3" fill="#F2643D"/>
   <text x="797" y="342" fill="#F2643D" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="600">32.94 ms</text>

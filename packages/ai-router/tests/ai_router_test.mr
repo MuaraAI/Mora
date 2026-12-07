@@ -136,3 +136,43 @@ test "fail-open tool output compression preserves head/tail and never expands" {
     // Disabled returns original
     assert_eq(compress_tool_output(raw, 4, false), raw)
 }
+
+test "call_chat enforces budget guard and no_eligible_model fail-fast" {
+    let catalog = sample_catalog()
+    let policy = RoutePolicy {
+        name: "chat",
+        primary_alias: "fast-primary",
+        fallback_aliases: ["smart-fallback"],
+        max_attempts: 2,
+        base_backoff_ms: 100,
+        timeout_ms: 1000,
+        require_tools: true,
+        require_structured: false,
+        require_streaming: false,
+        require_embeddings: false
+    }
+    let over_budget = BudgetGuard {
+        daily_limit_usd: 1.0,
+        spent_usd: 1.5,
+        total_prompt_tokens: 0,
+        total_completion_tokens: 0,
+        total_requests: 1
+    }
+    var circuits: list[CircuitState] = []
+    let r1 = call_chat(catalog, policy, circuits, over_budget, "{}", 1000)
+    assert(!r1.ok)
+    assert_eq(r1.error_category, "budget_exceeded")
+    assert_eq(r1.attempts, 0)
+
+    let ok_budget = BudgetGuard {
+        daily_limit_usd: 10.0,
+        spent_usd: 0.0,
+        total_prompt_tokens: 0,
+        total_completion_tokens: 0,
+        total_requests: 0
+    }
+    let empty_cat: list[ModelEntry] = []
+    let r2 = call_chat(empty_cat, policy, circuits, ok_budget, "{}", 1000)
+    assert(!r2.ok)
+    assert_eq(r2.error_category, "no_eligible_model")
+}
