@@ -13,14 +13,14 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - llms.json: Machine-readable JSON index of repository URLs, raw endpoints, skills, docs, official packages, and diagnostic codes.
 - SKILL.md: Complete English MVP language reference for AI coding agents (syntax, shape rules, builtins, examples, common mistakes; `<= 400` lines).
 - DESIGN.md / DESIGN_ID.md: Brand & visual design system (Graphite & Vermilion palette, 64x64 G1-tangent flowing ribbon M, typography, anti-slop rules).
-- README.md / README_ID.md: Project overview (`v0.6.1`, Apache-2.0), AI-First General-Purpose Systems, CLI/Daemon & Production Backend positioning, execution modes, installation, CLI showcase, and verified benchmarks.
+- README.md / README_ID.md: Project overview (`v0.6.2`, Apache-2.0), AI-First General-Purpose Systems, CLI/Daemon & Production Backend positioning, execution modes, installation, CLI showcase, and verified benchmarks.
 - LICENSE: Apache License 2.0.
 - NOTICE: MuaraAI copyright notice.
 - TRADEMARK.md: MuaraAI & Mora trademark policy.
 - CONTRIBUTING.md: Contribution and coding guidelines.
 - CODE_OF_CONDUCT.md / CODE_OF_CONDUCT_ID.md: Contributor Covenant v2.1 community standards.
 - SECURITY.md / SECURITY_ID.md: Private vulnerability reporting via GitHub Security Advisories and secret hygiene.
-- CHANGELOG.md / CHANGELOG_ID.md: Keep a Changelog release notes (`v0.1.0` through `v0.6.1`).
+- CHANGELOG.md / CHANGELOG_ID.md: Keep a Changelog release notes (`v0.1.0` through `v0.6.2`).
 - install.sh: One-line POSIX installer for Linux & macOS (`x86_64` & `ARM64`) with SHA-256 verification.
 - install.ps1: One-line PowerShell installer for Windows (`x86_64`) with SHA-256 verification and PATH registration.
 - packaging/README.md / packaging/README_ID.md: Multi-platform packaging scripts (`.deb`, Arch `pacman` `.pkg.tar.zst`, AUR `PKGBUILD`, Inno Setup `.exe`, Homebrew tap).

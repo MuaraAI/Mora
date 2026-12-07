@@ -10,6 +10,16 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ---
 
+## [0.6.2] - 2026-12-07
+
+### Added
+- **Cryptography & Web3 Foundation (PRs #102-#103):** Added pure-Rust and pure-C99 RFC 7748 X25519 (`crypto.x25519_keypair`, `crypto.x25519_dh`), Ethereum Keccak-256 (`crypto.keccak256` with `0x01` domain padding), and `packages/web3` (`mora-web3` for ERC-20 ABI selectors, EIP-55 checksums, ABI word encoding, RLP, and EVM JSON-RPC 2.0).
+- **Scalar Math Stdlib (`math.*`, PR #106):** Added `math.{pi, e, sin, cos, tan, asin, acos, atan, atan2, sqrt, pow, floor, ceil, round, abs, exp, ln, min, max, clamp}` across Checker, Interpreter, IR, Native C99 AOT (`<math.h>` + autograd `MoraAgF32`), and LSP.
+- **Formal Verification & 17-Role AI Agent Packages (PRs #104-#105):** Added `packages/verify` (`mora-verify` Lean 4 & Z3 orchestrator with `sorry`/`admit` detection and repair prompts) and `packages/agent` (`mora-agent` 17-role orchestrator, dependency planner, executor, judge with human escalation, advisor council, and budget guardrails).
+- **Phase 8 Roadmap (PR #101):** Added Phase 8.1-8.5 (`docs/roadmap.md`) covering freestanding bare-metal C99, hardware MMIO/atomics/inline-asm, 5-OS targets (Linux/Windows/macOS/Android/iOS), multi-OS kernel personalities, and 3D graphics/CAD/DCC foundations.
+
+---
+
 ## [0.6.1] - 2026-12-07
 
 ### Added
