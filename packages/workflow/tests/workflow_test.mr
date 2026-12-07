@@ -1,0 +1,85 @@
+import "../src/workflow.mr"
+
+test "workflow idempotent enqueue DAG ordering retry and crash recovery" {
+    let store = path.join(fs.temp_dir(), "mora_wf_test_" + str(os.pid()) + ".json")
+    if fs.exists(store) {
+        fs.remove(store)
+    }
+
+    var eng = match workflow_open(store) {
+        Ok(e) => e
+        Err(_) => WorkflowEngine { store_path: "", next_seq: 1, jobs: [] }
+    }
+
+    let a1 = eng.enqueue("fetch", "{\"url\":\"https://mora.dev\"}", 2, 100, 1000, "req-1", [])
+    let a2 = eng.enqueue("fetch", "{\"url\":\"https://mora.dev\"}", 2, 100, 1000, "req-1", [])
+    assert_eq(a1, a2)
+
+    let b1 = eng.enqueue("index", "{\"doc\":1}", 2, 100, 1000, "", [a1])
+    assert(b1 != a1)
+
+    let c1 = match eng.claim_next(1000) {
+        Some(j) => j.id
+        None => ""
+    }
+    assert_eq(c1, a1)
+
+    let none_before_done = match eng.claim_next(1000) {
+        Some(j) => j.id
+        None => ""
+    }
+    assert_eq(none_before_done, "")
+
+    let fail_res = match eng.fail(a1, "timeout", 1000) {
+        Ok(s) => s
+        Err(_) => ""
+    }
+    assert_eq(fail_res, "retrying")
+
+    let too_early = match eng.claim_next(1050) {
+        Some(j) => j.id
+        None => ""
+    }
+    assert_eq(too_early, "")
+
+    let retry_claim = match eng.claim_next(1100) {
+        Some(j) => j.id
+        None => ""
+    }
+    assert_eq(retry_claim, a1)
+
+    let _ok_done = eng.complete(a1, "fetched-ok")
+
+    let b_claim = match eng.claim_next(1100) {
+        Some(j) => j.id
+        None => ""
+    }
+    assert_eq(b_claim, b1)
+
+    var crashed = match workflow_open(store) {
+        Ok(e) => e
+        Err(_) => WorkflowEngine { store_path: "", next_seq: 1, jobs: [] }
+    }
+    let rec_cnt = crashed.recover_stale_running(2000)
+    assert_eq(rec_cnt, 1)
+
+    let b_reclaim = match crashed.claim_next(2000) {
+        Some(j) => j.id
+        None => ""
+    }
+    assert_eq(b_reclaim, b1)
+
+    let dead_res = match crashed.fail(b1, "fatal", 2000) {
+        Ok(s) => s
+        Err(_) => ""
+    }
+    assert_eq(dead_res, "dead")
+    assert_eq(crashed.dead_letters().len(), 1)
+
+    let st = crashed.stats()
+    assert_eq(st.get("done", 0), 1)
+    assert_eq(st.get("dead", 0), 1)
+    assert_eq(st.get("total", 0), 2)
+
+    fs.remove(store)
+}

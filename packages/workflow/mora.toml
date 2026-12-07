@@ -1,0 +1,4 @@
+[package]
+name = "mora-workflow"
+version = "0.6.0"
+entry = "src/workflow.mr"
