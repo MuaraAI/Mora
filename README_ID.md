@@ -345,6 +345,17 @@ Beban kerja: server MCP stdio JSON-RPC 2.0 berbasis persistensi WAL SQLite nyata
 | `python` (stdlib `sqlite3`) | 166 / 190 | Runtime Python 3.14 | 113.40 ms | 14,552 KiB | 132.17 ms | 14,860 KiB |
 | `node_ts` (`node:sqlite`) | 211 / 224 | Runtime Node v26 | 312.81 ms | 80,616 KiB | 327.96 ms | 82,672 KiB |
 
+### 4. Server HTTP + SQLite CRUD Konkurensi Tinggi (4 Target)
+
+Beban kerja: 16 worker keep-alive konkuren x 200 HTTP/1.1 request (total `3,200` request ke `GET /health`, `POST /items`, `GET /items`, `GET /items/count`) dengan persistensi SQLite WAL (`0` error di seluruh target). Harness & kode: [examples/compare/http_crud/bench_http_crud.py](examples/compare/http_crud/bench_http_crud.py) dan [examples/compare/http_crud/results.json](examples/compare/http_crud/results.json).
+
+| Target | Binary | Cold Start | Idle RSS | Peak RSS | Req/sec | p50 (ms) | p99 (ms) | Error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`mora_native_lto`** (`mora build --native --lto`) | **1.18 MiB** (`1,240,368 B`) | 31.41 ms | **3,812 KiB** | 8,676 KiB | 3,719.7 | 3.401 | 14.503 | 0 |
+| `go_release` (`net/http` + CGo `libsqlite3`) | 6.36 MiB (`6,673,624 B`) | 38.12 ms | 10,636 KiB | 16,780 KiB | 3,569.9 | 3.503 | 15.786 | 0 |
+| `rust_release` (`TcpListener` + `rusqlite` LTO) | 1.36 MiB (`1,422,240 B`) | **10.24 ms** | 3,956 KiB | **4,576 KiB** | 4,161.6 | 3.210 | **11.289** | 0 |
+| `bun_compile` (`Bun.serve` + `bun:sqlite`) | 104.15 MiB (`109,209,776 B`) | 15.22 ms | 47,364 KiB | 59,676 KiB | **4,282.7** | **3.087** | 11.634 | 0 |
+
 ## Pusat Dokumentasi
 
 Seluruh panduan tersedia dalam Bahasa Indonesia (`*_ID.md`) dan Bahasa Inggris. File Agent Skills (`SKILL.md`, `skills/*/SKILL.md`) tetap berbahasa Inggris agar konsisten dibaca berbagai model AI.
