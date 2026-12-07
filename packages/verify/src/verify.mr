@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/verify: AI Formal Verification Orchestrator (Lean 4 & Z3)
+// Inspired by generate -> verify -> repair loops for formal proofs and contracts.
+
+schema VerifyResult {
+    ok: bool
+    has_sorry: bool
+    exit_code: i64
+    diagnostics: str
+}
+
+// Detect incomplete proof placeholders (`sorry` or `admit`) in Lean 4 source.
+fn has_incomplete_proof(src: str) -> bool {
+    let lines = str.split(src, "\n")
+    for line in lines {
+        let t = str.trim(line)
+        if str.starts_with(t, "--") {
+            continue
+        }
+        if t == "sorry" || str.contains(t, " sorry") || str.contains(t, "sorry ") || str.contains(t, ":= sorry") {
+            return true
+        }
+        if t == "admit" || str.contains(t, " admit") || str.contains(t, "admit ") {
+            return true
+        }
+    }
+    return false
+}
+
+// Extract compiler/solver error lines from Lean 4 or Z3 output.
+fn extract_error_lines(output: str) -> list[str] {
+    var errs: list[str] = []
+    for line in str.split(output, "\n") {
+        let t = str.trim(line)
+        if str.contains(t, "error:") || str.contains(t, "unknown") || str.contains(t, "(error ") {
+            errs.push(t)
+        }
+    }
+    return errs
+}
+
+// Verify a Lean 4 file via `lean <path>` and reject incomplete `sorry`/`admit` proofs.
+fn verify_lean_file(path: str) -> VerifyResult {
+    let src = fs.read(path)
+    let incomplete = has_incomplete_proof(src)
+    if incomplete {
+        return VerifyResult {
+            ok: false,
+            has_sorry: true,
+            exit_code: 1,
+            diagnostics: "proof contains incomplete 'sorry' or 'admit' placeholder",
+        }
+    }
+    let res: ProcResult = proc.run("lean", [path], {})
+    let diag = str.trim(res.stderr + "\n" + res.stdout)
+    return VerifyResult {
+        ok: res.status == 0,
+        has_sorry: false,
+        exit_code: res.status,
+        diagnostics: diag,
+    }
+}
+
+// Verify an SMT-LIB2 file via `z3 <path>`.
+fn verify_smt2_file(path: str) -> VerifyResult {
+    let res: ProcResult = proc.run("z3", [path], {})
+    let diag = str.trim(res.stdout + "\n" + res.stderr)
+    return VerifyResult {
+        ok: res.status == 0 && !str.contains(diag, "(error "),
+        has_sorry: false,
+        exit_code: res.status,
+        diagnostics: diag,
+    }
+}
+
+// Build a deterministic repair prompt for an AI agent when verification fails.
+fn build_repair_prompt(theorem_name: str, prev_code: str, diagnostics: str) -> str {
+    return "Formal verification failed for theorem '" + theorem_name + "'.\n" +
+        "Verifier diagnostics:\n" + diagnostics + "\n\n" +
+        "Previous proof:\n" + prev_code + "\n\n" +
+        "Return a complete, kernel-checked proof without 'sorry' or 'admit'."
+}
