@@ -332,3 +332,118 @@ fn compress_tool_output(raw: str, max_lines: i64, enabled: bool) -> str {
     }
     return out
 }
+
+schema ChatResponse {
+    ok: bool
+    status: i64
+    body: str
+    selected_alias: str
+    provider: str
+    model_id: str
+    attempts: i64
+    error_category: str
+}
+
+// End-to-end chat completion execution wrapper with budget guard,
+// capability-aware candidate selection, bounded retries, and fail-fast on 401/403/400.
+fn call_chat(
+    catalog: list[ModelEntry],
+    policy: RoutePolicy,
+    circuits: list[CircuitState],
+    guard: BudgetGuard,
+    payload_json: str,
+    now_ms: i64
+) -> ChatResponse {
+    if !budget_allows(guard) {
+        return ChatResponse {
+            ok: false,
+            status: 402,
+            body: "daily budget exceeded",
+            selected_alias: "",
+            provider: "",
+            model_id: "",
+            attempts: 0,
+            error_category: "budget_exceeded"
+        }
+    }
+    let candidates = select_candidates(catalog, policy, circuits, now_ms)
+    if len(candidates) == 0 {
+        return ChatResponse {
+            ok: false,
+            status: 503,
+            body: "no eligible model candidates",
+            selected_alias: "",
+            provider: "",
+            model_id: "",
+            attempts: 0,
+            error_category: "no_eligible_model"
+        }
+    }
+    var attempts = 0
+    var max_att = policy.max_attempts
+    if max_att <= 0 {
+        max_att = 1
+    }
+    var last_status = 500
+    var last_body = ""
+    var last_cat = "unknown"
+    var last_alias = ""
+    var last_prov = ""
+    var last_model = ""
+    for entry in candidates {
+        if attempts >= max_att {
+            break
+        }
+        attempts = attempts + 1
+        last_alias = entry.alias
+        last_prov = entry.provider
+        last_model = entry.model_id
+        let api_key = env.get_or(entry.api_key_env, "")
+        let hdrs: map[str, str] = {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + api_key
+        }
+        let opts: map[str, str] = {
+            "timeout_ms": str(policy.timeout_ms)
+        }
+        let resp = http.request_ex("POST", entry.base_url + "/chat/completions", hdrs, payload_json, opts)
+        if resp.status >= 200 && resp.status < 300 {
+            return ChatResponse {
+                ok: true,
+                status: resp.status,
+                body: resp.body,
+                selected_alias: entry.alias,
+                provider: entry.provider,
+                model_id: entry.model_id,
+                attempts: attempts,
+                error_category: ""
+            }
+        }
+        let err = classify_llm_error(resp.status, resp.body, 0)
+        last_status = resp.status
+        last_body = resp.body
+        last_cat = err.category
+        if !err.allow_fallback {
+            return ChatResponse {
+                ok: false,
+                status: last_status,
+                body: last_body,
+                selected_alias: last_alias,
+                provider: last_prov,
+                model_id: last_model,
+                attempts: attempts,
+                error_category: last_cat
+            }
+        }
+    }
+    return ChatResponse {
+        ok: false,
+        status: last_status,
+        body: last_body,
+        selected_alias: last_alias,
+        provider: last_prov,
+        model_id: last_model,
+        attempts: attempts,
+        error_category: last_cat
+    }
+}

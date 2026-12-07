@@ -74,8 +74,8 @@
 
     <text x="20" y="84" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">Mora --native</text>
     <rect x="148" y="71" width="268" height="16" rx="3" fill="#1F2329"/>
-    <rect x="148" y="71" width="88" height="16" rx="3" fill="#E5481F"/>
-    <text x="530" y="84" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="700">356.56 ms</text>
+    <rect x="148" y="71" width="43" height="16" rx="3" fill="#E5481F"/>
+    <text x="530" y="84" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="700">175.06 ms</text>
 
     <text x="20" y="128" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">Mojo 1.2 (1T)</text>
     <rect x="148" y="115" width="268" height="16" rx="3" fill="#1F2329"/>
@@ -84,8 +84,8 @@
 
     <text x="20" y="172" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">Mora --native 1T</text>
     <rect x="148" y="159" width="268" height="16" rx="3" fill="#1F2329"/>
-    <rect x="148" y="159" width="104" height="16" rx="3" fill="#F2643D"/>
-    <text x="530" y="172" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="600">422.65 ms</text>
+    <rect x="148" y="159" width="38" height="16" rx="3" fill="#F2643D"/>
+    <text x="530" y="172" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="600">155.32 ms</text>
 
     <text x="20" y="216" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500">NumPy (BLAS)</text>
     <rect x="148" y="203" width="268" height="16" rx="3" fill="#1F2329"/>
@@ -109,8 +109,8 @@
 
     <text x="20" y="70" fill="#F2F0EC" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora --native</text>
     <rect x="140" y="59" width="268" height="13" rx="3" fill="#1F2329"/>
-    <rect x="140" y="59" width="8" height="13" rx="2" fill="#E5481F"/>
-    <text x="530" y="70" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">356.56 ms</text>
+    <rect x="140" y="59" width="4" height="13" rx="2" fill="#E5481F"/>
+    <text x="530" y="70" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700">175.06 ms</text>
 
     <text x="20" y="100" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mojo 1.2 (1T)</text>
     <rect x="140" y="89" width="268" height="13" rx="3" fill="#1F2329"/>
@@ -119,8 +119,8 @@
 
     <text x="20" y="130" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora 1T</text>
     <rect x="140" y="119" width="268" height="13" rx="3" fill="#1F2329"/>
-    <rect x="140" y="119" width="10" height="13" rx="2" fill="#F2643D"/>
-    <text x="530" y="130" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">422.65 ms</text>
+    <rect x="140" y="119" width="4" height="13" rx="2" fill="#F2643D"/>
+    <text x="530" y="130" fill="#F2643D" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">155.32 ms</text>
 
     <text x="20" y="160" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">NumPy (BLAS)</text>
     <rect x="140" y="149" width="268" height="13" rx="3" fill="#1F2329"/>
@@ -144,8 +144,8 @@
 
     <text x="20" y="280" fill="#A1A7B0" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="500">Mora --vm</text>
     <rect x="140" y="269" width="268" height="13" rx="3" fill="#1F2329"/>
-    <rect x="140" y="269" width="268" height="13" rx="3" fill="#64748B"/>
-    <text x="530" y="280" fill="#A1A7B0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">11,571.36 ms</text>
+    <rect x="140" y="269" width="10" height="13" rx="3" fill="#64748B"/>
+    <text x="530" y="280" fill="#A1A7B0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5">433.72 ms</text>
 
     <text x="20" y="305" fill="#848B96" font-family="'Inter', 'DejaVu Sans', sans-serif" font-size="11.5">AOT native eliminates Julia TTFP (9.0x) and Python runtime overhead (10.5x)</text>
   </g>
