@@ -1079,7 +1079,9 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::HttpClientRequest { .. }
                 | IrInstr::BytesOp { .. }
                 | IrInstr::BytesSet { .. }
-                | IrInstr::BytesMutOp { .. } => {
+                | IrInstr::BytesMutOp { .. }
+                | IrInstr::MakeClosure { .. }
+                | IrInstr::CallClosure { .. } => {
                     return Err(RuntimeError::new(
                         "runtime",
                         "operasi konkurensi/IPC/HTTP client/Bytes tidak didukung di VM tensor sinkron",

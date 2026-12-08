@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use crate::ast::{
-    AssignTarget, Block, DimAnn, ElseBranch, Expr, ExprKind, Item, MatchArmBody, MatchPattern,
-    Program, SelectSource, SelfKind, Stmt, TypeAnn,
+    AssignTarget, Block, DimAnn, ElseBranch, Expr, ExprKind, Item, LambdaBody, MatchArmBody,
+    MatchPattern, Program, SelectSource, SelfKind, Stmt, TypeAnn,
 };
 use crate::span::Span;
 
@@ -258,6 +258,10 @@ fn walk_expr_for_index(
                 scopes.pop();
             }
         }
+        ExprKind::Lambda { body, .. } => match body {
+            LambdaBody::Expr(e) => walk_expr_for_index(e, scopes, out),
+            LambdaBody::Block(b) => walk_block_for_index(b, scopes, out),
+        },
     }
 }
 

@@ -5414,3 +5414,73 @@ fn main() {
         nat_out
     );
 }
+
+#[test]
+fn p73_closures_parity() {
+    let dir = std::env::temp_dir().join("mora_p73_closures");
+    let _ = fs::create_dir_all(&dir);
+    let mr = dir.join("p73.mr");
+    let bin = dir.join(if cfg!(windows) { "p73_bin.exe" } else { "p73_bin" });
+
+    fs::write(
+        &mr,
+        r#"fn square(n: i64) -> i64 {
+    return n * n
+}
+
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 {
+    return f(x)
+}
+
+fn main() {
+    let add = |a: i64, b: i64| -> i64 { return a + b }
+    let r1 = add(10, 5)
+    let r2 = apply(|x| x * 2, 21)
+    let factor = 10
+    let mul = |x: i64| x * factor
+    let r3 = apply(mul, 4)
+    let zero = || 7
+    let r4 = zero()
+    let r5 = apply(square, 5)
+    let r6 = (|x: i64| x + 3)(4)
+    print(str(r1) + "|" + str(r2) + "|" + str(r3) + "|" + str(r4) + "|" + str(r5) + "|" + str(r6))
+}
+"#,
+    )
+    .unwrap();
+
+    let interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr)
+        .output()
+        .unwrap();
+    assert!(
+        interp.status.success(),
+        "p73 interpreter failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "p73 native build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let nat = Command::new(&bin).output().unwrap();
+    assert!(
+        nat.status.success(),
+        "p73 native run failed: {}",
+        String::from_utf8_lossy(&nat.stderr)
+    );
+
+    let expected = "15|42|40|7|25|7\n";
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&nat.stdout), expected);
+}

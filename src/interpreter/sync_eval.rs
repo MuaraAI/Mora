@@ -288,6 +288,7 @@ fn expr_is_sync_with(
         | ExprKind::StrLit(_)
         | ExprKind::Ident(_)
         | ExprKind::TypeArg(_) => true,
+        ExprKind::Lambda { .. } => false,
         ExprKind::ListLit(items) => items
             .iter()
             .all(|e| expr_is_sync_with(e, fn_is_sync, method_to_impl_keys, shared)),
@@ -857,6 +858,8 @@ pub(super) fn eval_expr_sync(
                 Ok(v.clone())
             } else if name == "None" {
                 Ok(Value::Option(None))
+            } else if shared.fn_decls.contains_key(name) {
+                Ok(Value::FnRef(name.clone()))
             } else {
                 Err(
                     RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", name))
@@ -982,6 +985,11 @@ pub(super) fn eval_expr_sync(
             apply_try_op(val, env, expr.span)
         }
         ExprKind::Call { callee, args, .. } => eval_call_sync(shared, callee, args, env, expr.span),
+        ExprKind::Lambda { params, body, .. } => Ok(Value::Closure {
+            params: params.iter().map(|p| p.name.clone()).collect(),
+            body: body.clone(),
+            env: Rc::new(env.vars.clone()),
+        }),
         ExprKind::Spawn(_) | ExprKind::Select { .. } => unreachable!("async expr in sync_eval"),
     }
 }
@@ -1184,10 +1192,23 @@ fn eval_call_sync(
         };
     }
 
+    if let ExprKind::Ident(fn_name) = &callee.kind {
+        if let Some(callable) = env.get(fn_name).cloned() {
+            let mut arg_vals = Vec::with_capacity(args.len());
+            for arg in args {
+                arg_vals.push(eval_expr_sync(shared, arg, env)?);
+            }
+            return call_value_sync(shared, callable, arg_vals, span);
+        }
+    }
+
     let ExprKind::Ident(fn_name) = &callee.kind else {
-        return Err(
-            RuntimeError::new("runtime", "target pemanggilan tidak valid").with_span(span),
-        );
+        let callable = eval_expr_sync(shared, callee, env)?;
+        let mut arg_vals = Vec::with_capacity(args.len());
+        for arg in args {
+            arg_vals.push(eval_expr_sync(shared, arg, env)?);
+        }
+        return call_value_sync(shared, callable, arg_vals, span);
     };
 
     let mut arg_vals = Vec::with_capacity(args.len());
@@ -1199,6 +1220,51 @@ fn eval_call_sync(
         return eval_builtin_sync(shared, fn_name, arg_vals, span);
     }
     call_user_fn_sync(shared, fn_name, arg_vals, span)
+}
+
+pub(super) fn call_value_sync(
+    shared: &Rc<SharedState>,
+    callable: Value,
+    args: Vec<Value>,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    match callable {
+        Value::FnRef(name) => call_user_fn_sync(shared, &name, args, span),
+        Value::Closure { params, body, env: captured } => {
+            if params.len() != args.len() {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!(
+                        "closure mengharapkan {} argumen, ditemukan {}",
+                        params.len(),
+                        args.len()
+                    ),
+                )
+                .with_span(span));
+            }
+            let mut cenv = Env::new();
+            for (k, v) in captured.iter() {
+                cenv.define(k, v.clone());
+            }
+            cenv.push_scope();
+            for (p, a) in params.iter().zip(args) {
+                cenv.define(p, a);
+            }
+            match &body {
+                LambdaBody::Expr(e) => eval_expr_sync(shared, e, &mut cenv),
+                LambdaBody::Block(blk) => match eval_block_sync(shared, blk, &mut cenv)? {
+                    Flow::Return(v) => Ok(v),
+                    Flow::Normal => Ok(Value::Void),
+                    Flow::Break | Flow::Continue => Err(RuntimeError::new(
+                        "runtime",
+                        "break/continue tidak valid di luar loop",
+                    )
+                    .with_span(span)),
+                },
+            }
+        }
+        _ => Err(RuntimeError::new("runtime", "nilai bukan fungsi/closure").with_span(span)),
+    }
 }
 
 fn eval_match_outcome_sync(

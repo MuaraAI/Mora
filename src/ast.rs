@@ -179,6 +179,11 @@ pub enum TypeAnn {
     Mutex(Box<TypeAnn>, Span),
     Tensor(Vec<DimAnn>, Span),
     Generic(String, Vec<TypeAnn>, Span),
+    Fn {
+        params: Vec<TypeAnn>,
+        ret: Option<Box<TypeAnn>>,
+        span: Span,
+    },
     Named(String, Span),
 }
 
@@ -212,6 +217,7 @@ impl TypeAnn {
             | TypeAnn::Mutex(_, s)
             | TypeAnn::Tensor(_, s)
             | TypeAnn::Generic(_, _, s)
+            | TypeAnn::Fn { span: s, .. }
             | TypeAnn::Named(_, s) => *s,
         }
     }
@@ -408,6 +414,24 @@ pub enum ExprKind {
     Select {
         arms: Vec<SelectArm>,
     },
+    Lambda {
+        params: Vec<LambdaParam>,
+        ret_ty: Option<TypeAnn>,
+        body: LambdaBody,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct LambdaParam {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: Option<TypeAnn>,
+}
+
+#[derive(Debug, Clone)]
+pub enum LambdaBody {
+    Expr(Box<Expr>),
+    Block(Block),
 }
 
 #[derive(Debug, Clone)]

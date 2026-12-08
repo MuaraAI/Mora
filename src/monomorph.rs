@@ -883,6 +883,14 @@ pub fn mangle_type_ann(ty: &TypeAnn) -> String {
         TypeAnn::Mutex(inner, _) => format!("Mutex_{}", mangle_type_ann(inner)),
         TypeAnn::Tensor(_, _) => "Tensor".to_string(),
         TypeAnn::Generic(name, args, _) => mangle_generic(name, args),
+        TypeAnn::Fn { params, ret, .. } => {
+            let ps: Vec<String> = params.iter().map(mangle_type_ann).collect();
+            let r = ret
+                .as_ref()
+                .map(|t| mangle_type_ann(t))
+                .unwrap_or_else(|| "void".to_string());
+            format!("fn_{}_{}", ps.join("_"), r)
+        }
         TypeAnn::Named(name, _) => name.clone(),
     }
 }

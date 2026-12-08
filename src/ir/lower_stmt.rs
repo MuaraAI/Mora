@@ -273,6 +273,14 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 let d = dims.iter().map(dim_ann_to_dim).collect();
                 Type::Tensor(d)
             }
+            TypeAnn::Fn { params, ret, .. } => {
+                let ps = params.iter().map(|p| self.resolve_type_ann(p)).collect();
+                let r = ret
+                    .as_ref()
+                    .map(|t| self.resolve_type_ann(t))
+                    .unwrap_or(Type::Void);
+                Type::Fn(ps, Box::new(r))
+            }
             TypeAnn::Generic(_, _, _) => Type::Void,
         }
     }

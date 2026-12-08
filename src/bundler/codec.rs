@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use crate::ast::{
     impl_method_key, AssignTarget, BinaryOp, Block, DimAnn, DimOp, ElseBranch, EnumDecl,
     EnumVariant, Expr, ExprKind, ExternFnDecl, FnDecl, ImplDecl, ImplMethod, ImportDecl, Item,
-    MatchArm, MatchArmBody, MatchPattern, Param, Program, SchemaDecl, SchemaField, SelectArm,
-    SelectSource, SelfKind, Stmt, TestDecl, TypeAnn, UnaryOp,
+    LambdaBody, LambdaParam, MatchArm, MatchArmBody, MatchPattern, Param, Program, SchemaDecl,
+    SchemaField, SelectArm, SelectSource, SelfKind, Stmt, TestDecl, TypeAnn, UnaryOp,
 };
 use crate::checker::{CheckedProgram, EnumDef, FnSig, SchemaDef};
 use crate::hybrid::{HybridExportDesc, HybridNativeArtifact, HybridValKind};
@@ -229,6 +229,14 @@ impl Encoder {
             Type::WsListener => self.write_u8(28),
             Type::WsConn => self.write_u8(29),
             Type::F64 => self.write_u8(30),
+            Type::Fn(params, ret) => {
+                self.write_u8(31);
+                self.write_usize(params.len());
+                for p in params {
+                    self.write_type(p)?;
+                }
+                self.write_type(ret)?;
+            }
         }
         Ok(())
     }
@@ -393,6 +401,21 @@ impl Encoder {
             TypeAnn::F64(sp) => {
                 self.write_u8(27);
                 self.write_span(*sp);
+            }
+            TypeAnn::Fn { params, ret, span } => {
+                self.write_u8(28);
+                self.write_usize(params.len());
+                for p in params {
+                    self.write_type_ann(p)?;
+                }
+                match ret {
+                    Some(r) => {
+                        self.write_bool(true);
+                        self.write_type_ann(r)?;
+                    }
+                    None => self.write_bool(false),
+                }
+                self.write_span(*span);
             }
         }
         Ok(())
@@ -761,6 +784,42 @@ impl Encoder {
                     }
                     self.write_arm_body(&arm.body)?;
                     self.write_span(arm.span);
+                }
+            }
+            ExprKind::Lambda {
+                params,
+                ret_ty,
+                body,
+            } => {
+                self.write_u8(19);
+                self.write_usize(params.len());
+                for p in params {
+                    self.write_str(&p.name)?;
+                    self.write_span(p.name_span);
+                    match &p.ty {
+                        Some(t) => {
+                            self.write_bool(true);
+                            self.write_type_ann(t)?;
+                        }
+                        None => self.write_bool(false),
+                    }
+                }
+                match ret_ty {
+                    Some(r) => {
+                        self.write_bool(true);
+                        self.write_type_ann(r)?;
+                    }
+                    None => self.write_bool(false),
+                }
+                match body {
+                    LambdaBody::Expr(e) => {
+                        self.write_u8(0);
+                        self.write_expr(e)?;
+                    }
+                    LambdaBody::Block(b) => {
+                        self.write_u8(1);
+                        self.write_block(b)?;
+                    }
                 }
             }
         }
@@ -1206,6 +1265,15 @@ impl<'a> Decoder<'a> {
             28 => Ok(Type::WsListener),
             29 => Ok(Type::WsConn),
             30 => Ok(Type::F64),
+            31 => {
+                let count = self.read_count()?;
+                let mut params = Vec::with_capacity(count.min(256));
+                for _ in 0..count {
+                    params.push(self.read_type(depth + 1)?);
+                }
+                let ret = Box::new(self.read_type(depth + 1)?);
+                Ok(Type::Fn(params, ret))
+            }
             tag => Err(format!("tag Type bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1299,6 +1367,20 @@ impl<'a> Decoder<'a> {
                 Ok(TypeAnn::Generic(name, args, self.read_span()?))
             }
             27 => Ok(TypeAnn::F64(self.read_span()?)),
+            28 => {
+                let count = self.read_count()?;
+                let mut params = Vec::with_capacity(count.min(256));
+                for _ in 0..count {
+                    params.push(self.read_type_ann(depth + 1)?);
+                }
+                let ret = if self.read_bool()? {
+                    Some(Box::new(self.read_type_ann(depth + 1)?))
+                } else {
+                    None
+                };
+                let span = self.read_span()?;
+                Ok(TypeAnn::Fn { params, ret, span })
+            }
             tag => Err(format!("tag TypeAnn bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1609,6 +1691,39 @@ impl<'a> Decoder<'a> {
                     });
                 }
                 ExprKind::Select { arms }
+            }
+            19 => {
+                let count = self.read_count()?;
+                let mut params = Vec::with_capacity(count.min(256));
+                for _ in 0..count {
+                    let name = self.read_str()?;
+                    let name_span = self.read_span()?;
+                    let ty = if self.read_bool()? {
+                        Some(self.read_type_ann(depth + 1)?)
+                    } else {
+                        None
+                    };
+                    params.push(LambdaParam {
+                        name,
+                        name_span,
+                        ty,
+                    });
+                }
+                let ret_ty = if self.read_bool()? {
+                    Some(self.read_type_ann(depth + 1)?)
+                } else {
+                    None
+                };
+                let body = match self.read_u8()? {
+                    0 => LambdaBody::Expr(Box::new(self.read_expr(depth + 1)?)),
+                    1 => LambdaBody::Block(self.read_block(depth + 1)?),
+                    tag => return Err(format!("tag LambdaBody bundle V2 tidak valid: {}", tag)),
+                };
+                ExprKind::Lambda {
+                    params,
+                    ret_ty,
+                    body,
+                }
             }
             tag => return Err(format!("tag ExprKind bundle V2 tidak valid: {}", tag)),
         };

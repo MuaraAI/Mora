@@ -42,6 +42,7 @@ pub(super) fn c_type_mode(ty: &IrType, uses_autograd: bool) -> String {
         IrType::WsConn => "MoraWsConn *".to_string(),
         IrType::ChildProc => "MoraChildProc *".to_string(),
         IrType::Bytes => "MoraBytes".to_string(),
+        IrType::Fn(_, _) => "MoraClosure".to_string(),
     }
 }
 
@@ -55,6 +56,7 @@ pub(super) fn c_zero_init_mode(ty: &IrType, uses_autograd: bool) -> &'static str
         IrType::F32 => if uses_autograd { "{0.0f, -1, 0u}" } else { "0.0f" },
         IrType::F64 => "0.0",
         IrType::Bool => "false",
+        IrType::Fn(_, _) => "{NULL, NULL}",
         IrType::Str => "\"\"",
         IrType::Void => "",
         IrType::Ptr
@@ -357,6 +359,12 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::FfiCallback { dst, .. } => {
                 types[dst.0] = IrType::Ptr;
             }
+            IrInstr::MakeClosure { dst, fn_ty, .. } => {
+                types[dst.0] = fn_ty.clone();
+            }
+            IrInstr::CallClosure { dst, ret_ty, .. } => {
+                types[dst.0] = ret_ty.clone();
+            }
             IrInstr::HttpQueryParam { dst, .. } => {
                 types[dst.0] = IrType::Option(Box::new(IrType::Str));
             }
@@ -559,6 +567,10 @@ pub(super) fn ir_type_mangle(ty: &IrType) -> String {
         IrType::WsConn => "ws_conn".to_string(),
         IrType::ChildProc => "child_proc".to_string(),
         IrType::Bytes => "bytes".to_string(),
+        IrType::Fn(ps, r) => {
+            let p_str: Vec<String> = ps.iter().map(ir_type_mangle).collect();
+            format!("FN_{}_R_{}_E", p_str.join("_"), ir_type_mangle(r))
+        }
     }
 }
 

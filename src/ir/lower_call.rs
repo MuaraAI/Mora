@@ -3123,7 +3123,53 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             return (self.alloc_reg(), Type::Void);
         }
 
+        if let ExprKind::Ident(fn_name) = &callee.kind {
+            if let Some(info) = self.lookup_var(fn_name) {
+                if let Type::Fn(param_tys, ret_ty) = info.semantic_ty.clone() {
+                    let callee_r = self.alloc_reg();
+                    self.instrs.push(IrInstr::LoadVar {
+                        dst: callee_r,
+                        var: info.id,
+                        ty: info.ir_ty,
+                    });
+                    let mut arg_regs = Vec::with_capacity(args.len());
+                    for (arg, pty) in args.iter().zip(param_tys.iter()) {
+                        let (ar, aty) = self.lower_expr_expected(arg, Some(pty));
+                        let air = self.parent.type_to_ir(&aty, arg.span);
+                        arg_regs.push((ar, air));
+                    }
+                    let ret_ir = self.parent.type_to_ir(&ret_ty, span);
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::CallClosure {
+                        dst,
+                        callee: callee_r,
+                        args: arg_regs,
+                        ret_ty: ret_ir,
+                    });
+                    return (dst, *ret_ty);
+                }
+            }
+        }
+
         let ExprKind::Ident(fn_name) = &callee.kind else {
+            let (callee_r, callee_ty) = self.lower_expr(callee);
+            if let Type::Fn(param_tys, ret_ty) = callee_ty {
+                let mut arg_regs = Vec::with_capacity(args.len());
+                for (arg, pty) in args.iter().zip(param_tys.iter()) {
+                    let (ar, aty) = self.lower_expr_expected(arg, Some(pty));
+                    let air = self.parent.type_to_ir(&aty, arg.span);
+                    arg_regs.push((ar, air));
+                }
+                let ret_ir = self.parent.type_to_ir(&ret_ty, span);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::CallClosure {
+                    dst,
+                    callee: callee_r,
+                    args: arg_regs,
+                    ret_ty: ret_ir,
+                });
+                return (dst, *ret_ty);
+            }
             self.parent.unsupported(span, "pemanggilan ekspresi dinamis");
             return (self.alloc_reg(), Type::Void);
         };

@@ -315,6 +315,12 @@ pub enum Value {
     UdpSocket(UdpSocketHandle),
     WsListener(WsListenerHandle),
     WsConn(WsConnHandle),
+    Closure {
+        params: Vec<String>,
+        body: crate::ast::LambdaBody,
+        env: Rc<Vec<(String, Value)>>,
+    },
+    FnRef(String),
     Ptr(usize),
     Task(TaskHandle),
     Void,
@@ -340,6 +346,8 @@ impl fmt::Debug for Value {
             Value::Tensor(t) => write!(f, "Tensor({:?})", t.shape),
             Value::Schema { name, fields } => write!(f, "{}({:?})", name, fields),
             Value::Option(opt) => write!(f, "Option({:?})", opt),
+            Value::Closure { .. } => write!(f, "<closure>"),
+            Value::FnRef(name) => write!(f, "<fn {}>", name),
             Value::Result(res) => write!(f, "Result({:?})", res),
             Value::Enum {
                 enum_name,
@@ -386,6 +394,8 @@ impl fmt::Display for Value {
             Value::Bool(v) => write!(f, "{}", v),
             Value::Str(s) => write!(f, "{}", s),
             Value::Bytes(b) => write!(f, "Bytes({})", b.len()),
+            Value::Closure { .. } => write!(f, "<closure>"),
+            Value::FnRef(name) => write!(f, "<fn {}>", name),
             Value::List(xs) => {
                 write!(f, "[")?;
                 for (i, item) in xs.iter().enumerate() {
@@ -522,6 +532,7 @@ impl PartialEq for Value {
             (Value::List(a), Value::List(b)) => a == b,
             (Value::Map(a), Value::Map(b)) => a == b,
             (Value::Tensor(a), Value::Tensor(b)) => a == b,
+            (Value::FnRef(a), Value::FnRef(b)) => a == b,
             (
                 Value::Schema {
                     name: na,
