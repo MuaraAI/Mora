@@ -183,6 +183,10 @@ Target gap yang teridentifikasi untuk membangun aplikasi kelas `agent-reach`, `t
 4. **Editor Native & Viewer Kelas GPUI (kelas `FluxCode`):**
    - `fs.watch` (inotify / ReadDirectoryChangesW / FSEvents), OS clipboard, dan native file dialog.
    - Binding FFI `packages/wgpu` / `packages/imgui` / text-shaping + `Tree-sitter` berpasangan dengan `packages/ui-layout` untuk UI native GPU 120fps dan incremental syntax highlighting.
+5. **Security Recon & Inspeksi Jaringan Terotorisasi (kelas `Claude-BugHunter`):**
+   - Raw TLS stream `net.tls_connect` dengan inspeksi sertifikat X.509, SNI, dan ALPN untuk uji protokol kustom / HTTP smuggling.
+   - Resolver DNS stdlib `net.dns_lookup` (`A`, `AAAA`, `CNAME`, `TXT`, `MX`, `NS`) untuk verifikasi subdomain/SPF/DMARC/SSRF.
+   - Opsi `follow_redirects: false` serta proxy (`http`/`socks5`) pada `http.request_ex` untuk routing Burp/mitmproxy dan inspeksi header `301`/`302` mentah.
 
 ---
 
