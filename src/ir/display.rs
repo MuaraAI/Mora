@@ -801,6 +801,31 @@ impl fmt::Display for IrInstr {
                     region
                 )
             }
+            IrInstr::MakeClosure {
+                dst,
+                fn_name,
+                captures,
+                ..
+            } => {
+                let cs: Vec<String> = captures.iter().map(|(r, _)| r.to_string()).collect();
+                write!(f, "{} = MAKE_CLOSURE {}({})", dst, fn_name, cs.join(", "))
+            }
+            IrInstr::CallClosure {
+                dst,
+                callee,
+                args,
+                ret_ty,
+            } => {
+                let a: Vec<String> = args.iter().map(|(r, _)| r.to_string()).collect();
+                write!(
+                    f,
+                    "{} = CALL_CLOSURE {}({}) -> {}",
+                    dst,
+                    callee,
+                    a.join(", "),
+                    ret_ty
+                )
+            }
             IrInstr::CallMutSelf {
                 dst,
                 func,

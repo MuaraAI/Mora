@@ -62,6 +62,79 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     (r, info.semantic_ty)
                 } else if name == "None" {
                     self.lower_option_none(expr.span, expected)
+                } else if let Some(sig) = self.parent.checked.functions.get(name).cloned() {
+                    let wrap_id = self.parent.thunk_counter;
+                    self.parent.thunk_counter += 1;
+                    let wrap_name = format!("__mora_fn_wrap_{}_{}", name, wrap_id);
+                    let fn_sem_ty = Type::Fn(
+                        sig.params.iter().map(|(_, t)| t.clone()).collect(),
+                        Box::new(sig.return_type.clone()),
+                    );
+                    let fn_ir_ty = self.parent.type_to_ir(&fn_sem_ty, expr.span);
+                    let mut w_low = FnLowerer {
+                        parent: self.parent,
+                        next_reg: 0,
+                        next_var: 0,
+                        next_label: 0,
+                        next_loop: 0,
+                        locals: Vec::new(),
+                        scopes: vec![HashMap::new()],
+                        defer_scopes: Vec::new(),
+                        loop_stack: Vec::new(),
+                        instrs: Vec::new(),
+                        sig_syms: HashMap::new(),
+                        ret_sem_ty: sig.return_type.clone(),
+                        reg_is_shape_list: HashSet::new(),
+                        impl_target: self.impl_target.clone(),
+                    };
+                    let mut w_params = Vec::with_capacity(sig.params.len());
+                    let mut call_args = Vec::with_capacity(sig.params.len());
+                    for (idx, (_, pty)) in sig.params.iter().enumerate() {
+                        let pir = w_low.parent.type_to_ir(pty, expr.span);
+                        let pvid = w_low.alloc_var(&format!("_p{}", idx), pir.clone(), pty.clone());
+                        w_params.push((pvid, pir.clone()));
+                        let pr = w_low.alloc_reg();
+                        w_low.instrs.push(IrInstr::LoadVar {
+                            dst: pr,
+                            var: pvid,
+                            ty: pir.clone(),
+                        });
+                        call_args.push((pr, pir));
+                    }
+                    let ret_ir = w_low.parent.type_to_ir(&sig.return_type, expr.span);
+                    let call_dst = w_low.alloc_reg();
+                    w_low.instrs.push(IrInstr::Call {
+                        dst: call_dst,
+                        func: name.clone(),
+                        args: call_args,
+                        ret_ty: ret_ir.clone(),
+                        region: ArenaRegion::Frame,
+                    });
+                    if ret_ir == IrType::Void {
+                        w_low.instrs.push(IrInstr::Return(None));
+                    } else {
+                        w_low.instrs.push(IrInstr::Return(Some((call_dst, ret_ir.clone()))));
+                    }
+                    let wrap_fn = IrFn {
+                        name: wrap_name.clone(),
+                        mut_self: false,
+                        params: w_params,
+                        locals: w_low.locals,
+                        ret_ty: ret_ir,
+                        instrs: w_low.instrs,
+                        num_regs: w_low.next_reg,
+                        is_closure: true,
+                        closure_captures: Vec::new(),
+                    };
+                    self.parent.extra_fns.push(wrap_fn);
+                    let dst = self.alloc_reg();
+                    self.instrs.push(IrInstr::MakeClosure {
+                        dst,
+                        fn_name: wrap_name,
+                        captures: Vec::new(),
+                        fn_ty: fn_ir_ty,
+                    });
+                    (dst, fn_sem_ty)
                 } else {
                     (self.alloc_reg(), Type::Void)
                 }
@@ -169,6 +242,11 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 self.lower_match(scrutinee, arms, expr.span, expected)
             }
             ExprKind::Select { arms } => self.lower_select(arms, expr.span, expected),
+            ExprKind::Lambda {
+                params,
+                ret_ty,
+                body,
+            } => self.lower_lambda(params, ret_ty.as_ref(), body, expr.span, expected),
             ExprKind::TryOp(inner) => self.lower_try_op(inner, expr.span, expected),
             ExprKind::StructLit { name, fields, .. } => {
                 let target_name = self.resolve_target_name(name).to_string();
@@ -1282,6 +1360,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             ret_ty: ret_ir.clone(),
             instrs: thunk_low.instrs,
             num_regs: thunk_low.next_reg,
+            is_closure: false,
+            closure_captures: Vec::new(),
         };
         self.parent.extra_fns.push(thunk_fn);
 
@@ -1537,6 +1617,323 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             (dst, sem_ty)
         } else {
             (self.alloc_reg(), Type::Void)
+        }
+    }
+
+    fn lower_lambda(
+        &mut self,
+        params: &[LambdaParam],
+        ret_ty_ann: Option<&TypeAnn>,
+        body: &LambdaBody,
+        span: Span,
+        expected: Option<&Type>,
+    ) -> (Reg, Type) {
+        let (exp_params, exp_ret) = match expected {
+            Some(Type::Fn(ps, r)) => (Some(ps.as_slice()), Some(r.as_ref())),
+            _ => (None, None),
+        };
+        let mut param_sem_tys = Vec::with_capacity(params.len());
+        for (i, p) in params.iter().enumerate() {
+            let pty = if let Some(ann) = &p.ty {
+                self.resolve_type_ann(ann)
+            } else if let Some(ep) = exp_params {
+                ep.get(i).cloned().unwrap_or(Type::Void)
+            } else {
+                Type::Void
+            };
+            param_sem_tys.push(pty);
+        }
+        let explicit_ret = ret_ty_ann
+            .map(|a| self.resolve_type_ann(a))
+            .or_else(|| exp_ret.cloned());
+
+        let mut bound: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+        let mut free_names: Vec<String> = Vec::new();
+        let mut seen_free: HashSet<String> = HashSet::new();
+        match body {
+            LambdaBody::Expr(e) => {
+                collect_free_vars_expr(e, &mut bound, &mut seen_free, &mut free_names);
+            }
+            LambdaBody::Block(b) => {
+                collect_free_vars_block(b, &mut bound, &mut seen_free, &mut free_names);
+            }
+        }
+
+        let mut cap_regs = Vec::new();
+        let mut cap_infos = Vec::new();
+        for fname in free_names {
+            if let Some(info) = self.lookup_var(&fname) {
+                let r = self.alloc_reg();
+                self.instrs.push(IrInstr::LoadVar {
+                    dst: r,
+                    var: info.id,
+                    ty: info.ir_ty.clone(),
+                });
+                cap_regs.push((r, info.ir_ty.clone()));
+                cap_infos.push((fname, info.ir_ty, info.semantic_ty));
+            }
+        }
+
+        let lam_id = self.parent.thunk_counter;
+        self.parent.thunk_counter += 1;
+        let lam_name = format!("__mora_lambda_{}", lam_id);
+
+        let mut lam_low = FnLowerer {
+            parent: self.parent,
+            next_reg: 0,
+            next_var: 0,
+            next_label: 0,
+            next_loop: 0,
+            locals: Vec::new(),
+            scopes: vec![HashMap::new()],
+            defer_scopes: Vec::new(),
+            loop_stack: Vec::new(),
+            instrs: Vec::new(),
+            sig_syms: HashMap::new(),
+            ret_sem_ty: explicit_ret.clone().unwrap_or(Type::Void),
+            reg_is_shape_list: HashSet::new(),
+            impl_target: self.impl_target.clone(),
+        };
+
+        let mut closure_captures = Vec::with_capacity(cap_infos.len());
+        for (cname, cir_ty, csem_ty) in cap_infos {
+            let vid = lam_low.alloc_var(&cname, cir_ty.clone(), csem_ty);
+            closure_captures.push((vid, cir_ty));
+        }
+
+        let mut ir_params = Vec::with_capacity(params.len());
+        let mut param_ir_tys = Vec::with_capacity(params.len());
+        for (p, psem) in params.iter().zip(param_sem_tys.iter()) {
+            let pir = lam_low.parent.type_to_ir(psem, p.name_span);
+            let vid = lam_low.alloc_var(&p.name, pir.clone(), psem.clone());
+            ir_params.push((vid, pir.clone()));
+            param_ir_tys.push(pir);
+        }
+
+        let actual_ret_sem = match body {
+            LambdaBody::Expr(e) => {
+                let (res_r, r_sem) = lam_low.lower_expr_expected(e, explicit_ret.as_ref());
+                let r_ir = lam_low.parent.type_to_ir(&r_sem, e.span);
+                if r_ir == IrType::Void {
+                    lam_low.instrs.push(IrInstr::Return(None));
+                } else {
+                    lam_low.instrs.push(IrInstr::Return(Some((res_r, r_ir))));
+                }
+                r_sem
+            }
+            LambdaBody::Block(b) => {
+                let r_sem = explicit_ret.unwrap_or(Type::Void);
+                lam_low.ret_sem_ty = r_sem.clone();
+                lam_low.lower_block(b, false);
+                r_sem
+            }
+        };
+
+        let ret_ir = lam_low.parent.type_to_ir(&actual_ret_sem, span);
+        let lam_fn = IrFn {
+            name: lam_name.clone(),
+            mut_self: false,
+            params: ir_params,
+            locals: lam_low.locals,
+            ret_ty: ret_ir.clone(),
+            instrs: lam_low.instrs,
+            num_regs: lam_low.next_reg,
+            is_closure: true,
+            closure_captures,
+        };
+        self.parent.extra_fns.push(lam_fn);
+
+        let fn_sem_ty = Type::Fn(param_sem_tys, Box::new(actual_ret_sem));
+        let fn_ir_ty = IrType::Fn(param_ir_tys, Box::new(ret_ir));
+        let dst = self.alloc_reg();
+        self.instrs.push(IrInstr::MakeClosure {
+            dst,
+            fn_name: lam_name,
+            captures: cap_regs,
+            fn_ty: fn_ir_ty,
+        });
+        (dst, fn_sem_ty)
+    }
+}
+
+fn collect_free_vars_block(
+    block: &Block,
+    bound: &mut HashSet<String>,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<String>,
+) {
+    let mut local_added = Vec::new();
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                collect_free_vars_expr(value, bound, seen, out);
+                if bound.insert(name.clone()) {
+                    local_added.push(name.clone());
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                match target {
+                    AssignTarget::Var { .. } => {}
+                    AssignTarget::Index { object, index, .. } => {
+                        collect_free_vars_expr(object, bound, seen, out);
+                        collect_free_vars_expr(index, bound, seen, out);
+                    }
+                    AssignTarget::Field { object, .. } => {
+                        collect_free_vars_expr(object, bound, seen, out);
+                    }
+                }
+                collect_free_vars_expr(value, bound, seen, out);
+            }
+            Stmt::ExprStmt(e, _) => collect_free_vars_expr(e, bound, seen, out),
+            Stmt::Return(Some(e), _) => collect_free_vars_expr(e, bound, seen, out),
+            Stmt::Return(None, _) | Stmt::Break(_) | Stmt::Continue(_) => {}
+            Stmt::If {
+                cond,
+                then_block,
+                else_branch,
+                ..
+            } => {
+                collect_free_vars_expr(cond, bound, seen, out);
+                collect_free_vars_block(then_block, bound, seen, out);
+                if let Some(eb) = else_branch {
+                    match eb {
+                        ElseBranch::Block(b) => collect_free_vars_block(b, bound, seen, out),
+                        ElseBranch::If(s) => {
+                            let tmp = Block {
+                                stmts: vec![(**s).clone()],
+                                span: Span::new(0, 0, 1, 1),
+                            };
+                            collect_free_vars_block(&tmp, bound, seen, out);
+                        }
+                    }
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_free_vars_expr(cond, bound, seen, out);
+                collect_free_vars_block(body, bound, seen, out);
+            }
+            Stmt::ForIn {
+                var, iter, body, ..
+            } => {
+                collect_free_vars_expr(iter, bound, seen, out);
+                let inserted = bound.insert(var.clone());
+                collect_free_vars_block(body, bound, seen, out);
+                if inserted {
+                    bound.remove(var);
+                }
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                collect_free_vars_expr(start, bound, seen, out);
+                collect_free_vars_expr(end, bound, seen, out);
+                let inserted = bound.insert(var.clone());
+                collect_free_vars_block(body, bound, seen, out);
+                if inserted {
+                    bound.remove(var);
+                }
+            }
+            Stmt::Defer { body, .. } => collect_free_vars_block(body, bound, seen, out),
+            Stmt::TryCatch {
+                try_block,
+                catch_var,
+                catch_block,
+                ..
+            } => {
+                collect_free_vars_block(try_block, bound, seen, out);
+                let inserted = bound.insert(catch_var.clone());
+                collect_free_vars_block(catch_block, bound, seen, out);
+                if inserted {
+                    bound.remove(catch_var);
+                }
+            }
+        }
+    }
+    for name in local_added {
+        bound.remove(&name);
+    }
+}
+
+fn collect_free_vars_expr(
+    expr: &Expr,
+    bound: &mut HashSet<String>,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<String>,
+) {
+    match &expr.kind {
+        ExprKind::IntLit(_)
+        | ExprKind::FloatLit(_)
+        | ExprKind::BoolLit(_)
+        | ExprKind::StrLit(_)
+        | ExprKind::TypeArg(_) => {}
+        ExprKind::Ident(name) => {
+            if !bound.contains(name) && seen.insert(name.clone()) {
+                out.push(name.clone());
+            }
+        }
+        ExprKind::ListLit(items) => {
+            for i in items {
+                collect_free_vars_expr(i, bound, seen, out);
+            }
+        }
+        ExprKind::MapLit(entries) => {
+            for (k, v) in entries {
+                collect_free_vars_expr(k, bound, seen, out);
+                collect_free_vars_expr(v, bound, seen, out);
+            }
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for (_, _, e) in fields {
+                collect_free_vars_expr(e, bound, seen, out);
+            }
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Field { object: e, .. }
+        | ExprKind::TryOp(e)
+        | ExprKind::Spawn(e) => collect_free_vars_expr(e, bound, seen, out),
+        ExprKind::Binary { left, right, .. } | ExprKind::Index { object: left, index: right } => {
+            collect_free_vars_expr(left, bound, seen, out);
+            collect_free_vars_expr(right, bound, seen, out);
+        }
+        ExprKind::Call { callee, args, .. } => {
+            collect_free_vars_expr(callee, bound, seen, out);
+            for a in args {
+                collect_free_vars_expr(a, bound, seen, out);
+            }
+        }
+        ExprKind::EnumCtor { args, .. } => {
+            for a in args {
+                collect_free_vars_expr(a, bound, seen, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_free_vars_expr(scrutinee, bound, seen, out);
+            for arm in arms {
+                match &arm.body {
+                    MatchArmBody::Expr(e) => collect_free_vars_expr(e, bound, seen, out),
+                    MatchArmBody::Block(b) => collect_free_vars_block(b, bound, seen, out),
+                }
+            }
+        }
+        ExprKind::Select { .. } => {}
+        ExprKind::Lambda { params, body, .. } => {
+            let mut added = Vec::new();
+            for p in params {
+                if bound.insert(p.name.clone()) {
+                    added.push(p.name.clone());
+                }
+            }
+            match body {
+                LambdaBody::Expr(e) => collect_free_vars_expr(e, bound, seen, out),
+                LambdaBody::Block(b) => collect_free_vars_block(b, bound, seen, out),
+            }
+            for n in added {
+                bound.remove(&n);
+            }
         }
     }
 }

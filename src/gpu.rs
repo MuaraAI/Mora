@@ -106,7 +106,9 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
             | IrInstr::LoopStart { .. }
             | IrInstr::LoopEnd { .. }
             | IrInstr::Label(_)
-            | IrInstr::Jump(_) => {}
+            | IrInstr::Jump(_)
+            | IrInstr::MakeClosure { .. }
+            | IrInstr::CallClosure { .. } => {}
             IrInstr::PromoteTensor { src, .. }
             | IrInstr::PromoteStr { src, .. }
             | IrInstr::StoreVar { src, .. }

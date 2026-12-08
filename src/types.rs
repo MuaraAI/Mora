@@ -511,6 +511,7 @@ pub enum Type {
     Mutex(Box<Type>),
     Schema(String),
     Enum(String),
+    Fn(Vec<Type>, Box<Type>),
     Tensor(Vec<Dim>),
     UncheckedTensor { rank: Option<usize>, source: String },
 }
@@ -556,6 +557,10 @@ impl fmt::Display for Type {
             Type::Chan(inner) => write!(f, "chan[{}]", inner),
             Type::Mutex(inner) => write!(f, "Mutex[{}]", inner),
             Type::Schema(name) | Type::Enum(name) => write!(f, "{}", name),
+            Type::Fn(params, ret) => {
+                let parts: Vec<String> = params.iter().map(|p| p.to_string()).collect();
+                write!(f, "fn({}) -> {}", parts.join(", "), ret)
+            }
             Type::Tensor(dims) => {
                 let parts: Vec<String> = dims.iter().map(|d| d.to_string()).collect();
                 write!(f, "f32[{}]", parts.join(", "))

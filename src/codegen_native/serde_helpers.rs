@@ -303,6 +303,9 @@ pub(super) fn emit_sys_type_helpers(
             IrType::Bytes => {
                 let _ = writeln!(out, "    return mora_bytes_eq(a, b);");
             }
+            IrType::Fn(_, _) => {
+                let _ = writeln!(out, "    return a.fn == b.fn && a.env == b.env;");
+            }
         }
         let _ = writeln!(out, "}}\n");
 
@@ -534,6 +537,9 @@ pub(super) fn emit_sys_type_helpers(
                 }
             }
             IrType::Void => {}
+            IrType::Fn(_, _) => {
+                let _ = writeln!(out, "    (void)v; mora_sb_push_str(sb, \"<fn>\");");
+            }
             IrType::Bytes => {
                 let _ = writeln!(
                     out,
@@ -752,6 +758,9 @@ fn emit_json_and_db_helpers(
                 }
                 IrType::Void => {
                     let _ = writeln!(out, "    (void)v; mora_sb_push_str(sb, \"null\");");
+                }
+                IrType::Fn(_, _) => {
+                    let _ = writeln!(out, "    (void)v; mora_sb_push_str(sb, \"\"<fn>\"\");");
                 }
                 IrType::Bytes => {
                     let _ = writeln!(

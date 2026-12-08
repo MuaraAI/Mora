@@ -34,6 +34,9 @@ pub(super) fn emit_fn(
         c_type_mode(&func.ret_ty, uses_autograd),
         super::c_fn_ident(&func.name)
     );
+    if func.is_closure {
+        sig.push_str(", void *_mora_env");
+    }
     for (idx, (vid, pty)) in func.params.iter().enumerate() {
         if idx == 0 && func.mut_self {
             let _ = write!(sig, ", {} *p_{}", c_type_mode(pty, uses_autograd), vid.0);
@@ -46,6 +49,9 @@ pub(super) fn emit_fn(
 
     // Silence unused parameter warnings if a function never allocates
     let _ = writeln!(out, "    (void)pool; (void)depth;");
+    if func.is_closure {
+        let _ = writeln!(out, "    (void)_mora_env;");
+    }
 
     let mut local_tys = BTreeMap::new();
     let param_ids: BTreeSet<usize> = func.params.iter().map(|(v, _)| v.0).collect();
@@ -74,6 +80,15 @@ pub(super) fn emit_fn(
                 var.id.0,
                 c_zero_init_mode(&var.ty, uses_autograd)
             );
+        }
+    }
+
+    // Unpack closure captures from _mora_env
+    if func.is_closure && !func.closure_captures.is_empty() {
+        let env_name = format!("MoraEnv_{}", super::c_fn_ident(&func.name));
+        let _ = writeln!(out, "    {} *_env = ({} *)_mora_env;", env_name, env_name);
+        for (idx, (cvid, _)) in func.closure_captures.iter().enumerate() {
+            let _ = writeln!(out, "    v{} = _env->c{};", cvid.0, idx);
         }
     }
 
@@ -1348,6 +1363,70 @@ pub(super) fn emit_fn(
                     _ => {
                         let _ = writeln!(out, "    r{} = {};", dst.0, call_expr);
                     }
+                }
+            }
+            IrInstr::MakeClosure {
+                dst,
+                fn_name,
+                captures,
+                ..
+            } => {
+                let c_fn = super::c_fn_ident(fn_name);
+                if captures.is_empty() {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = (MoraClosure){{ (void *){}, NULL }};",
+                        dst.0, c_fn
+                    );
+                } else {
+                    let env_name = format!("MoraEnv_{}", c_fn);
+                    let _ = writeln!(
+                        out,
+                        "    {{ {} *_cenv = ({} *)calloc(1, sizeof({}));",
+                        env_name, env_name, env_name
+                    );
+                    for (idx, (cr, _)) in captures.iter().enumerate() {
+                        let _ = writeln!(out, "    _cenv->c{} = r{};", idx, cr.0);
+                    }
+                    let _ = writeln!(
+                        out,
+                        "    r{} = (MoraClosure){{ (void *){}, (void *)_cenv }}; }}",
+                        dst.0, c_fn
+                    );
+                }
+            }
+            IrInstr::CallClosure {
+                dst,
+                callee,
+                args,
+                ret_ty,
+            } => {
+                let mut fn_ptr_params = vec![
+                    "MoraArenaPool *".to_string(),
+                    "size_t".to_string(),
+                    "void *".to_string(),
+                ];
+                let mut call_args = vec![
+                    "pool".to_string(),
+                    "depth + 1".to_string(),
+                    format!("r{}.env", callee.0),
+                ];
+                for (ar, aty) in args {
+                    fn_ptr_params.push(c_type_mode(aty, uses_autograd));
+                    call_args.push(format!("r{}", ar.0));
+                }
+                let ret_c = c_type_mode(ret_ty, uses_autograd);
+                let call_expr = format!(
+                    "(({} (*)({}))r{}.fn)({})",
+                    ret_c,
+                    fn_ptr_params.join(", "),
+                    callee.0,
+                    call_args.join(", ")
+                );
+                if *ret_ty == IrType::Void {
+                    let _ = writeln!(out, "    {};", call_expr);
+                } else {
+                    let _ = writeln!(out, "    r{} = {};", dst.0, call_expr);
                 }
             }
             IrInstr::Print { src, ty } => match ty {
