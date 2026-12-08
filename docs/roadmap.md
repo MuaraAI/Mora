@@ -182,7 +182,7 @@ Target gaps identified for building `agent-reach`, `t3code`/`orca` control plane
    - `packages/scheduler` (cron/interval daemon runner) and chat gateway packages (Telegram/Discord webhook + long-poll).
 4. **GPUI-Class Native Editors & Viewers (`FluxCode` class):**
    - `fs.watch` (inotify / ReadDirectoryChangesW / FSEvents), OS clipboard, and native file dialogs.
-   - `packages/wgpu` / `packages/imgui` / text-shaping FFI bindings pairing with `packages/ui-layout` for GPU-accelerated 120fps native UIs.
+   - `packages/wgpu` / `packages/imgui` / text-shaping + `Tree-sitter` FFI bindings pairing with `packages/ui-layout` for GPU-accelerated 120fps native UIs and incremental syntax highlighting.
 
 ---
 
