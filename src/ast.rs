@@ -154,6 +154,7 @@ pub struct Param {
 pub enum TypeAnn {
     I64(Span),
     F32(Span),
+    F64(Span),
     Bool(Span),
     Str(Span),
     Bytes(Span),
@@ -186,6 +187,7 @@ impl TypeAnn {
         match self {
             TypeAnn::I64(s)
             | TypeAnn::F32(s)
+            | TypeAnn::F64(s)
             | TypeAnn::Bool(s)
             | TypeAnn::Str(s)
             | TypeAnn::Bytes(s)
@@ -352,7 +354,7 @@ impl Expr {
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     IntLit(i64),
-    FloatLit(f32),
+    FloatLit(f64),
     BoolLit(bool),
     StrLit(String),
     Ident(String),

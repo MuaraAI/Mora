@@ -854,6 +854,13 @@ pub(super) fn emit_stdlib_and_server_op(
                         f_arg(*src)
                     );
                 }
+                IrType::F64 => {
+                    let _ = writeln!(
+                        out,
+                        "    fprintf(stderr, \"%.16g\\n\", r{});",
+                        src.0
+                    );
+                }
                 IrType::Bool => {
                     let _ = writeln!(
                         out,

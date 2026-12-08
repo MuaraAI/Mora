@@ -10,6 +10,7 @@ pub(super) fn c_type_mode(ty: &IrType, uses_autograd: bool) -> String {
     match ty {
         IrType::I64 => "int64_t".to_string(),
         IrType::F32 => if uses_autograd { "MoraAgFloat" } else { "float" }.to_string(),
+        IrType::F64 => "double".to_string(),
         IrType::Bool => "bool".to_string(),
         IrType::Str => "const char *".to_string(),
         IrType::Void => "void".to_string(),
@@ -52,6 +53,7 @@ pub(super) fn c_zero_init_mode(ty: &IrType, uses_autograd: bool) -> &'static str
     match ty {
         IrType::I64 => "0",
         IrType::F32 => if uses_autograd { "{0.0f, -1, 0u}" } else { "0.0f" },
+        IrType::F64 => "0.0",
         IrType::Bool => "false",
         IrType::Str => "\"\"",
         IrType::Void => "",
@@ -108,6 +110,7 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::PromoteStr { dst, .. } => types[dst.0] = IrType::Str,
             IrInstr::ConstInt { dst, .. } => types[dst.0] = IrType::I64,
             IrInstr::ConstFloat { dst, .. } => types[dst.0] = IrType::F32,
+            IrInstr::ConstF64 { dst, .. } => types[dst.0] = IrType::F64,
             IrInstr::ConstBool { dst, .. } => types[dst.0] = IrType::Bool,
             IrInstr::ConstStr { dst, .. } => types[dst.0] = IrType::Str,
             IrInstr::LoadVar { dst, ty, .. } => types[dst.0] = ty.clone(),
@@ -182,6 +185,7 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             | IrInstr::GgufMeta { dst, .. } => types[dst.0] = IrType::Str,
             IrInstr::GgufLoad { dst, .. } => types[dst.0] = IrType::Tensor { rank: 1 },
             IrInstr::CastFloat { dst, .. } => types[dst.0] = IrType::F32,
+            IrInstr::CastF64 { dst, .. } => types[dst.0] = IrType::F64,
             IrInstr::ToStr { dst, .. } => types[dst.0] = IrType::Str,
             IrInstr::StructInit { dst, schema, .. } => {
                 types[dst.0] = IrType::Schema(schema.clone());
@@ -499,6 +503,7 @@ fn is_c_abi_type_rec(
     match ty {
         IrType::I64
         | IrType::F32
+        | IrType::F64
         | IrType::Bool
         | IrType::Str
         | IrType::Ptr
@@ -524,6 +529,7 @@ pub(super) fn ir_type_mangle(ty: &IrType) -> String {
     match ty {
         IrType::I64 => "i64".to_string(),
         IrType::F32 => "f32".to_string(),
+        IrType::F64 => "f64".to_string(),
         IrType::Bool => "bool".to_string(),
         IrType::Str => "str".to_string(),
         IrType::Void => "void".to_string(),

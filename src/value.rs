@@ -280,6 +280,7 @@ impl fmt::Display for MapKey {
 pub enum Value {
     Int(i64),
     Float(f32, Option<GradRef>),
+    F64(f64),
     Bool(bool),
     Str(Rc<String>),
     Bytes(Rc<Vec<u8>>),
@@ -330,6 +331,7 @@ impl fmt::Debug for Value {
         match self {
             Value::Int(v) => write!(f, "Int({})", v),
             Value::Float(v, _) => write!(f, "Float({})", v),
+            Value::F64(v) => write!(f, "F64({})", v),
             Value::Bool(v) => write!(f, "Bool({})", v),
             Value::Str(s) => write!(f, "Str({:?})", s),
             Value::Bytes(b) => write!(f, "Bytes(len={})", b.len()),
@@ -380,6 +382,7 @@ impl fmt::Display for Value {
         match self {
             Value::Int(v) => write!(f, "{}", v),
             Value::Float(v, _) => write!(f, "{}", v),
+            Value::F64(v) => write!(f, "{}", v),
             Value::Bool(v) => write!(f, "{}", v),
             Value::Str(s) => write!(f, "{}", s),
             Value::Bytes(b) => write!(f, "Bytes({})", b.len()),
@@ -512,6 +515,7 @@ impl PartialEq for Value {
         match (self, other) {
             (Value::Int(a), Value::Int(b)) => a == b,
             (Value::Float(a, _), Value::Float(b, _)) => a == b,
+            (Value::F64(a), Value::F64(b)) => a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::Bytes(a), Value::Bytes(b)) => a == b,

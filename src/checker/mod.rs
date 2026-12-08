@@ -252,6 +252,7 @@ impl<'a> Checker<'a> {
                 | "bytes"
                 | "i64"
                 | "f32"
+                | "f64"
                 | "bool"
                 | "Bytes"
                 | "list"
@@ -923,7 +924,7 @@ impl<'a> Checker<'a> {
         visiting: &mut HashSet<String>,
     ) -> bool {
         match ty {
-            Type::I64 | Type::F32 | Type::Bool | Type::Str | Type::Ptr | Type::Tensor(_) => true,
+            Type::I64 | Type::F32 | Type::F64 | Type::Bool | Type::Str | Type::Ptr | Type::Tensor(_) => true,
             Type::Void => allow_void,
             Type::Schema(name) => {
                 if !visiting.insert(name.clone()) {
@@ -1056,6 +1057,7 @@ impl<'a> Checker<'a> {
         match ann {
             TypeAnn::I64(_) => Some(Type::I64),
             TypeAnn::F32(_) => Some(Type::F32),
+            TypeAnn::F64(_) => Some(Type::F64),
             TypeAnn::Bool(_) => Some(Type::Bool),
             TypeAnn::Str(_) => Some(Type::Str),
             TypeAnn::Bytes(_) => Some(Type::Bytes),
@@ -1136,6 +1138,7 @@ impl<'a> Checker<'a> {
         match ann {
             TypeAnn::I64(_) => Some(Type::I64),
             TypeAnn::F32(_) => Some(Type::F32),
+            TypeAnn::F64(_) => Some(Type::F64),
             TypeAnn::Bool(_) => Some(Type::Bool),
             TypeAnn::Str(_) => Some(Type::Str),
             TypeAnn::Bytes(_) => Some(Type::Bytes),
@@ -1206,6 +1209,7 @@ impl<'a> Checker<'a> {
         match ann {
             TypeAnn::I64(_) => Some(Type::I64),
             TypeAnn::F32(_) => Some(Type::F32),
+            TypeAnn::F64(_) => Some(Type::F64),
             TypeAnn::Bool(_) => Some(Type::Bool),
             TypeAnn::Str(_) => Some(Type::Str),
             TypeAnn::Bytes(_) => Some(Type::Bytes),
@@ -1277,6 +1281,7 @@ impl<'a> Checker<'a> {
         match ann {
             TypeAnn::I64(_) => Some(Type::I64),
             TypeAnn::F32(_) => Some(Type::F32),
+            TypeAnn::F64(_) => Some(Type::F64),
             TypeAnn::Bool(_) => Some(Type::Bool),
             TypeAnn::Str(_) => Some(Type::Str),
             TypeAnn::Bytes(_) => Some(Type::Bytes),
@@ -1576,6 +1581,7 @@ impl<'a> Checker<'a> {
                 match effective {
                 "i64" => Type::I64,
                 "f32" => Type::F32,
+                "f64" => Type::F64,
                 "bool" => Type::Bool,
                 "str" => Type::Str,
                 "Bytes" => Type::Bytes,
@@ -1651,7 +1657,7 @@ impl<'a> Checker<'a> {
         };
         if let Some(def) = self.schemas.get(&schema_name) {
             for (fname, fty) in &def.fields {
-                if !matches!(fty, Type::I64 | Type::F32 | Type::Bool | Type::Str) {
+                if !matches!(fty, Type::I64 | Type::F32 | Type::F64 | Type::Bool | Type::Str) {
                     self.error(
                         codes::E0306_TYPE_MISMATCH,
                         expr.span,
@@ -1670,7 +1676,7 @@ impl<'a> Checker<'a> {
 
     fn is_mcp_serializable_type(ty: &Type) -> bool {
         match ty {
-            Type::Void | Type::I64 | Type::F32 | Type::Bool | Type::Str | Type::Schema(_) => true,
+            Type::Void | Type::I64 | Type::F32 | Type::F64 | Type::Bool | Type::Str | Type::Schema(_) => true,
             Type::Tensor(_) => true,
             Type::List(inner) => Self::is_mcp_serializable_type(inner),
             Type::Map(k, v) => matches!(**k, Type::Str) && Self::is_mcp_serializable_type(v),

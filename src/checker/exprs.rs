@@ -44,7 +44,13 @@ impl<'a> Checker<'a> {
     ) -> Option<Type> {
         match &expr.kind {
             ExprKind::IntLit(_) => Some(Type::I64),
-            ExprKind::FloatLit(_) => Some(Type::F32),
+            ExprKind::FloatLit(_) => {
+                if matches!(expected, Some(Type::F64)) {
+                    Some(Type::F64)
+                } else {
+                    Some(Type::F32)
+                }
+            }
             ExprKind::BoolLit(_) => Some(Type::Bool),
             ExprKind::StrLit(_) => Some(Type::Str),
             ExprKind::Ident(name) => {
@@ -243,7 +249,7 @@ impl<'a> Checker<'a> {
                 let ty = self.check_expr(inner, expected, ctx)?;
                 match op {
                     UnaryOp::Neg => match ty {
-                        Type::I64 | Type::F32 | Type::Tensor(_) => Some(ty),
+                        Type::I64 | Type::F32 | Type::F64 | Type::Tensor(_) => Some(ty),
                         _ => {
                             self.error(
                                 codes::E0306_TYPE_MISMATCH,
@@ -290,6 +296,21 @@ impl<'a> Checker<'a> {
                 } else if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
                     let lt = self.check_expr(left, None, ctx);
                     let rt = self.check_expr(right, lt.as_ref(), ctx);
+                    (lt, rt)
+                } else if matches!(expected, Some(Type::F64)) {
+                    (
+                        self.check_expr(left, expected, ctx),
+                        self.check_expr(right, expected, ctx),
+                    )
+                } else if matches!(left.kind, ExprKind::FloatLit(_)) {
+                    let rt = self.check_expr(right, None, ctx);
+                    let exp = if matches!(rt, Some(Type::F64)) { rt.as_ref() } else { None };
+                    let lt = self.check_expr(left, exp, ctx);
+                    (lt, rt)
+                } else if matches!(right.kind, ExprKind::FloatLit(_)) {
+                    let lt = self.check_expr(left, None, ctx);
+                    let exp = if matches!(lt, Some(Type::F64)) { lt.as_ref() } else { None };
+                    let rt = self.check_expr(right, exp, ctx);
                     (lt, rt)
                 } else {
                     (
@@ -768,6 +789,7 @@ impl<'a> Checker<'a> {
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => match (lt, rt) {
                 (Type::I64, Type::I64) => Some(Type::I64),
                 (Type::F32, Type::F32) => Some(Type::F32),
+                (Type::F64, Type::F64) => Some(Type::F64),
                 (Type::Str, Type::Str) if op == BinaryOp::Add => Some(Type::Str),
                 (Type::Bytes, Type::Bytes) if op == BinaryOp::Add => Some(Type::Bytes),
                 (Type::Tensor(l), Type::Tensor(r)) => match broadcast_shape(l, r) {
@@ -807,6 +829,7 @@ impl<'a> Checker<'a> {
                     (lt, rt),
                     (Type::I64, Type::I64)
                         | (Type::F32, Type::F32)
+                        | (Type::F64, Type::F64)
                         | (Type::Bool, Type::Bool)
                         | (Type::Str, Type::Str)
                         | (Type::Bytes, Type::Bytes)
@@ -828,7 +851,10 @@ impl<'a> Checker<'a> {
             BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
                 let valid = matches!(
                     (lt, rt),
-                    (Type::I64, Type::I64) | (Type::F32, Type::F32) | (Type::Str, Type::Str)
+                    (Type::I64, Type::I64)
+                    | (Type::F32, Type::F32)
+                    | (Type::F64, Type::F64)
+                    | (Type::Str, Type::Str)
                 );
                 if valid {
                     Some(Type::Bool)

@@ -97,6 +97,7 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
             | IrInstr::ArenaReset { .. }
             | IrInstr::ConstInt { .. }
             | IrInstr::ConstFloat { .. }
+            | IrInstr::ConstF64 { .. }
             | IrInstr::ConstBool { .. }
             | IrInstr::ConstStr { .. }
             | IrInstr::LoadVar { .. }
@@ -132,6 +133,7 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
             | IrInstr::AssertTensorShape { src, .. }
             | IrInstr::CastInt { src, .. }
             | IrInstr::CastFloat { src, .. }
+            | IrInstr::CastF64 { src, .. }
             | IrInstr::ToStr { src, .. }
             | IrInstr::Print { src, .. } => bump(*src),
             IrInstr::Binary { lhs, rhs, .. } => {
@@ -688,7 +690,8 @@ fn pure_setup_dst(instr: &IrInstr) -> Option<Reg> {
         | IrInstr::Unary { dst, .. }
         | IrInstr::Binary { dst, .. }
         | IrInstr::CastInt { dst, .. }
-        | IrInstr::CastFloat { dst, .. } => Some(*dst),
+        | IrInstr::CastFloat { dst, .. }
+        | IrInstr::CastF64 { dst, .. } => Some(*dst),
         _ => None,
     }
 }

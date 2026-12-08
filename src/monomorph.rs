@@ -856,6 +856,7 @@ pub fn mangle_type_ann(ty: &TypeAnn) -> String {
     match ty {
         TypeAnn::I64(_) => "i64".to_string(),
         TypeAnn::F32(_) => "f32".to_string(),
+        TypeAnn::F64(_) => "f64".to_string(),
         TypeAnn::Bool(_) => "bool".to_string(),
         TypeAnn::Str(_) => "str".to_string(),
         TypeAnn::Bytes(_) => "Bytes".to_string(),

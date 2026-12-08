@@ -1681,6 +1681,7 @@ pub(super) fn is_sync_builtin(name: &str) -> bool {
             | "str"
             | "int"
             | "float"
+            | "f64"
             | "append"
             | "chan"
             | "zeros"
@@ -1763,6 +1764,7 @@ pub(super) fn eval_builtin_sync(
         "int" => match &arg_vals[0] {
             Value::Int(n) => Ok(Value::Int(*n)),
             Value::Float(f, _) => Ok(Value::Int(*f as i64)),
+            Value::F64(f) => Ok(Value::Int(*f as i64)),
             Value::Bool(b) => Ok(Value::Int(if *b { 1 } else { 0 })),
             Value::Str(s) => s.trim().parse::<i64>().map(Value::Int).map_err(|_| {
                 RuntimeError::new("runtime", format!("gagal mengonversi string '{}' ke i64", s))
@@ -1772,6 +1774,7 @@ pub(super) fn eval_builtin_sync(
         },
         "float" => match &arg_vals[0] {
             Value::Float(f, _) => Ok(Value::Float(*f, None)),
+            Value::F64(f) => Ok(Value::Float(*f as f32, None)),
             Value::Int(n) => Ok(Value::Float(*n as f32, None)),
             Value::Str(s) => s
                 .trim()
@@ -1782,6 +1785,20 @@ pub(super) fn eval_builtin_sync(
                         .with_span(span)
                 }),
             _ => Err(RuntimeError::new("runtime", "konversi float gagal").with_span(span)),
+        },
+        "f64" => match &arg_vals[0] {
+            Value::F64(f) => Ok(Value::F64(*f)),
+            Value::Float(f, _) => Ok(Value::F64(*f as f64)),
+            Value::Int(n) => Ok(Value::F64(*n as f64)),
+            Value::Str(s) => s
+                .trim()
+                .parse::<f64>()
+                .map(Value::F64)
+                .map_err(|_| {
+                    RuntimeError::new("runtime", format!("gagal mengonversi string '{}' ke f64", s))
+                        .with_span(span)
+                }),
+            _ => Err(RuntimeError::new("runtime", "konversi f64 gagal").with_span(span)),
         },
         "append" => {
             let mut it = arg_vals.into_iter();

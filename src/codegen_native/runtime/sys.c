@@ -1297,3 +1297,20 @@ static float mora_str_to_f32(const char *s) {
     }
     return val;
 }
+
+static double mora_str_to_f64(const char *s) {
+    const char *ts = s ? s : "";
+    while (*ts && mora_is_ws((unsigned char)*ts)) ts++;
+    if (*ts == '\0') {
+        fprintf(stderr, "error[E0401]: gagal mengonversi string '%s' ke f64\n", s ? s : "");
+        exit(1);
+    }
+    char *end = NULL;
+    double val = strtod(ts, &end);
+    while (end && *end && mora_is_ws((unsigned char)*end)) end++;
+    if (!end || *end != '\0') {
+        fprintf(stderr, "error[E0401]: gagal mengonversi string '%s' ke f64\n", s ? s : "");
+        exit(1);
+    }
+    return val;
+}

@@ -1286,6 +1286,12 @@ MORA_RT_API const char *mora_f32_to_str(MoraArena *a, float v) {
     return buf;
 }
 
+MORA_RT_API const char *mora_f64_to_str(MoraArena *a, double v) {
+    char *buf = (char *)mora_arena_alloc(a, 48);
+    snprintf(buf, 48, "%.16g", v);
+    return buf;
+}
+
 MORA_RT_API const char *mora_shape_to_str(MoraArena *a, MoraShape s) {
     size_t cap = 64 + s.len * 24;
     char *buf = (char *)mora_arena_alloc(a, cap);

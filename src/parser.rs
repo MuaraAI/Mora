@@ -975,6 +975,7 @@ impl<'a> Parser<'a> {
                     Some(TypeAnn::F32(span))
                 }
             }
+            "f64" => Some(TypeAnn::F64(span)),
             "list" => {
                 self.expect_kind(TokenKind::LBracket, "'[' setelah 'list'", false)?;
                 let inner = self.parse_type_ann()?;

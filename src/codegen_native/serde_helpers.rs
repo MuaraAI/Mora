@@ -157,6 +157,9 @@ pub(super) fn emit_sys_type_helpers(
                     let _ = writeln!(out, "    return a == b;");
                 }
             }
+            IrType::F64 => {
+                let _ = writeln!(out, "    return a == b;");
+            }
             IrType::Str => {
                 let _ = writeln!(
                     out,
@@ -323,6 +326,12 @@ pub(super) fn emit_sys_type_helpers(
                     out,
                     "    char tmp[32]; snprintf(tmp, sizeof(tmp), \"%.7g\", (double)({})); mora_sb_push_str(sb, tmp);",
                     fv
+                );
+            }
+            IrType::F64 => {
+                let _ = writeln!(
+                    out,
+                    "    char tmp[48]; snprintf(tmp, sizeof(tmp), \"%.16g\", v); mora_sb_push_str(sb, tmp);"
                 );
             }
             IrType::Bool => {
@@ -616,6 +625,12 @@ fn emit_json_and_db_helpers(
                 IrType::F32 => {
                     let fv = if uses_autograd { "v.val" } else { "v" };
                     let _ = writeln!(out, "    mora_json_write_f32_val(sb, {});", fv);
+                }
+                IrType::F64 => {
+                    let _ = writeln!(
+                        out,
+                        "    char tmp[48]; snprintf(tmp, sizeof(tmp), \"%.16g\", v); mora_sb_push_str(sb, tmp);"
+                    );
                 }
                 IrType::Bool => {
                     let _ = writeln!(out, "    mora_sb_push_str(sb, v ? \"true\" : \"false\");");

@@ -748,9 +748,9 @@ impl<'a> Lexer<'a> {
         let span = Span::new(start_pos, self.pos, start_line, start_col);
         let slice = &self.source.content[start_pos..self.pos];
         let parsed = if has_underscore {
-            slice.replace('_', "").parse::<f32>()
+            slice.replace('_', "").parse::<f64>()
         } else {
-            slice.parse::<f32>()
+            slice.parse::<f64>()
         };
         match parsed {
             Ok(v) if v.is_finite() => {

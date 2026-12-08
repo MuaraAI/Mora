@@ -66,6 +66,7 @@ impl fmt::Display for IrInstr {
             }
             IrInstr::ConstInt { dst, val } => write!(f, "{} = CONST_I64 {}", dst, val),
             IrInstr::ConstFloat { dst, val } => write!(f, "{} = CONST_F32 {}", dst, val),
+            IrInstr::ConstF64 { dst, val } => write!(f, "{} = CONST_F64 {}", dst, val),
             IrInstr::ConstBool { dst, val } => write!(f, "{} = CONST_BOOL {}", dst, val),
             IrInstr::ConstStr { dst, val } => write!(f, "{} = CONST_STR {:?}", dst, val),
             IrInstr::LoadVar { dst, var, ty } => write!(f, "{} = LOAD {} : {}", dst, var, ty),
@@ -321,6 +322,7 @@ impl fmt::Display for IrInstr {
             }
             IrInstr::CastInt { dst, src, .. } => write!(f, "{} = CAST_I64 {}", dst, src),
             IrInstr::CastFloat { dst, src, .. } => write!(f, "{} = CAST_F32 {}", dst, src),
+            IrInstr::CastF64 { dst, src, .. } => write!(f, "{} = CAST_F64 {}", dst, src),
             IrInstr::ToStr {
                 dst, src, region, ..
             } => write!(f, "{} = TO_STR {} [{}]", dst, src, region),

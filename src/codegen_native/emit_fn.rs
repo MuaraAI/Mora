@@ -165,6 +165,9 @@ pub(super) fn emit_fn(
                     let _ = writeln!(out, "    r{} = (float)({:.9e});", dst.0, val);
                 }
             }
+            IrInstr::ConstF64 { dst, val } => {
+                let _ = writeln!(out, "    r{} = (double)({:.17e});", dst.0, val);
+            }
             IrInstr::ConstBool { dst, val } => {
                 let _ = writeln!(out, "    r{} = {};", dst.0, val);
             }
@@ -201,6 +204,9 @@ pub(super) fn emit_fn(
                     } else {
                         let _ = writeln!(out, "    r{} = -r{};", dst.0, src.0);
                     }
+                }
+                (UnaryOp::Neg, IrType::F64) => {
+                    let _ = writeln!(out, "    r{} = -r{};", dst.0, src.0);
                 }
                 (UnaryOp::Neg, IrType::Tensor { .. }) => {
                     let fn_name = if uses_autograd { "mora_ag_neg" } else { "mora_tensor_neg" };
@@ -328,6 +334,9 @@ pub(super) fn emit_fn(
                 IrType::F32 => {
                     let _ = writeln!(out, "    r{} = (int64_t){};", dst.0, f_arg(*src));
                 }
+                IrType::F64 => {
+                    let _ = writeln!(out, "    r{} = (int64_t)r{};", dst.0, src.0);
+                }
                 IrType::Bool => {
                     let _ = writeln!(out, "    r{} = r{} ? 1 : 0;", dst.0, src.0);
                 }
@@ -336,6 +345,25 @@ pub(super) fn emit_fn(
                         let _ = writeln!(out, "    r{} = mora_str_to_i64(r{});", dst.0, src.0);
                     } else {
                         let _ = writeln!(out, "    r{} = strtoll(r{}, NULL, 10);", dst.0, src.0);
+                    }
+                }
+                _ => {}
+            },
+            IrInstr::CastF64 { dst, src, src_ty } => match src_ty {
+                IrType::F64 => {
+                    let _ = writeln!(out, "    r{} = r{};", dst.0, src.0);
+                }
+                IrType::F32 => {
+                    let _ = writeln!(out, "    r{} = (double){};", dst.0, f_arg(*src));
+                }
+                IrType::I64 => {
+                    let _ = writeln!(out, "    r{} = (double)r{};", dst.0, src.0);
+                }
+                IrType::Str => {
+                    if uses_sys {
+                        let _ = writeln!(out, "    r{} = mora_str_to_f64(r{});", dst.0, src.0);
+                    } else {
+                        let _ = writeln!(out, "    r{} = strtod(r{}, NULL);", dst.0, src.0);
                     }
                 }
                 _ => {}
@@ -351,6 +379,10 @@ pub(super) fn emit_fn(
                 match src_ty {
                     IrType::F32 => {
                         let _ = writeln!(out, "    r{} = r{};", dst.0, src.0);
+                    }
+                    IrType::F64 => {
+                        let e = format!("(float)r{}", src.0);
+                        let _ = writeln!(out, "    r{} = {};", dst.0, wrap_f(&e));
                     }
                     IrType::I64 => {
                         let e = format!("(float)r{}", src.0);
@@ -385,6 +417,13 @@ pub(super) fn emit_fn(
                             dst.0,
                             a,
                             f_arg(*src)
+                        );
+                    }
+                    IrType::F64 => {
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_f64_to_str({}, r{});",
+                            dst.0, a, src.0
                         );
                     }
                     IrType::Bool => {
@@ -1320,6 +1359,13 @@ pub(super) fn emit_fn(
                         out,
                         "    printf(\"%.7g\\n\", (double){});",
                         f_arg(*src)
+                    );
+                }
+                IrType::F64 => {
+                    let _ = writeln!(
+                        out,
+                        "    printf(\"%.16g\\n\", r{});",
+                        src.0
                     );
                 }
                 IrType::Bool => {
