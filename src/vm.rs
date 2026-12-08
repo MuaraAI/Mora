@@ -16,6 +16,7 @@ use crate::tensor::{ElementwiseOp, MatmulOut, Tensor};
 pub enum VmVal {
     Int(i64),
     Float(f32, Option<GradRef>),
+    F64(f64),
     Bool(bool),
     Str(Rc<String>),
     Tensor(Rc<Tensor>),
@@ -32,6 +33,7 @@ impl PartialEq for VmVal {
         match (self, other) {
             (VmVal::Int(a), VmVal::Int(b)) => a == b,
             (VmVal::Float(a, _), VmVal::Float(b, _)) => a == b,
+            (VmVal::F64(a), VmVal::F64(b)) => a == b,
             (VmVal::Bool(a), VmVal::Bool(b)) => a == b,
             (VmVal::Str(a), VmVal::Str(b)) => a == b,
             (VmVal::Tensor(a), VmVal::Tensor(b)) => a == b,
@@ -57,6 +59,7 @@ impl fmt::Display for VmVal {
         match self {
             VmVal::Int(v) => write!(f, "{}", v),
             VmVal::Float(v, _) => write!(f, "{}", v),
+            VmVal::F64(v) => write!(f, "{}", v),
             VmVal::Bool(v) => write!(f, "{}", v),
             VmVal::Str(s) => write!(f, "{}", s),
             VmVal::ShapeList(dims) => {
@@ -122,6 +125,10 @@ pub enum VmOp {
     ConstFloat {
         dst: Reg,
         val: f32,
+    },
+    ConstF64 {
+        dst: Reg,
+        val: f64,
     },
     ConstBool {
         dst: Reg,
@@ -350,6 +357,10 @@ pub enum VmOp {
         dst: Reg,
         src: Reg,
     },
+    CastF64 {
+        dst: Reg,
+        src: Reg,
+    },
     ToStr {
         dst: Reg,
         src: Reg,
@@ -464,6 +475,10 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                     val: *val,
                 }),
                 IrInstr::ConstFloat { dst, val } => code.push(VmOp::ConstFloat {
+                    dst: *dst,
+                    val: *val,
+                }),
+                IrInstr::ConstF64 { dst, val } => code.push(VmOp::ConstF64 {
                     dst: *dst,
                     val: *val,
                 }),
@@ -814,6 +829,12 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 }
                 IrInstr::CastFloat { dst, src, .. } => {
                     code.push(VmOp::CastFloat {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::CastF64 { dst, src, .. } => {
+                    code.push(VmOp::CastF64 {
                         dst: *dst,
                         src: *src,
                     });
@@ -1209,6 +1230,7 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
             }
             VmOp::ConstInt { dst, val } => frame.regs[dst.0] = VmVal::Int(val),
             VmOp::ConstFloat { dst, val } => frame.regs[dst.0] = VmVal::Float(val, None),
+            VmOp::ConstF64 { dst, val } => frame.regs[dst.0] = VmVal::F64(val),
             VmOp::ConstBool { dst, val } => frame.regs[dst.0] = VmVal::Bool(val),
             VmOp::ConstStr { dst, val } => frame.regs[dst.0] = VmVal::Str(val),
             VmOp::LoadVar { dst, var } => frame.regs[dst.0] = frame.locals[var.0].clone(),
@@ -1222,6 +1244,7 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                             .map(|na| tape.record_scalar(TapeOp::ScalarNeg { a: Some(na) }));
                         VmVal::Float(-f, out_g)
                     }
+                    (UnaryOp::Neg, VmVal::F64(f)) => VmVal::F64(-f),
                     (UnaryOp::Neg, VmVal::Tensor(t)) => {
                         let mut out = t.neg();
                         if let Some(na) = tape.active_node(t.grad) {
@@ -1721,6 +1744,7 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 let v = match &frame.regs[src.0] {
                     VmVal::Int(n) => *n,
                     VmVal::Float(f, _) => *f as i64,
+                    VmVal::F64(f) => *f as i64,
                     VmVal::Bool(b) => if *b { 1 } else { 0 },
                     VmVal::Str(s) => s.trim().parse::<i64>().map_err(|_| {
                         RuntimeError::new("runtime", format!("gagal konversi '{}' ke i64", s))
@@ -1732,6 +1756,7 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
             VmOp::CastFloat { dst, src } => {
                 let v = match &frame.regs[src.0] {
                     VmVal::Float(f, _) => *f,
+                    VmVal::F64(f) => *f as f32,
                     VmVal::Int(n) => *n as f32,
                     VmVal::Str(s) => s.trim().parse::<f32>().map_err(|_| {
                         RuntimeError::new("runtime", format!("gagal konversi '{}' ke f32", s))
@@ -1739,6 +1764,18 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                     _ => return Err(RuntimeError::new("runtime", "konversi float VM gagal")),
                 };
                 frame.regs[dst.0] = VmVal::Float(v, None);
+            }
+            VmOp::CastF64 { dst, src } => {
+                let v = match &frame.regs[src.0] {
+                    VmVal::F64(f) => *f,
+                    VmVal::Float(f, _) => *f as f64,
+                    VmVal::Int(n) => *n as f64,
+                    VmVal::Str(s) => s.trim().parse::<f64>().map_err(|_| {
+                        RuntimeError::new("runtime", format!("gagal konversi '{}' ke f64", s))
+                    })?,
+                    _ => return Err(RuntimeError::new("runtime", "konversi f64 VM gagal")),
+                };
+                frame.regs[dst.0] = VmVal::F64(v);
             }
             VmOp::ToStr { dst, src } => {
                 frame.regs[dst.0] = VmVal::Str(Rc::new(format!("{}", frame.regs[src.0])));
@@ -1953,6 +1990,10 @@ fn vm_binary(
             };
             Ok(VmVal::Float(res, out_g))
         }
+        (BinaryOp::Add, VmVal::F64(a), VmVal::F64(b)) => Ok(VmVal::F64(a + b)),
+        (BinaryOp::Sub, VmVal::F64(a), VmVal::F64(b)) => Ok(VmVal::F64(a - b)),
+        (BinaryOp::Mul, VmVal::F64(a), VmVal::F64(b)) => Ok(VmVal::F64(a * b)),
+        (BinaryOp::Div, VmVal::F64(a), VmVal::F64(b)) => Ok(VmVal::F64(a / b)),
         (BinaryOp::BitAnd, VmVal::Int(a), VmVal::Int(b)) => Ok(VmVal::Int(a & b)),
         (BinaryOp::BitOr, VmVal::Int(a), VmVal::Int(b)) => Ok(VmVal::Int(a | b)),
         (BinaryOp::BitXor, VmVal::Int(a), VmVal::Int(b)) => Ok(VmVal::Int(a ^ b)),
@@ -2100,6 +2141,10 @@ fn vm_binary(
         (BinaryOp::LtEq, VmVal::Float(a, _), VmVal::Float(b, _)) => Ok(VmVal::Bool(a <= b)),
         (BinaryOp::Gt, VmVal::Float(a, _), VmVal::Float(b, _)) => Ok(VmVal::Bool(a > b)),
         (BinaryOp::GtEq, VmVal::Float(a, _), VmVal::Float(b, _)) => Ok(VmVal::Bool(a >= b)),
+        (BinaryOp::Lt, VmVal::F64(a), VmVal::F64(b)) => Ok(VmVal::Bool(a < b)),
+        (BinaryOp::LtEq, VmVal::F64(a), VmVal::F64(b)) => Ok(VmVal::Bool(a <= b)),
+        (BinaryOp::Gt, VmVal::F64(a), VmVal::F64(b)) => Ok(VmVal::Bool(a > b)),
+        (BinaryOp::GtEq, VmVal::F64(a), VmVal::F64(b)) => Ok(VmVal::Bool(a >= b)),
         (BinaryOp::Lt, VmVal::Str(a), VmVal::Str(b)) => Ok(VmVal::Bool(a < b)),
         (BinaryOp::LtEq, VmVal::Str(a), VmVal::Str(b)) => Ok(VmVal::Bool(a <= b)),
         (BinaryOp::Gt, VmVal::Str(a), VmVal::Str(b)) => Ok(VmVal::Bool(a > b)),

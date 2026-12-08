@@ -3220,6 +3220,17 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 });
                 (dst, Type::F32)
             }
+            "f64" => {
+                let (src, ty) = self.lower_expr_expected(&args[0], Some(&Type::F64));
+                let ir_ty = self.parent.type_to_ir(&ty, args[0].span);
+                let dst = self.alloc_reg();
+                self.instrs.push(IrInstr::CastF64 {
+                    dst,
+                    src,
+                    src_ty: ir_ty,
+                });
+                (dst, Type::F64)
+            }
             "zeros" | "ones" | "rand" => {
                 let mut dim_regs = Vec::with_capacity(args.len());
                 let mut dims = Vec::with_capacity(args.len());

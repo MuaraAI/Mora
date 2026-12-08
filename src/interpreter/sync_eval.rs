@@ -533,6 +533,24 @@ pub(super) fn eval_stmt_sync(
                 enforce_tensor_dims(t, &expected_dims, &mut env.runtime_dims, &env.sig_dims)
                     .map_err(|e| e.with_span(*span))?;
             }
+            let val = if matches!(ty, Some(TypeAnn::F64(_))) {
+                match (&value.kind, val) {
+                    (ExprKind::FloatLit(v), _) => Value::F64(*v),
+                    (ExprKind::Unary { op: UnaryOp::Neg, expr }, _)
+                        if matches!(expr.kind, ExprKind::FloatLit(_)) =>
+                    {
+                        if let ExprKind::FloatLit(v) = expr.kind {
+                            Value::F64(-v)
+                        } else {
+                            unreachable!()
+                        }
+                    }
+                    (_, Value::Float(f, _)) => Value::F64(f as f64),
+                    (_, other) => other,
+                }
+            } else {
+                val
+            };
             env.define(name, val);
             Ok(Flow::Normal)
         }
@@ -831,7 +849,7 @@ pub(super) fn eval_expr_sync(
 ) -> Result<Value, RuntimeError> {
     match &expr.kind {
         ExprKind::IntLit(v) => Ok(Value::Int(*v)),
-        ExprKind::FloatLit(v) => Ok(Value::Float(*v, None)),
+        ExprKind::FloatLit(v) => Ok(Value::Float(*v as f32, None)),
         ExprKind::BoolLit(v) => Ok(Value::Bool(*v)),
         ExprKind::StrLit(s) => Ok(Value::Str(Rc::new(s.clone()))),
         ExprKind::Ident(name) => {

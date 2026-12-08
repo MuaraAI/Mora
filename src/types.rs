@@ -484,6 +484,7 @@ impl fmt::Display for Dim {
 pub enum Type {
     I64,
     F32,
+    F64,
     Bool,
     Str,
     Bytes,
@@ -529,6 +530,7 @@ impl fmt::Display for Type {
         match self {
             Type::I64 => write!(f, "i64"),
             Type::F32 => write!(f, "f32"),
+            Type::F64 => write!(f, "f64"),
             Type::Bool => write!(f, "bool"),
             Type::Str => write!(f, "str"),
             Type::Bytes => write!(f, "Bytes"),

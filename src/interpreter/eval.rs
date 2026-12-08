@@ -116,6 +116,24 @@ fn eval_stmt<'a>(
                     enforce_tensor_dims(t, &expected_dims, &mut env.runtime_dims, &env.sig_dims)
                         .map_err(|e| e.with_span(*span))?;
                 }
+                let val = if matches!(ty, Some(TypeAnn::F64(_))) {
+                    match (&value.kind, val) {
+                        (ExprKind::FloatLit(v), _) => Value::F64(*v),
+                        (ExprKind::Unary { op: UnaryOp::Neg, expr }, _)
+                            if matches!(expr.kind, ExprKind::FloatLit(_)) =>
+                        {
+                            if let ExprKind::FloatLit(v) = expr.kind {
+                                Value::F64(-v)
+                            } else {
+                                unreachable!()
+                            }
+                        }
+                        (_, Value::Float(f, _)) => Value::F64(f as f64),
+                        (_, other) => other,
+                    }
+                } else {
+                    val
+                };
                 env.define(name, val);
                 Ok(Flow::Normal)
             }
@@ -626,7 +644,7 @@ pub(super) fn eval_expr<'a>(
     Box::pin(async move {
         match &expr.kind {
             ExprKind::IntLit(v) => Ok(Value::Int(*v)),
-            ExprKind::FloatLit(v) => Ok(Value::Float(*v, None)),
+            ExprKind::FloatLit(v) => Ok(Value::Float(*v as f32, None)),
             ExprKind::BoolLit(v) => Ok(Value::Bool(*v)),
             ExprKind::StrLit(s) => Ok(Value::Str(Rc::new(s.clone()))),
             ExprKind::Ident(name) => {
@@ -800,6 +818,7 @@ pub(super) fn eval_unary(
             });
             Ok(Value::Float(-f, out_g))
         }
+        (UnaryOp::Neg, Value::F64(f)) => Ok(Value::F64(-f)),
         (UnaryOp::Neg, Value::Tensor(t)) => {
             let mut out = t.neg();
             let mut tape = shared.tape.borrow_mut();
@@ -1141,6 +1160,18 @@ pub(super) fn eval_binary(
             };
             Ok(Value::Float(res, out_g))
         }
+        (BinaryOp::Add, Value::F64(a), Value::F64(b)) => Ok(Value::F64(a + b)),
+        (BinaryOp::Sub, Value::F64(a), Value::F64(b)) => Ok(Value::F64(a - b)),
+        (BinaryOp::Mul, Value::F64(a), Value::F64(b)) => Ok(Value::F64(a * b)),
+        (BinaryOp::Div, Value::F64(a), Value::F64(b)) => Ok(Value::F64(a / b)),
+        (BinaryOp::Add, Value::F64(a), Value::Float(b, _)) => Ok(Value::F64(a + (b as f64))),
+        (BinaryOp::Sub, Value::F64(a), Value::Float(b, _)) => Ok(Value::F64(a - (b as f64))),
+        (BinaryOp::Mul, Value::F64(a), Value::Float(b, _)) => Ok(Value::F64(a * (b as f64))),
+        (BinaryOp::Div, Value::F64(a), Value::Float(b, _)) => Ok(Value::F64(a / (b as f64))),
+        (BinaryOp::Add, Value::Float(a, _), Value::F64(b)) => Ok(Value::F64((a as f64) + b)),
+        (BinaryOp::Sub, Value::Float(a, _), Value::F64(b)) => Ok(Value::F64((a as f64) - b)),
+        (BinaryOp::Mul, Value::Float(a, _), Value::F64(b)) => Ok(Value::F64((a as f64) * b)),
+        (BinaryOp::Div, Value::Float(a, _), Value::F64(b)) => Ok(Value::F64((a as f64) / b)),
         (BinaryOp::Add, Value::Str(a), Value::Str(b)) => {
             Ok(Value::Str(Rc::new(format!("{}{}", a, b))))
         }
@@ -1270,6 +1301,18 @@ pub(super) fn eval_binary(
         (BinaryOp::LtEq, Value::Float(a, _), Value::Float(b, _)) => Ok(Value::Bool(a <= b)),
         (BinaryOp::Gt, Value::Float(a, _), Value::Float(b, _)) => Ok(Value::Bool(a > b)),
         (BinaryOp::GtEq, Value::Float(a, _), Value::Float(b, _)) => Ok(Value::Bool(a >= b)),
+        (BinaryOp::Lt, Value::F64(a), Value::F64(b)) => Ok(Value::Bool(a < b)),
+        (BinaryOp::LtEq, Value::F64(a), Value::F64(b)) => Ok(Value::Bool(a <= b)),
+        (BinaryOp::Gt, Value::F64(a), Value::F64(b)) => Ok(Value::Bool(a > b)),
+        (BinaryOp::GtEq, Value::F64(a), Value::F64(b)) => Ok(Value::Bool(a >= b)),
+        (BinaryOp::Lt, Value::F64(a), Value::Float(b, _)) => Ok(Value::Bool(a < (b as f64))),
+        (BinaryOp::LtEq, Value::F64(a), Value::Float(b, _)) => Ok(Value::Bool(a <= (b as f64))),
+        (BinaryOp::Gt, Value::F64(a), Value::Float(b, _)) => Ok(Value::Bool(a > (b as f64))),
+        (BinaryOp::GtEq, Value::F64(a), Value::Float(b, _)) => Ok(Value::Bool(a >= (b as f64))),
+        (BinaryOp::Lt, Value::Float(a, _), Value::F64(b)) => Ok(Value::Bool((a as f64) < b)),
+        (BinaryOp::LtEq, Value::Float(a, _), Value::F64(b)) => Ok(Value::Bool((a as f64) <= b)),
+        (BinaryOp::Gt, Value::Float(a, _), Value::F64(b)) => Ok(Value::Bool((a as f64) > b)),
+        (BinaryOp::GtEq, Value::Float(a, _), Value::F64(b)) => Ok(Value::Bool((a as f64) >= b)),
         (BinaryOp::Lt, Value::Str(a), Value::Str(b)) => Ok(Value::Bool(a < b)),
         (BinaryOp::LtEq, Value::Str(a), Value::Str(b)) => Ok(Value::Bool(a <= b)),
         (BinaryOp::Gt, Value::Str(a), Value::Str(b)) => Ok(Value::Bool(a > b)),

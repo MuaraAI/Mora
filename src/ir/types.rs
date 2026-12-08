@@ -84,6 +84,7 @@ impl fmt::Display for GpuActivation {
 pub enum IrType {
     I64,
     F32,
+    F64,
     Bool,
     Str,
     Bytes,
@@ -118,6 +119,7 @@ impl fmt::Display for IrType {
         match self {
             IrType::I64 => write!(f, "i64"),
             IrType::F32 => write!(f, "f32"),
+            IrType::F64 => write!(f, "f64"),
             IrType::Bool => write!(f, "bool"),
             IrType::Str => write!(f, "str"),
             IrType::Bytes => write!(f, "bytes"),
@@ -948,6 +950,10 @@ pub enum IrInstr {
         dst: Reg,
         val: f32,
     },
+    ConstF64 {
+        dst: Reg,
+        val: f64,
+    },
     ConstBool {
         dst: Reg,
         val: bool,
@@ -1211,6 +1217,11 @@ pub enum IrInstr {
         src_ty: IrType,
     },
     CastFloat {
+        dst: Reg,
+        src: Reg,
+        src_ty: IrType,
+    },
+    CastF64 {
         dst: Reg,
         src: Reg,
         src_ty: IrType,

@@ -233,6 +233,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         match ann {
             TypeAnn::I64(_) => Type::I64,
             TypeAnn::F32(_) => Type::F32,
+            TypeAnn::F64(_) => Type::F64,
             TypeAnn::Bool(_) => Type::Bool,
             TypeAnn::Str(_) => Type::Str,
             TypeAnn::Bytes(_) => Type::Bytes,

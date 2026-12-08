@@ -5345,3 +5345,72 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
     assert_eq!(String::from_utf8_lossy(&nat.stdout), expected);
 }
+
+#[test]
+fn p72_f64_precision_parity() {
+    let dir = std::env::temp_dir().join("mora_p72_f64");
+    let _ = fs::create_dir_all(&dir);
+    let mr = dir.join("p72.mr");
+    let bin = dir.join(if cfg!(windows) { "p72_bin.exe" } else { "p72_bin" });
+
+    fs::write(
+        &mr,
+        r#"fn add_f64(a: f64, b: f64) -> f64 {
+    return a + b
+}
+
+fn main() {
+    let a: f64 = 1.000000000000001
+    let b: f64 = 0.000000000000002
+    let c: f64 = add_f64(a, b)
+    let neg: f64 = -a
+    let from_int = f64(42)
+    let from_str = f64("3.14159265358979")
+    let to_i = int(from_str)
+    let cmp_ok = c > a && neg < 0.0
+    print(str(c) + "|" + str(from_int) + "|" + str(from_str) + "|" + str(to_i) + "|" + str(cmp_ok))
+}
+"#,
+    )
+    .unwrap();
+
+    let interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr)
+        .output()
+        .unwrap();
+    assert!(
+        interp.status.success(),
+        "p72 interpreter failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let build = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "p72 native build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let nat = Command::new(&bin).output().unwrap();
+    assert!(
+        nat.status.success(),
+        "p72 native run failed: {}",
+        String::from_utf8_lossy(&nat.stderr)
+    );
+
+    let interp_out = String::from_utf8_lossy(&interp.stdout);
+    let nat_out = String::from_utf8_lossy(&nat.stdout);
+    assert_eq!(interp_out, nat_out);
+    assert!(
+        nat_out.contains("1.000000000000003|42|3.14159265358979|3|true"),
+        "unexpected f64 output: {}",
+        nat_out
+    );
+}

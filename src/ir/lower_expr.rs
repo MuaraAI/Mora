@@ -24,8 +24,16 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             }
             ExprKind::FloatLit(v) => {
                 let r = self.alloc_reg();
-                self.instrs.push(IrInstr::ConstFloat { dst: r, val: *v });
-                (r, Type::F32)
+                if matches!(expected, Some(Type::F64)) {
+                    self.instrs.push(IrInstr::ConstF64 { dst: r, val: *v });
+                    (r, Type::F64)
+                } else {
+                    self.instrs.push(IrInstr::ConstFloat {
+                        dst: r,
+                        val: *v as f32,
+                    });
+                    (r, Type::F32)
+                }
             }
             ExprKind::BoolLit(v) => {
                 let r = self.alloc_reg();
@@ -253,6 +261,20 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         let (rr, rt) = self.lower_expr_expected(right, Some(&lt));
                         (lr, lt, rr, rt)
                     }
+                } else if matches!(expected, Some(Type::F64)) {
+                    let (lr, lt) = self.lower_expr_expected(left, expected);
+                    let (rr, rt) = self.lower_expr_expected(right, expected);
+                    (lr, lt, rr, rt)
+                } else if matches!(left.kind, ExprKind::FloatLit(_)) {
+                    let (rr, rt) = self.lower_expr(right);
+                    let exp = if matches!(rt, Type::F64) { Some(&rt) } else { None };
+                    let (lr, lt) = self.lower_expr_expected(left, exp);
+                    (lr, lt, rr, rt)
+                } else if matches!(right.kind, ExprKind::FloatLit(_)) {
+                    let (lr, lt) = self.lower_expr(left);
+                    let exp = if matches!(lt, Type::F64) { Some(&lt) } else { None };
+                    let (rr, rt) = self.lower_expr_expected(right, exp);
+                    (lr, lt, rr, rt)
                 } else {
                     let (lr, lt) = self.lower_expr(left);
                     let (rr, rt) = self.lower_expr(right);

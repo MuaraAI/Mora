@@ -110,6 +110,7 @@ impl<'a> Lowerer<'a> {
         match ty {
             Type::I64 => IrType::I64,
             Type::F32 => IrType::F32,
+            Type::F64 => IrType::F64,
             Type::Bool => IrType::Bool,
             Type::Str => IrType::Str,
             Type::Bytes => IrType::Bytes,
@@ -180,6 +181,7 @@ impl<'a> Lowerer<'a> {
         match ty {
             Type::I64
             | Type::F32
+            | Type::F64
             | Type::Bool
             | Type::Str
             | Type::Ptr

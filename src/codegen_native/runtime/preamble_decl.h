@@ -181,6 +181,7 @@ MORA_RT_API float mora_matmul_scalar(MoraTensor lhs, MoraTensor rhs);
 MORA_RT_API const char *mora_str_concat(MoraArena *a, const char *x, const char *y);
 MORA_RT_API const char *mora_i64_to_str(MoraArena *a, int64_t v);
 MORA_RT_API const char *mora_f32_to_str(MoraArena *a, float v);
+MORA_RT_API const char *mora_f64_to_str(MoraArena *a, double v);
 MORA_RT_API const char *mora_shape_to_str(MoraArena *a, MoraShape s);
 MORA_RT_API void mora_print_shape(MoraShape s);
 MORA_RT_API void mora_print_tensor(MoraTensor t);

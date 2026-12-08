@@ -1155,7 +1155,7 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let t = self.check_expr(&args[0], None, ctx)?;
-                if matches!(t, Type::I64 | Type::F32 | Type::Str | Type::Bool) {
+                if matches!(t, Type::I64 | Type::F32 | Type::F64 | Type::Str | Type::Bool) {
                     return Some(Type::I64);
                 }
                 self.error(
@@ -1177,13 +1177,35 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let t = self.check_expr(&args[0], None, ctx)?;
-                if matches!(t, Type::I64 | Type::F32 | Type::Str) {
+                if matches!(t, Type::I64 | Type::F32 | Type::F64 | Type::Str) {
                     return Some(Type::F32);
                 }
                 self.error(
                     codes::E0306_TYPE_MISMATCH,
                     args[0].span,
                     format!("'float' tidak mendukung konversi dari {}", t),
+                    None,
+                );
+                return None;
+            }
+            "f64" => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'f64' membutuhkan 1 argumen, ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let t = self.check_expr(&args[0], None, ctx)?;
+                if matches!(t, Type::I64 | Type::F32 | Type::F64 | Type::Str) {
+                    return Some(Type::F64);
+                }
+                self.error(
+                    codes::E0306_TYPE_MISMATCH,
+                    args[0].span,
+                    format!("'f64' tidak mendukung konversi dari {}", t),
                     None,
                 );
                 return None;

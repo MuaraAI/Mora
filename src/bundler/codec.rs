@@ -90,7 +90,7 @@ impl Encoder {
         self.write_varint(zigzag);
     }
 
-    fn write_f32(&mut self, val: f32) {
+    fn write_f64(&mut self, val: f64) {
         self.body.extend_from_slice(&val.to_le_bytes());
     }
 
@@ -228,6 +228,7 @@ impl Encoder {
             Type::UdpSocket => self.write_u8(27),
             Type::WsListener => self.write_u8(28),
             Type::WsConn => self.write_u8(29),
+            Type::F64 => self.write_u8(30),
         }
         Ok(())
     }
@@ -387,6 +388,10 @@ impl Encoder {
                 for a in args {
                     self.write_type_ann(a)?;
                 }
+                self.write_span(*sp);
+            }
+            TypeAnn::F64(sp) => {
+                self.write_u8(27);
                 self.write_span(*sp);
             }
         }
@@ -596,7 +601,7 @@ impl Encoder {
             }
             ExprKind::FloatLit(v) => {
                 self.write_u8(1);
-                self.write_f32(*v);
+                self.write_f64(*v);
             }
             ExprKind::BoolLit(v) => {
                 self.write_u8(2);
@@ -1059,20 +1064,20 @@ impl<'a> Decoder<'a> {
         Ok(((zigzag >> 1) as i64) ^ -((zigzag & 1) as i64))
     }
 
-    fn read_f32(&mut self) -> Result<f32, String> {
+    fn read_f64(&mut self) -> Result<f64, String> {
         let end = self
             .pos
-            .checked_add(4)
-            .ok_or_else(|| "offset float overflow".to_string())?;
+            .checked_add(8)
+            .ok_or_else(|| "offset f64 overflow".to_string())?;
         let slice = self
             .data
             .get(self.pos..end)
-            .ok_or_else(|| "payload float bundle V2 terpotong".to_string())?;
+            .ok_or_else(|| "payload f64 bundle V2 terpotong".to_string())?;
         self.pos = end;
-        let arr: [u8; 4] = slice
+        let arr: [u8; 8] = slice
             .try_into()
-            .map_err(|_| "gagal membaca f32 bundle V2".to_string())?;
-        Ok(f32::from_le_bytes(arr))
+            .map_err(|_| "gagal membaca f64 bundle V2".to_string())?;
+        Ok(f64::from_le_bytes(arr))
     }
 
     fn read_string_table(&mut self) -> Result<(), String> {
@@ -1200,6 +1205,7 @@ impl<'a> Decoder<'a> {
             27 => Ok(Type::UdpSocket),
             28 => Ok(Type::WsListener),
             29 => Ok(Type::WsConn),
+            30 => Ok(Type::F64),
             tag => Err(format!("tag Type bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1292,6 +1298,7 @@ impl<'a> Decoder<'a> {
                 }
                 Ok(TypeAnn::Generic(name, args, self.read_span()?))
             }
+            27 => Ok(TypeAnn::F64(self.read_span()?)),
             tag => Err(format!("tag TypeAnn bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1444,7 +1451,7 @@ impl<'a> Decoder<'a> {
         let span = self.read_span()?;
         let kind = match self.read_u8()? {
             0 => ExprKind::IntLit(self.read_i64()?),
-            1 => ExprKind::FloatLit(self.read_f32()?),
+            1 => ExprKind::FloatLit(self.read_f64()?),
             2 => ExprKind::BoolLit(self.read_bool()?),
             3 => ExprKind::StrLit(self.read_str()?),
             4 => ExprKind::Ident(self.read_str()?),
