@@ -1,0 +1,273 @@
+// Pure-Mora responsive Flexbox/Box layout solver with CSS-like style props and DPI scaling.
+// Designed for desktop (GPUI-like), mobile, and web UI frameworks.
+
+schema LayoutStyle {
+    direction: str
+    width_px: f32
+    height_px: f32
+    width_pct: f32
+    height_pct: f32
+    flex_grow: f32
+    padding: f32
+    gap: f32
+    align: str
+}
+
+schema LayoutBox {
+    id: str
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+}
+
+fn style_default() -> LayoutStyle {
+    return LayoutStyle {
+        direction: "column",
+        width_px: 0.0,
+        height_px: 0.0,
+        width_pct: 0.0,
+        height_pct: 0.0,
+        flex_grow: 0.0,
+        padding: 0.0,
+        gap: 0.0,
+        align: "stretch",
+    }
+}
+
+fn style_row(gap: f32, padding: f32) -> LayoutStyle {
+    return LayoutStyle {
+        direction: "row",
+        width_px: 0.0,
+        height_px: 0.0,
+        width_pct: 0.0,
+        height_pct: 0.0,
+        flex_grow: 0.0,
+        padding: padding,
+        gap: gap,
+        align: "stretch",
+    }
+}
+
+fn style_col(gap: f32, padding: f32) -> LayoutStyle {
+    return LayoutStyle {
+        direction: "column",
+        width_px: 0.0,
+        height_px: 0.0,
+        width_pct: 0.0,
+        height_pct: 0.0,
+        flex_grow: 0.0,
+        padding: padding,
+        gap: gap,
+        align: "stretch",
+    }
+}
+
+fn style_box(w_px: f32, h_px: f32) -> LayoutStyle {
+    return LayoutStyle {
+        direction: "column",
+        width_px: w_px,
+        height_px: h_px,
+        width_pct: 0.0,
+        height_pct: 0.0,
+        flex_grow: 0.0,
+        padding: 0.0,
+        gap: 0.0,
+        align: "stretch",
+    }
+}
+
+fn style_flex(grow: f32) -> LayoutStyle {
+    return LayoutStyle {
+        direction: "column",
+        width_px: 0.0,
+        height_px: 0.0,
+        width_pct: 0.0,
+        height_pct: 0.0,
+        flex_grow: grow,
+        padding: 0.0,
+        gap: 0.0,
+        align: "stretch",
+    }
+}
+
+fn style_pct(w_pct: f32, h_pct: f32) -> LayoutStyle {
+    return LayoutStyle {
+        direction: "column",
+        width_px: 0.0,
+        height_px: 0.0,
+        width_pct: w_pct,
+        height_pct: h_pct,
+        flex_grow: 0.0,
+        padding: 0.0,
+        gap: 0.0,
+        align: "stretch",
+    }
+}
+
+fn dpi_scale(logical_px: f32, scale: f32) -> f32 {
+    if scale <= 0.0 {
+        return logical_px
+    }
+    return logical_px * scale
+}
+
+fn scale_box(b: LayoutBox, scale: f32) -> LayoutBox {
+    return LayoutBox {
+        id: b.id,
+        x: dpi_scale(b.x, scale),
+        y: dpi_scale(b.y, scale),
+        w: dpi_scale(b.w, scale),
+        h: dpi_scale(b.h, scale),
+    }
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn breakpoint_name(viewport_w: f32) -> str {
+    if viewport_w < 640.0 {
+        return "xs"
+    }
+    if viewport_w < 768.0 {
+        return "sm"
+    }
+    if viewport_w < 1024.0 {
+        return "md"
+    }
+    if viewport_w < 1280.0 {
+        return "lg"
+    }
+    return "xl"
+}
+
+fn resolve_dim(px: f32, pct: f32, available: f32) -> f32 {
+    if px > 0.0 {
+        return px
+    }
+    if pct > 0.0 {
+        return available * (pct / 100.0)
+    }
+    return 0.0
+}
+
+fn compute_flex(
+    container_w: f32,
+    container_h: f32,
+    parent: LayoutStyle,
+    children: list[LayoutStyle],
+    child_ids: list[str]
+) -> list[LayoutBox] {
+    var out: list[LayoutBox] = []
+    let n = children.len()
+    if n == 0 {
+        return out
+    }
+
+    var pad = 0.0
+    if parent.padding > 0.0 {
+        pad = parent.padding
+    }
+    var gap = 0.0
+    if parent.gap > 0.0 {
+        gap = parent.gap
+    }
+
+    let inner_w = clamp_f32(container_w - pad * 2.0, 0.0, container_w)
+    let inner_h = clamp_f32(container_h - pad * 2.0, 0.0, container_h)
+    let is_row = parent.direction == "row"
+
+    var main_avail = inner_h
+    var cross_avail = inner_w
+    if is_row {
+        main_avail = inner_w
+        cross_avail = inner_h
+    }
+    var total_gap = 0.0
+    if n > 1 {
+        total_gap = gap * float(n - 1)
+    }
+
+    var fixed_main = 0.0
+    var total_grow = 0.0
+    var base_mains: list[f32] = []
+    var base_crosses: list[f32] = []
+
+    var i = 0
+    while i < n {
+        let c = children[i]
+        let w = resolve_dim(c.width_px, c.width_pct, inner_w)
+        let h = resolve_dim(c.height_px, c.height_pct, inner_h)
+        var m = h
+        var cr = w
+        if is_row {
+            m = w
+            cr = h
+        }
+        base_mains.push(m)
+        base_crosses.push(cr)
+        fixed_main = fixed_main + m
+        if c.flex_grow > 0.0 {
+            total_grow = total_grow + c.flex_grow
+        }
+        i = i + 1
+    }
+
+    let remaining_main = clamp_f32(main_avail - fixed_main - total_gap, 0.0, main_avail)
+    var cursor = pad
+
+    i = 0
+    while i < n {
+        let c = children[i]
+        var main_sz = base_mains[i]
+        if c.flex_grow > 0.0 && total_grow > 0.0 {
+            main_sz = main_sz + remaining_main * (c.flex_grow / total_grow)
+        }
+
+        var cross_sz = base_crosses[i]
+        if cross_sz <= 0.0 && parent.align == "stretch" {
+            cross_sz = cross_avail
+        }
+
+        var cross_pos = pad
+        if parent.align == "center" {
+            cross_pos = pad + (cross_avail - cross_sz) * 0.5
+        } else if parent.align == "end" {
+            cross_pos = pad + (cross_avail - cross_sz)
+        }
+
+        var cid = ""
+        if i < child_ids.len() {
+            cid = child_ids[i]
+        }
+        if is_row {
+            out.push(LayoutBox {
+                id: cid,
+                x: cursor,
+                y: cross_pos,
+                w: main_sz,
+                h: cross_sz,
+            })
+        } else {
+            out.push(LayoutBox {
+                id: cid,
+                x: cross_pos,
+                y: cursor,
+                w: cross_sz,
+                h: main_sz,
+            })
+        }
+
+        cursor = cursor + main_sz + gap
+        i = i + 1
+    }
+
+    return out
+}

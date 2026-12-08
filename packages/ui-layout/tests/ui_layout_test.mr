@@ -1,0 +1,48 @@
+import "../src/ui_layout.mr"
+
+test "row layout with fixed sidebar and flex content" {
+    let parent = style_row(10.0, 20.0)
+    let sidebar = style_box(200.0, 0.0)
+    let content = style_flex(1.0)
+    let boxes = compute_flex(1000.0, 600.0, parent, [sidebar, content], ["sidebar", "content"])
+
+    assert(boxes.len() == 2)
+    // Inner width = 1000 - 40 = 960; inner height = 600 - 40 = 560; remaining = 960 - 200 - 10 = 750
+    assert(boxes[0].id == "sidebar")
+    assert(boxes[0].x == 20.0 && boxes[0].y == 20.0)
+    assert(boxes[0].w == 200.0 && boxes[0].h == 560.0)
+
+    assert(boxes[1].id == "content")
+    assert(boxes[1].x == 230.0 && boxes[1].y == 20.0)
+    assert(boxes[1].w == 750.0 && boxes[1].h == 560.0)
+}
+
+test "column layout with percentage and center alignment" {
+    var parent = style_col(8.0, 16.0)
+    parent.align = "center"
+
+    let header = style_pct(50.0, 10.0)
+    let body = style_flex(1.0)
+    let boxes = compute_flex(832.0, 632.0, parent, [header, body], ["header", "body"])
+
+    // Inner: 800 x 600. header: 50% w = 400, 10% h = 60. centered x = 16 + (800 - 400)/2 = 216
+    assert(boxes[0].x == 216.0 && boxes[0].y == 16.0)
+    assert(boxes[0].w == 400.0 && boxes[0].h == 60.0)
+
+    // body: main remaining = 600 - 60 - 8 = 532, cross = 0.0 -> centered at 16 + 400 = 416
+    assert(boxes[1].y == 84.0 && boxes[1].h == 532.0)
+}
+
+test "dpi scaling and responsive breakpoints" {
+    let b = LayoutBox { id: "btn", x: 10.0, y: 20.0, w: 100.0, h: 40.0 }
+    let hi = scale_box(b, 2.0)
+    assert(hi.x == 20.0 && hi.y == 40.0 && hi.w == 200.0 && hi.h == 80.0)
+    assert(dpi_scale(16.0, 1.5) == 24.0)
+    assert(dpi_scale(16.0, 0.0) == 16.0)
+
+    assert(breakpoint_name(375.0) == "xs")
+    assert(breakpoint_name(700.0) == "sm")
+    assert(breakpoint_name(900.0) == "md")
+    assert(breakpoint_name(1200.0) == "lg")
+    assert(breakpoint_name(1440.0) == "xl")
+}
