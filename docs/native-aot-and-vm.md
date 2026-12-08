@@ -12,7 +12,7 @@ All three execution modes share the same parser, `import` module resolver, and s
 
 | Language Feature | Interpreter (`mora run` / bundle) | Bytecode VM (`--vm`) | Native C99 AOT (`--native` / `--shared`) |
 | --- | --- | --- | --- |
-| Functions, `schema` (incl. `str`, `list[T]`, `map[K, V]`, `ProcResult`, nested `schema`), `impl` blocks (`Type::fn`, `self`, `var self`), control flow (`if`, `while`, `for 0..n`), `import` | Yes | Numeric/Tensor/`schema`/`impl` (`list`/`map`/`ProcResult` -> `E0501`) | Yes |
+| Functions, `schema` (incl. `str`, `list[T]`, `map[K, V]`, `ProcResult`, nested `schema`), `impl` blocks (`Type::fn`, `self`, `var self`), closures (`\|x\| ...`, `fn(...) -> ...`), `f64` double-precision scalars, control flow (`if`, `while`, `for 0..n`), `import` | Yes | Numeric/Tensor/`schema`/`impl`/closures/`f64` (`list`/`map`/`ProcResult` -> `E0501`) | Yes |
 | `list[T]`, `map[K, V]`, `for .. in list[T]`, `.push`, `append`, `.get`/`.has`/`.remove`/`.keys`/`.values`, `enum` (incl. `list[Self]`/`map[K, Self]`), `Option[T]`, `Result[T, E]`, exhaustive `match`, postfix `?`, `str.*` (`split`, `replace`, `slice`, `join`, `byte_at`, `from_byte`, ...), `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`, `io.{eprint, read_line}` | Yes | `E0501` | Yes (conditional `C99_SYS_RUNTIME` / `C99_OS_RUNTIME`, 0 overhead if unused) |
 | Tensors `f32[...]`, `@`, broadcasting `+ - * /`, activations, losses | Yes | Yes | Yes (Auto-SIMD AVX2/NEON + `pthread`) |
 | 7 Transformer ops (`silu`, `rmsnorm`, `embed`, `rope`, `cache_write`, `kv_attention`, `causal_attention`) | Yes | Yes | Yes |
@@ -21,6 +21,7 @@ All three execution modes share the same parser, `import` module resolver, and s
 | `autograd.*` + constant `json.parse("<lit>", f32[...])` | Yes | Yes | Yes (conditional C99 autograd tape, 0 overhead if unused) |
 | GPU compute offloading (`--gpu`, `--emit-gpu`, `GPU_MATMUL_FUSED`) | No | `GPU_MATMUL_FUSED` CPU parity | Yes (Vulkan 1.0 live; CUDA `.cu` & Metal `.metal`/`.mm` codegen) |
 | `extern fn` + `--link` & C ABI shared exports (`--shared --emit-header`) | No | No | Yes |
+| Bare-metal freestanding C99 (`--freestanding` / `--emit-c --freestanding`) | No | No | Yes (`-ffreestanding -nostdlib`, 64 KiB static arena, `mora_kernel_main`) |
 | `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `time.*`, `db.*`, `mcp.*` | Yes | `E0501` | `E0501` |
 | `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `llm.*`, `http.*`, `toml.parse`, non-literal `json.*`, `py.*`, `spawn`/`join`, `try`/`catch` | Yes | `E0501` | `E0501` |
 | Hybrid offload (`mora run --hybrid` / `mora build --hybrid`) | Interpreter + embedded C99 worker IPC (`MORA_HYBRID=0` opt-out) | No | Yes (automatic offload for pure tensor functions) |
@@ -130,6 +131,7 @@ mora build app.mr -o app --native --link helper.c
 Supported C ABI types for both `extern fn` parameters/returns and exported `--shared` functions (enforced statically by `mora check` -> **`E0306`**):
 - `i64` -> `int64_t`
 - `f32` -> `float`
+- `f64` -> `double`
 - `bool` -> `bool` / `int`
 - `str` -> `const char *`
 - `void` -> `void`

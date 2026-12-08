@@ -49,6 +49,7 @@ import "math_pkg/extra"
 | --- | --- | --- |
 | `i64` | Integer bertanda 64-bit | Jumlah, indeks, token ID, status HTTP (mendukung literal desimal, oktal `0o`, dan heksadesimal `0x`; bukan `int`) |
 | `f32` | Floating point 32-bit | Tipe skalar default dan seluruh elemen tensor (mendukung notasi ilmiah mis. `1e-5`) |
+| `f64` | Floating point 64-bit | Presisi ganda IEEE-754 (`double` di C99 AOT, format `%.16g`; koersi literal pada operasi biner) |
 | `bool` | Boolean (`true` / `false`) | Untuk percabangan dan `assert` |
 | `str` | String UTF-8 | Digabung dengan `+`; `len(s)` / `.len()` mengembalikan panjang |
 | `error` | Nilai error yang ditangkap di `catch e` | Memiliki field `.kind: str` dan `.message: str` |
@@ -73,6 +74,7 @@ Konversi dasar: `str(v)`, `int(v)`, `float(v)`.
 | `map[K, V]` | `var m: map[str, i64] = { "a": 1 }` | Map kunci-nilai terurut (`K` di `str`, `i64`, `bool`); `{}` wajib anotasi |
 | `Task[T]` | `let t: Task[Answer] = spawn work()` | Handle task asinkron yang diambil nilainya lewat `join(t) -> T` |
 | `chan[T]` | `let ch: chan[str] = chan(8)` | Kanal FIFO bertipe (`chan([cap])` / `chan.new(T, [cap])`) untuk `spawn` & `select` |
+| `fn(T1, ...) -> R` | `let add = \|x: i64, y: i64\| -> i64 { return x + y }` | Fungsi kelas satu dan closure (`\|x\| expr`, `\|\| expr`) dengan tangkapan by-value |
 | `f32[...]` | `f32[Batch, D * 4]`, `f32[?N, 1536]` | Tensor `f32` berdimensi N dengan aritmetika simbolik (`+ - * /`)/boundary |
 
 **`match` exhaustive & postfix `?`:** Cocokkan nilai `enum`, `Option[T]`, `Result[T, E]`, `bool`, `i64`, atau `str` lewat `match expr { Pola => body }` (varian terlewat ditolak statis dengan `E0310`). Di dalam fungsi bertipe `Option[T]` atau `Result[T, E]`, postfix `expr?` langsung mengembalikan `None`/`Err` ke pemanggil tanpa tertangkap `try/catch`.
@@ -151,6 +153,16 @@ impl Counter {
 - **Method immutabel (`self`):** Dapat dipanggil pada nilai `let` maupun `var` (`c.get()`), menerima salinan CoW baca-saja dari `self`. Nama method pengguna mendahului built-in tanpa bentrok.
 - **Method mutasi (`var self`):** Wajib dipanggil pada receiver `var` (`var c = Counter::new(0); c.add(5)`, atau field/elemen list bersarang yang mutable) dan ditolak statis dengan `E0308` pada `let`. Perubahan ditulis balik (copy-in/copy-out) termasuk saat `return` awal dan propagasi `?`.
 - **Method tensor simbolik:** Signature method mendukung dimensi tensor simbolik (mis. `fn forward(self, x: f32[B, 4]) -> f32[B, 2]`), diselesaikan per call site, serta berjalan identik di Interpreter, `--vm`, `--native`, dan `morac`.
+
+### Fungsi Kelas Satu & Closure
+
+Mora mendukung nilai fungsi kelas satu (`fn(T1, ...) -> R`) dan ekspresi lambda/closure (`|x| expr`, `|x: i64| -> i64 { ... }`, `|| expr`) dengan semantik tangkapan *by-value* di Interpreter, Register VM, Native C99 AOT (`MoraClosure`), maupun Bundler:
+
+```text
+let offset = 10
+let apply = |f: fn(i64) -> i64, v: i64| -> i64 { return f(v) }
+let res = apply(|x: i64| x + offset, 5) // 15
+```
 
 ---
 
