@@ -187,6 +187,18 @@ Target gap yang teridentifikasi untuk membangun aplikasi kelas `agent-reach`, `t
    - Raw TLS stream `net.tls_connect` dengan inspeksi sertifikat X.509, SNI, dan ALPN untuk uji protokol kustom / HTTP smuggling.
    - Resolver DNS stdlib `net.dns_lookup` (`A`, `AAAA`, `CNAME`, `TXT`, `MX`, `NS`) untuk verifikasi subdomain/SPF/DMARC/SSRF.
    - Opsi `follow_redirects: false` serta proxy (`http`/`socks5`) pada `http.request_ex` untuk routing Burp/mitmproxy dan inspeksi header `301`/`302` mentah.
+6. **Video Programatik & Rendering Frame Deterministik (kelas `hyperframes` / `remotion`):**
+   - Shared-Memory IPC (`sys.shm` via `shm_open`/`mmap`/`CreateFileMapping`) dan zero-copy binary pipe untuk streaming bitmap frame uncompressed dan buffer audio ke FFmpeg.
+   - Virtual clock deterministik / sinkronisasi compositor frame di `packages/browser` & `packages/webview`, plus mixer audio PCM multi-track dan muxing akurat per-frame di `packages/media`.
+7. **Tooling Desktop Windows & Embedded Scripting (kelas `LuaTools`):**
+   - `packages/lua` (binding FFI `liblua`) untuk parsing, modifikasi, dan eksekusi konfigurasi plugin Lua berdampingan dengan `packages/quickjs`.
+   - `os.registry` (baca/tulis Win32 `HKCU`/`HKLM`), inspeksi proses `proc.list` / `proc.find`, serta wrapper codec arsip `zlib`/`zstd`.
+8. **Game Server Performa Tinggi & Ekosistem Plugin Ter-sandbox (kelas `Pumpkin-MC` / `Paper`):**
+   - Primitif konkurensi multi-core (`RwLock[T]`, `Atomic*`, work-stealing thread pool) dan utilitas protokol biner (`VarInt`/`VarLong` streaming buffer, cipher `AES-CFB8`, codec chunk `lz4`/`zstd`).
+   - Host plugin WebAssembly ter-sandbox (`packages/wasm` via FFI `wasmtime`/`wasmi`), ABI-stable plugin vtable/event bus (`packages/plugin`), dan bridge JNI `libjvm` opsional.
+9. **Model System One & Keputusan Terkalibrasi Type-Safe (kelas `Jev` / `RLCD`):**
+   - Primitif keputusan bertipe kelas satu (`llm.decide`, `Calibrated[T]` dengan skema `Choice`/`Score`/`Bool`) yang memetakan `enum` Mora ke inferensi non-autoregresif terkendala.
+   - Modul kalibrasi probabilitas & RLCD (temperature scaling, Expected Calibration Error / Brier loss, ordinal regression head) serta evaluasi banyak pertanyaan dalam satu forward pass.
 
 ---
 
