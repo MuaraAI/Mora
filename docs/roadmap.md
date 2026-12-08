@@ -166,6 +166,26 @@ Dev builds use timestamped prerelease tags (`build-dev-YYYY-MM-DD-HH-MM` in `.gi
 
 ---
 
+### Phase 7.5 (`v0.6.4`): Web Scraping, Browser CDP, Interactive Agent Control Planes & Native Editor Foundations
+
+Target gaps identified for building `agent-reach`, `t3code`/`orca` control planes, `hermes-agent` autonomous runtimes, and `FluxCode` GPUI-class native editors in Mora:
+
+1. **Web Scraping & Browser Automation (`agent-reach` class):**
+   - `regex.*` stdlib (`match`, `find_all`, `replace`, `captures`) across Checker, Interpreter, IR, and C99 AOT.
+   - `url.parse` / query-string builder + `packages/html` (HTML5/XML DOM, CSS-selector extraction, VTT/SRT/RSS parsing).
+   - `packages/browser` high-level Chrome DevTools Protocol (CDP) driver built on `proc` + `ws` + `json`, plus HTTP/SOCKS5 proxy support in `http.request_ex`.
+2. **Interactive Agent Control Planes (`t3code` / `orca` class):**
+   - `proc.pty_spawn` (Unix `openpty` / Windows ConPTY) with resize & ANSI stream forwarding over `ws.*` for steering interactive coding CLIs (`claude`, `codex`, `opencode`).
+   - Mobile companion targets (`--target aarch64-linux-android`, `--target aarch64-apple-ios`).
+3. **Autonomous Self-Improving Agents (`hermes-agent` class):**
+   - `packages/plugin` hot-reloadable `.so`/`.dll` skill/plugin loader (wrapping `ffi.dlopen` + `--shared`) and persistent semantic memory (`db` SQLite FTS5 + tensor cosine vector index).
+   - `packages/scheduler` (cron/interval daemon runner) and chat gateway packages (Telegram/Discord webhook + long-poll).
+4. **GPUI-Class Native Editors & Viewers (`FluxCode` class):**
+   - `fs.watch` (inotify / ReadDirectoryChangesW / FSEvents), OS clipboard, and native file dialogs.
+   - `packages/wgpu` / `packages/imgui` / text-shaping FFI bindings pairing with `packages/ui-layout` for GPU-accelerated 120fps native UIs.
+
+---
+
 ### Phase 8 (`v0.7` - `v1.0`): Freestanding Kernel/OS, Mobile Targets (Android/iOS) & Multi-OS Personality Foundation
 
 Extend Mora's Zero-GC O(1) Arena + C99 AOT architecture so developers can build bare-metal kernels, OSes, and cross-platform native apps across 5 OS ecosystems (Linux, Windows, macOS, Android, iOS):
