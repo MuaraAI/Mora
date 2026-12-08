@@ -238,7 +238,11 @@ pub fn compile_native_with_report(
     }
 
     if opts.emit_c_only {
-        let c_code = emit_c99_with_options(&ir, opts.shared, opts.gpu);
+        let c_code = if opts.freestanding {
+            super::emit_c99_freestanding(&ir)
+        } else {
+            emit_c99_with_options(&ir, opts.shared, opts.gpu)
+        };
         fs::write(output_path, c_code).map_err(|e| {
             BuildError::Io(format!(
                 "gagal menulis C99 ke '{}': {}",
@@ -246,6 +250,65 @@ pub fn compile_native_with_report(
                 e
             ))
         })?;
+        return Ok(None);
+    }
+
+    if opts.freestanding {
+        let c_code = super::emit_c99_freestanding(&ir);
+        let tmp_c = std::env::temp_dir().join(format!(
+            "mora_freestanding_{}_{}.c",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::write(&tmp_c, &c_code).map_err(|e| {
+            BuildError::Io(format!(
+                "gagal menulis C99 freestanding sementara '{}': {}",
+                tmp_c.display(),
+                e
+            ))
+        })?;
+        let mut cmd = Command::new(&cc_bin);
+        if is_msvc {
+            cmd.arg("/nologo")
+                .arg(if opts.fast { "/O1" } else { "/O2" })
+                .arg("/std:c11")
+                .arg("/c")
+                .arg(format!("/Fo:{}", output_path.display()))
+                .arg(&tmp_c);
+        } else {
+            cmd.arg("-std=c99")
+                .arg(if opts.fast { "-O1" } else { "-O3" })
+                .arg("-ffreestanding")
+                .arg("-nostdlib")
+                .arg("-fno-builtin")
+                .arg("-c")
+                .arg("-o")
+                .arg(output_path)
+                .arg(&tmp_c);
+            if !opts.portable {
+                cmd.arg("-march=native");
+            }
+            if opts.lto && !opts.fast {
+                cmd.arg("-flto");
+            }
+        }
+        let out = cmd.output().map_err(|e| {
+            let _ = fs::remove_file(&tmp_c);
+            BuildError::Io(format!("gagal menjalankan C compiler '{}': {}", cc_bin, e))
+        })?;
+        let _ = fs::remove_file(&tmp_c);
+        if !out.status.success() {
+            return Err(BuildError::Io(format!(
+                "kompilasi C99 --freestanding gagal:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            )));
+        }
+        if let Some(key) = &store_input_key {
+            let _ = store::record_artifact_in_store(&store_root, key, output_path);
+        }
         return Ok(None);
     }
 
