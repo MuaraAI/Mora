@@ -183,6 +183,10 @@ Target gaps identified for building `agent-reach`, `t3code`/`orca` control plane
 4. **GPUI-Class Native Editors & Viewers (`FluxCode` class):**
    - `fs.watch` (inotify / ReadDirectoryChangesW / FSEvents), OS clipboard, and native file dialogs.
    - `packages/wgpu` / `packages/imgui` / text-shaping + `Tree-sitter` FFI bindings pairing with `packages/ui-layout` for GPU-accelerated 120fps native UIs and incremental syntax highlighting.
+5. **Authorized Security Recon & Network Inspection (`Claude-BugHunter` class):**
+   - `net.tls_connect` raw TLS stream with X.509 certificate chain, SNI, and ALPN inspection for custom protocol/HTTP smuggling checks.
+   - `net.dns_lookup` (`A`, `AAAA`, `CNAME`, `TXT`, `MX`, `NS`) resolver stdlib for subdomain/SPF/DMARC/SSRF verification.
+   - `follow_redirects: false` and proxy (`http`/`socks5`) options in `http.request_ex` for Burp/mitmproxy routing and raw `301`/`302` header inspection.
 
 ---
 
