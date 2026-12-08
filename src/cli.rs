@@ -116,6 +116,9 @@ pub enum Command {
         /// Enable whole-program Link Time Optimization (-flto / /LTCG) and symbol stripping for native binaries
         #[arg(long, conflicts_with = "fast")]
         lto: bool,
+        /// Emit bare-metal freestanding C99 (-ffreestanding -nostdlib -c, no libc/stdio/malloc/pthread)
+        #[arg(long)]
+        freestanding: bool,
         /// Pure-include mode: resolve local .mr imports only, ignore mora.toml/registry
         #[arg(long)]
         pure: bool,
@@ -856,6 +859,7 @@ fn execute_clap_cli() -> ExitCode {
             portable,
             fast,
             lto,
+            freestanding,
             pure,
             no_cache,
             direct_x64,
@@ -880,6 +884,7 @@ fn execute_clap_cli() -> ExitCode {
             };
             let use_native = !hybrid
                 && (native
+                    || freestanding
                     || direct_x64
                     || emit_c
                     || shared
@@ -989,6 +994,7 @@ fn execute_clap_cli() -> ExitCode {
                             portable,
                             fast,
                             lto,
+                            freestanding,
                             pure_imports: pure,
                             no_cache,
                             direct_x64,

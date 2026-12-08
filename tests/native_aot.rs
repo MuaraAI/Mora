@@ -5484,3 +5484,67 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
     assert_eq!(String::from_utf8_lossy(&nat.stdout), expected);
 }
+
+#[test]
+fn p74_freestanding_emit_c_and_compile() {
+    let dir = std::env::temp_dir().join("mora_p74_freestanding");
+    let _ = fs::create_dir_all(&dir);
+    let mr = dir.join("kernel.mr");
+    let c_out = dir.join("kernel.c");
+    let obj_out = dir.join(if cfg!(windows) { "kernel.obj" } else { "kernel.o" });
+
+    fs::write(
+        &mr,
+        r#"schema RegState {
+    pc: i64
+    flags: i64
+}
+
+fn step(s: RegState, delta: i64) -> RegState {
+    return RegState { pc: s.pc + delta, flags: s.flags }
+}
+
+fn main() {
+    let s0 = RegState { pc: 4096, flags: 1 }
+    let s1 = step(s0, 16)
+    let _total = s1.pc + s1.flags
+}
+"#,
+    )
+    .unwrap();
+
+    let emit = Command::new(mora_bin())
+        .args(["build", "--native", "--freestanding", "--emit-c"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&c_out)
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "p74 --freestanding --emit-c failed: {}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+
+    let c_src = fs::read_to_string(&c_out).unwrap();
+    assert!(c_src.contains("#include <stdint.h>"));
+    assert!(c_src.contains("mora_kernel_main"));
+    assert!(!c_src.contains("<stdio.h>"));
+    assert!(!c_src.contains("<stdlib.h>"));
+    assert!(!c_src.contains("malloc("));
+    assert!(!c_src.contains("pthread"));
+
+    let compile = Command::new(mora_bin())
+        .args(["build", "--native", "--freestanding"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&obj_out)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "p74 --freestanding compile failed: {}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    assert!(obj_out.is_file(), "expected freestanding object file");
+}
