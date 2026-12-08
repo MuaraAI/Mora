@@ -187,6 +187,18 @@ Target gaps identified for building `agent-reach`, `t3code`/`orca` control plane
    - `net.tls_connect` raw TLS stream with X.509 certificate chain, SNI, and ALPN inspection for custom protocol/HTTP smuggling checks.
    - `net.dns_lookup` (`A`, `AAAA`, `CNAME`, `TXT`, `MX`, `NS`) resolver stdlib for subdomain/SPF/DMARC/SSRF verification.
    - `follow_redirects: false` and proxy (`http`/`socks5`) options in `http.request_ex` for Burp/mitmproxy routing and raw `301`/`302` header inspection.
+6. **Programmatic Video & Deterministic Frame Rendering (`hyperframes` / `remotion` class):**
+   - Shared-Memory IPC (`sys.shm` via `shm_open`/`mmap`/`CreateFileMapping`) and zero-copy binary pipes for streaming uncompressed frame bitmaps and audio buffers to FFmpeg.
+   - Deterministic virtual clock / compositor frame-sync hooks in `packages/browser` & `packages/webview`, plus multi-track PCM audio mixing & frame-accurate muxing in `packages/media`.
+7. **Windows Desktop Tooling & Embedded Scripting (`LuaTools` class):**
+   - `packages/lua` (`liblua` FFI bindings) for parsing, modifying, and executing Lua plugin configs alongside `packages/quickjs`.
+   - `os.registry` (Win32 `HKCU`/`HKLM` read/write), `proc.list` / `proc.find` process inspection, and `zlib`/`zstd` archive codec wrappers.
+8. **High-Performance Game Servers & Sandboxed Plugin Ecosystems (`Pumpkin-MC` / `Paper` class):**
+   - Multi-core concurrency primitives (`RwLock[T]`, `Atomic*`, work-stealing thread pool) and binary protocol utilities (`VarInt`/`VarLong` streaming buffer, `AES-CFB8` stream cipher, `lz4`/`zstd` chunk codecs).
+   - Sandboxed WebAssembly plugin host (`packages/wasm` via `wasmtime`/`wasmi` FFI), ABI-stable plugin vtable/event bus (`packages/plugin`), and optional `libjvm` JNI bridge.
+9. **System One Models & Type-Safe Calibrated Decisions (`Jev` / `RLCD` class):**
+   - First-class typed decision primitives (`llm.decide`, `Calibrated[T]` with `Choice`/`Score`/`Bool` schemas) mapping Mora `enum`s to constrained non-autoregressive inference.
+   - RLCD & probability calibration modules (temperature scaling, Expected Calibration Error / Brier loss, ordinal regression head) and multi-question single-pass encoder heads.
 
 ---
 
