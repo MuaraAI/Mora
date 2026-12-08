@@ -10,6 +10,17 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ---
 
+## [0.6.3] - 2026-12-08
+
+### Added
+- **Responsive UI Layout Package (`packages/ui-layout`, PR #110):** Added pure-Mora Flexbox/Box layout solver (`LayoutStyle`, `LayoutBox`, `compute_flex`, `dpi_scale`, `scale_box`, `breakpoint_name`) for desktop, mobile, and web UI frameworks.
+- **Native `f64` Double-Precision Scalar Type (PR #111):** Added `f64` across Lexer, AST, Parser, Checker, Interpreter, IR, VM, Native C99 AOT (`double`, `%.16g`), and Bundler, with `f64(...)` conversion and literal coercion.
+- **First-Class Closures & Lambdas (PR #112):** Added `|x| ...`, `|| ...`, and `fn(T1, ...) -> R` function types with by-value captures across Parser, Checker, Interpreter, IR, Native C99 AOT (`MoraClosure`), Bundler, and LSP.
+- **Bare-Metal Freestanding C99 Mode (PR #113):** Added `mora build --native --freestanding` emitting standalone C99 without `<stdio.h>`, `<stdlib.h>`, `malloc`, or `pthread` (using a 64 KiB static bump arena and `mora_kernel_main`), compiling via `-ffreestanding -nostdlib -fno-builtin -c`.
+- **Direct GitHub Package Install (PR #109):** Added `mora pkg add github.com/owner/repo[@tag]` shorthand resolution.
+
+---
+
 ## [0.6.2] - 2026-12-07
 
 ### Added

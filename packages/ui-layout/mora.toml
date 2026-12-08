@@ -1,4 +1,4 @@
 [package]
 name = "mora-ui-layout"
-version = "0.6.2"
+version = "0.6.3"
 entry = "src/ui_layout.mr"
