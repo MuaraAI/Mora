@@ -166,6 +166,26 @@ Build dev memakai tag prerelease berbasis waktu (`build-dev-YYYY-MM-DD-HH-MM` di
 
 ---
 
+### Fase 7.5 (`v0.6.4`): Web Scraping, Browser CDP, Control Plane Agent Interaktif & Pondasi Editor Native
+
+Target gap yang teridentifikasi untuk membangun aplikasi kelas `agent-reach`, `t3code`/`orca`, `hermes-agent`, dan `FluxCode` di Mora:
+
+1. **Web Scraping & Otomasi Browser (kelas `agent-reach`):**
+   - Stdlib `regex.*` (`match`, `find_all`, `replace`, `captures`) di Checker, Interpreter, IR, dan Native C99 AOT.
+   - `url.parse` / query-string builder + `packages/html` (HTML5/XML DOM, ekstraksi CSS-selector, parser VTT/SRT/RSS).
+   - `packages/browser` driver Chrome DevTools Protocol (CDP) tingkat tinggi di atas `proc` + `ws` + `json`, serta dukungan proxy HTTP/SOCKS5 pada `http.request_ex`.
+2. **Control Plane Agent Interaktif (kelas `t3code` / `orca`):**
+   - `proc.pty_spawn` (Unix `openpty` / Windows ConPTY) dengan resize & forwarding stream ANSI lewat `ws.*` untuk mengendalikan CLI coding interaktif (`claude`, `codex`, `opencode`).
+   - Target mobile companion (`--target aarch64-linux-android`, `--target aarch64-apple-ios`).
+3. **Autonomous Self-Improving Agents (kelas `hermes-agent`):**
+   - `packages/plugin` loader skill/plugin `.so`/`.dll` hot-reloadable (di atas `ffi.dlopen` + `--shared`) serta memori semantik persisten (`db` SQLite FTS5 + indeks vektor cosine tensor).
+   - `packages/scheduler` (runner cron/interval daemon) dan paket gateway chat (webhook & long-poll Telegram/Discord).
+4. **Editor Native & Viewer Kelas GPUI (kelas `FluxCode`):**
+   - `fs.watch` (inotify / ReadDirectoryChangesW / FSEvents), OS clipboard, dan native file dialog.
+   - Binding FFI `packages/wgpu` / `packages/imgui` / text-shaping + `Tree-sitter` berpasangan dengan `packages/ui-layout` untuk UI native GPU 120fps dan incremental syntax highlighting.
+
+---
+
 ### Fase 8 (`v0.7` - `v1.0`): Kernel/OS Freestanding, Target Mobile (Android/iOS) & Pondasi Multi-OS Personality
 
 Memperluas arsitektur Zero-GC O(1) Arena + C99 AOT Mora agar developer dapat membangun kernel bare-metal, OS, dan aplikasi native lintas 5 ekosistem OS (Linux, Windows, macOS, Android, iOS):
