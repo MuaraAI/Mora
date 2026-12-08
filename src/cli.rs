@@ -387,16 +387,16 @@ pub enum PkgCommand {
         #[arg(long = "git", conflicts_with = "dep_path")]
         git: Option<String>,
         /// Pin git dependency to an exact commit SHA
-        #[arg(long = "rev", requires = "git", conflicts_with_all = ["branch", "tag"])]
+        #[arg(long = "rev", conflicts_with_all = ["branch", "tag"])]
         rev: Option<String>,
         /// Track a git branch
-        #[arg(long = "branch", requires = "git", conflicts_with_all = ["rev", "tag"])]
+        #[arg(long = "branch", conflicts_with_all = ["rev", "tag"])]
         branch: Option<String>,
         /// Pin git dependency to a git tag
-        #[arg(long = "tag", requires = "git", conflicts_with_all = ["rev", "branch"])]
+        #[arg(long = "tag", conflicts_with_all = ["rev", "branch"])]
         tag: Option<String>,
         /// Subdirectory inside git repository containing the Mora package
-        #[arg(long = "subdir", requires = "git")]
+        #[arg(long = "subdir")]
         subdir: Option<String>,
         /// Package version from a Mora package registry (e.g. `0.1.0`)
         #[arg(long = "version", conflicts_with_all = ["dep_path", "git"])]
@@ -2668,6 +2668,43 @@ fn discover_test_files(paths: &[PathBuf]) -> DiscoveredTests {
     (found.into_iter().collect(), errs)
 }
 
+fn parse_shorthand_pkg_spec(raw: &str) -> Option<(String, String, Option<String>)> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let (base, inline_tag) = match trimmed.rsplit_once('@') {
+        Some((left, right)) if !right.is_empty() && !left.ends_with("git") && !right.contains('/') => {
+            (left.trim_end_matches('/'), Some(right.to_string()))
+        }
+        _ => (trimmed, None),
+    };
+    let url = if let Some(rest) = base.strip_prefix("git+") {
+        rest.to_string()
+    } else if base.starts_with("https://")
+        || base.starts_with("http://")
+        || base.starts_with("ssh://")
+        || base.starts_with("file://")
+    {
+        base.to_string()
+    } else if base.starts_with("github.com/")
+        || base.starts_with("gitlab.com/")
+        || base.starts_with("bitbucket.org/")
+    {
+        format!("https://{}", base)
+    } else {
+        return None;
+    };
+    let repo_seg = url
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .strip_suffix(".git")
+        .unwrap_or_else(|| url.trim_end_matches('/').rsplit('/').next().unwrap_or(""));
+    if repo_seg.is_empty() {
+        return None;
+    }
+    Some((repo_seg.to_string(), url, inline_tag))
+}
+
 fn execute_pkg_command(action: PkgCommand) -> ExitCode {
     match action {
         PkgCommand::List { manifest, json } => {
@@ -2815,32 +2852,90 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            let source = match (dep_path, git, version) {
-                (Some(p), None, None) => DependencySource::Path(p),
-                (None, Some(url), None) => DependencySource::Git {
-                    url,
-                    rev,
-                    branch,
-                    tag,
-                    subdir,
-                },
-                (None, None, Some(ver)) => DependencySource::Registry {
-                    version: ver,
-                    registry,
-                },
+            let (resolved_name, source) = match (dep_path, git, version) {
+                (Some(p), None, None) => {
+                    if rev.is_some() || branch.is_some() || tag.is_some() || subdir.is_some() {
+                        emit_simple_error(
+                            codes::E0204_MODULE_ERROR,
+                            "manifest",
+                            &mpath.to_string_lossy(),
+                            "flag --rev/--branch/--tag/--subdir hanya berlaku untuk dependency git".to_string(),
+                            json,
+                        );
+                        return ExitCode::from(1);
+                    }
+                    (name.clone(), DependencySource::Path(p))
+                }
+                (None, Some(url), None) => (
+                    name.clone(),
+                    DependencySource::Git {
+                        url,
+                        rev,
+                        branch,
+                        tag,
+                        subdir,
+                    },
+                ),
+                (None, None, Some(ver)) => {
+                    if rev.is_some() || branch.is_some() || tag.is_some() || subdir.is_some() {
+                        emit_simple_error(
+                            codes::E0204_MODULE_ERROR,
+                            "manifest",
+                            &mpath.to_string_lossy(),
+                            "flag --rev/--branch/--tag/--subdir hanya berlaku untuk dependency git".to_string(),
+                            json,
+                        );
+                        return ExitCode::from(1);
+                    }
+                    (
+                        name.clone(),
+                        DependencySource::Registry {
+                            version: ver,
+                            registry,
+                        },
+                    )
+                }
+                (None, None, None) => {
+                    if let Some((pkg_name, url, inline_tag)) = parse_shorthand_pkg_spec(&name) {
+                        let effective_tag = if rev.is_none() && branch.is_none() {
+                            tag.or(inline_tag)
+                        } else {
+                            tag
+                        };
+                        (
+                            pkg_name,
+                            DependencySource::Git {
+                                url,
+                                rev,
+                                branch,
+                                tag: effective_tag,
+                                subdir,
+                            },
+                        )
+                    } else {
+                        emit_simple_error(
+                            codes::E0204_MODULE_ERROR,
+                            "manifest",
+                            &mpath.to_string_lossy(),
+                            "harus menyertakan `--path <dir>`, `--git <url>`, `--version <semver>`, atau repo shorthand seperti `github.com/owner/repo`".to_string(),
+                            json,
+                        );
+                        return ExitCode::from(1);
+                    }
+                }
                 _ => {
                     emit_simple_error(
                         codes::E0204_MODULE_ERROR,
                         "manifest",
                         &mpath.to_string_lossy(),
-                        "harus menyertakan `--path <dir>`, `--git <url>`, atau `--version <semver>`".to_string(),
+                        "hanya boleh memilih salah satu dari `--path`, `--git`, atau `--version`".to_string(),
                         json,
                     );
                     return ExitCode::from(1);
                 }
             };
             let spec = DependencySpec {
-                name: name.clone(),
+                name: resolved_name.clone(),
                 source: source.clone(),
                 entry: entry.clone(),
             };
@@ -2850,7 +2945,7 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
                         let out = match &source {
                             DependencySource::Path(p) => serde_json::json!({
                                 "status": "ok",
-                                "added": name,
+                                "added": resolved_name,
                                 "source": "path",
                                 "path": p,
                                 "manifest": mpath.to_string_lossy(),
@@ -2863,7 +2958,7 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
                                 subdir,
                             } => serde_json::json!({
                                 "status": "ok",
-                                "added": name,
+                                "added": resolved_name,
                                 "source": "git",
                                 "git": url,
                                 "rev": rev,
@@ -2875,7 +2970,7 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
                             DependencySource::Registry { version, registry } => {
                                 serde_json::json!({
                                     "status": "ok",
-                                    "added": name,
+                                    "added": resolved_name,
                                     "source": "registry",
                                     "version": version,
                                     "registry": registry,
@@ -2887,7 +2982,7 @@ fn execute_pkg_command(action: PkgCommand) -> ExitCode {
                     } else {
                         println!(
                             "Added dependency '{}' = {} to {}",
-                            name,
+                            resolved_name,
                             spec.display_source(),
                             mpath.display()
                         );
@@ -3154,5 +3249,34 @@ mod tests {
                 .unwrap(),
             ("v0.5.0-dev.3".to_string(), true)
         );
+    }
+
+    #[test]
+    fn parse_shorthand_pkg_spec_cases() {
+        assert_eq!(
+            parse_shorthand_pkg_spec("github.com/MuaraAI/mediora"),
+            Some((
+                "mediora".to_string(),
+                "https://github.com/MuaraAI/mediora".to_string(),
+                None
+            ))
+        );
+        assert_eq!(
+            parse_shorthand_pkg_spec("github.com/MuaraAI/mediora@v0.2.0"),
+            Some((
+                "mediora".to_string(),
+                "https://github.com/MuaraAI/mediora".to_string(),
+                Some("v0.2.0".to_string())
+            ))
+        );
+        assert_eq!(
+            parse_shorthand_pkg_spec("https://github.com/MuaraAI/mediora.git"),
+            Some((
+                "mediora".to_string(),
+                "https://github.com/MuaraAI/mediora.git".to_string(),
+                None
+            ))
+        );
+        assert_eq!(parse_shorthand_pkg_spec("mediora"), None);
     }
 }
