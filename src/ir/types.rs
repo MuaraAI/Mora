@@ -112,6 +112,7 @@ pub enum IrType {
     WsListener,
     WsConn,
     ChildProc,
+    Fn(Vec<IrType>, Box<IrType>),
 }
 
 impl fmt::Display for IrType {
@@ -147,6 +148,10 @@ impl fmt::Display for IrType {
             IrType::WsListener => write!(f, "ws_listener"),
             IrType::WsConn => write!(f, "ws_conn"),
             IrType::ChildProc => write!(f, "child_proc"),
+            IrType::Fn(params, ret) => {
+                let ps: Vec<String> = params.iter().map(|p| p.to_string()).collect();
+                write!(f, "fn({}) -> {}", ps.join(", "), ret)
+            }
         }
     }
 }
@@ -907,6 +912,8 @@ pub struct IrFn {
     pub ret_ty: IrType,
     pub instrs: Vec<IrInstr>,
     pub num_regs: usize,
+    pub is_closure: bool,
+    pub closure_captures: Vec<(VarId, IrType)>,
 }
 
 #[derive(Debug, Clone)]
@@ -1484,6 +1491,18 @@ pub enum IrInstr {
         args: Vec<(Reg, IrType)>,
         ret_ty: IrType,
         region: ArenaRegion,
+    },
+    MakeClosure {
+        dst: Reg,
+        fn_name: String,
+        captures: Vec<(Reg, IrType)>,
+        fn_ty: IrType,
+    },
+    CallClosure {
+        dst: Reg,
+        callee: Reg,
+        args: Vec<(Reg, IrType)>,
+        ret_ty: IrType,
     },
     CallMutSelf {
         dst: Reg,

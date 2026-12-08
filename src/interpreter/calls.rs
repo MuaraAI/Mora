@@ -1116,8 +1116,23 @@ pub(super) async fn eval_call(
         }
     }
 
+    if let ExprKind::Ident(fn_name) = &callee.kind {
+        if let Some(callable) = env.get(fn_name).cloned() {
+            let mut arg_vals = Vec::with_capacity(args.len());
+            for arg in args {
+                arg_vals.push(eval_expr(shared.clone(), arg, env).await?);
+            }
+            return call_value_async(shared, callable, arg_vals, span).await;
+        }
+    }
+
     let ExprKind::Ident(fn_name) = &callee.kind else {
-        return Err(RuntimeError::new("runtime", "target pemanggilan tidak valid").with_span(span));
+        let callable = eval_expr(shared.clone(), callee, env).await?;
+        let mut arg_vals = Vec::with_capacity(args.len());
+        for arg in args {
+            arg_vals.push(eval_expr(shared.clone(), arg, env).await?);
+        }
+        return call_value_async(shared, callable, arg_vals, span).await;
     };
 
     let mut arg_vals = Vec::with_capacity(args.len());
@@ -2893,4 +2908,55 @@ pub(super) async fn ws_recv_wait(
             }
         }
     }
+}
+
+pub(super) fn call_value_async(
+    shared: Rc<SharedState>,
+    callable: Value,
+    args: Vec<Value>,
+    span: Span,
+) -> super::BoxFut<'static, Result<Value, RuntimeError>> {
+    Box::pin(async move {
+        match callable {
+            Value::FnRef(name) => call_user_fn(shared, &name, args, span).await,
+            Value::Closure {
+                params,
+                body,
+                env: captured,
+            } => {
+                if params.len() != args.len() {
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        format!(
+                            "closure mengharapkan {} argumen, ditemukan {}",
+                            params.len(),
+                            args.len()
+                        ),
+                    )
+                    .with_span(span));
+                }
+                let mut cenv = Env::new();
+                for (k, v) in captured.iter() {
+                    cenv.define(k, v.clone());
+                }
+                cenv.push_scope();
+                for (p, a) in params.iter().zip(args) {
+                    cenv.define(p, a);
+                }
+                match &body {
+                    LambdaBody::Expr(e) => eval_expr(shared, e, &mut cenv).await,
+                    LambdaBody::Block(blk) => match super::eval::eval_block(shared, blk, &mut cenv).await? {
+                        super::Flow::Return(v) => Ok(v),
+                        super::Flow::Normal => Ok(Value::Void),
+                        super::Flow::Break | super::Flow::Continue => Err(RuntimeError::new(
+                            "runtime",
+                            "break/continue tidak valid di luar loop",
+                        )
+                        .with_span(span)),
+                    },
+                }
+            }
+            _ => Err(RuntimeError::new("runtime", "nilai bukan fungsi/closure").with_span(span)),
+        }
+    })
 }

@@ -652,6 +652,8 @@ pub(super) fn eval_expr<'a>(
                     Ok(v.clone())
                 } else if name == "None" {
                     Ok(Value::Option(None))
+                } else if shared.fn_decls.contains_key(name) {
+                    Ok(Value::FnRef(name.clone()))
                 } else {
                     Err(
                         RuntimeError::new("runtime", format!("variabel '{}' tidak ditemukan", name))
@@ -798,6 +800,13 @@ pub(super) fn eval_expr<'a>(
             }
             ExprKind::Call { callee, args, .. } => {
                 eval_call(shared, callee, args, env, expr.span).await
+            }
+            ExprKind::Lambda { params, body, .. } => {
+                Ok(Value::Closure {
+                    params: params.iter().map(|p| p.name.clone()).collect(),
+                    body: body.clone(),
+                    env: Rc::new(env.vars.clone()),
+                })
             }
         }
     })

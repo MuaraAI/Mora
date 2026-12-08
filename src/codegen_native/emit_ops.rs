@@ -923,6 +923,9 @@ pub(super) fn emit_stdlib_and_server_op(
                         m, src.0
                     );
                 }
+                IrType::Fn(_, _) => {
+                    let _ = writeln!(out, "    fprintf(stderr, \"<fn>\\n\");");
+                }
             },
             IrInstr::IoReadLine { dst, .. } => {
                 let _ = writeln!(

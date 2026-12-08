@@ -1117,6 +1117,17 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Tensor(out))
             }
+            TypeAnn::Fn { params, ret, .. } => {
+                let mut ptys = Vec::with_capacity(params.len());
+                for p in params {
+                    ptys.push(self.resolve_schema_type(p)?);
+                }
+                let rty = match ret {
+                    Some(r) => self.resolve_schema_type(r)?,
+                    None => Type::Void,
+                };
+                Some(Type::Fn(ptys, Box::new(rty)))
+            }
             TypeAnn::Generic(name, _, sp) => {
                 self.error(
                     codes::E0307_UNDEFINED_SYMBOL,
@@ -1187,6 +1198,17 @@ impl<'a> Checker<'a> {
                     out.push(self.resolve_sig_param_dim(d, sig_syms)?);
                 }
                 Some(Type::Tensor(out))
+            }
+            TypeAnn::Fn { params, ret, .. } => {
+                let mut ptys = Vec::with_capacity(params.len());
+                for p in params {
+                    ptys.push(self.resolve_sig_param_type(p, sig_syms)?);
+                }
+                let rty = match ret {
+                    Some(r) => self.resolve_sig_param_type(r, sig_syms)?,
+                    None => Type::Void,
+                };
+                Some(Type::Fn(ptys, Box::new(rty)))
             }
             TypeAnn::Generic(name, _, sp) => {
                 self.error(
@@ -1259,6 +1281,17 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Tensor(out))
             }
+            TypeAnn::Fn { params, ret, .. } => {
+                let mut ptys = Vec::with_capacity(params.len());
+                for p in params {
+                    ptys.push(self.resolve_sig_return_type(p, sig_syms)?);
+                }
+                let rty = match ret {
+                    Some(r) => self.resolve_sig_return_type(r, sig_syms)?,
+                    None => Type::Void,
+                };
+                Some(Type::Fn(ptys, Box::new(rty)))
+            }
             TypeAnn::Generic(name, _, sp) => {
                 self.error(
                     codes::E0307_UNDEFINED_SYMBOL,
@@ -1330,6 +1363,17 @@ impl<'a> Checker<'a> {
                     out.push(self.resolve_body_dim(d, sig_syms, runtime_syms)?);
                 }
                 Some(Type::Tensor(out))
+            }
+            TypeAnn::Fn { params, ret, .. } => {
+                let mut ptys = Vec::with_capacity(params.len());
+                for p in params {
+                    ptys.push(self.resolve_body_type_ann(p, sig_syms, runtime_syms)?);
+                }
+                let rty = match ret {
+                    Some(r) => self.resolve_body_type_ann(r, sig_syms, runtime_syms)?,
+                    None => Type::Void,
+                };
+                Some(Type::Fn(ptys, Box::new(rty)))
             }
             TypeAnn::Generic(name, _, sp) => {
                 self.error(

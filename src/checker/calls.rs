@@ -1076,11 +1076,54 @@ impl<'a> Checker<'a> {
             }
         }
 
+        if let ExprKind::Ident(fn_name) = &callee.kind {
+            if let Some(Type::Fn(param_tys, ret_ty)) = ctx.lookup(fn_name).map(|b| b.ty.clone()) {
+                if args.len() != param_tys.len() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "closure '{}' mengharapkan {} argumen, ditemukan {}",
+                            fn_name,
+                            param_tys.len(),
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                for (arg, pty) in args.iter().zip(param_tys.iter()) {
+                    self.expect_arg_type(arg, pty, fn_name, ctx);
+                }
+                return Some(*ret_ty);
+            }
+        }
+
         let ExprKind::Ident(fn_name) = &callee.kind else {
+            let callee_ty = self.check_expr(callee, None, ctx)?;
+            if let Type::Fn(param_tys, ret_ty) = callee_ty {
+                if args.len() != param_tys.len() {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "closure mengharapkan {} argumen, ditemukan {}",
+                            param_tys.len(),
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                for (arg, pty) in args.iter().zip(param_tys.iter()) {
+                    self.expect_arg_type(arg, pty, "closure", ctx);
+                }
+                return Some(*ret_ty);
+            }
             self.error(
                 codes::E0311_INVALID_CALL,
                 callee.span,
-                "pemanggilan fungsi hanya mendukung nama fungsi langsung atau method/namespace",
+                "pemanggilan fungsi hanya mendukung nama fungsi langsung, closure, atau method/namespace",
                 None,
             );
             return None;

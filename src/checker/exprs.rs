@@ -61,6 +61,9 @@ impl<'a> Checker<'a> {
                     Some(ty)
                 } else if name == "None" {
                     self.resolve_none_ctor(expr.span, expected)
+                } else if let Some(sig) = self.functions.get(name).cloned() {
+                    let ptys: Vec<Type> = sig.params.into_iter().map(|(_, t)| t).collect();
+                    Some(Type::Fn(ptys, Box::new(sig.return_type)))
                 } else {
                     self.error(
                         codes::E0307_UNDEFINED_SYMBOL,
@@ -752,6 +755,83 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Call { callee, args, .. } => {
                 self.check_call(callee, args, expr.span, expected, ctx)
+            }
+            ExprKind::Lambda {
+                params,
+                ret_ty,
+                body,
+            } => {
+                let (exp_params, exp_ret) = match expected {
+                    Some(Type::Fn(ps, r)) => (Some(ps.as_slice()), Some(r.as_ref())),
+                    _ => (None, None),
+                };
+                if let Some(ep) = exp_params {
+                    if ep.len() != params.len() {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            expr.span,
+                            format!(
+                                "closure mengharapkan {} parameter, tetapi menerima {}",
+                                ep.len(),
+                                params.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                }
+                let mut param_tys = Vec::with_capacity(params.len());
+                for (i, p) in params.iter().enumerate() {
+                    let pty = if let Some(ann) = &p.ty {
+                        self.resolve_body_type_ann(ann, &ctx.sig_syms, &mut ctx.runtime_syms)?
+                    } else if let Some(ep) = exp_params {
+                        ep[i].clone()
+                    } else {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            p.name_span,
+                            format!("tipe parameter closure '{}' harus ditulis atau disimpulkan dari konteks", p.name),
+                            None,
+                        );
+                        return None;
+                    };
+                    param_tys.push(pty);
+                }
+
+                let explicit_ret = match ret_ty {
+                    Some(ann) => Some(self.resolve_body_type_ann(ann, &ctx.sig_syms, &mut ctx.runtime_syms)?),
+                    None => exp_ret.cloned(),
+                };
+
+                ctx.scopes.push_scope();
+                for (p, pty) in params.iter().zip(param_tys.iter()) {
+                    self.record_ident(p.name_span, pty, p.name_span);
+                    ctx.scopes.insert(
+                        p.name.clone(),
+                        super::Binding {
+                            ty: pty.clone(),
+                            mutable: false,
+                            def_span: p.name_span,
+                        },
+                    );
+                }
+                let saved_ret = std::mem::replace(
+                    &mut ctx.sig.return_type,
+                    explicit_ret.clone().unwrap_or(Type::Void),
+                );
+                let actual_ret = match body {
+                    LambdaBody::Expr(e) => {
+                        let t = self.check_expr(e, explicit_ret.as_ref(), ctx);
+                        t?
+                    }
+                    LambdaBody::Block(block) => {
+                        self.check_block(block, ctx, false);
+                        explicit_ret.unwrap_or(Type::Void)
+                    }
+                };
+                ctx.sig.return_type = saved_ret;
+                ctx.scopes.pop_scope();
+                Some(Type::Fn(param_tys, Box::new(actual_ret)))
             }
         }
     }

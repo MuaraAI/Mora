@@ -310,6 +310,20 @@ static void mora_ffi_dlclose(void *handle) {
         out.push('\n');
     }
 
+    // Closure runtime & capture env structs
+    out.push_str("typedef struct { void *fn; void *env; } MoraClosure;\n");
+    for func in &program.functions {
+        if func.is_closure && !func.closure_captures.is_empty() {
+            let env_name = format!("MoraEnv_{}", c_fn_ident(&func.name));
+            let _ = write!(out, "typedef struct {{ ");
+            for (idx, (_, cty)) in func.closure_captures.iter().enumerate() {
+                let _ = write!(out, "{} c{}; ", c_type_mode(cty, uses_autograd), idx);
+            }
+            let _ = writeln!(out, "}} {};", env_name);
+        }
+    }
+    out.push('\n');
+
     // Function forward declarations
     for func in &program.functions {
         let mut sig = format!(
@@ -317,6 +331,9 @@ static void mora_ffi_dlclose(void *handle) {
             c_type_mode(&func.ret_ty, uses_autograd),
             c_fn_ident(&func.name)
         );
+        if func.is_closure {
+            sig.push_str(", void *_mora_env");
+        }
         for (idx, (vid, pty)) in func.params.iter().enumerate() {
             if idx == 0 && func.mut_self {
                 let _ = write!(sig, ", {} *p_{}", c_type_mode(pty, uses_autograd), vid.0);

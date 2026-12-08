@@ -170,6 +170,11 @@ impl<'a> Lowerer<'a> {
             Type::WsListener => IrType::WsListener,
             Type::WsConn => IrType::WsConn,
             Type::ChildProc => IrType::ChildProc,
+            Type::Fn(params, ret) => {
+                let ps = params.iter().map(|p| self.type_to_ir(p, span)).collect();
+                let r = self.type_to_ir(ret, span);
+                IrType::Fn(ps, Box::new(r))
+            }
             other => {
                 self.unsupported(span, &format!("tipe {}", other));
                 IrType::Void
@@ -199,6 +204,10 @@ impl<'a> Lowerer<'a> {
             | Type::WsConn
             | Type::ChildProc => {
                 true
+            }
+            Type::Fn(params, ret) => {
+                params.iter().all(|p| self.type_is_native(p, visiting))
+                    && self.type_is_native(ret, visiting)
             }
             Type::List(inner)
             | Type::Option(inner)
@@ -436,6 +445,8 @@ impl<'a> Lowerer<'a> {
             ret_ty,
             instrs: fn_low.instrs,
             num_regs: fn_low.next_reg,
+            is_closure: false,
+            closure_captures: Vec::new(),
         }
     }
 }

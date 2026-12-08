@@ -912,6 +912,39 @@ impl<'a> Parser<'a> {
 
     fn parse_type_ann(&mut self) -> Option<TypeAnn> {
         self.skip_newlines();
+        if self.current().kind == TokenKind::Fn {
+            let kw = self.bump();
+            self.expect_kind(TokenKind::LParen, "'(' setelah 'fn'", false)?;
+            let mut params = Vec::new();
+            loop {
+                self.skip_newlines();
+                if self.current().kind == TokenKind::RParen {
+                    break;
+                }
+                params.push(self.parse_type_ann()?);
+                self.skip_newlines();
+                if self.current().kind == TokenKind::Comma {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+            let close = self.expect_kind(TokenKind::RParen, "')' menutup parameter fn(...)", true)?;
+            let mut end_span = close.span;
+            let ret = if self.current().kind == TokenKind::Arrow {
+                self.bump();
+                let r = self.parse_type_ann()?;
+                end_span = r.span();
+                Some(Box::new(r))
+            } else {
+                None
+            };
+            return Some(TypeAnn::Fn {
+                params,
+                ret,
+                span: kw.span.merge(end_span),
+            });
+        }
         let (name, span) = self.expect_ident("anotasi tipe")?;
         match name.as_str() {
             "i64" => Some(TypeAnn::I64(span)),
@@ -1549,6 +1582,109 @@ impl<'a> Parser<'a> {
                     },
                     span,
                 ))
+            }
+            TokenKind::Pipe => {
+                let start = self.bump().span;
+                let mut params = Vec::new();
+                loop {
+                    self.skip_newlines();
+                    if self.current().kind == TokenKind::Pipe {
+                        self.bump();
+                        break;
+                    }
+                    let (pname, pspan) = self.expect_ident("nama parameter closure")?;
+                    let pty = if self.current().kind == TokenKind::Colon {
+                        self.bump();
+                        Some(self.parse_type_ann()?)
+                    } else {
+                        None
+                    };
+                    params.push(LambdaParam {
+                        name: pname,
+                        name_span: pspan,
+                        ty: pty,
+                    });
+                    self.skip_newlines();
+                    if self.current().kind == TokenKind::Comma {
+                        self.bump();
+                    } else if self.current().kind == TokenKind::Pipe {
+                        self.bump();
+                        break;
+                    } else {
+                        let tok = self.current().clone();
+                        self.error(
+                            codes::E0201_SYNTAX_ERROR,
+                            tok.span,
+                            format!(
+                                "mengharapkan ',' atau '|' pada parameter closure, ditemukan {}",
+                                tok.kind.describe()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                }
+                let ret_ty = if self.current().kind == TokenKind::Arrow {
+                    self.bump();
+                    Some(self.parse_type_ann()?)
+                } else {
+                    None
+                };
+                if self.current().kind == TokenKind::LBrace {
+                    let block = self.parse_block()?;
+                    let span = start.merge(block.span);
+                    Some(Expr::new(
+                        ExprKind::Lambda {
+                            params,
+                            ret_ty,
+                            body: LambdaBody::Block(block),
+                        },
+                        span,
+                    ))
+                } else {
+                    let body = self.parse_expr_bp(1, allow_struct_lit)?;
+                    let span = start.merge(body.span);
+                    Some(Expr::new(
+                        ExprKind::Lambda {
+                            params,
+                            ret_ty,
+                            body: LambdaBody::Expr(Box::new(body)),
+                        },
+                        span,
+                    ))
+                }
+            }
+            TokenKind::OrOr => {
+                let start = self.bump().span;
+                let ret_ty = if self.current().kind == TokenKind::Arrow {
+                    self.bump();
+                    Some(self.parse_type_ann()?)
+                } else {
+                    None
+                };
+                if self.current().kind == TokenKind::LBrace {
+                    let block = self.parse_block()?;
+                    let span = start.merge(block.span);
+                    Some(Expr::new(
+                        ExprKind::Lambda {
+                            params: Vec::new(),
+                            ret_ty,
+                            body: LambdaBody::Block(block),
+                        },
+                        span,
+                    ))
+                } else {
+                    let body = self.parse_expr_bp(1, allow_struct_lit)?;
+                    let span = start.merge(body.span);
+                    Some(Expr::new(
+                        ExprKind::Lambda {
+                            params: Vec::new(),
+                            ret_ty,
+                            body: LambdaBody::Expr(Box::new(body)),
+                        },
+                        span,
+                    ))
+                }
             }
             TokenKind::Bang => {
                 self.bump();
