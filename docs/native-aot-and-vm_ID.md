@@ -12,7 +12,7 @@ Ketiga mode eksekusi memakai parser, resolver `import`, dan static shape checker
 
 | Fitur Bahasa | Interpreter (`mora run` / bundle) | Bytecode VM (`--vm`) | Native C99 AOT (`--native` / `--shared`) |
 | --- | --- | --- | --- |
-| Fungsi, `schema` (termasuk field `str`, `list[T]`, `map[K, V]`, `ProcResult`, `schema` bersarang), blok `impl` (`Type::fn`, `self`, `var self`), kontrol alur (`if`, `while`, `for 0..n`), `import` | Ya | Numerik/Tensor/`schema`/`impl` dasar (`list`/`map`/`ProcResult` -> `E0501`) | Ya |
+| Fungsi, `schema` (termasuk field `str`, `list[T]`, `map[K, V]`, `ProcResult`, `schema` bersarang), blok `impl` (`Type::fn`, `self`, `var self`), closure (`\|x\| ...`, `fn(...) -> ...`), skalar `f64`, kontrol alur (`if`, `while`, `for 0..n`), `import` | Ya | Numerik/Tensor/`schema`/`impl`/closure/`f64` dasar (`list`/`map`/`ProcResult` -> `E0501`) | Ya |
 | `list[T]`, `map[K, V]`, `for .. in list[T]`, `.push`, `append`, `.get`/`.has`/`.remove`/`.keys`/`.values`, `enum` (termasuk `list[Self]`/`map[K, Self]`), `Option[T]`, `Result[T, E]`, `match` exhaustive, postfix `?`, `str.*` (`split`, `replace`, `slice`, `join`, `byte_at`, `from_byte`, ...), `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`, `io.{eprint, read_line}` | Ya | `E0501` | Ya (`C99_SYS_RUNTIME` / `C99_OS_RUNTIME` kondisional, nol overhead jika tak dipakai) |
 | Tensor `f32[...]`, `@`, broadcasting `+ - * /`, aktivasi, loss | Ya | Ya | Ya (Auto-SIMD AVX2/NEON + `pthread`) |
 | 7 op Transformer (`silu`, `rmsnorm`, `embed`, `rope`, `cache_write`, `kv_attention`, `causal_attention`) | Ya | Ya | Ya |
@@ -21,6 +21,7 @@ Ketiga mode eksekusi memakai parser, resolver `import`, dan static shape checker
 | `autograd.*` + literal konstanta `json.parse("<lit>", f32[...])` | Ya | Ya | Ya (tape autograd C99 kondisional, nol overhead jika tak dipakai) |
 | Offloading komputasi GPU (`--gpu`, `--emit-gpu`, `GPU_MATMUL_FUSED`) | Tidak | Paritas CPU `GPU_MATMUL_FUSED` | Ya (Vulkan 1.0 live; kodegen CUDA `.cu` & Metal `.metal`/`.mm`) |
 | `extern fn` + `--link` & ekspor C ABI (`--shared --emit-header`) | Tidak | Tidak | Ya |
+| C99 bare-metal freestanding (`--freestanding` / `--emit-c --freestanding`) | Tidak | Tidak | Ya (`-ffreestanding -nostdlib`, arena statis 64 KiB, `mora_kernel_main`) |
 | `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `time.*`, `db.*`, `mcp.*` | Ya | `E0501` | `E0501` |
 | `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `llm.*`, `http.*`, `toml.parse`, `json.*` non-literal, `py.*`, `spawn`/`join`, `try`/`catch` | Ya | `E0501` | `E0501` |
 | Hybrid offload (`mora run --hybrid` / `mora build --hybrid`) | Interpreter + worker C99 IPC tersemat (`MORA_HYBRID=0` opt-out) | Tidak | Ya (offload otomatis untuk fungsi tensor murni) |
@@ -130,6 +131,7 @@ mora build app.mr -o app --native --link helper.c
 Tipe C ABI yang valid pada parameter/return `extern fn` maupun fungsi ekspor `--shared` (divalidasi statis oleh `mora check` -> **`E0306`**):
 - `i64` -> `int64_t`
 - `f32` -> `float`
+- `f64` -> `double`
 - `bool` -> `bool` / `int`
 - `str` -> `const char *`
 - `void` -> `void`

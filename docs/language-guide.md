@@ -49,6 +49,7 @@ import "math_pkg/extra"
 | --- | --- | --- |
 | `i64` | 64-bit signed integer | Counts, indices, token IDs, HTTP statuses (decimal, `0o` octal, and `0x` hex literals; never `int`) |
 | `f32` | 32-bit floating point | Default scalar and tensor element type (supports scientific notation e.g. `1e-5`) |
+| `f64` | 64-bit floating point | IEEE-754 double precision (`double` in C99 AOT, `%.16g` formatting; literal coercion in binary ops) |
 | `bool` | Boolean (`true` / `false`) | Used in conditionals and `assert` |
 | `str` | UTF-8 string | Concatenates with `+`; `len(s)` / `.len()` returns length |
 | `error` | Caught error value in `catch e` | Exposes `.kind: str` and `.message: str` |
@@ -73,6 +74,7 @@ Conversions: `str(v)`, `int(v)`, `float(v)`.
 | `map[K, V]` | `var m: map[str, i64] = { "a": 1 }` | Ordered key-value map (`K` in `str`, `i64`, `bool`); `{}` requires annotation |
 | `Task[T]` | `let t: Task[Answer] = spawn work()` | Async task handle resolved via `join(t) -> T` |
 | `chan[T]` | `let ch: chan[str] = chan(8)` | Typed FIFO channel (`chan([cap])` / `chan.new(T, [cap])`) for `spawn` & `select` |
+| `fn(T1, ...) -> R` | `let add = \|x: i64, y: i64\| -> i64 { return x + y }` | First-class functions and closures (`\|x\| expr`, `\|\| expr`) with by-value captures |
 | `f32[...]` | `f32[Batch, D * 4]`, `f32[?N, 1536]` | Static/symbolic arithmetic (`+ - * /`)/boundary rank-N `f32` tensor |
 
 **Exhaustive `match` & postfix `?`:** Match `enum`, `Option[T]`, `Result[T, E]`, `bool`, `i64`, or `str` via `match expr { Pattern => body }` (unhandled variants fail statically with `E0310`). Inside functions returning `Option[T]` or `Result[T, E]`, postfix `expr?` short-circuits and propagates `None`/`Err` directly to the caller (never caught by `try/catch`).
@@ -151,6 +153,16 @@ impl Counter {
 - **Immutable methods (`self`):** Called on any `let` or `var` value (`c.get()`), receiving a read-only CoW snapshot of `self`. User-defined method names shadow built-in collection/string methods cleanly on user types.
 - **Mutating methods (`var self`):** Require a mutable `var` receiver (`var c = Counter::new(0); c.add(5)`, or mutable nested fields / list elements) and reject `let` receivers statically with `E0308`. Updates copy back cleanly across early `return` and `?` propagation.
 - **Symbolic tensor methods:** Method signatures on `schema` / `enum` support symbolic tensor dimensions (e.g. `fn forward(self, x: f32[B, 4]) -> f32[B, 2]`), unified per call site and compiled natively across Interpreter, `--vm`, `--native`, and self-hosted `morac`.
+
+### First-Class Functions & Closures
+
+Mora supports first-class function values (`fn(T1, ...) -> R`) and lambda/closure expressions (`|x| expr`, `|x: i64| -> i64 { ... }`, `|| expr`) with by-value capture semantics across the Interpreter, Register VM, Native C99 AOT (`MoraClosure`), and Bundler:
+
+```text
+let offset = 10
+let apply = |f: fn(i64) -> i64, v: i64| -> i64 { return f(v) }
+let res = apply(|x: i64| x + offset, 5) // 15
+```
 
 ---
 
