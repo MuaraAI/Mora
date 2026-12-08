@@ -1709,3 +1709,66 @@ fn helper_ignored() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn p71_pkg_add_github_shorthand() {
+    let dir = std::env::temp_dir().join("mora_p71_pkg_shorthand");
+    let _ = fs::remove_dir_all(&dir);
+    let repo_dir = dir.join("mediora");
+    let app_dir = dir.join("app");
+    let cache_dir = dir.join("cache");
+    fs::create_dir_all(repo_dir.join("src")).unwrap();
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::create_dir_all(&cache_dir).unwrap();
+
+    fs::write(
+        repo_dir.join("mora.toml"),
+        "[package]\nname = \"mediora\"\nversion = \"0.1.0\"\nentry = \"src/mediora.mr\"\n",
+    )
+    .unwrap();
+    fs::write(repo_dir.join("src").join("mediora.mr"), "fn hello() -> str { return \"ok\" }\n").unwrap();
+
+    for args in [
+        vec!["init"],
+        vec!["config", "user.email", "ci@mora.local"],
+        vec!["config", "user.name", "Mora CI"],
+        vec!["add", "."],
+        vec!["commit", "-m", "init"],
+        vec!["tag", "v0.1.0"],
+    ] {
+        let st = Command::new("git").current_dir(&repo_dir).args(&args).status().unwrap();
+        assert!(st.success(), "git {:?} failed", args);
+    }
+
+    let manifest_path = app_dir.join("mora.toml");
+    fs::write(
+        &manifest_path,
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nentry = \"src/main.mr\"\n",
+    )
+    .unwrap();
+
+    let repo_url = format!("file://{}@v0.1.0", repo_dir.to_string_lossy().replace('\\', "/"));
+    let out1 = Command::new(mora_bin())
+        .current_dir(&app_dir)
+        .env("MORA_PKG_CACHE", &cache_dir)
+        .args(["pkg", "add", &repo_url, "--manifest"])
+        .arg(&manifest_path)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        out1.status.success(),
+        "pkg add shorthand failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let v1: Value = serde_json::from_slice(&out1.stdout).unwrap();
+    assert_eq!(v1["added"], "mediora");
+    assert_eq!(v1["source"], "git");
+    assert_eq!(v1["tag"], "v0.1.0");
+
+    let toml_text = fs::read_to_string(&manifest_path).unwrap();
+    assert!(toml_text.contains("mediora"));
+    assert!(toml_text.contains("v0.1.0"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
