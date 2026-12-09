@@ -326,6 +326,32 @@ pub(super) fn emit_fn(
                 );
                 let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
             }
+            IrInstr::GgufSave {
+                path,
+                name,
+                tensor,
+                quant,
+            } => {
+                let q_arg = match quant {
+                    Some(qr) => format!("r{}", qr.0),
+                    None => "\"f32\"".to_string(),
+                };
+                let _ = writeln!(
+                    out,
+                    "    mora_gguf_save(r{}, r{}, {}, {});",
+                    path.0,
+                    name.0,
+                    t_arg(*tensor),
+                    q_arg
+                );
+            }
+            IrInstr::GgufSetMeta { path, key, value } => {
+                let _ = writeln!(
+                    out,
+                    "    mora_gguf_set_meta(r{}, r{}, r{});",
+                    path.0, key.0, value.0
+                );
+            }
             IrInstr::AssertTensorShape { src, expected_dims } => {
                 let dim_lits: Vec<String> = expected_dims
                     .iter()

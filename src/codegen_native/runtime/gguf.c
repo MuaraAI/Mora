@@ -480,3 +480,378 @@ static MoraTensor mora_gguf_load(MoraArena *a, const char *path, const char *tar
     free(fbuf);
     return out;
 }
+
+typedef struct {
+    uint8_t *buf;
+    size_t len;
+    size_t cap;
+} MoraGgufWBuf;
+
+static void mora_gguf_wb_reserve(MoraGgufWBuf *w, size_t extra) {
+    if (w->len + extra <= w->cap) return;
+    size_t ncap = w->cap == 0u ? 1024u : w->cap * 2u;
+    while (ncap < w->len + extra) ncap *= 2u;
+    uint8_t *nb = (uint8_t *)realloc(w->buf, ncap);
+    if (!nb) { fprintf(stderr, "mora native OOM (gguf write)\n"); exit(1); }
+    w->buf = nb;
+    w->cap = ncap;
+}
+static void mora_gguf_wb_bytes(MoraGgufWBuf *w, const void *p, size_t n) {
+    if (n == 0u) return;
+    mora_gguf_wb_reserve(w, n);
+    memcpy(w->buf + w->len, p, n);
+    w->len += n;
+}
+static void mora_gguf_wb_u32(MoraGgufWBuf *w, uint32_t v) {
+    uint8_t b[4] = { (uint8_t)(v & 0xFFu), (uint8_t)((v >> 8) & 0xFFu), (uint8_t)((v >> 16) & 0xFFu), (uint8_t)((v >> 24) & 0xFFu) };
+    mora_gguf_wb_bytes(w, b, 4u);
+}
+static void mora_gguf_wb_u64(MoraGgufWBuf *w, uint64_t v) {
+    uint8_t b[8];
+    for (int i = 0; i < 8; i++) b[i] = (uint8_t)((v >> (i * 8)) & 0xFFu);
+    mora_gguf_wb_bytes(w, b, 8u);
+}
+static void mora_gguf_wb_str(MoraGgufWBuf *w, const char *s, size_t n) {
+    mora_gguf_wb_u64(w, (uint64_t)n);
+    mora_gguf_wb_bytes(w, s, n);
+}
+static void mora_gguf_wb_zero_pad(MoraGgufWBuf *w, size_t target_len) {
+    if (target_len <= w->len) return;
+    size_t pad = target_len - w->len;
+    mora_gguf_wb_reserve(w, pad);
+    memset(w->buf + w->len, 0, pad);
+    w->len = target_len;
+}
+static size_t mora_gguf_align_up(size_t n, size_t align) {
+    return (n + align - 1u) & ~(align - 1u);
+}
+
+static uint16_t mora_gguf_f32_to_f16(float f) {
+    uint32_t bits = 0;
+    memcpy(&bits, &f, 4u);
+    uint32_t sign = (bits >> 16) & 0x8000u;
+    int32_t exp = (int32_t)((bits >> 23) & 0xFFu) - 127 + 15;
+    uint32_t mant = bits & 0x7FFFFFu;
+    if (((bits >> 23) & 0xFFu) == 0xFFu) {
+        return (uint16_t)(sign | 0x7C00u | (mant ? 0x0200u : 0u));
+    }
+    if (exp <= 0) {
+        if (exp < -10) return (uint16_t)sign;
+        mant |= 0x800000u;
+        uint32_t shift = (uint32_t)(14 - exp);
+        return (uint16_t)(sign | (mant >> shift));
+    }
+    if (exp >= 31) return (uint16_t)(sign | 0x7C00u);
+    return (uint16_t)(sign | ((uint32_t)exp << 10) | (mant >> 13));
+}
+
+static uint16_t mora_gguf_f32_to_bf16(float f) {
+    uint32_t bits = 0;
+    memcpy(&bits, &f, 4u);
+    if ((bits & 0x7FFFFFFFu) > 0x7F800000u) return (uint16_t)((bits >> 16) | 0x0040u);
+    uint32_t rounding = 0x7FFFu + ((bits >> 16) & 1u);
+    return (uint16_t)((bits + rounding) >> 16);
+}
+
+static size_t mora_gguf_raw_size_for_type(uint32_t gtype, size_t numel) {
+    switch (gtype) {
+        case 0u: return numel * 4u;
+        case 1u:
+        case 30u: return numel * 2u;
+        case 8u: return (numel / 32u) * 34u;
+        case 2u: return (numel / 32u) * 18u;
+        case 12u: return (numel / 256u) * 144u;
+        case 14u: return (numel / 256u) * 210u;
+        default:
+            fprintf(stderr, "error[E0401]: tipe GGUF tidak didukung: %u\n", gtype);
+            exit(1);
+    }
+}
+
+static uint8_t *mora_gguf_encode_tensor(MoraTensor t, const char *quant, uint32_t *out_gtype, size_t *out_len) {
+    const char *q = (quant && quant[0]) ? quant : "f32";
+    size_t n = t.len;
+    if (strcmp(q, "f32") == 0) {
+        *out_gtype = 0u;
+        *out_len = n * 4u;
+        uint8_t *buf = (uint8_t *)malloc(*out_len > 0u ? *out_len : 1u);
+        if (!buf) exit(1);
+        for (size_t i = 0; i < n; i++) {
+            uint32_t bits = 0;
+            memcpy(&bits, &t.data[i], 4u);
+            buf[i * 4u] = (uint8_t)(bits & 0xFFu);
+            buf[i * 4u + 1u] = (uint8_t)((bits >> 8) & 0xFFu);
+            buf[i * 4u + 2u] = (uint8_t)((bits >> 16) & 0xFFu);
+            buf[i * 4u + 3u] = (uint8_t)((bits >> 24) & 0xFFu);
+        }
+        return buf;
+    } else if (strcmp(q, "f16") == 0) {
+        *out_gtype = 1u;
+        *out_len = n * 2u;
+        uint8_t *buf = (uint8_t *)malloc(*out_len > 0u ? *out_len : 1u);
+        if (!buf) exit(1);
+        for (size_t i = 0; i < n; i++) {
+            uint16_t h = mora_gguf_f32_to_f16(t.data[i]);
+            buf[i * 2u] = (uint8_t)(h & 0xFFu);
+            buf[i * 2u + 1u] = (uint8_t)(h >> 8);
+        }
+        return buf;
+    } else if (strcmp(q, "bf16") == 0) {
+        *out_gtype = 30u;
+        *out_len = n * 2u;
+        uint8_t *buf = (uint8_t *)malloc(*out_len > 0u ? *out_len : 1u);
+        if (!buf) exit(1);
+        for (size_t i = 0; i < n; i++) {
+            uint16_t h = mora_gguf_f32_to_bf16(t.data[i]);
+            buf[i * 2u] = (uint8_t)(h & 0xFFu);
+            buf[i * 2u + 1u] = (uint8_t)(h >> 8);
+        }
+        return buf;
+    } else if (strcmp(q, "q8_0") == 0) {
+        if (n % 32u != 0u) { fprintf(stderr, "error[E0401]: q8_0 membutuhkan jumlah elemen kelipatan 32\n"); exit(1); }
+        size_t nb = n / 32u;
+        *out_gtype = 8u;
+        *out_len = nb * 34u;
+        uint8_t *buf = (uint8_t *)malloc(*out_len > 0u ? *out_len : 1u);
+        if (!buf) exit(1);
+        for (size_t b = 0; b < nb; b++) {
+            const float *src = t.data + b * 32u;
+            float amax = 0.0f;
+            for (size_t i = 0; i < 32u; i++) { float a = fabsf(src[i]); if (a > amax) amax = a; }
+            float d = amax / 127.0f;
+            float id = d != 0.0f ? (1.0f / d) : 0.0f;
+            uint16_t dh = mora_gguf_f32_to_f16(d);
+            uint8_t *blk = buf + b * 34u;
+            blk[0] = (uint8_t)(dh & 0xFFu);
+            blk[1] = (uint8_t)(dh >> 8);
+            for (size_t i = 0; i < 32u; i++) {
+                float qv = roundf(src[i] * id);
+                if (qv > 127.0f) qv = 127.0f;
+                if (qv < -127.0f) qv = -127.0f;
+                blk[2u + i] = (uint8_t)((int8_t)qv);
+            }
+        }
+        return buf;
+    } else if (strcmp(q, "q4_0") == 0) {
+        if (n % 32u != 0u) { fprintf(stderr, "error[E0401]: q4_0 membutuhkan jumlah elemen kelipatan 32\n"); exit(1); }
+        size_t nb = n / 32u;
+        *out_gtype = 2u;
+        *out_len = nb * 18u;
+        uint8_t *buf = (uint8_t *)malloc(*out_len > 0u ? *out_len : 1u);
+        if (!buf) exit(1);
+        for (size_t b = 0; b < nb; b++) {
+            const float *src = t.data + b * 32u;
+            float amax = 0.0f, vmax = 0.0f;
+            for (size_t i = 0; i < 32u; i++) {
+                float a = fabsf(src[i]);
+                if (a > amax) { amax = a; vmax = src[i]; }
+            }
+            float d = vmax / -8.0f;
+            float id = d != 0.0f ? (1.0f / d) : 0.0f;
+            uint16_t dh = mora_gguf_f32_to_f16(d);
+            uint8_t *blk = buf + b * 18u;
+            blk[0] = (uint8_t)(dh & 0xFFu);
+            blk[1] = (uint8_t)(dh >> 8);
+            for (size_t j = 0; j < 16u; j++) {
+                int x0 = (int)(roundf(src[j] * id)) + 8;
+                int x1 = (int)(roundf(src[j + 16u] * id)) + 8;
+                if (x0 < 0) x0 = 0; if (x0 > 15) x0 = 15;
+                if (x1 < 0) x1 = 0; if (x1 > 15) x1 = 15;
+                blk[2u + j] = (uint8_t)((x0 & 0x0F) | ((x1 & 0x0F) << 4));
+            }
+        }
+        return buf;
+    }
+    fprintf(stderr, "error[E0401]: quant gguf.save tidak didukung di native: %s\n", q);
+    exit(1);
+}
+
+typedef struct {
+    char *key;
+    uint8_t *raw_val;
+    size_t raw_val_len;
+} MoraGgufWMeta;
+
+typedef struct {
+    char *name;
+    uint32_t nd;
+    uint64_t gg_dims[4];
+    uint32_t gtype;
+    uint8_t *raw;
+    size_t raw_len;
+} MoraGgufWTensor;
+
+typedef struct {
+    MoraGgufWMeta *metas;
+    size_t n_metas;
+    MoraGgufWTensor *tensors;
+    size_t n_tensors;
+} MoraGgufWDoc;
+
+static void mora_gguf_wdoc_load(MoraGgufWDoc *doc, const char *path) {
+    memset(doc, 0, sizeof(*doc));
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    fclose(f);
+    size_t flen = 0;
+    uint8_t *fbuf = mora_gguf_read_file(path, &flen);
+    MoraGgufCur c = { fbuf, flen, 0u };
+    uint64_t tc = 0, kc = 0;
+    mora_gguf_parse_header(&c, &tc, &kc);
+    size_t alignment = 32u;
+    doc->metas = kc > 0u ? (MoraGgufWMeta *)calloc((size_t)kc, sizeof(MoraGgufWMeta)) : NULL;
+    doc->n_metas = (size_t)kc;
+    for (uint64_t i = 0; i < kc; i++) {
+        size_t klen = 0;
+        const char *k = mora_gguf_str(&c, &klen);
+        doc->metas[i].key = (char *)malloc(klen + 1u);
+        memcpy(doc->metas[i].key, k, klen);
+        doc->metas[i].key[klen] = '\0';
+        size_t vstart = c.pos;
+        uint32_t vtype = mora_gguf_u32(&c);
+        bool is_align = (klen == 17u && memcmp(k, "general.alignment", 17u) == 0);
+        mora_gguf_read_meta_val(&c, vtype, NULL, is_align ? &alignment : NULL, 0);
+        size_t vlen = c.pos - vstart;
+        doc->metas[i].raw_val = (uint8_t *)malloc(vlen);
+        memcpy(doc->metas[i].raw_val, fbuf + vstart, vlen);
+        doc->metas[i].raw_val_len = vlen;
+    }
+    doc->tensors = tc > 0u ? (MoraGgufWTensor *)calloc((size_t)tc, sizeof(MoraGgufWTensor)) : NULL;
+    doc->n_tensors = (size_t)tc;
+    uint64_t *offs = tc > 0u ? (uint64_t *)calloc((size_t)tc, sizeof(uint64_t)) : NULL;
+    for (uint64_t i = 0; i < tc; i++) {
+        size_t nlen = 0;
+        const char *nm = mora_gguf_str(&c, &nlen);
+        doc->tensors[i].name = (char *)malloc(nlen + 1u);
+        memcpy(doc->tensors[i].name, nm, nlen);
+        doc->tensors[i].name[nlen] = '\0';
+        uint32_t nd = mora_gguf_u32(&c);
+        if (nd == 0u || nd > 4u) { fprintf(stderr, "error[E0401]: rank tensor GGUF tidak valid\n"); exit(1); }
+        doc->tensors[i].nd = nd;
+        size_t numel = 1u;
+        for (uint32_t d = 0; d < nd; d++) {
+            doc->tensors[i].gg_dims[d] = mora_gguf_u64(&c);
+            numel *= (size_t)doc->tensors[i].gg_dims[d];
+        }
+        doc->tensors[i].gtype = mora_gguf_u32(&c);
+        offs[i] = mora_gguf_u64(&c);
+        doc->tensors[i].raw_len = mora_gguf_raw_size_for_type(doc->tensors[i].gtype, numel);
+    }
+    size_t data_start = mora_gguf_align_up(c.pos, alignment);
+    for (uint64_t i = 0; i < tc; i++) {
+        size_t abs_off = data_start + (size_t)offs[i];
+        size_t rlen = doc->tensors[i].raw_len;
+        if (abs_off + rlen > flen) { fprintf(stderr, "error[E0401]: data tensor GGUF terpotong\n"); exit(1); }
+        doc->tensors[i].raw = (uint8_t *)malloc(rlen > 0u ? rlen : 1u);
+        if (rlen > 0u) memcpy(doc->tensors[i].raw, fbuf + abs_off, rlen);
+    }
+    free(offs);
+    free(fbuf);
+}
+
+static void mora_gguf_wdoc_write_and_free(MoraGgufWDoc *doc, const char *path) {
+    MoraGgufWBuf out = { NULL, 0u, 0u };
+    mora_gguf_wb_bytes(&out, "GGUF", 4u);
+    mora_gguf_wb_u32(&out, 3u);
+    mora_gguf_wb_u64(&out, (uint64_t)doc->n_tensors);
+    mora_gguf_wb_u64(&out, (uint64_t)doc->n_metas);
+    for (size_t i = 0; i < doc->n_metas; i++) {
+        mora_gguf_wb_str(&out, doc->metas[i].key, strlen(doc->metas[i].key));
+        mora_gguf_wb_bytes(&out, doc->metas[i].raw_val, doc->metas[i].raw_val_len);
+    }
+    size_t cur_off = 0u;
+    for (size_t i = 0; i < doc->n_tensors; i++) {
+        mora_gguf_wb_str(&out, doc->tensors[i].name, strlen(doc->tensors[i].name));
+        mora_gguf_wb_u32(&out, doc->tensors[i].nd);
+        for (uint32_t d = 0; d < doc->tensors[i].nd; d++) {
+            mora_gguf_wb_u64(&out, doc->tensors[i].gg_dims[d]);
+        }
+        mora_gguf_wb_u32(&out, doc->tensors[i].gtype);
+        mora_gguf_wb_u64(&out, (uint64_t)cur_off);
+        cur_off += mora_gguf_align_up(doc->tensors[i].raw_len, 32u);
+    }
+    mora_gguf_wb_zero_pad(&out, mora_gguf_align_up(out.len, 32u));
+    for (size_t i = 0; i < doc->n_tensors; i++) {
+        size_t start = out.len;
+        mora_gguf_wb_bytes(&out, doc->tensors[i].raw, doc->tensors[i].raw_len);
+        mora_gguf_wb_zero_pad(&out, start + mora_gguf_align_up(doc->tensors[i].raw_len, 32u));
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) { fprintf(stderr, "error[E0401]: gagal menulis file GGUF '%s'\n", path); exit(1); }
+    if (out.len > 0u && fwrite(out.buf, 1u, out.len, f) != out.len) {
+        fclose(f);
+        fprintf(stderr, "error[E0401]: gagal menulis seluruh byte GGUF '%s'\n", path);
+        exit(1);
+    }
+    fclose(f);
+    free(out.buf);
+    for (size_t i = 0; i < doc->n_metas; i++) { free(doc->metas[i].key); free(doc->metas[i].raw_val); }
+    free(doc->metas);
+    for (size_t i = 0; i < doc->n_tensors; i++) { free(doc->tensors[i].name); free(doc->tensors[i].raw); }
+    free(doc->tensors);
+}
+
+static void mora_gguf_set_meta(const char *path, const char *key, const char *value) {
+    MoraGgufWDoc doc;
+    mora_gguf_wdoc_load(&doc, path);
+    MoraGgufWBuf vb = { NULL, 0u, 0u };
+    mora_gguf_wb_u32(&vb, 8u);
+    mora_gguf_wb_str(&vb, value ? value : "", value ? strlen(value) : 0u);
+    bool found = false;
+    for (size_t i = 0; i < doc.n_metas; i++) {
+        if (strcmp(doc.metas[i].key, key) == 0) {
+            free(doc.metas[i].raw_val);
+            doc.metas[i].raw_val = vb.buf;
+            doc.metas[i].raw_val_len = vb.len;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        doc.metas = (MoraGgufWMeta *)realloc(doc.metas, (doc.n_metas + 1u) * sizeof(MoraGgufWMeta));
+        doc.metas[doc.n_metas].key = (char *)malloc(strlen(key) + 1u);
+        strcpy(doc.metas[doc.n_metas].key, key);
+        doc.metas[doc.n_metas].raw_val = vb.buf;
+        doc.metas[doc.n_metas].raw_val_len = vb.len;
+        doc.n_metas++;
+    }
+    mora_gguf_wdoc_write_and_free(&doc, path);
+}
+
+static void mora_gguf_save(const char *path, const char *name, MoraTensor t, const char *quant) {
+    MoraGgufWDoc doc;
+    mora_gguf_wdoc_load(&doc, path);
+    uint32_t gtype = 0u;
+    size_t rlen = 0u;
+    uint8_t *raw = mora_gguf_encode_tensor(t, quant, &gtype, &rlen);
+    uint32_t nd = (uint32_t)(t.rank > 4u ? 4u : t.rank);
+    uint64_t gg_dims[4] = { 1u, 1u, 1u, 1u };
+    for (uint32_t d = 0; d < nd; d++) {
+        gg_dims[d] = (uint64_t)t.dims[nd - 1u - d];
+    }
+    bool found = false;
+    for (size_t i = 0; i < doc.n_tensors; i++) {
+        if (strcmp(doc.tensors[i].name, name) == 0) {
+            free(doc.tensors[i].raw);
+            doc.tensors[i].nd = nd;
+            for (uint32_t d = 0; d < 4u; d++) doc.tensors[i].gg_dims[d] = gg_dims[d];
+            doc.tensors[i].gtype = gtype;
+            doc.tensors[i].raw = raw;
+            doc.tensors[i].raw_len = rlen;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        doc.tensors = (MoraGgufWTensor *)realloc(doc.tensors, (doc.n_tensors + 1u) * sizeof(MoraGgufWTensor));
+        doc.tensors[doc.n_tensors].name = (char *)malloc(strlen(name) + 1u);
+        strcpy(doc.tensors[doc.n_tensors].name, name);
+        doc.tensors[doc.n_tensors].nd = nd;
+        for (uint32_t d = 0; d < 4u; d++) doc.tensors[doc.n_tensors].gg_dims[d] = gg_dims[d];
+        doc.tensors[doc.n_tensors].gtype = gtype;
+        doc.tensors[doc.n_tensors].raw = raw;
+        doc.tensors[doc.n_tensors].raw_len = rlen;
+        doc.n_tensors++;
+    }
+    mora_gguf_wdoc_write_and_free(&doc, path);
+}

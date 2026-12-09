@@ -156,7 +156,15 @@ static void mora_ffi_dlclose(void *handle) {
     let uses_gguf = program.functions.iter().any(|f| {
         f.instrs
             .iter()
-            .any(|i| matches!(i, IrInstr::GgufMeta { .. } | IrInstr::GgufLoad { .. }))
+            .any(|i| {
+                matches!(
+                    i,
+                    IrInstr::GgufMeta { .. }
+                        | IrInstr::GgufLoad { .. }
+                        | IrInstr::GgufSave { .. }
+                        | IrInstr::GgufSetMeta { .. }
+                )
+            })
     });
     if uses_gguf {
         out.push_str(C99_GGUF_RUNTIME);

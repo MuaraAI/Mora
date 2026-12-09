@@ -80,6 +80,26 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 },
                             );
                         }
+                        ("gguf", "save") => {
+                            let (path, _) = self.lower_expr(&args[0]);
+                            let (name, _) = self.lower_expr(&args[1]);
+                            let (tensor, _) = self.lower_expr(&args[2]);
+                            let quant = args.get(3).map(|a| self.lower_expr(a).0);
+                            self.instrs.push(IrInstr::GgufSave {
+                                path,
+                                name,
+                                tensor,
+                                quant,
+                            });
+                            return (self.alloc_reg(), Type::Void);
+                        }
+                        ("gguf", "set_meta") => {
+                            let (path, _) = self.lower_expr(&args[0]);
+                            let (key, _) = self.lower_expr(&args[1]);
+                            let (value, _) = self.lower_expr(&args[2]);
+                            self.instrs.push(IrInstr::GgufSetMeta { path, key, value });
+                            return (self.alloc_reg(), Type::Void);
+                        }
                         ("autograd", "reset") => {
                             self.instrs.push(IrInstr::AutogradReset);
                             return (self.alloc_reg(), Type::Void);

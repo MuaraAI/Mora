@@ -782,6 +782,12 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                         name: *name,
                     });
                 }
+                IrInstr::GgufSave { .. } | IrInstr::GgufSetMeta { .. } => {
+                    return Err(RuntimeError::new(
+                        "vm",
+                        "gguf.save / gguf.set_meta tidak didukung di VM tensor",
+                    ));
+                }
                 IrInstr::TensorConst {
                     dst, shape, data, ..
                 } => {

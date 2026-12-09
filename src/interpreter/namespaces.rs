@@ -1734,7 +1734,7 @@ pub(super) fn call_namespace_sync(
         ("math", "pi") => Some(Ok(Value::Float(std::f32::consts::PI, None))),
         ("math", "e") => Some(Ok(Value::Float(std::f32::consts::E, None))),
         ("math", "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sqrt" | "floor" | "ceil" | "round" | "abs" | "exp" | "ln") => {
-            let Value::Float(x, _) = &args[0] else {
+            let Value::Float(x, xg) = &args[0] else {
                 return Some(Err(RuntimeError::new("math", format!("argumen math.{} harus f32", method)).with_span(span)));
             };
             let v = match method {
@@ -1753,7 +1753,18 @@ pub(super) fn call_namespace_sync(
                 "ln" => x.ln(),
                 _ => unreachable!(),
             };
-            Some(Ok(Value::Float(v, None)))
+            let out_g = if method == "sqrt" {
+                let mut tape = shared.tape.borrow_mut();
+                tape.active_node(*xg).map(|na| {
+                    tape.record_scalar(crate::autograd::TapeOp::ScalarSqrt {
+                        a: Some(na),
+                        out_val: v,
+                    })
+                })
+            } else {
+                None
+            };
+            Some(Ok(Value::Float(v, out_g)))
         }
         ("math", "atan2" | "pow" | "min" | "max") => {
             let (Value::Float(a, _), Value::Float(b, _)) = (&args[0], &args[1]) else {
