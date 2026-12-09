@@ -46,7 +46,7 @@ Running `./app` directly consumes leading `--trace` and `--json` via `split_bund
 | `MORA_GPU_MIN_OPS` | `131072` FLOPs / `65536` elems | Native GPU | Minimum matmul FLOP or elementwise length before offloading to GPU |
 | `MORA_RT_BIN` | Sibling `mora-rt-slim` / `mora-rt` | Bundler | Override runtime stub binary path used by `mora build` |
 | `MORA_PKG_CACHE` | `~/.mora/pkg/registry` | Package Manager | Override local cache path for registry bundles and git checkouts |
-| `MORA_REGISTRY_URL` | `https://registry.mora-lang.org` | Package Manager | Base URL for `mora publish` and versioned `mora pkg add` |
+| `MORA_REGISTRY_URL` | `https://mora.muaraai.com` | Package Manager | Base URL for `mora publish` and versioned `mora pkg add` |
 | `MORA_REGISTRY_TOKEN` | *(none)* | Package Manager | Bearer token sent when publishing via `mora publish` |
 | `MORA_HYBRID` | `1` (under `--hybrid`) | Hybrid Offload | Set to `0` to disable `--hybrid` C99 worker IPC offload at runtime |
 | `MORA_HYBRID_TRACE` | `0` | Hybrid Offload | Set to `1` to log `--hybrid` C99 IPC dispatches to `stderr` |

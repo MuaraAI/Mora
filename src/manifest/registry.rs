@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 
 use super::{load_manifest, sha256_hex, LockedDep, GIT_TMP_SEQ};
 
-pub const DEFAULT_REGISTRY_URL: &str = "https://registry.mora-lang.org";
+pub const DEFAULT_REGISTRY_URL: &str = "https://mora.muaraai.com";
 pub(super) const PACKAGE_BUNDLE_FORMAT: &str = "mora-pkg-v1";
 const MAX_PACKAGE_FILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PACKAGE_TOTAL_BYTES: usize = 16 * 1024 * 1024;

@@ -188,7 +188,7 @@ pub enum Command {
         /// Path to mora.toml (defaults to searching current/parent directories)
         #[arg(long)]
         manifest: Option<PathBuf>,
-        /// Registry base URL (defaults to MORA_REGISTRY_URL or https://registry.mora-lang.org)
+        /// Registry base URL (defaults to MORA_REGISTRY_URL or https://mora.muaraai.com)
         #[arg(long)]
         registry: Option<String>,
         /// Registry auth token (defaults to MORA_REGISTRY_TOKEN env var)
@@ -404,7 +404,7 @@ pub enum PkgCommand {
         /// Package version from a Mora package registry (e.g. `0.1.0`)
         #[arg(long = "version", conflicts_with_all = ["dep_path", "git"])]
         version: Option<String>,
-        /// Registry base URL (defaults to MORA_REGISTRY_URL or https://registry.mora-lang.org)
+        /// Registry base URL (defaults to MORA_REGISTRY_URL or https://mora.muaraai.com)
         #[arg(long = "registry", requires = "version")]
         registry: Option<String>,
         /// Optional custom entry file inside dependency directory
@@ -431,7 +431,7 @@ pub enum PkgCommand {
         /// Path to mora.toml (defaults to searching current/parent directories)
         #[arg(long)]
         manifest: Option<PathBuf>,
-        /// Registry base URL (defaults to MORA_REGISTRY_URL or https://registry.mora-lang.org)
+        /// Registry base URL (defaults to MORA_REGISTRY_URL or https://mora.muaraai.com)
         #[arg(long)]
         registry: Option<String>,
         /// Registry auth token (defaults to MORA_REGISTRY_TOKEN env var)
