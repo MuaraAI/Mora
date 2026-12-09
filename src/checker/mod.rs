@@ -242,6 +242,7 @@ impl<'a> Checker<'a> {
                 | "math"
                 | "crypto"
                 | "regex"
+                | "url"
                 | "gzip"
                 | "zip"
                 | "os"

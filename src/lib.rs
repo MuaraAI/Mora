@@ -38,6 +38,7 @@ pub mod mcp;
 pub mod module_loader;
 pub mod monomorph;
 pub mod keccak;
+pub mod net_recon;
 pub mod p256;
 pub mod x25519;
 pub mod parser;

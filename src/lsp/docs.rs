@@ -66,13 +66,14 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "time" => Some("`time` namespace: `time.now_ms`, `time.now_iso`, `time.sleep_ms`."),
         "crypto" => Some("`crypto` namespace: `crypto.sha256`, `crypto.sha1`, `crypto.hmac_sha256`, `crypto.jwt_sign`, `crypto.jwt_verify`, `crypto.aes_gcm_encrypt`, `crypto.aes_gcm_decrypt`, `crypto.aes_cbc_encrypt`, `crypto.aes_cbc_decrypt`, `crypto.hkdf_sha256`, `crypto.pbkdf2_sha256`, `crypto.scrypt`, `crypto.argon2id`, `crypto.p256_keypair`, `crypto.p256_sign`, `crypto.p256_verify`, `crypto.p256_ecdh`, `crypto.ct_eq`, `crypto.random_hex`, `crypto.uuid4`."),
         "regex" => Some("`regex` namespace: `regex.is_match`, `regex.match`, `regex.find`, `regex.find_all`, `regex.replace`, `regex.captures` (O(nm) Thompson NFA)."),
+        "url" => Some("`url` namespace: `url.parse`, `url.encode`, `url.decode`, `url.build_query` (RFC 3986)."),
         "gzip" => Some("`gzip` namespace: `gzip.compress(data)`, `gzip.decompress(data)`."),
         "zip" => Some("`zip` namespace: `zip.create(entries)`, `zip.extract(archive)`, `zip.list(archive)`."),
         "io" => Some("`io` namespace: `io.eprint`, `io.read_line`, `io.read_exact`, `io.write_bytes`."),
         "os" => Some("`os` namespace: `os.args`, `os.exit`, `os.pid`, `os.chmod`, `os.signal_chan`."),
         "proc" => Some("`proc` namespace: `proc.run`, `proc.spawn`."),
         "unix" => Some("`unix` namespace: `unix.listen`, `unix.connect`."),
-        "net" => Some("`net` namespace: `net.tcp_listen`, `net.tcp_connect`, `net.udp_bind`."),
+        "net" => Some("`net` namespace: `net.tcp_listen`, `net.tcp_connect`, `net.udp_bind`, `net.dns_lookup`, `net.tls_connect`."),
         "ws" => Some("`ws` namespace: `ws.listen`, `ws.connect`."),
         "term" => Some("`term` namespace: `term.is_tty`, `term.size`, `term.enable_raw`, `term.disable_raw`, `term.enter_alt_screen`, `term.leave_alt_screen`, `term.read_event`."),
         "pty" => Some("`pty` namespace: `pty.spawn`, `pty.read`, `pty.write`, `pty.write_str`, `pty.output`, `pty.resize`, `pty.pid`, `pty.is_alive`, `pty.child_pids`, `pty.wait`, `pty.kill`, `pty.close`."),
@@ -163,6 +164,12 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("net", "tcp_listen") => Some("```mora\nnet.tcp_listen(addr: str) -> TcpListener\n```"),
         ("net", "tcp_connect") => Some("```mora\nnet.tcp_connect(addr: str) -> TcpStream\n```"),
         ("net", "udp_bind") => Some("```mora\nnet.udp_bind(addr: str) -> UdpSocket\n```"),
+        ("net", "dns_lookup") => Some("```mora\nnet.dns_lookup(host: str, [rtype: str = \"A\"]) -> list[str]\n```"),
+        ("net", "tls_connect") => Some("```mora\nnet.tls_connect(host: str, port: i64, [sni: str], [alpn: list[str]]) -> map[str, str]\n```"),
+        ("url", "parse") => Some("```mora\nurl.parse(raw: str) -> map[str, str]\n```"),
+        ("url", "encode") => Some("```mora\nurl.encode(s: str) -> str\n```"),
+        ("url", "decode") => Some("```mora\nurl.decode(s: str) -> str\n```"),
+        ("url", "build_query") => Some("```mora\nurl.build_query(params: map[str, str]) -> str\n```"),
         ("ws", "listen") => Some("```mora\nws.listen(addr: str) -> WsListener\n```"),
         ("ws", "connect") => Some("```mora\nws.connect(url: str, [headers: map[str, str]]) -> WsConn\n```"),
         ("proc", "run") => Some("```mora\nproc.run(cmd: str, args: list[str], [env: map[str, str]]) -> ProcResult\n```"),
@@ -416,6 +423,8 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
             ("tcp_listen", "net.tcp_listen(addr) -> TcpListener"),
             ("tcp_connect", "net.tcp_connect(addr) -> TcpStream"),
             ("udp_bind", "net.udp_bind(addr) -> UdpSocket"),
+            ("dns_lookup", "net.dns_lookup(host, [rtype]) -> list[str]"),
+            ("tls_connect", "net.tls_connect(host, port, [sni], [alpn]) -> map[str, str]"),
         ],
         "ws" => vec![
             ("listen", "ws.listen(addr) -> WsListener"),
@@ -465,6 +474,12 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
             ("find_all", "regex.find_all(pattern, text) -> list[str]"),
             ("replace", "regex.replace(pattern, text, repl) -> str"),
             ("captures", "regex.captures(pattern, text) -> Option[list[str]]"),
+        ],
+        "url" => vec![
+            ("parse", "url.parse(raw) -> map[str, str]"),
+            ("encode", "url.encode(s) -> str"),
+            ("decode", "url.decode(s) -> str"),
+            ("build_query", "url.build_query(params) -> str"),
         ],
         "ffi" => vec![
             ("null", "ffi.null() -> Ptr"),
@@ -627,6 +642,7 @@ pub(super) fn is_builtin_namespace(name: &str) -> bool {
             | "time"
             | "crypto"
             | "regex"
+            | "url"
             | "io"
             | "os"
             | "proc"
