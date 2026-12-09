@@ -5548,3 +5548,158 @@ fn main() {
     );
     assert!(obj_out.is_file(), "expected freestanding object file");
 }
+
+#[test]
+fn p77_rwlock_atomic_cfb8_varint_parity() {
+    let dir = std::env::temp_dir().join(format!("mora_p77_parity_{}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+    let mr = dir.join("p77.mr");
+    let bundle_bin = dir.join(if cfg!(windows) { "p77_bundle.exe" } else { "p77_bundle" });
+    let nat_bin = dir.join(if cfg!(windows) { "p77_nat.exe" } else { "p77_nat" });
+
+    fs::write(
+        &mr,
+        r#"fn reader(rw: RwLock[i64], out: chan[i64]) {
+    rw.read_lock()
+    let v = rw.get()
+    rw.read_unlock()
+    out.send(v)
+}
+
+fn writer(rw: RwLock[i64], out: chan[i64], base: i64) {
+    rw.write_lock()
+    let prev = rw.swap(base)
+    rw.set(prev + base)
+    rw.write_unlock()
+    out.send(rw.get())
+}
+
+fn inc(c: AtomicI64, ch: chan[i64]) {
+    var i = 0
+    while i < 250 {
+        c.fetch_add(1)
+        i = i + 1
+    }
+    ch.send(c.load())
+}
+
+fn main() {
+    let rw = sync.rwlock(7)
+    rw.read_lock()
+    let try_r_while_r = rw.try_read_lock()
+    if try_r_while_r {
+        rw.read_unlock()
+    }
+    let try_w_while_r = rw.try_write_lock()
+    rw.read_unlock()
+
+    rw.write_lock()
+    let try_w_while_w = rw.try_write_lock()
+    let try_r_while_w = rw.try_read_lock()
+    rw.write_unlock()
+
+    let ch = chan.new(i64, 4)
+    spawn reader(rw, ch)
+    let r1 = ch.recv().unwrap_or(-1)
+    spawn writer(rw, ch, 42)
+    let w1 = ch.recv().unwrap_or(-1)
+
+    let c = sync.atomic_i64(0)
+    let ich = chan.new(i64, 4)
+    spawn inc(c, ich)
+    spawn inc(c, ich)
+    let _s1 = ich.recv().unwrap_or(-1)
+    let _s2 = ich.recv().unwrap_or(-1)
+    let c_after_spawn = c.load()
+
+    let a = sync.atomic_i64(10)
+    let p_add = a.fetch_add(5)
+    let p_sub = a.fetch_sub(3)
+    let p_or = a.fetch_or(1)
+    let p_and = a.fetch_and(7)
+    let p_xor = a.fetch_xor(2)
+    let cas_ok = a.compare_exchange(7, 99)
+    let cas_fail = a.compare_exchange(7, 100)
+    let sw = a.swap(42)
+
+    let ab = sync.atomic_bool(false)
+    let ab_cas = ab.compare_exchange(false, true)
+    let ab_sw = ab.swap(false)
+
+    let af = sync.atomic_f64(f64("1.5"))
+    let af_cas = af.compare_exchange(f64("1.5"), f64("2.25"))
+    let af_val = af.load()
+
+    let vi = bytes.write_varint(-300)
+    let vi_dec = bytes.read_varint(vi, 0)
+    let vl = bytes.write_varlong(-9223372036854775807)
+    let vl_dec = bytes.read_varlong(vl, 0)
+
+    let key = bytes.from_hex("2b7e151628aed2a6abf7158809cf4f3c")
+    let iv = bytes.from_hex("000102030405060708090a0b0c0d0e0f")
+    let ct = crypto.aes_cfb8_encrypt(key, iv, bytes.from_str("hello"))
+    let pt = crypto.aes_cfb8_decrypt(key, iv, ct)
+
+    let out = str(try_r_while_r) + "|" + str(try_w_while_r) + "|" + str(try_w_while_w) + "|" + str(try_r_while_w) + "|" + str(r1) + "|" + str(w1) + "|" + str(c_after_spawn) + "|" + str(p_add) + "|" + str(p_sub) + "|" + str(p_or) + "|" + str(p_and) + "|" + str(p_xor) + "|" + str(cas_ok) + "|" + str(cas_fail) + "|" + str(sw) + "|" + str(a.load()) + "|" + str(ab_cas) + "|" + str(ab_sw) + "|" + str(ab.load()) + "|" + str(af_cas) + "|" + str(af_val) + "|" + str(vi_dec) + "|" + str(vl_dec) + "|" + pt.to_str() + "|" + ct.to_hex()
+    print(out)
+}
+"#,
+    )
+    .unwrap();
+
+    let interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr)
+        .output()
+        .unwrap();
+    assert!(
+        interp.status.success(),
+        "p77 interpreter failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let bundle_build = Command::new(mora_bin())
+        .args(["build"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&bundle_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bundle_build.status.success(),
+        "p77 bundle build failed: {}",
+        String::from_utf8_lossy(&bundle_build.stderr)
+    );
+    let bundle_run = Command::new(&bundle_bin).output().unwrap();
+    assert!(
+        bundle_run.status.success(),
+        "p77 bundle run failed: {}",
+        String::from_utf8_lossy(&bundle_run.stderr)
+    );
+
+    let nat_build = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&nat_bin)
+        .output()
+        .unwrap();
+    assert!(
+        nat_build.status.success(),
+        "p77 native build failed: {}",
+        String::from_utf8_lossy(&nat_build.stderr)
+    );
+    let nat_run = Command::new(&nat_bin).output().unwrap();
+    assert!(
+        nat_run.status.success(),
+        "p77 native run failed: {}",
+        String::from_utf8_lossy(&nat_run.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+
+    let expected = "true|false|false|false|7|49|500|10|15|12|13|5|true|false|99|42|true|true|false|true|2.25|-300|-9223372036854775807|hello|384f1f37e7\n";
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&bundle_run.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&nat_run.stdout), expected);
+}

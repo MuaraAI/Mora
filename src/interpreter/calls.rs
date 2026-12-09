@@ -11,8 +11,8 @@ use crate::span::Span;
 use crate::tensor::{MatmulOut, Tensor};
 use crate::types::Type;
 use crate::value::{
-    ChanHandle, ChanInner, MutexHandle, TcpListenerHandle, TcpStreamHandle, UnixListenerHandle,
-    UnixStreamHandle, Value, WsConnHandle, WsListenerHandle,
+    ChanHandle, ChanInner, MutexHandle, RwLockHandle, TcpListenerHandle, TcpStreamHandle,
+    UnixListenerHandle, UnixStreamHandle, Value, WsConnHandle, WsListenerHandle,
 };
 
 use super::eval::{collect_lvalue_path, eval_expr, map_key_to_value, navigate_mut, value_to_map_key};
@@ -524,6 +524,16 @@ pub(super) async fn eval_call(
                 return apply_push_method(env, &root_name, &steps, item_val, span);
             }
             "get" => {
+                if let Value::RwLock(rw) = obj_val {
+                    let cur_tid = tokio::task::try_id();
+                    if rw.writer.get() == Some(cur_tid) {
+                        return Ok(rw.value.borrow().clone());
+                    }
+                    rwlock_read_lock_wait(&rw).await;
+                    let val = rw.value.borrow().clone();
+                    rwlock_read_unlock(&rw);
+                    return Ok(val);
+                }
                 if let Value::Mutex(mu) = obj_val {
                     mutex_lock_wait(&mu).await;
                     let val = mu.value.borrow().clone();
@@ -559,6 +569,18 @@ pub(super) async fn eval_call(
                 return apply_bytes_append_method(env, &root_name, &steps, other, span);
             }
             "set" => {
+                if let Value::RwLock(rw) = obj_val {
+                    let val = eval_expr(shared, &args[0], env).await?;
+                    let cur_tid = tokio::task::try_id();
+                    if rw.writer.get() == Some(cur_tid) {
+                        *rw.value.borrow_mut() = val;
+                        return Ok(Value::Void);
+                    }
+                    rwlock_write_lock_wait(&rw).await;
+                    *rw.value.borrow_mut() = val;
+                    rwlock_write_unlock(&rw);
+                    return Ok(Value::Void);
+                }
                 if let Value::Mutex(mu) = obj_val {
                     let val = eval_expr(shared, &args[0], env).await?;
                     mutex_lock_wait(&mu).await;
@@ -592,13 +614,145 @@ pub(super) async fn eval_call(
             }
             "swap" => {
                 let val = eval_expr(shared, &args[0], env).await?;
+                if let Value::RwLock(rw) = obj_val {
+                    let cur_tid = tokio::task::try_id();
+                    if rw.writer.get() == Some(cur_tid) {
+                        return Ok(std::mem::replace(&mut *rw.value.borrow_mut(), val));
+                    }
+                    rwlock_write_lock_wait(&rw).await;
+                    let prev = std::mem::replace(&mut *rw.value.borrow_mut(), val);
+                    rwlock_write_unlock(&rw);
+                    return Ok(prev);
+                }
+                {
+                    use std::sync::atomic::Ordering;
+                    if let Value::AtomicI64(a) = obj_val {
+                        let Value::Int(n) = val else { return Err(RuntimeError::new("sync", "argumen '.swap()' harus i64").with_span(span)); };
+                        return Ok(Value::Int(a.value.swap(n, Ordering::SeqCst)));
+                    }
+                    if let Value::AtomicBool(a) = obj_val {
+                        let Value::Bool(b) = val else { return Err(RuntimeError::new("sync", "argumen '.swap()' harus bool").with_span(span)); };
+                        return Ok(Value::Bool(a.value.swap(b, Ordering::SeqCst)));
+                    }
+                    if let Value::AtomicF64(a) = obj_val {
+                        let Value::F64(f) = val else { return Err(RuntimeError::new("sync", "argumen '.swap()' harus f64").with_span(span)); };
+                        return Ok(Value::F64(a.swap(f)));
+                    }
+                }
                 let Value::Mutex(mu) = obj_val else {
-                    return Err(RuntimeError::new("sync", "method '.swap()' hanya untuk Mutex[T]").with_span(span));
+                    return Err(RuntimeError::new("sync", "method '.swap()' hanya untuk Mutex[T] / RwLock[T]").with_span(span));
                 };
                 mutex_lock_wait(&mu).await;
                 let prev = std::mem::replace(&mut *mu.value.borrow_mut(), val);
                 mutex_unlock(&mu);
                 return Ok(prev);
+            }
+            "read_lock" => {
+                let Value::RwLock(rw) = obj_val else {
+                    return Err(RuntimeError::new("sync", "method '.read_lock()' hanya untuk RwLock[T]").with_span(span));
+                };
+                rwlock_read_lock_wait(&rw).await;
+                return Ok(Value::Void);
+            }
+            "read_unlock" => {
+                let Value::RwLock(rw) = obj_val else {
+                    return Err(RuntimeError::new("sync", "method '.read_unlock()' hanya untuk RwLock[T]").with_span(span));
+                };
+                rwlock_read_unlock(&rw);
+                return Ok(Value::Void);
+            }
+            "write_lock" => {
+                let Value::RwLock(rw) = obj_val else {
+                    return Err(RuntimeError::new("sync", "method '.write_lock()' hanya untuk RwLock[T]").with_span(span));
+                };
+                rwlock_write_lock_wait(&rw).await;
+                return Ok(Value::Void);
+            }
+            "write_unlock" => {
+                let Value::RwLock(rw) = obj_val else {
+                    return Err(RuntimeError::new("sync", "method '.write_unlock()' hanya untuk RwLock[T]").with_span(span));
+                };
+                rwlock_write_unlock(&rw);
+                return Ok(Value::Void);
+            }
+            "try_read_lock" => {
+                let Value::RwLock(rw) = obj_val else {
+                    return Err(RuntimeError::new("sync", "method '.try_read_lock()' hanya untuk RwLock[T]").with_span(span));
+                };
+                return Ok(Value::Bool(rwlock_try_read_lock(&rw)));
+            }
+            "try_write_lock" => {
+                let Value::RwLock(rw) = obj_val else {
+                    return Err(RuntimeError::new("sync", "method '.try_write_lock()' hanya untuk RwLock[T]").with_span(span));
+                };
+                return Ok(Value::Bool(rwlock_try_write_lock(&rw)));
+            }
+            "load" => {
+                use std::sync::atomic::Ordering;
+                if let Value::AtomicI64(a) = obj_val {
+                    return Ok(Value::Int(a.value.load(Ordering::SeqCst)));
+                }
+                if let Value::AtomicBool(a) = obj_val {
+                    return Ok(Value::Bool(a.value.load(Ordering::SeqCst)));
+                }
+                if let Value::AtomicF64(a) = obj_val {
+                    return Ok(Value::F64(a.load()));
+                }
+                return Err(RuntimeError::new("sync", "method '.load()' hanya untuk AtomicI64/AtomicBool/AtomicF64").with_span(span));
+            }
+            "store" => {
+                use std::sync::atomic::Ordering;
+                let val = eval_expr(shared.clone(), &args[0], env).await?;
+                if let Value::AtomicI64(a) = obj_val {
+                    let Value::Int(n) = val else { return Err(RuntimeError::new("sync", "argumen '.store()' harus i64").with_span(span)); };
+                    a.value.store(n, Ordering::SeqCst);
+                    return Ok(Value::Void);
+                }
+                if let Value::AtomicBool(a) = obj_val {
+                    let Value::Bool(b) = val else { return Err(RuntimeError::new("sync", "argumen '.store()' harus bool").with_span(span)); };
+                    a.value.store(b, Ordering::SeqCst);
+                    return Ok(Value::Void);
+                }
+                if let Value::AtomicF64(a) = obj_val {
+                    let Value::F64(f) = val else { return Err(RuntimeError::new("sync", "argumen '.store()' harus f64").with_span(span)); };
+                    a.store(f);
+                    return Ok(Value::Void);
+                }
+                return Err(RuntimeError::new("sync", "method '.store()' hanya untuk Atomic*").with_span(span));
+            }
+            "fetch_add" | "fetch_sub" | "fetch_and" | "fetch_or" | "fetch_xor" => {
+                use std::sync::atomic::Ordering;
+                let val = eval_expr(shared.clone(), &args[0], env).await?;
+                let Value::Int(n) = val else { return Err(RuntimeError::new("sync", "argumen '.fetch_*()' harus i64").with_span(span)); };
+                let Value::AtomicI64(a) = obj_val else {
+                    return Err(RuntimeError::new("sync", "method '.fetch_*()' hanya untuk AtomicI64").with_span(span));
+                };
+                let prev = match field.as_str() {
+                    "fetch_add" => a.value.fetch_add(n, Ordering::SeqCst),
+                    "fetch_sub" => a.value.fetch_sub(n, Ordering::SeqCst),
+                    "fetch_and" => a.value.fetch_and(n, Ordering::SeqCst),
+                    "fetch_or" => a.value.fetch_or(n, Ordering::SeqCst),
+                    _ => a.value.fetch_xor(n, Ordering::SeqCst),
+                };
+                return Ok(Value::Int(prev));
+            }
+            "compare_exchange" => {
+                use std::sync::atomic::Ordering;
+                let cur = eval_expr(shared.clone(), &args[0], env).await?;
+                let newv = eval_expr(shared.clone(), &args[1], env).await?;
+                if let Value::AtomicI64(a) = obj_val {
+                    let (Value::Int(c), Value::Int(n)) = (&cur, &newv) else { return Err(RuntimeError::new("sync", "argumen '.compare_exchange()' harus i64").with_span(span)); };
+                    return Ok(Value::Bool(a.value.compare_exchange(*c, *n, Ordering::SeqCst, Ordering::SeqCst).is_ok()));
+                }
+                if let Value::AtomicBool(a) = obj_val {
+                    let (Value::Bool(c), Value::Bool(n)) = (&cur, &newv) else { return Err(RuntimeError::new("sync", "argumen '.compare_exchange()' harus bool").with_span(span)); };
+                    return Ok(Value::Bool(a.value.compare_exchange(*c, *n, Ordering::SeqCst, Ordering::SeqCst).is_ok()));
+                }
+                if let Value::AtomicF64(a) = obj_val {
+                    let (Value::F64(c), Value::F64(n)) = (&cur, &newv) else { return Err(RuntimeError::new("sync", "argumen '.compare_exchange()' harus f64").with_span(span)); };
+                    return Ok(Value::Bool(a.compare_exchange(*c, *n).is_ok()));
+                }
+                return Err(RuntimeError::new("sync", "method '.compare_exchange()' hanya untuk Atomic*").with_span(span));
             }
             "lock" => {
                 let Value::Mutex(mu) = obj_val else {
@@ -2447,6 +2601,69 @@ fn mutex_unlock(mu: &MutexHandle) {
             mu.owner.set(None);
             mu.notify.notify_waiters();
         }
+    }
+}
+
+async fn rwlock_read_lock_wait(rw: &RwLockHandle) {
+    loop {
+        let notified = rw.notify.notified();
+        let mut notified = std::pin::pin!(notified);
+        notified.as_mut().enable();
+        if rw.writer.get().is_none() {
+            rw.readers.set(rw.readers.get() + 1);
+            return;
+        }
+        notified.await;
+    }
+}
+
+async fn rwlock_write_lock_wait(rw: &RwLockHandle) {
+    let cur_tid = tokio::task::try_id();
+    loop {
+        let notified = rw.notify.notified();
+        let mut notified = std::pin::pin!(notified);
+        notified.as_mut().enable();
+        if rw.writer.get().is_none() && rw.readers.get() == 0 {
+            rw.writer.set(Some(cur_tid));
+            return;
+        }
+        notified.await;
+    }
+}
+
+fn rwlock_read_unlock(rw: &RwLockHandle) {
+    let cur = rw.readers.get();
+    if cur > 0 {
+        let next = cur - 1;
+        rw.readers.set(next);
+        if next == 0 && rw.writer.get().is_none() {
+            rw.notify.notify_waiters();
+        }
+    }
+}
+
+fn rwlock_write_unlock(rw: &RwLockHandle) {
+    if rw.writer.get().is_some() {
+        rw.writer.set(None);
+        rw.notify.notify_waiters();
+    }
+}
+
+fn rwlock_try_read_lock(rw: &RwLockHandle) -> bool {
+    if rw.writer.get().is_some() {
+        return false;
+    }
+    rw.readers.set(rw.readers.get() + 1);
+    true
+}
+
+fn rwlock_try_write_lock(rw: &RwLockHandle) -> bool {
+    let cur_tid = tokio::task::try_id();
+    if rw.writer.get().is_none() && rw.readers.get() == 0 {
+        rw.writer.set(Some(cur_tid));
+        true
+    } else {
+        false
     }
 }
 

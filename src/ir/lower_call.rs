@@ -517,6 +517,24 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (dst, out_sem);
                         }
+                        ("bytes", m @ ("read_varint" | "read_varlong")) => {
+                            let op = if m == "read_varint" {
+                                BytesOpKind::ReadVarint
+                            } else {
+                                BytesOpKind::ReadVarlong
+                            };
+                            let (b_r, _) = self.lower_expr_expected(&args[0], Some(&Type::Bytes));
+                            let (off_r, _) = self.lower_expr_expected(&args[1], Some(&Type::I64));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::BytesOp {
+                                dst,
+                                op,
+                                args: vec![b_r, off_r],
+                                out_ty: IrType::I64,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, Type::I64);
+                        }
                         ("bytes", member) => {
                             let i64_list_ty = Type::List(Box::new(Type::I64));
                             let (op, exp_arg_ty) = match member {
@@ -526,6 +544,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 "from_hex" => (BytesOpKind::FromHex, Type::Str),
                                 "from_base64" => (BytesOpKind::FromBase64, Type::Str),
                                 "from_base64url" => (BytesOpKind::FromBase64Url, Type::Str),
+                                "write_varint" => (BytesOpKind::WriteVarint, Type::I64),
+                                "write_varlong" => (BytesOpKind::WriteVarlong, Type::I64),
                                 _ => {
                                     self.parent.unsupported(span, &format!("bytes.{}()", member));
                                     return (self.alloc_reg(), Type::Void);
@@ -840,6 +860,24 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                     ),
                                     "aes_cbc_encrypt" => (
                                         CryptoOpKind::AesCbcEncrypt,
+                                        Type::Bytes,
+                                        vec![
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                        ],
+                                    ),
+                                    "aes_cfb8_encrypt" => (
+                                        CryptoOpKind::AesCfb8Encrypt,
+                                        Type::Bytes,
+                                        vec![
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                            Some(Type::Bytes),
+                                        ],
+                                    ),
+                                    "aes_cfb8_decrypt" => (
+                                        CryptoOpKind::AesCfb8Decrypt,
                                         Type::Bytes,
                                         vec![
                                             Some(Type::Bytes),
@@ -1539,6 +1577,48 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (dst, Type::Mutex(Box::new(init_sem)));
                         }
+                        ("sync", "rwlock") => {
+                            let (mut init_r, init_sem) = self.lower_expr(&args[0]);
+                            init_r = self.coerce_shape_to_list(init_r);
+                            let elem_ty = self.parent.type_to_ir(&init_sem, args[0].span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::RwLockNew {
+                                dst,
+                                init: init_r,
+                                elem_ty,
+                            });
+                            return (dst, Type::RwLock(Box::new(init_sem)));
+                        }
+                        ("sync", "atomic_i64") => {
+                            let (init_r, _) = self.lower_expr_expected(&args[0], Some(&Type::I64));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::AtomicNew {
+                                dst,
+                                init: init_r,
+                                kind: AtomicKind::I64,
+                            });
+                            return (dst, Type::AtomicI64);
+                        }
+                        ("sync", "atomic_bool") => {
+                            let (init_r, _) = self.lower_expr_expected(&args[0], Some(&Type::Bool));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::AtomicNew {
+                                dst,
+                                init: init_r,
+                                kind: AtomicKind::Bool,
+                            });
+                            return (dst, Type::AtomicBool);
+                        }
+                        ("sync", "atomic_f64") => {
+                            let (init_r, _) = self.lower_expr_expected(&args[0], Some(&Type::F64));
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::AtomicNew {
+                                dst,
+                                init: init_r,
+                                kind: AtomicKind::F64,
+                            });
+                            return (dst, Type::AtomicF64);
+                        }
                         ("unix", "listen") => {
                             let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
                             let mode = if args.len() == 2 {
@@ -2081,6 +2161,20 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     | "lock"
                     | "unlock"
                     | "try_lock"
+                    | "read_lock"
+                    | "read_unlock"
+                    | "write_lock"
+                    | "write_unlock"
+                    | "try_read_lock"
+                    | "try_write_lock"
+                    | "load"
+                    | "store"
+                    | "compare_exchange"
+                    | "fetch_add"
+                    | "fetch_sub"
+                    | "fetch_and"
+                    | "fetch_or"
+                    | "fetch_xor"
                     | "accept"
                     | "path"
                     | "read_line"
@@ -2321,6 +2415,105 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 Type::Void
                             },
                         );
+                    }
+                    ("get", Type::RwLock(elem_sem)) => {
+                        let elem_ty = self.parent.type_to_ir(&elem_sem, span);
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::RwLockOp {
+                            dst,
+                            rwlock: obj_reg,
+                            op: RwLockOpKind::Get,
+                            arg: None,
+                            elem_ty,
+                        });
+                        return (dst, *elem_sem);
+                    }
+                    ("set" | "swap", Type::RwLock(elem_sem)) => {
+                        let (mut val_r, _) = self.lower_expr_expected(&args[0], Some(&elem_sem));
+                        val_r = self.coerce_shape_to_list(val_r);
+                        let elem_ty = self.parent.type_to_ir(&elem_sem, span);
+                        let dst = self.alloc_reg();
+                        let op = if field == "set" {
+                            RwLockOpKind::Set
+                        } else {
+                            RwLockOpKind::Swap
+                        };
+                        self.instrs.push(IrInstr::RwLockOp {
+                            dst,
+                            rwlock: obj_reg,
+                            op,
+                            arg: Some(val_r),
+                            elem_ty,
+                        });
+                        return (dst, if field == "set" { Type::Void } else { *elem_sem });
+                    }
+                    (m @ ("read_lock" | "read_unlock" | "write_lock" | "write_unlock" | "try_read_lock" | "try_write_lock"), Type::RwLock(elem_sem)) => {
+                        let elem_ty = self.parent.type_to_ir(&elem_sem, span);
+                        let dst = self.alloc_reg();
+                        let op = match m {
+                            "read_lock" => RwLockOpKind::ReadLock,
+                            "read_unlock" => RwLockOpKind::ReadUnlock,
+                            "write_lock" => RwLockOpKind::WriteLock,
+                            "write_unlock" => RwLockOpKind::WriteUnlock,
+                            "try_read_lock" => RwLockOpKind::ReadTryLock,
+                            _ => RwLockOpKind::WriteTryLock,
+                        };
+                        self.instrs.push(IrInstr::RwLockOp {
+                            dst,
+                            rwlock: obj_reg,
+                            op,
+                            arg: None,
+                            elem_ty,
+                        });
+                        let is_try = m.starts_with("try_");
+                        return (
+                            dst,
+                            if is_try { Type::Bool } else { Type::Void },
+                        );
+                    }
+                    (m @ ("load" | "store" | "swap" | "compare_exchange" | "fetch_add" | "fetch_sub" | "fetch_and" | "fetch_or" | "fetch_xor"), ty @ (Type::AtomicI64 | Type::AtomicBool | Type::AtomicF64)) => {
+                        let (kind, val_ty) = match ty {
+                            Type::AtomicI64 => (AtomicKind::I64, Type::I64),
+                            Type::AtomicBool => (AtomicKind::Bool, Type::Bool),
+                            _ => (AtomicKind::F64, Type::F64),
+                        };
+                        let op = match m {
+                            "load" => AtomicOpKind::Load,
+                            "store" => AtomicOpKind::Store,
+                            "swap" => AtomicOpKind::Swap,
+                            "compare_exchange" => AtomicOpKind::CompareExchange,
+                            "fetch_add" => AtomicOpKind::FetchAdd,
+                            "fetch_sub" => AtomicOpKind::FetchSub,
+                            "fetch_and" => AtomicOpKind::FetchAnd,
+                            "fetch_or" => AtomicOpKind::FetchOr,
+                            _ => AtomicOpKind::FetchXor,
+                        };
+                        let arg = if args.is_empty() {
+                            None
+                        } else {
+                            Some(self.lower_expr_expected(&args[0], Some(&val_ty)).0)
+                        };
+                        let arg2 = if args.len() > 1 {
+                            Some(self.lower_expr_expected(&args[1], Some(&val_ty)).0)
+                        } else {
+                            None
+                        };
+                        let dst = self.alloc_reg();
+                        self.instrs.push(IrInstr::AtomicOp {
+                            dst,
+                            atomic: obj_reg,
+                            op,
+                            arg,
+                            arg2,
+                            kind,
+                        });
+                        let ret = match m {
+                            "load" | "swap" | "fetch_add" | "fetch_sub" | "fetch_and"
+                            | "fetch_or" | "fetch_xor" => val_ty,
+                            "compare_exchange" => Type::Bool,
+                            _ => Type::Void,
+                        };
+                        return (dst, ret);
                     }
                     ("accept", Type::UnixListener) => {
                         let timeout_ms = if args.len() == 1 {

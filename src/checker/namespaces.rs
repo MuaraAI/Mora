@@ -586,6 +586,10 @@ impl<'a> Checker<'a> {
                             | Type::Task(_)
                             | Type::Chan(_)
                             | Type::Mutex(_)
+                            | Type::RwLock(_)
+                            | Type::AtomicI64
+                            | Type::AtomicBool
+                            | Type::AtomicF64
                             | Type::UnixListener
                             | Type::UnixStream
                             | Type::TcpListener
@@ -1446,6 +1450,33 @@ impl<'a> Checker<'a> {
                 }
                 self.expect_arg_type(&args[0], &Type::I64, &format!("val 'bytes.{}'", method), ctx);
                 Some(Type::Bytes)
+            }
+            ("bytes", "write_varint" | "write_varlong") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'bytes.{}' membutuhkan 1 argumen (val: i64), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, &format!("val 'bytes.{}'", method), ctx);
+                Some(Type::Bytes)
+            }
+            ("bytes", "read_varint" | "read_varlong") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'bytes.{}' membutuhkan 2 argumen (b: Bytes, offset: i64), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, &format!("bytes 'bytes.{}'", method), ctx);
+                self.expect_arg_type(&args[1], &Type::I64, &format!("offset 'bytes.{}'", method), ctx);
+                Some(Type::I64)
             }
             ("bytes", "patch") => {
                 if args.len() != 3 {
@@ -2342,6 +2373,79 @@ impl<'a> Checker<'a> {
                 }
                 Some(Type::Mutex(Box::new(init_ty)))
             }
+            ("sync", "rwlock") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'sync.rwlock' membutuhkan 1 argumen nilai awal, ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                let init_ty = self.check_expr(&args[0], None, ctx)?;
+                if matches!(init_ty, Type::Void | Type::Error | Type::UncheckedTensor { .. }) {
+                    self.error(
+                        codes::E0306_TYPE_MISMATCH,
+                        args[0].span,
+                        format!("tipe '{}' tidak dapat dibungkus dengan 'sync.rwlock'", init_ty),
+                        None,
+                    );
+                    return None;
+                }
+                Some(Type::RwLock(Box::new(init_ty)))
+            }
+            ("sync", "atomic_i64") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'sync.atomic_i64' membutuhkan 1 argumen i64, ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::I64, "nilai awal 'sync.atomic_i64'", ctx);
+                Some(Type::AtomicI64)
+            }
+            ("sync", "atomic_bool") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'sync.atomic_bool' membutuhkan 1 argumen bool, ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bool, "nilai awal 'sync.atomic_bool'", ctx);
+                Some(Type::AtomicBool)
+            }
+            ("sync", "atomic_f64") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'sync.atomic_f64' membutuhkan 1 argumen f64, ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::F64, "nilai awal 'sync.atomic_f64'", ctx);
+                Some(Type::AtomicF64)
+            }
             ("proc", "run") | ("proc", "spawn") => {
                 let is_spawn = method == "spawn";
                 let ctx_name = if is_spawn { "proc.spawn" } else { "proc.run" };
@@ -3113,6 +3217,36 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[2], &Type::Bytes, "plaintext 'crypto.aes_cbc_encrypt'", ctx);
                 Some(Type::Bytes)
             }
+            ("crypto", "aes_cfb8_encrypt") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.aes_cfb8_encrypt' membutuhkan 3 argumen (key: Bytes, iv: Bytes, plaintext: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "key 'crypto.aes_cfb8_encrypt'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "iv 'crypto.aes_cfb8_encrypt'", ctx);
+                self.expect_arg_type(&args[2], &Type::Bytes, "plaintext 'crypto.aes_cfb8_encrypt'", ctx);
+                Some(Type::Bytes)
+            }
+            ("crypto", "aes_cfb8_decrypt") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.aes_cfb8_decrypt' membutuhkan 3 argumen (key: Bytes, iv: Bytes, ciphertext: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "key 'crypto.aes_cfb8_decrypt'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "iv 'crypto.aes_cfb8_decrypt'", ctx);
+                self.expect_arg_type(&args[2], &Type::Bytes, "ciphertext 'crypto.aes_cfb8_decrypt'", ctx);
+                Some(Type::Bytes)
+            }
             ("crypto", "aes_cbc_decrypt") => {
                 if args.len() != 3 {
                     self.error(
@@ -3807,6 +3941,10 @@ impl<'a> Checker<'a> {
                                 | Type::Task(_)
                                 | Type::Chan(_)
                                 | Type::Mutex(_)
+                                | Type::RwLock(_)
+                                | Type::AtomicI64
+                                | Type::AtomicBool
+                                | Type::AtomicF64
                                 | Type::UnixListener
                                 | Type::UnixStream
                                 | Type::TcpListener

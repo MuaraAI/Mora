@@ -194,7 +194,7 @@ Target gaps identified for building `agent-reach`, `t3code`/`orca` control plane
    - `packages/lua` (`liblua` FFI bindings) for parsing, modifying, and executing Lua plugin configs alongside `packages/quickjs`.
    - `os.registry` (Win32 `HKCU`/`HKLM` read/write), `proc.list` / `proc.find` process inspection, and `zlib`/`zstd` archive codec wrappers.
 8. **High-Performance Game Servers & Sandboxed Plugin Ecosystems (`Pumpkin-MC` / `Paper` class):**
-   - Multi-core concurrency primitives (`RwLock[T]`, `Atomic*`, work-stealing thread pool) and binary protocol utilities (`VarInt`/`VarLong` streaming buffer, `AES-CFB8` stream cipher, `lz4`/`zstd` chunk codecs).
+   - Multi-core concurrency primitives (`sync.rwlock`/`RwLock[T]`, `sync.atomic_{i64,bool,f64}`/`AtomicI64`/`AtomicBool`/`AtomicF64` with `load`/`store`/`swap`/`compare_exchange`/`fetch_*` — **Complete**, `p77_`; work-stealing thread pool remaining) and binary protocol utilities (`bytes.{write,read}_varint|varlong` zigzag, `crypto.aes_cfb8_{encrypt,decrypt}` — **Complete** across Interpreter, Bundler, and Native AOT, `p77_`; `lz4`/`zstd` chunk codecs remaining).
    - Sandboxed WebAssembly plugin host (`packages/wasm` via `wasmtime`/`wasmi` FFI), ABI-stable plugin vtable/event bus (`packages/plugin`), and optional `libjvm` JNI bridge.
 9. **System One Models & Type-Safe Calibrated Decisions (`Jev` / `RLCD` class) — Complete:**
    - First-class typed decision primitives (`llm.decide`, `llm.decide_many`, `Calibrated[T]` with fields `value`/`confidence`/`probs`/`logits`/`temperature` and methods `.is_confident()`, `.entropy()`, `.with_temperature()`, `.top_k()`) mapping unit-variant Mora `enum`s, `bool`, `f64`/`f32`/`i64`, and `schema` targets to constrained inference.

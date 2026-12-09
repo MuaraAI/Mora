@@ -908,6 +908,10 @@ pub(super) fn emit_stdlib_and_server_op(
                 | IrType::Task(_)
                 | IrType::Chan(_)
                 | IrType::Mutex(_)
+                | IrType::RwLock(_)
+                | IrType::AtomicI64
+                | IrType::AtomicBool
+                | IrType::AtomicF64
                 | IrType::UnixListener
                 | IrType::UnixStream
                 | IrType::TcpListener
@@ -1070,6 +1074,20 @@ pub(super) fn emit_stdlib_and_server_op(
                     let _ = writeln!(
                         out,
                         "    r{} = mora_crypto_aes_cbc_encrypt(r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0
+                    );
+                }
+                crate::ir::CryptoOpKind::AesCfb8Encrypt => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_aes_cfb8_encrypt(r{}, r{}, r{});",
+                        dst.0, args[0].0, args[1].0, args[2].0
+                    );
+                }
+                crate::ir::CryptoOpKind::AesCfb8Decrypt => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_aes_cfb8_decrypt(r{}, r{}, r{});",
                         dst.0, args[0].0, args[1].0, args[2].0
                     );
                 }
@@ -1846,6 +1864,18 @@ pub(super) fn emit_stdlib_and_server_op(
                         "    r{} = mora_bytes_to_base64(&g_mora_sys_arena, r{}, true);",
                         dst.0, args[0].0
                     );
+                }
+                crate::ir::BytesOpKind::WriteVarint => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_write_varint(r{});", dst.0, args[0].0);
+                }
+                crate::ir::BytesOpKind::WriteVarlong => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_write_varlong(r{});", dst.0, args[0].0);
+                }
+                crate::ir::BytesOpKind::ReadVarint => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_read_varint(r{}, r{});", dst.0, args[0].0, args[1].0);
+                }
+                crate::ir::BytesOpKind::ReadVarlong => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_read_varlong(r{}, r{});", dst.0, args[0].0, args[1].0);
                 }
                 crate::ir::BytesOpKind::ToList => {
                     let _ = writeln!(out, "    r{} = mora_bytes_to_list(r{});", dst.0, args[0].0);

@@ -177,6 +177,10 @@ pub enum TypeAnn {
     Task(Box<TypeAnn>, Span),
     Chan(Box<TypeAnn>, Span),
     Mutex(Box<TypeAnn>, Span),
+    RwLock(Box<TypeAnn>, Span),
+    AtomicI64(Span),
+    AtomicBool(Span),
+    AtomicF64(Span),
     Calibrated(Box<TypeAnn>, Span),
     Tensor(Vec<DimAnn>, Span),
     Generic(String, Vec<TypeAnn>, Span),
@@ -216,6 +220,10 @@ impl TypeAnn {
             | TypeAnn::Task(_, s)
             | TypeAnn::Chan(_, s)
             | TypeAnn::Mutex(_, s)
+            | TypeAnn::RwLock(_, s)
+            | TypeAnn::AtomicI64(s)
+            | TypeAnn::AtomicBool(s)
+            | TypeAnn::AtomicF64(s)
             | TypeAnn::Calibrated(_, s)
             | TypeAnn::Tensor(_, s)
             | TypeAnn::Generic(_, _, s)

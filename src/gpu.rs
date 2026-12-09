@@ -537,6 +537,25 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                     bump(*r);
                 }
             }
+            IrInstr::RwLockNew { init, .. } => bump(*init),
+            IrInstr::RwLockOp { rwlock, arg, .. } => {
+                bump(*rwlock);
+                if let Some(r) = arg {
+                    bump(*r);
+                }
+            }
+            IrInstr::AtomicNew { init, .. } => bump(*init),
+            IrInstr::AtomicOp {
+                atomic, arg, arg2, ..
+            } => {
+                bump(*atomic);
+                if let Some(r) = arg {
+                    bump(*r);
+                }
+                if let Some(r) = arg2 {
+                    bump(*r);
+                }
+            }
             IrInstr::SelectWait { arms, .. } => {
                 for arm in arms {
                     match arm {

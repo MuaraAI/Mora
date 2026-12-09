@@ -612,6 +612,167 @@ impl<'a> Checker<'a> {
                     }
                     return Some(Type::Void);
                 }
+                (Type::RwLock(inner), "get") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.get()' pada RwLock tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(*inner);
+                }
+                (Type::RwLock(inner), "set") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.set()' membutuhkan 1 argumen bertipe {}, ditemukan {}",
+                                inner,
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &inner, "nilai '.set'", ctx);
+                    return Some(Type::Void);
+                }
+                (Type::RwLock(inner), "swap") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.swap()' membutuhkan 1 argumen bertipe {}, ditemukan {}",
+                                inner,
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &inner, "nilai '.swap'", ctx);
+                    return Some(*inner);
+                }
+                (Type::RwLock(_), "read_lock" | "read_unlock" | "write_lock" | "write_unlock") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.{}()' tidak menerima argumen, ditemukan {}",
+                                field,
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Void);
+                }
+                (Type::RwLock(_), "try_read_lock" | "try_write_lock") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.{}()' tidak menerima argumen, ditemukan {}",
+                                field,
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::Bool);
+                }
+                (Type::AtomicI64, "load") => {
+                    if !args.is_empty() {
+                        self.error(codes::E0311_INVALID_CALL, span, format!("method '.load()' tidak menerima argumen, ditemukan {}", args.len()), None);
+                        return None;
+                    }
+                    return Some(Type::I64);
+                }
+                (Type::AtomicI64, "store" | "fetch_add" | "fetch_sub" | "fetch_and" | "fetch_or" | "fetch_xor") => {
+                    if args.len() != 1 {
+                        self.error(codes::E0311_INVALID_CALL, span, format!("method '.{}()' membutuhkan 1 argumen i64, ditemukan {}", field, args.len()), None);
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::I64, "argumen '.fetch'", ctx);
+                    return Some(if field == "store" { Type::Void } else { Type::I64 });
+                }
+                (Type::AtomicI64, "swap") => {
+                    if args.len() != 1 {
+                        self.error(codes::E0311_INVALID_CALL, span, format!("method '.swap()' membutuhkan 1 argumen i64, ditemukan {}", args.len()), None);
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::I64, "argumen '.swap'", ctx);
+                    return Some(Type::I64);
+                }
+                (Type::AtomicI64, "compare_exchange") => {
+                    if args.len() != 2 {
+                        self.error(codes::E0311_INVALID_CALL, span, format!("method '.compare_exchange()' membutuhkan 2 argumen i64, ditemukan {}", args.len()), None);
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::I64, "argumen '.compare_exchange'", ctx);
+                    self.expect_arg_type(&args[1], &Type::I64, "argumen '.compare_exchange'", ctx);
+                    return Some(Type::Bool);
+                }
+                (Type::AtomicBool, "load") => {
+                    if !args.is_empty() {
+                        self.error(codes::E0311_INVALID_CALL, span, format!("method '.load()' tidak menerima argumen, ditemukan {}", args.len()), None);
+                        return None;
+                    }
+                    return Some(Type::Bool);
+                }
+                (Type::AtomicBool, "store" | "swap") => {
+                    if args.len() != 1 {
+                        self.error(codes::E0311_INVALID_CALL, span, format!("method '.{}()' membutuhkan 1 argumen bool, ditemukan {}", field, args.len()), None);
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::Bool, "argumen '.bool'", ctx);
+                    return Some(if field == "store" { Type::Void } else { Type::Bool });
+                }
+                (Type::AtomicBool, "compare_exchange") => {
+                    if args.len() != 2 {
+                        self.error(codes::E0311_INVALID_CALL, span, format!("method '.compare_exchange()' membutuhkan 2 argumen bool, ditemukan {}", args.len()), None);
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::Bool, "argumen '.compare_exchange'", ctx);
+                    self.expect_arg_type(&args[1], &Type::Bool, "argumen '.compare_exchange'", ctx);
+                    return Some(Type::Bool);
+                }
+                (Type::AtomicF64, "load") => {
+                    if !args.is_empty() {
+                        self.error(codes::E0311_INVALID_CALL, span, format!("method '.load()' tidak menerima argumen, ditemukan {}", args.len()), None);
+                        return None;
+                    }
+                    return Some(Type::F64);
+                }
+                (Type::AtomicF64, "store" | "swap") => {
+                    if args.len() != 1 {
+                        self.error(codes::E0311_INVALID_CALL, span, format!("method '.{}()' membutuhkan 1 argumen f64, ditemukan {}", field, args.len()), None);
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::F64, "argumen '.f64'", ctx);
+                    return Some(if field == "store" { Type::Void } else { Type::F64 });
+                }
+                (Type::AtomicF64, "compare_exchange") => {
+                    if args.len() != 2 {
+                        self.error(codes::E0311_INVALID_CALL, span, format!("method '.compare_exchange()' membutuhkan 2 argumen f64, ditemukan {}", args.len()), None);
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::F64, "argumen '.compare_exchange'", ctx);
+                    self.expect_arg_type(&args[1], &Type::F64, "argumen '.compare_exchange'", ctx);
+                    return Some(Type::Bool);
+                }
                 (Type::Mutex(_), "try_lock") => {
                     if !args.is_empty() {
                         self.error(

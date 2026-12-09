@@ -478,6 +478,10 @@ pub(super) fn emit_fn(
                     | IrType::Task(_)
                     | IrType::Chan(_)
                     | IrType::Mutex(_)
+                    | IrType::RwLock(_)
+                    | IrType::AtomicI64
+                    | IrType::AtomicBool
+                    | IrType::AtomicF64
                     | IrType::UnixListener
                     | IrType::UnixStream
                     | IrType::TcpListener
@@ -1483,6 +1487,10 @@ pub(super) fn emit_fn(
                 | IrType::Task(_)
                 | IrType::Chan(_)
                 | IrType::Mutex(_)
+                | IrType::RwLock(_)
+                | IrType::AtomicI64
+                | IrType::AtomicBool
+                | IrType::AtomicF64
                 | IrType::UnixListener
                 | IrType::UnixStream
                 | IrType::TcpListener
@@ -1768,6 +1776,197 @@ pub(super) fn emit_fn(
                     }
                     crate::ir::MutexOpKind::TryLock => {
                         let _ = writeln!(out, "    r{} = mora_mutex_try_lock(r{});", dst.0, mutex.0);
+                    }
+                }
+            }
+            IrInstr::RwLockNew { dst, init, elem_ty } => {
+                let ct = c_type_mode(elem_ty, uses_autograd);
+                let _ = writeln!(out, "    {{ {} _mv = r{};", ct, init.0);
+                if uses_sys && type_contains_cow(elem_ty, schema_map, enum_map) {
+                    let _ = writeln!(
+                        out,
+                        "      mora_mark_shared_{}(&_mv);",
+                        ir_type_mangle(elem_ty)
+                    );
+                }
+                if uses_sys && matches!(elem_ty, IrType::Tensor { .. }) {
+                    if uses_autograd {
+                        let _ = writeln!(
+                            out,
+                            "      _mv.t = mora_tensor_promote(&g_mora_sys_arena, _mv.t);"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "      _mv = mora_tensor_promote(&g_mora_sys_arena, _mv);"
+                        );
+                    }
+                }
+                let _ = writeln!(
+                    out,
+                    "      r{} = mora_rwlock_new(sizeof({}), &_mv); }}",
+                    dst.0, ct
+                );
+            }
+            IrInstr::RwLockOp {
+                dst,
+                rwlock,
+                op,
+                arg,
+                elem_ty,
+            } => {
+                let ct = c_type_mode(elem_ty, uses_autograd);
+                let z = c_zero_init_mode(elem_ty, uses_autograd);
+                match op {
+                    crate::ir::RwLockOpKind::Get => {
+                        let _ = writeln!(
+                            out,
+                            "    {{ {} _mv = {}; mora_rwlock_get(r{}, &_mv); r{} = _mv; }}",
+                            ct, z, rwlock.0, dst.0
+                        );
+                    }
+                    crate::ir::RwLockOpKind::Set => {
+                        let ar = arg.expect("RwLockOp Set requires arg");
+                        let _ = writeln!(out, "    {{ {} _mv = r{};", ct, ar.0);
+                        if uses_sys && type_contains_cow(elem_ty, schema_map, enum_map) {
+                            let _ = writeln!(
+                                out,
+                                "      mora_mark_shared_{}(&_mv);",
+                                ir_type_mangle(elem_ty)
+                            );
+                        }
+                        if uses_sys && matches!(elem_ty, IrType::Tensor { .. }) {
+                            if uses_autograd {
+                                let _ = writeln!(
+                                    out,
+                                    "      _mv.t = mora_tensor_promote(&g_mora_sys_arena, _mv.t);"
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    out,
+                                    "      _mv = mora_tensor_promote(&g_mora_sys_arena, _mv);"
+                                );
+                            }
+                        }
+                        let _ = writeln!(out, "      mora_rwlock_set(r{}, &_mv); }}", rwlock.0);
+                    }
+                    crate::ir::RwLockOpKind::Swap => {
+                        let ar = arg.expect("RwLockOp Swap requires arg");
+                        let _ = writeln!(out, "    {{ {} _in = r{};", ct, ar.0);
+                        if uses_sys && type_contains_cow(elem_ty, schema_map, enum_map) {
+                            let _ = writeln!(
+                                out,
+                                "      mora_mark_shared_{}(&_in);",
+                                ir_type_mangle(elem_ty)
+                            );
+                        }
+                        if uses_sys && matches!(elem_ty, IrType::Tensor { .. }) {
+                            if uses_autograd {
+                                let _ = writeln!(
+                                    out,
+                                    "      _in.t = mora_tensor_promote(&g_mora_sys_arena, _in.t);"
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    out,
+                                    "      _in = mora_tensor_promote(&g_mora_sys_arena, _in);"
+                                );
+                            }
+                        }
+                        let _ = writeln!(
+                            out,
+                            "      {} _prev = {}; mora_rwlock_swap(r{}, &_in, &_prev); r{} = _prev; }}",
+                            ct, z, rwlock.0, dst.0
+                        );
+                    }
+                    crate::ir::RwLockOpKind::ReadLock => {
+                        let _ = writeln!(out, "    mora_rwlock_read_lock(r{});", rwlock.0);
+                    }
+                    crate::ir::RwLockOpKind::ReadUnlock => {
+                        let _ = writeln!(out, "    mora_rwlock_read_unlock(r{});", rwlock.0);
+                    }
+                    crate::ir::RwLockOpKind::WriteLock => {
+                        let _ = writeln!(out, "    mora_rwlock_write_lock(r{});", rwlock.0);
+                    }
+                    crate::ir::RwLockOpKind::WriteUnlock => {
+                        let _ = writeln!(out, "    mora_rwlock_write_unlock(r{});", rwlock.0);
+                    }
+                    crate::ir::RwLockOpKind::WriteTryLock => {
+                        let _ = writeln!(out, "    r{} = mora_rwlock_try_write_lock(r{});", dst.0, rwlock.0);
+                    }
+                    crate::ir::RwLockOpKind::ReadTryLock => {
+                        let _ = writeln!(out, "    r{} = mora_rwlock_try_read_lock(r{});", dst.0, rwlock.0);
+                    }
+                }
+            }
+            IrInstr::AtomicNew { dst, init, kind } => {
+                let m = match kind {
+                    crate::ir::AtomicKind::I64 => "mora_atomic_i64_new",
+                    crate::ir::AtomicKind::Bool => "mora_atomic_bool_new",
+                    crate::ir::AtomicKind::F64 => "mora_atomic_f64_new",
+                };
+                let _ = writeln!(out, "    r{} = {}(r{});", dst.0, m, init.0);
+            }
+            IrInstr::AtomicOp {
+                dst,
+                atomic,
+                op,
+                arg,
+                arg2,
+                kind,
+            } => {
+                let (load_m, store_m, swap_m, cas_m, add_m, sub_m, and_m, or_m, xor_m) = match kind {
+                    crate::ir::AtomicKind::I64 => (
+                        "mora_atomic_i64_load", "mora_atomic_i64_store", "mora_atomic_i64_swap",
+                        "mora_atomic_i64_compare_exchange", "mora_atomic_i64_fetch_add",
+                        "mora_atomic_i64_fetch_sub", "mora_atomic_i64_fetch_and",
+                        "mora_atomic_i64_fetch_or", "mora_atomic_i64_fetch_xor",
+                    ),
+                    crate::ir::AtomicKind::Bool => (
+                        "mora_atomic_bool_load", "mora_atomic_bool_store", "mora_atomic_bool_swap",
+                        "mora_atomic_bool_compare_exchange", "", "", "", "", "",
+                    ),
+                    crate::ir::AtomicKind::F64 => (
+                        "mora_atomic_f64_load", "mora_atomic_f64_store", "mora_atomic_f64_swap",
+                        "mora_atomic_f64_compare_exchange", "", "", "", "", "",
+                    ),
+                };
+                match op {
+                    crate::ir::AtomicOpKind::Load => {
+                        let _ = writeln!(out, "    r{} = {}(r{});", dst.0, load_m, atomic.0);
+                    }
+                    crate::ir::AtomicOpKind::Store => {
+                        let ar = arg.expect("AtomicOp Store requires arg");
+                        let _ = writeln!(out, "    {}(r{}, r{});", store_m, atomic.0, ar.0);
+                    }
+                    crate::ir::AtomicOpKind::Swap => {
+                        let ar = arg.expect("AtomicOp Swap requires arg");
+                        let _ = writeln!(out, "    r{} = {}(r{}, r{});", dst.0, swap_m, atomic.0, ar.0);
+                    }
+                    crate::ir::AtomicOpKind::CompareExchange => {
+                        let a1 = arg.expect("AtomicOp CAS requires arg");
+                        let a2 = arg2.expect("AtomicOp CAS requires arg2");
+                        let _ = writeln!(out, "    r{} = {}(r{}, r{}, r{});", dst.0, cas_m, atomic.0, a1.0, a2.0);
+                    }
+                    crate::ir::AtomicOpKind::FetchAdd => {
+                        let ar = arg.expect("AtomicOp FetchAdd requires arg");
+                        let _ = writeln!(out, "    r{} = {}(r{}, r{});", dst.0, add_m, atomic.0, ar.0);
+                    }
+                    crate::ir::AtomicOpKind::FetchSub => {
+                        let ar = arg.expect("AtomicOp FetchSub requires arg");
+                        let _ = writeln!(out, "    r{} = {}(r{}, r{});", dst.0, sub_m, atomic.0, ar.0);
+                    }
+                    crate::ir::AtomicOpKind::FetchAnd => {
+                        let ar = arg.expect("AtomicOp FetchAnd requires arg");
+                        let _ = writeln!(out, "    r{} = {}(r{}, r{});", dst.0, and_m, atomic.0, ar.0);
+                    }
+                    crate::ir::AtomicOpKind::FetchOr => {
+                        let ar = arg.expect("AtomicOp FetchOr requires arg");
+                        let _ = writeln!(out, "    r{} = {}(r{}, r{});", dst.0, or_m, atomic.0, ar.0);
+                    }
+                    crate::ir::AtomicOpKind::FetchXor => {
+                        let ar = arg.expect("AtomicOp FetchXor requires arg");
+                        let _ = writeln!(out, "    r{} = {}(r{}, r{});", dst.0, xor_m, atomic.0, ar.0);
                     }
                 }
             }

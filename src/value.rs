@@ -2,6 +2,7 @@
 // Copyright 2026 MuaraAI
 
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::rc::Rc;
@@ -125,6 +126,64 @@ impl MutexInner {
 }
 
 pub type MutexHandle = Rc<MutexInner>;
+
+#[derive(Debug)]
+pub struct RwLockInner {
+    pub value: RefCell<Value>,
+    pub writer: Cell<Option<Option<tokio::task::Id>>>,
+    pub readers: Cell<usize>,
+    pub notify: tokio::sync::Notify,
+}
+
+impl RwLockInner {
+    pub fn new(initial: Value) -> RwLockHandle {
+        Rc::new(Self {
+            value: RefCell::new(initial),
+            writer: Cell::new(None),
+            readers: Cell::new(0),
+            notify: tokio::sync::Notify::new(),
+        })
+    }
+}
+
+pub type RwLockHandle = Rc<RwLockInner>;
+
+#[derive(Debug)]
+pub struct AtomicI64Inner {
+    pub value: AtomicI64,
+}
+
+#[derive(Debug)]
+pub struct AtomicBoolInner {
+    pub value: AtomicBool,
+}
+
+#[derive(Debug)]
+pub struct AtomicF64Inner {
+    pub value: AtomicU64,
+}
+
+impl AtomicF64Inner {
+    pub fn load(&self) -> f64 {
+        f64::from_bits(self.value.load(Ordering::SeqCst))
+    }
+    pub fn store(&self, v: f64) {
+        self.value.store(v.to_bits(), Ordering::SeqCst);
+    }
+    pub fn swap(&self, v: f64) -> f64 {
+        f64::from_bits(self.value.swap(v.to_bits(), Ordering::SeqCst))
+    }
+    pub fn compare_exchange(&self, current: f64, new: f64) -> Result<f64, f64> {
+        self.value
+            .compare_exchange(current.to_bits(), new.to_bits(), Ordering::SeqCst, Ordering::SeqCst)
+            .map(f64::from_bits)
+            .map_err(f64::from_bits)
+    }
+}
+
+pub type AtomicI64Handle = Rc<AtomicI64Inner>;
+pub type AtomicBoolHandle = Rc<AtomicBoolInner>;
+pub type AtomicF64Handle = Rc<AtomicF64Inner>;
 
 pub struct UnixListenerInner {
     pub path: String,
@@ -317,6 +376,10 @@ pub enum Value {
     ChildProc(ChildProcHandle),
     Chan(ChanHandle),
     Mutex(MutexHandle),
+    RwLock(RwLockHandle),
+    AtomicI64(AtomicI64Handle),
+    AtomicBool(AtomicBoolHandle),
+    AtomicF64(AtomicF64Handle),
     Calibrated(Rc<CalibratedValue>),
     UnixListener(UnixListenerHandle),
     UnixStream(UnixStreamHandle),
@@ -375,6 +438,10 @@ impl fmt::Debug for Value {
                 c.state.try_borrow().map(|s| s.buf.len()).unwrap_or(0)
             ),
             Value::Mutex(_) => write!(f, "<Mutex>"),
+            Value::RwLock(_) => write!(f, "<RwLock>"),
+            Value::AtomicI64(_) => write!(f, "<AtomicI64>"),
+            Value::AtomicBool(_) => write!(f, "<AtomicBool>"),
+            Value::AtomicF64(_) => write!(f, "<AtomicF64>"),
             Value::Calibrated(c) => {
                 write!(f, "Calibrated({:?}, conf={:.4})", c.value, c.confidence)
             }
@@ -513,6 +580,10 @@ impl fmt::Display for Value {
             Value::ChildProc(p) => write!(f, "ChildProc(pid={})", p.pid),
             Value::Chan(_) => write!(f, "<Chan>"),
             Value::Mutex(_) => write!(f, "<Mutex>"),
+            Value::RwLock(_) => write!(f, "<RwLock>"),
+            Value::AtomicI64(_) => write!(f, "<AtomicI64>"),
+            Value::AtomicBool(_) => write!(f, "<AtomicBool>"),
+            Value::AtomicF64(_) => write!(f, "<AtomicF64>"),
             Value::Calibrated(c) => {
                 write!(f, "Calibrated({}, confidence={:.4})", c.value, c.confidence)
             }
@@ -589,6 +660,10 @@ impl PartialEq for Value {
             (Value::ChildProc(a), Value::ChildProc(b)) => Rc::ptr_eq(a, b),
             (Value::Chan(a), Value::Chan(b)) => Rc::ptr_eq(a, b),
             (Value::Mutex(a), Value::Mutex(b)) => Rc::ptr_eq(a, b),
+            (Value::RwLock(a), Value::RwLock(b)) => Rc::ptr_eq(a, b),
+            (Value::AtomicI64(a), Value::AtomicI64(b)) => Rc::ptr_eq(a, b),
+            (Value::AtomicBool(a), Value::AtomicBool(b)) => Rc::ptr_eq(a, b),
+            (Value::AtomicF64(a), Value::AtomicF64(b)) => Rc::ptr_eq(a, b),
             (Value::Calibrated(a), Value::Calibrated(b)) => a == b,
             (Value::UnixListener(a), Value::UnixListener(b)) => Rc::ptr_eq(a, b),
             (Value::UnixStream(a), Value::UnixStream(b)) => Rc::ptr_eq(a, b),

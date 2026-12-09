@@ -241,6 +241,13 @@ impl Encoder {
                 self.write_u8(32);
                 self.write_type(inner)?;
             }
+            Type::RwLock(inner) => {
+                self.write_u8(33);
+                self.write_type(inner)?;
+            }
+            Type::AtomicI64 => self.write_u8(34),
+            Type::AtomicBool => self.write_u8(35),
+            Type::AtomicF64 => self.write_u8(36),
         }
         Ok(())
     }
@@ -424,6 +431,23 @@ impl Encoder {
             TypeAnn::Calibrated(inner, sp) => {
                 self.write_u8(29);
                 self.write_type_ann(inner)?;
+                self.write_span(*sp);
+            }
+            TypeAnn::RwLock(inner, sp) => {
+                self.write_u8(30);
+                self.write_type_ann(inner)?;
+                self.write_span(*sp);
+            }
+            TypeAnn::AtomicI64(sp) => {
+                self.write_u8(31);
+                self.write_span(*sp);
+            }
+            TypeAnn::AtomicBool(sp) => {
+                self.write_u8(32);
+                self.write_span(*sp);
+            }
+            TypeAnn::AtomicF64(sp) => {
+                self.write_u8(33);
                 self.write_span(*sp);
             }
         }
@@ -1284,6 +1308,10 @@ impl<'a> Decoder<'a> {
                 Ok(Type::Fn(params, ret))
             }
             32 => Ok(Type::Calibrated(Box::new(self.read_type(depth + 1)?))),
+            33 => Ok(Type::RwLock(Box::new(self.read_type(depth + 1)?))),
+            34 => Ok(Type::AtomicI64),
+            35 => Ok(Type::AtomicBool),
+            36 => Ok(Type::AtomicF64),
             tag => Err(format!("tag Type bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1395,6 +1423,13 @@ impl<'a> Decoder<'a> {
                 Box::new(self.read_type_ann(depth + 1)?),
                 self.read_span()?,
             )),
+            30 => Ok(TypeAnn::RwLock(
+                Box::new(self.read_type_ann(depth + 1)?),
+                self.read_span()?,
+            )),
+            31 => Ok(TypeAnn::AtomicI64(self.read_span()?)),
+            32 => Ok(TypeAnn::AtomicBool(self.read_span()?)),
+            33 => Ok(TypeAnn::AtomicF64(self.read_span()?)),
             tag => Err(format!("tag TypeAnn bundle V2 tidak valid: {}", tag)),
         }
     }

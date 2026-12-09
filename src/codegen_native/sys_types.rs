@@ -33,6 +33,10 @@ pub(super) fn c_type_mode(ty: &IrType, uses_autograd: bool) -> String {
         IrType::Task(_) => "MoraTask *".to_string(),
         IrType::Chan(_) => "MoraChan *".to_string(),
         IrType::Mutex(_) => "MoraMutex *".to_string(),
+        IrType::RwLock(_) => "MoraRwLock *".to_string(),
+        IrType::AtomicI64 => "MoraAtomicI64 *".to_string(),
+        IrType::AtomicBool => "MoraAtomicBool *".to_string(),
+        IrType::AtomicF64 => "MoraAtomicF64 *".to_string(),
         IrType::UnixListener => "MoraUnixListener *".to_string(),
         IrType::UnixStream => "MoraUnixStream *".to_string(),
         IrType::TcpListener => "MoraTcpListener *".to_string(),
@@ -63,6 +67,10 @@ pub(super) fn c_zero_init_mode(ty: &IrType, uses_autograd: bool) -> &'static str
         | IrType::Task(_)
         | IrType::Chan(_)
         | IrType::Mutex(_)
+        | IrType::RwLock(_)
+        | IrType::AtomicI64
+        | IrType::AtomicBool
+        | IrType::AtomicF64
         | IrType::UnixListener
         | IrType::UnixStream
         | IrType::TcpListener
@@ -412,6 +420,36 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::MutexNew { dst, elem_ty, .. } => {
                 types[dst.0] = IrType::Mutex(Box::new(elem_ty.clone()));
             }
+            IrInstr::RwLockNew { dst, elem_ty, .. } => {
+                types[dst.0] = IrType::RwLock(Box::new(elem_ty.clone()));
+            }
+            IrInstr::RwLockOp {
+                dst, op, elem_ty, ..
+            } => {
+                types[dst.0] = match op {
+                    crate::ir::RwLockOpKind::Get | crate::ir::RwLockOpKind::Swap => elem_ty.clone(),
+                    crate::ir::RwLockOpKind::WriteTryLock | crate::ir::RwLockOpKind::ReadTryLock => IrType::Bool,
+                    _ => IrType::Void,
+                };
+            }
+            IrInstr::AtomicNew { dst, kind, .. } => {
+                types[dst.0] = match kind {
+                    crate::ir::AtomicKind::I64 => IrType::AtomicI64,
+                    crate::ir::AtomicKind::Bool => IrType::AtomicBool,
+                    crate::ir::AtomicKind::F64 => IrType::AtomicF64,
+                };
+            }
+            IrInstr::AtomicOp { dst, op, kind, .. } => {
+                types[dst.0] = match op {
+                    crate::ir::AtomicOpKind::Store => IrType::Void,
+                    crate::ir::AtomicOpKind::CompareExchange => IrType::Bool,
+                    _ => match kind {
+                        crate::ir::AtomicKind::I64 => IrType::I64,
+                        crate::ir::AtomicKind::Bool => IrType::Bool,
+                        crate::ir::AtomicKind::F64 => IrType::F64,
+                    },
+                };
+            }
             IrInstr::MutexOp {
                 dst, op, elem_ty, ..
             } => {
@@ -558,6 +596,10 @@ pub(super) fn ir_type_mangle(ty: &IrType) -> String {
         IrType::Task(inner) => format!("T_{}_E", ir_type_mangle(inner)),
         IrType::Chan(inner) => format!("C_{}_E", ir_type_mangle(inner)),
         IrType::Mutex(inner) => format!("X_{}_E", ir_type_mangle(inner)),
+        IrType::RwLock(inner) => format!("W_{}_E", ir_type_mangle(inner)),
+        IrType::AtomicI64 => "atomic_i64".to_string(),
+        IrType::AtomicBool => "atomic_bool".to_string(),
+        IrType::AtomicF64 => "atomic_f64".to_string(),
         IrType::UnixListener => "unix_listener".to_string(),
         IrType::UnixStream => "unix_stream".to_string(),
         IrType::TcpListener => "tcp_listener".to_string(),
@@ -706,6 +748,10 @@ fn ir_type_is_sys_composite(ty: &IrType) -> bool {
             | IrType::Task(_)
             | IrType::Chan(_)
             | IrType::Mutex(_)
+            | IrType::RwLock(_)
+            | IrType::AtomicI64
+            | IrType::AtomicBool
+            | IrType::AtomicF64
             | IrType::UnixListener
             | IrType::UnixStream
             | IrType::TcpListener
@@ -723,6 +769,10 @@ pub(super) fn program_uses_conc(program: &IrProgram) -> bool {
             IrType::Task(_)
             | IrType::Chan(_)
             | IrType::Mutex(_)
+            | IrType::RwLock(_)
+            | IrType::AtomicI64
+            | IrType::AtomicBool
+            | IrType::AtomicF64
             | IrType::TcpListener
             | IrType::TcpStream
             | IrType::WsListener
@@ -752,6 +802,10 @@ pub(super) fn program_uses_conc(program: &IrProgram) -> bool {
                     | IrInstr::ChanLen { .. }
                     | IrInstr::MutexNew { .. }
                     | IrInstr::MutexOp { .. }
+                    | IrInstr::RwLockNew { .. }
+                    | IrInstr::RwLockOp { .. }
+                    | IrInstr::AtomicNew { .. }
+                    | IrInstr::AtomicOp { .. }
                     | IrInstr::SelectWait { .. }
                     | IrInstr::OsSignalChan { .. }
                     | IrInstr::ProcSpawn { .. }
@@ -781,7 +835,7 @@ pub(super) fn program_uses_unix(program: &IrProgram) -> bool {
     fn uses_unix_ty(ty: &IrType) -> bool {
         match ty {
             IrType::UnixListener | IrType::UnixStream | IrType::ChildProc => true,
-            IrType::List(i) | IrType::Option(i) | IrType::Task(i) | IrType::Chan(i) | IrType::Mutex(i) => uses_unix_ty(i),
+            IrType::List(i) | IrType::Option(i) | IrType::Task(i) | IrType::Chan(i) | IrType::Mutex(i) | IrType::RwLock(i) => uses_unix_ty(i),
             IrType::Map(k, v) | IrType::Result(k, v) => uses_unix_ty(k) || uses_unix_ty(v),
             _ => false,
         }
@@ -825,7 +879,7 @@ pub(super) fn program_uses_net(program: &IrProgram) -> bool {
             | IrType::UdpSocket
             | IrType::WsListener
             | IrType::WsConn => true,
-            IrType::List(i) | IrType::Option(i) | IrType::Task(i) | IrType::Chan(i) | IrType::Mutex(i) => uses_net_ty(i),
+            IrType::List(i) | IrType::Option(i) | IrType::Task(i) | IrType::Chan(i) | IrType::Mutex(i) | IrType::RwLock(i) => uses_net_ty(i),
             IrType::Map(k, v) | IrType::Result(k, v) => uses_net_ty(k) || uses_net_ty(v),
             _ => false,
         }
@@ -1303,6 +1357,24 @@ pub(super) fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
                 IrInstr::MutexNew { elem_ty, .. } | IrInstr::MutexOp { elem_ty, .. } => {
                     roots.push(elem_ty.clone());
                     roots.push(IrType::Mutex(Box::new(elem_ty.clone())));
+                }
+                IrInstr::RwLockNew { elem_ty, .. } | IrInstr::RwLockOp { elem_ty, .. } => {
+                    roots.push(elem_ty.clone());
+                    roots.push(IrType::RwLock(Box::new(elem_ty.clone())));
+                }
+                IrInstr::AtomicNew { kind, .. } => {
+                    roots.push(match kind {
+                        crate::ir::AtomicKind::I64 => IrType::AtomicI64,
+                        crate::ir::AtomicKind::Bool => IrType::AtomicBool,
+                        crate::ir::AtomicKind::F64 => IrType::AtomicF64,
+                    });
+                }
+                IrInstr::AtomicOp { kind, .. } => {
+                    roots.push(match kind {
+                        crate::ir::AtomicKind::I64 => IrType::AtomicI64,
+                        crate::ir::AtomicKind::Bool => IrType::AtomicBool,
+                        crate::ir::AtomicKind::F64 => IrType::AtomicF64,
+                    });
                 }
                 IrInstr::SelectWait { arms, .. } => {
                     for arm in arms {

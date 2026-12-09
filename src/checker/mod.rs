@@ -266,6 +266,10 @@ impl<'a> Checker<'a> {
                 | "Ok"
                 | "Err"
                 | "Task"
+                | "RwLock"
+                | "AtomicI64"
+                | "AtomicBool"
+                | "AtomicF64"
                 | "Calibrated"
                 | "error"
                 | "Request"
@@ -1014,6 +1018,7 @@ impl<'a> Checker<'a> {
             | Type::Task(inner)
             | Type::Chan(inner)
             | Type::Mutex(inner)
+            | Type::RwLock(inner)
             | Type::Calibrated(inner)
             | Type::Option(inner) => {
                 self.type_has_schema_cycle(inner, visiting, visited, visiting_enums)
@@ -1104,12 +1109,22 @@ impl<'a> Checker<'a> {
             TypeAnn::Task(sp_inner, sp)
             | TypeAnn::Chan(sp_inner, sp)
             | TypeAnn::Mutex(sp_inner, sp)
+            | TypeAnn::RwLock(sp_inner, sp)
             | TypeAnn::Calibrated(sp_inner, sp) => {
                 let _ = sp_inner;
                 self.error(
                     codes::E0306_TYPE_MISMATCH,
                     *sp,
-                    "field schema tidak boleh bertipe Task, chan, Mutex, atau Calibrated",
+                    "field schema tidak boleh bertipe Task, chan, Mutex, RwLock, Atomic, atau Calibrated",
+                    None,
+                );
+                None
+            }
+            TypeAnn::AtomicI64(sp) | TypeAnn::AtomicBool(sp) | TypeAnn::AtomicF64(sp) => {
+                self.error(
+                    codes::E0306_TYPE_MISMATCH,
+                    *sp,
+                    "field schema tidak boleh bertipe AtomicI64, AtomicBool, atau AtomicF64",
                     None,
                 );
                 None
@@ -1197,6 +1212,12 @@ impl<'a> Checker<'a> {
             TypeAnn::Mutex(inner, _) => Some(Type::Mutex(Box::new(
                 self.resolve_sig_param_type(inner, sig_syms)?,
             ))),
+            TypeAnn::RwLock(inner, _) => Some(Type::RwLock(Box::new(
+                self.resolve_sig_param_type(inner, sig_syms)?,
+            ))),
+            TypeAnn::AtomicI64(_) => Some(Type::AtomicI64),
+            TypeAnn::AtomicBool(_) => Some(Type::AtomicBool),
+            TypeAnn::AtomicF64(_) => Some(Type::AtomicF64),
             TypeAnn::Calibrated(inner, _) => Some(Type::Calibrated(Box::new(
                 self.resolve_sig_param_type(inner, sig_syms)?,
             ))),
@@ -1282,6 +1303,12 @@ impl<'a> Checker<'a> {
             TypeAnn::Mutex(inner, _) => Some(Type::Mutex(Box::new(
                 self.resolve_sig_return_type(inner, sig_syms)?,
             ))),
+            TypeAnn::RwLock(inner, _) => Some(Type::RwLock(Box::new(
+                self.resolve_sig_return_type(inner, sig_syms)?,
+            ))),
+            TypeAnn::AtomicI64(_) => Some(Type::AtomicI64),
+            TypeAnn::AtomicBool(_) => Some(Type::AtomicBool),
+            TypeAnn::AtomicF64(_) => Some(Type::AtomicF64),
             TypeAnn::Calibrated(inner, _) => Some(Type::Calibrated(Box::new(
                 self.resolve_sig_return_type(inner, sig_syms)?,
             ))),
@@ -1368,6 +1395,12 @@ impl<'a> Checker<'a> {
             TypeAnn::Mutex(inner, _) => Some(Type::Mutex(Box::new(
                 self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
             ))),
+            TypeAnn::RwLock(inner, _) => Some(Type::RwLock(Box::new(
+                self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
+            ))),
+            TypeAnn::AtomicI64(_) => Some(Type::AtomicI64),
+            TypeAnn::AtomicBool(_) => Some(Type::AtomicBool),
+            TypeAnn::AtomicF64(_) => Some(Type::AtomicF64),
             TypeAnn::Calibrated(inner, _) => Some(Type::Calibrated(Box::new(
                 self.resolve_body_type_ann(inner, sig_syms, runtime_syms)?,
             ))),
@@ -1791,6 +1824,7 @@ impl<'a> Checker<'a> {
             | (Type::Task(p_in), Type::Task(a_in))
             | (Type::Chan(p_in), Type::Chan(a_in))
             | (Type::Mutex(p_in), Type::Mutex(a_in))
+            | (Type::RwLock(p_in), Type::RwLock(a_in))
             | (Type::Calibrated(p_in), Type::Calibrated(a_in))
             | (Type::Option(p_in), Type::Option(a_in)) => {
                 Self::collect_direct_dim_bindings(p_in, a_in, sym_bindings);
@@ -1826,6 +1860,7 @@ impl<'a> Checker<'a> {
             | (Type::Task(p_in), Type::Task(a_in))
             | (Type::Chan(p_in), Type::Chan(a_in))
             | (Type::Mutex(p_in), Type::Mutex(a_in))
+            | (Type::RwLock(p_in), Type::RwLock(a_in))
             | (Type::Calibrated(p_in), Type::Calibrated(a_in))
             | (Type::Option(p_in), Type::Option(a_in)) => {
                 Self::solve_linear_dim_bindings(p_in, a_in, sym_bindings);
@@ -1972,6 +2007,7 @@ impl<'a> Checker<'a> {
             (Type::Task(p_in), Type::Task(a_in))
             | (Type::Chan(p_in), Type::Chan(a_in))
             | (Type::Mutex(p_in), Type::Mutex(a_in))
+            | (Type::RwLock(p_in), Type::RwLock(a_in))
             | (Type::Calibrated(p_in), Type::Calibrated(a_in))
             | (Type::Option(p_in), Type::Option(a_in)) => {
                 self.unify_call_arg(
@@ -2040,6 +2076,7 @@ impl<'a> Checker<'a> {
             Type::Task(inner) => Type::Task(Box::new(Self::substitute_type(inner, sym_bindings))),
             Type::Chan(inner) => Type::Chan(Box::new(Self::substitute_type(inner, sym_bindings))),
             Type::Mutex(inner) => Type::Mutex(Box::new(Self::substitute_type(inner, sym_bindings))),
+            Type::RwLock(inner) => Type::RwLock(Box::new(Self::substitute_type(inner, sym_bindings))),
             Type::Calibrated(inner) => {
                 Type::Calibrated(Box::new(Self::substitute_type(inner, sym_bindings)))
             }

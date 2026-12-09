@@ -933,6 +933,38 @@ impl fmt::Display for IrInstr {
                 Some(a) => write!(f, "{} = MUTEX_{}({}, {})", dst, op, mutex, a),
                 None => write!(f, "{} = MUTEX_{}({})", dst, op, mutex),
             },
+            IrInstr::RwLockNew { dst, init, elem_ty } => {
+                write!(f, "{} = RWLOCK_NEW<{}>({})", dst, elem_ty, init)
+            }
+            IrInstr::RwLockOp {
+                dst,
+                rwlock,
+                op,
+                arg,
+                ..
+            } => match arg {
+                Some(a) => write!(f, "{} = RWLOCK_{}({}, {})", dst, op, rwlock, a),
+                None => write!(f, "{} = RWLOCK_{}({})", dst, op, rwlock),
+            },
+            IrInstr::AtomicNew { dst, init, kind } => {
+                write!(f, "{} = ATOMIC_NEW<{}>({})", dst, kind, init)
+            }
+            IrInstr::AtomicOp {
+                dst,
+                atomic,
+                op,
+                arg,
+                arg2,
+                kind,
+            } => match (arg, arg2) {
+                (Some(a), Some(b)) => write!(
+                    f,
+                    "{} = ATOMIC_{}<{}>({}, {}, {})",
+                    dst, op, kind, atomic, a, b
+                ),
+                (Some(a), None) => write!(f, "{} = ATOMIC_{}<{}>({}, {})", dst, op, kind, atomic, a),
+                _ => write!(f, "{} = ATOMIC_{}<{}>({})", dst, op, kind, atomic),
+            },
             IrInstr::SelectWait { winner_dst, arms } => {
                 write!(f, "{} = SELECT_WAIT({} arms)", winner_dst, arms.len())
             }
