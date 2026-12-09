@@ -963,6 +963,9 @@ impl<'a> Parser<'a> {
             "WsListener" => Some(TypeAnn::WsListener(span)),
             "WsConn" => Some(TypeAnn::WsConn(span)),
             "Ptr" => Some(TypeAnn::Ptr(span)),
+            "AtomicI64" => Some(TypeAnn::AtomicI64(span)),
+            "AtomicBool" => Some(TypeAnn::AtomicBool(span)),
+            "AtomicF64" => Some(TypeAnn::AtomicF64(span)),
             "f32" => {
                 if self.current().kind == TokenKind::LBracket {
                     self.bump();
@@ -1050,6 +1053,13 @@ impl<'a> Parser<'a> {
                 self.skip_newlines();
                 let close = self.expect_kind(TokenKind::RBracket, "']' menutup Mutex[...]", true)?;
                 Some(TypeAnn::Mutex(Box::new(inner), span.merge(close.span)))
+            }
+            "RwLock" => {
+                self.expect_kind(TokenKind::LBracket, "'[' setelah 'RwLock'", false)?;
+                let inner = self.parse_type_ann()?;
+                self.skip_newlines();
+                let close = self.expect_kind(TokenKind::RBracket, "']' menutup RwLock[...]", true)?;
+                Some(TypeAnn::RwLock(Box::new(inner), span.merge(close.span)))
             }
             "Calibrated" => {
                 self.expect_kind(TokenKind::LBracket, "'[' setelah 'Calibrated'", false)?;

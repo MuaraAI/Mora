@@ -1071,6 +1071,10 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::ChanLen { .. }
                 | IrInstr::MutexNew { .. }
                 | IrInstr::MutexOp { .. }
+                | IrInstr::RwLockNew { .. }
+                | IrInstr::RwLockOp { .. }
+                | IrInstr::AtomicNew { .. }
+                | IrInstr::AtomicOp { .. }
                 | IrInstr::SelectWait { .. }
                 | IrInstr::UnixListen { .. }
                 | IrInstr::UnixConnect { .. }

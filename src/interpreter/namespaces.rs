@@ -12,7 +12,8 @@ use crate::runtime::{json_value_to_mora_value, mora_value_to_json_value};
 use crate::span::Span;
 use crate::types::Type;
 use crate::value::{
-    ChanInner, ChildProcInner, HttpResponse, MapKey, MutexInner, ProcOutput, UnixListenerInner,
+    AtomicBoolInner, AtomicF64Inner, AtomicI64Inner, ChanInner, ChildProcInner, HttpResponse, MapKey,
+    MutexInner, ProcOutput, RwLockInner, UnixListenerInner,
     UnixStreamInner, Value,
 };
 
@@ -67,6 +68,10 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "write_u64_le"
                     | "write_u64_be"
                     | "patch"
+                    | "write_varint"
+                    | "write_varlong"
+                    | "read_varint"
+                    | "read_varlong"
             )
             | ("safetensors", "read_header" | "load_bytes" | "save")
             | ("tok", "encode" | "decode")
@@ -113,7 +118,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
             )
             | ("os", "args" | "exit" | "pid" | "chmod")
             | ("chan", "new")
-            | ("sync", "mutex")
+            | ("sync", "mutex" | "rwlock" | "atomic_i64" | "atomic_bool" | "atomic_f64")
             | ("proc", "run")
             | ("time", "now_ms" | "now_iso")
             | ("math", "pi" | "e" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "sqrt" | "pow" | "floor" | "ceil" | "round" | "abs" | "exp" | "ln" | "min" | "max" | "clamp")
@@ -131,7 +136,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "vec_keys"
                     | "delete_vec"
             )
-            | ("crypto", "sha256" | "keccak256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "aes_cbc_encrypt" | "aes_cbc_decrypt" | "hkdf_sha256" | "pbkdf2_sha256" | "scrypt" | "argon2id" | "p256_keypair" | "p256_sign" | "p256_verify" | "p256_ecdh" | "x25519_keypair" | "x25519_dh" | "ct_eq" | "random_hex" | "uuid4")
+            | ("crypto", "sha256" | "keccak256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "aes_cbc_encrypt" | "aes_cbc_decrypt" | "aes_cfb8_encrypt" | "aes_cfb8_decrypt" | "hkdf_sha256" | "pbkdf2_sha256" | "scrypt" | "argon2id" | "p256_keypair" | "p256_sign" | "p256_verify" | "p256_ecdh" | "x25519_keypair" | "x25519_dh" | "ct_eq" | "random_hex" | "uuid4")
             | ("regex", "is_match" | "match" | "find" | "find_all" | "replace" | "captures")
             | ("url", "parse" | "encode" | "decode" | "build_query")
             | ("gzip", "compress" | "decompress")
@@ -778,6 +783,61 @@ pub(super) fn call_namespace_sync(
                 _ => unreachable!(),
             };
             Some(Ok(Value::Bytes(Rc::new(buf))))
+        }
+        ("bytes", "write_varint" | "write_varlong") => {
+            let Value::Int(v) = &args[0] else {
+                return Some(Err(RuntimeError::new("runtime", format!("argumen bytes.{} harus i64", method)).with_span(span)));
+            };
+            let max_bytes = if method == "write_varint" { 5 } else { 10 };
+            let mut out = Vec::new();
+            let zz = ((*v) << 1) ^ ((*v) >> 63);
+            let mut u = zz as u64;
+            loop {
+                let mut byte = (u & 0x7f) as u8;
+                u >>= 7;
+                if u != 0 {
+                    byte |= 0x80;
+                }
+                out.push(byte);
+                if u == 0 {
+                    break;
+                }
+            }
+            debug_assert!(out.len() <= max_bytes);
+            Some(Ok(Value::Bytes(Rc::new(out))))
+        }
+        ("bytes", "read_varint" | "read_varlong") => {
+            let (Value::Bytes(b), Value::Int(off)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("runtime", format!("argumen bytes.{} harus (Bytes, i64)", method)).with_span(span)));
+            };
+            let max_bytes: usize = if method == "read_varint" { 5 } else { 10 };
+            if *off < 0 || (*off as usize) >= b.len() {
+                return Some(Err(RuntimeError::new("runtime", format!("bytes.{} offset {} di luar batas {}", method, off, b.len())).with_span(span)));
+            }
+            let start = *off as usize;
+            let mut result: u64 = 0;
+            let mut shift = 0u32;
+            let mut consumed = 0usize;
+            loop {
+                if start + consumed >= b.len() {
+                    return Some(Err(RuntimeError::new("runtime", format!("bytes.{} terpotong pada offset {}", method, off)).with_span(span)));
+                }
+                if consumed >= max_bytes {
+                    return Some(Err(RuntimeError::new("runtime", format!("bytes.{} melebihi {} byte pada offset {}", method, max_bytes, off)).with_span(span)));
+                }
+                let byte = b[start + consumed];
+                consumed += 1;
+                result |= ((byte & 0x7f) as u64) << shift;
+                shift += 7;
+                if byte & 0x80 == 0 {
+                    break;
+                }
+                if consumed >= max_bytes {
+                    return Some(Err(RuntimeError::new("runtime", format!("bytes.{} continuation melebihi {} byte pada offset {}", method, max_bytes, off)).with_span(span)));
+                }
+            }
+            let val = ((result >> 1) as i64) ^ -((result & 1) as i64);
+            Some(Ok(Value::Int(val)))
         }
         ("bytes", "patch") => {
             let (Value::Bytes(b), Value::Int(off), Value::Bytes(patch)) = (&args[0], &args[1], &args[2]) else {
@@ -1600,6 +1660,55 @@ pub(super) fn call_namespace_sync(
                 Err(e) => Some(Err(e)),
             }
         }
+        ("sync", "rwlock") => {
+            let init_val = args.first().ok_or_else(|| {
+                RuntimeError::new("sync", "'sync.rwlock' membutuhkan 1 argumen")
+                    .with_span(span)
+            });
+            match init_val {
+                Ok(v) => Some(Ok(Value::RwLock(RwLockInner::new(v.clone())))),
+                Err(e) => Some(Err(e)),
+            }
+        }
+        ("sync", "atomic_i64") => {
+            let init_val = args.first().ok_or_else(|| {
+                RuntimeError::new("sync", "'sync.atomic_i64' membutuhkan 1 argumen")
+                    .with_span(span)
+            });
+            match init_val {
+                Ok(Value::Int(n)) => Some(Ok(Value::AtomicI64(Rc::new(AtomicI64Inner {
+                    value: std::sync::atomic::AtomicI64::new(*n),
+                })))),
+                Ok(_) => Some(Err(RuntimeError::new("sync", "argumen 'sync.atomic_i64' harus i64").with_span(span))),
+                Err(e) => Some(Err(e)),
+            }
+        }
+        ("sync", "atomic_bool") => {
+            let init_val = args.first().ok_or_else(|| {
+                RuntimeError::new("sync", "'sync.atomic_bool' membutuhkan 1 argumen")
+                    .with_span(span)
+            });
+            match init_val {
+                Ok(Value::Bool(b)) => Some(Ok(Value::AtomicBool(Rc::new(AtomicBoolInner {
+                    value: std::sync::atomic::AtomicBool::new(*b),
+                })))),
+                Ok(_) => Some(Err(RuntimeError::new("sync", "argumen 'sync.atomic_bool' harus bool").with_span(span))),
+                Err(e) => Some(Err(e)),
+            }
+        }
+        ("sync", "atomic_f64") => {
+            let init_val = args.first().ok_or_else(|| {
+                RuntimeError::new("sync", "'sync.atomic_f64' membutuhkan 1 argumen")
+                    .with_span(span)
+            });
+            match init_val {
+                Ok(Value::F64(f)) => Some(Ok(Value::AtomicF64(Rc::new(AtomicF64Inner {
+                    value: std::sync::atomic::AtomicU64::new(f.to_bits()),
+                })))),
+                Ok(_) => Some(Err(RuntimeError::new("sync", "argumen 'sync.atomic_f64' harus f64").with_span(span))),
+                Err(e) => Some(Err(e)),
+            }
+        }
         ("proc", "run") => {
             let mut command = match build_proc_command(args, "proc.run", span) {
                 Ok(c) => c,
@@ -2136,6 +2245,38 @@ pub(super) fn call_namespace_sync(
                 None => Value::Option(None),
             };
             Some(Ok(res))
+        }
+        ("crypto", "aes_cfb8_encrypt") => {
+            let (Value::Bytes(key), Value::Bytes(iv), Value::Bytes(pt)) =
+                (&args[0], &args[1], &args[2])
+            else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.aes_cfb8_encrypt harus (Bytes, Bytes, Bytes)",
+                )
+                .with_span(span)));
+            };
+            Some(
+                crate::aes_gcm::cfb8_encrypt(key, iv, pt)
+                    .map(|out| Value::Bytes(Rc::new(out)))
+                    .map_err(|msg| RuntimeError::new("crypto", msg).with_span(span)),
+            )
+        }
+        ("crypto", "aes_cfb8_decrypt") => {
+            let (Value::Bytes(key), Value::Bytes(iv), Value::Bytes(ct)) =
+                (&args[0], &args[1], &args[2])
+            else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.aes_cfb8_decrypt harus (Bytes, Bytes, Bytes)",
+                )
+                .with_span(span)));
+            };
+            Some(
+                crate::aes_gcm::cfb8_decrypt(key, iv, ct)
+                    .map(|out| Value::Bytes(Rc::new(out)))
+                    .map_err(|msg| RuntimeError::new("crypto", msg).with_span(span)),
+            )
         }
         ("crypto", "aes_gcm_decrypt") => {
             let (Value::Bytes(key), Value::Bytes(nonce), Value::Bytes(ct), Value::Bytes(aad)) =

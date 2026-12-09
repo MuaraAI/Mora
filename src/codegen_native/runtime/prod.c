@@ -3449,6 +3449,66 @@ static MoraBytes mora_crypto_aes_cbc_decrypt_raw(MoraBytes key, MoraBytes iv, Mo
     return res;
 }
 
+static MoraBytes mora_crypto_aes_cfb8_encrypt(MoraBytes key, MoraBytes iv, MoraBytes pt) {
+    MoraAesKey aes;
+    const uint8_t *kptr = (key.len > 0u && key.buf && key.buf->data) ? (key.buf->data + key.off) : NULL;
+    const uint8_t *ivptr = (iv.len > 0u && iv.buf && iv.buf->data) ? (iv.buf->data + iv.off) : NULL;
+    if (!kptr || !mora_aes_init(&aes, kptr, key.len)) {
+        fprintf(stderr, "error[E0401]: panjang kunci 'crypto.aes_cfb8_encrypt' harus 16 atau 32 byte\n");
+        exit(1);
+    }
+    if (!ivptr || iv.len != 16u) {
+        fprintf(stderr, "error[E0401]: panjang IV 'crypto.aes_cfb8_encrypt' harus 16 byte\n");
+        exit(1);
+    }
+    const uint8_t *pptr = (pt.len > 0u && pt.buf && pt.buf->data) ? (pt.buf->data + pt.off) : (const uint8_t *)"";
+    uint8_t *out = pt.len ? (uint8_t *)malloc(pt.len) : NULL;
+    if (pt.len && !out) { fprintf(stderr, "mora native OOM (aes_cfb8_encrypt)\n"); exit(1); }
+    uint8_t reg[16];
+    memcpy(reg, ivptr, 16u);
+    for (size_t i = 0u; i < pt.len; i++) {
+        uint8_t ks[16];
+        mora_aes_encrypt_block(&aes, reg, ks);
+        uint8_t cb = (uint8_t)(pptr[i] ^ ks[0]);
+        out[i] = cb;
+        memmove(reg, reg + 1, 15u);
+        reg[15] = cb;
+    }
+    MoraBytes res = mora_bytes_from_raw(out, pt.len);
+    free(out);
+    return res;
+}
+
+static MoraBytes mora_crypto_aes_cfb8_decrypt(MoraBytes key, MoraBytes iv, MoraBytes ct) {
+    MoraAesKey aes;
+    const uint8_t *kptr = (key.len > 0u && key.buf && key.buf->data) ? (key.buf->data + key.off) : NULL;
+    const uint8_t *ivptr = (iv.len > 0u && iv.buf && iv.buf->data) ? (iv.buf->data + iv.off) : NULL;
+    if (!kptr || !mora_aes_init(&aes, kptr, key.len)) {
+        fprintf(stderr, "error[E0401]: panjang kunci 'crypto.aes_cfb8_decrypt' harus 16 atau 32 byte\n");
+        exit(1);
+    }
+    if (!ivptr || iv.len != 16u) {
+        fprintf(stderr, "error[E0401]: panjang IV 'crypto.aes_cfb8_decrypt' harus 16 byte\n");
+        exit(1);
+    }
+    const uint8_t *cptr = (ct.len > 0u && ct.buf && ct.buf->data) ? (ct.buf->data + ct.off) : (const uint8_t *)"";
+    uint8_t *out = ct.len ? (uint8_t *)malloc(ct.len) : NULL;
+    if (ct.len && !out) { fprintf(stderr, "mora native OOM (aes_cfb8_decrypt)\n"); exit(1); }
+    uint8_t reg[16];
+    memcpy(reg, ivptr, 16u);
+    for (size_t i = 0u; i < ct.len; i++) {
+        uint8_t ks[16];
+        mora_aes_encrypt_block(&aes, reg, ks);
+        uint8_t cb = cptr[i];
+        out[i] = (uint8_t)(cb ^ ks[0]);
+        memmove(reg, reg + 1, 15u);
+        reg[15] = cb;
+    }
+    MoraBytes res = mora_bytes_from_raw(out, ct.len);
+    free(out);
+    return res;
+}
+
 /* ==== Pure-C99 TOML 1.0 & YAML 1.2 Parsers (to JSON for mora_json_parse) ==== */
 
 typedef enum {

@@ -433,6 +433,69 @@ static int64_t mora_bytes_len(MoraBytes b) {
     return (int64_t)b.len;
 }
 
+static MoraBytes mora_bytes_write_var_long_impl(int64_t v, size_t max_bytes) {
+    (void)max_bytes;
+    uint8_t tmp[10];
+    size_t n = 0u;
+    uint64_t zz = (uint64_t)((v << 1) ^ (v >> 63));
+    uint64_t u = zz;
+    for (;;) {
+        uint8_t byte = (uint8_t)(u & 0x7fu);
+        u >>= 7;
+        if (u != 0u) byte = (uint8_t)(byte | 0x80u);
+        tmp[n++] = byte;
+        if (u == 0u) break;
+    }
+    return mora_bytes_from_raw(tmp, n);
+}
+
+static MoraBytes mora_bytes_write_varint(int64_t v) {
+    return mora_bytes_write_var_long_impl(v, 5u);
+}
+
+static MoraBytes mora_bytes_write_varlong(int64_t v) {
+    return mora_bytes_write_var_long_impl(v, 10u);
+}
+
+static int64_t mora_bytes_read_var_long_impl(MoraBytes b, int64_t off, size_t max_bytes, const char *fname) {
+    if (off < 0 || (size_t)off >= b.len || !b.buf || !b.buf->data) {
+        fprintf(stderr, "error[E0401]: %s offset %lld di luar batas untuk panjang %zu\n", fname, (long long)off, b.len);
+        exit(1);
+    }
+    size_t start = (size_t)off;
+    uint64_t result = 0u;
+    uint32_t shift = 0u;
+    size_t consumed = 0u;
+    for (;;) {
+        if (start + consumed >= b.len) {
+            fprintf(stderr, "error[E0401]: %s terpotong pada offset %lld\n", fname, (long long)off);
+            exit(1);
+        }
+        if (consumed >= max_bytes) {
+            fprintf(stderr, "error[E0401]: %s melebihi %zu byte pada offset %lld\n", fname, max_bytes, (long long)off);
+            exit(1);
+        }
+        uint8_t byte = b.buf->data[b.off + start + consumed];
+        consumed++;
+        result |= ((uint64_t)(byte & 0x7fu)) << shift;
+        shift += 7u;
+        if ((byte & 0x80u) == 0u) break;
+        if (consumed >= max_bytes) {
+            fprintf(stderr, "error[E0401]: %s continuation melebihi %zu byte pada offset %lld\n", fname, max_bytes, (long long)off);
+            exit(1);
+        }
+    }
+    return (int64_t)((result >> 1) ^ (uint64_t)(-(int64_t)(result & 1u)));
+}
+
+static int64_t mora_bytes_read_varint(MoraBytes b, int64_t off) {
+    return mora_bytes_read_var_long_impl(b, off, 5u, "bytes.read_varint");
+}
+
+static int64_t mora_bytes_read_varlong(MoraBytes b, int64_t off) {
+    return mora_bytes_read_var_long_impl(b, off, 10u, "bytes.read_varlong");
+}
+
 static int64_t mora_bytes_index(MoraBytes b, int64_t idx) {
     if (idx < 0 || (size_t)idx >= b.len || !b.buf || !b.buf->data) {
         fprintf(stderr, "error[E0401]: indeks Bytes %lld di luar batas untuk panjang %zu\n", (long long)idx, b.len);

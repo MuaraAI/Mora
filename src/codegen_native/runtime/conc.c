@@ -254,6 +254,342 @@ static void mora_mutex_swap(MoraMutex *m, const void *in_ptr, void *out_ptr) {
     mora_mutex_unlock(m);
 }
 
+/* -------- RwLock[T] (POSIX pthread_rwlock / Win32 SRWLOCK) -------- */
+
+typedef struct MoraRwLock {
+    size_t elem_size;
+    uint8_t *val;
+#if defined(_WIN32)
+    volatile LONG has_writer;
+    SRWLOCK lock;
+    DWORD writer_tid;
+#else
+    bool has_writer;
+    pthread_rwlock_t lock;
+    pthread_t writer_tid;
+#endif
+    struct MoraRwLock *alloc_next;
+} MoraRwLock;
+
+typedef struct MoraAtomicI64 { int64_t v; struct MoraAtomicI64 *alloc_next; } MoraAtomicI64;
+typedef struct MoraAtomicBool { int32_t v; struct MoraAtomicBool *alloc_next; } MoraAtomicBool;
+typedef struct MoraAtomicF64 { double v; struct MoraAtomicF64 *alloc_next; } MoraAtomicF64;
+
+static MoraRwLock *g_mora_all_rwlocks = NULL;
+static MoraAtomicI64 *g_mora_all_atomic_i64 = NULL;
+static MoraAtomicBool *g_mora_all_atomic_bool = NULL;
+static MoraAtomicF64 *g_mora_all_atomic_f64 = NULL;
+
+static MoraRwLock *mora_rwlock_new(size_t elem_size, const void *init_ptr) {
+    size_t es = elem_size == 0u ? 1u : elem_size;
+    MoraRwLock *m = (MoraRwLock *)calloc(1u, sizeof(MoraRwLock));
+    if (!m) { fprintf(stderr, "mora native OOM (rwlock)\n"); exit(1); }
+    m->elem_size = es;
+    m->val = (uint8_t *)calloc(1u, es);
+    if (!m->val) { fprintf(stderr, "mora native OOM (rwlock val)\n"); exit(1); }
+    if (init_ptr && elem_size > 0u) memcpy(m->val, init_ptr, elem_size);
+#if defined(_WIN32)
+    InitializeSRWLock(&m->lock);
+#else
+    pthread_rwlock_init(&m->lock, NULL);
+#endif
+    mora_rt_mutex_lock(&g_mora_conc_alloc_lock);
+    m->alloc_next = g_mora_all_rwlocks;
+    g_mora_all_rwlocks = m;
+    mora_rt_mutex_unlock(&g_mora_conc_alloc_lock);
+    return m;
+}
+
+static void mora_rwlock_read_lock(MoraRwLock *m) {
+    if (!m) return;
+#if defined(_WIN32)
+    AcquireSRWLockShared(&m->lock);
+#else
+    pthread_rwlock_rdlock(&m->lock);
+#endif
+}
+static void mora_rwlock_read_unlock(MoraRwLock *m) {
+    if (!m) return;
+#if defined(_WIN32)
+    ReleaseSRWLockShared(&m->lock);
+#else
+    pthread_rwlock_unlock(&m->lock);
+#endif
+}
+static bool mora_rwlock_is_current_writer(MoraRwLock *m) {
+    if (!m) return false;
+#if defined(_WIN32)
+    if (InterlockedCompareExchange(&m->has_writer, 0, 0) == 0) return false;
+    return m->writer_tid == GetCurrentThreadId();
+#else
+    if (!__atomic_load_n(&m->has_writer, __ATOMIC_ACQUIRE)) return false;
+    return pthread_equal(m->writer_tid, pthread_self()) != 0;
+#endif
+}
+static void mora_rwlock_write_lock(MoraRwLock *m) {
+    if (!m) return;
+#if defined(_WIN32)
+    AcquireSRWLockExclusive(&m->lock);
+    m->writer_tid = GetCurrentThreadId();
+    InterlockedExchange(&m->has_writer, 1);
+#else
+    pthread_rwlock_wrlock(&m->lock);
+    m->writer_tid = pthread_self();
+    __atomic_store_n(&m->has_writer, true, __ATOMIC_RELEASE);
+#endif
+}
+static void mora_rwlock_write_unlock(MoraRwLock *m) {
+    if (!m) return;
+#if defined(_WIN32)
+    InterlockedExchange(&m->has_writer, 0);
+    ReleaseSRWLockExclusive(&m->lock);
+#else
+    __atomic_store_n(&m->has_writer, false, __ATOMIC_RELEASE);
+    pthread_rwlock_unlock(&m->lock);
+#endif
+}
+static bool mora_rwlock_try_read_lock(MoraRwLock *m) {
+    if (!m) return false;
+#if defined(_WIN32)
+    return TryAcquireSRWLockShared(&m->lock) != 0;
+#else
+    return pthread_rwlock_tryrdlock(&m->lock) == 0;
+#endif
+}
+static bool mora_rwlock_try_write_lock(MoraRwLock *m) {
+    if (!m) return false;
+#if defined(_WIN32)
+    if (TryAcquireSRWLockExclusive(&m->lock) == 0) return false;
+    m->writer_tid = GetCurrentThreadId();
+    InterlockedExchange(&m->has_writer, 1);
+#else
+    if (pthread_rwlock_trywrlock(&m->lock) != 0) return false;
+    m->writer_tid = pthread_self();
+    __atomic_store_n(&m->has_writer, true, __ATOMIC_RELEASE);
+#endif
+    return true;
+}
+static void mora_rwlock_get(MoraRwLock *m, void *out_ptr) {
+    if (!m) return;
+    if (mora_rwlock_is_current_writer(m)) {
+        if (out_ptr && m->elem_size > 0u) memcpy(out_ptr, m->val, m->elem_size);
+        return;
+    }
+    mora_rwlock_read_lock(m);
+    if (out_ptr && m->elem_size > 0u) memcpy(out_ptr, m->val, m->elem_size);
+    mora_rwlock_read_unlock(m);
+}
+static void mora_rwlock_set(MoraRwLock *m, const void *in_ptr) {
+    if (!m) return;
+    if (mora_rwlock_is_current_writer(m)) {
+        if (in_ptr && m->elem_size > 0u) memcpy(m->val, in_ptr, m->elem_size);
+        return;
+    }
+    mora_rwlock_write_lock(m);
+    if (in_ptr && m->elem_size > 0u) memcpy(m->val, in_ptr, m->elem_size);
+    mora_rwlock_write_unlock(m);
+}
+static void mora_rwlock_swap(MoraRwLock *m, const void *in_ptr, void *out_ptr) {
+    if (!m) return;
+    if (mora_rwlock_is_current_writer(m)) {
+        if (out_ptr && m->elem_size > 0u) memcpy(out_ptr, m->val, m->elem_size);
+        if (in_ptr && m->elem_size > 0u) memcpy(m->val, in_ptr, m->elem_size);
+        return;
+    }
+    mora_rwlock_write_lock(m);
+    if (out_ptr && m->elem_size > 0u) memcpy(out_ptr, m->val, m->elem_size);
+    if (in_ptr && m->elem_size > 0u) memcpy(m->val, in_ptr, m->elem_size);
+    mora_rwlock_write_unlock(m);
+}
+
+/* -------- Atomics (C11 <stdatomic.h>) -------- */
+
+static MoraAtomicI64 *mora_atomic_i64_new(int64_t init) {
+    MoraAtomicI64 *a = (MoraAtomicI64 *)calloc(1u, sizeof(MoraAtomicI64));
+    if (!a) { fprintf(stderr, "mora native OOM (atomic_i64)\n"); exit(1); }
+    a->v = init;
+    mora_rt_mutex_lock(&g_mora_conc_alloc_lock);
+    a->alloc_next = g_mora_all_atomic_i64;
+    g_mora_all_atomic_i64 = a;
+    mora_rt_mutex_unlock(&g_mora_conc_alloc_lock);
+    return a;
+}
+static int64_t mora_atomic_i64_load(MoraAtomicI64 *a) {
+#if defined(_WIN32)
+    return (int64_t)InterlockedCompareExchange64((volatile LONG64 *)&a->v, 0, 0);
+#else
+    _Atomic int64_t *p = (_Atomic int64_t *)&a->v;
+    return atomic_load(p);
+#endif
+}
+static void mora_atomic_i64_store(MoraAtomicI64 *a, int64_t v) {
+#if defined(_WIN32)
+    InterlockedExchange64((volatile LONG64 *)&a->v, (LONG64)v);
+#else
+    _Atomic int64_t *p = (_Atomic int64_t *)&a->v;
+    atomic_store(p, v);
+#endif
+}
+static int64_t mora_atomic_i64_swap(MoraAtomicI64 *a, int64_t v) {
+#if defined(_WIN32)
+    return (int64_t)InterlockedExchange64((volatile LONG64 *)&a->v, (LONG64)v);
+#else
+    _Atomic int64_t *p = (_Atomic int64_t *)&a->v;
+    return atomic_exchange(p, v);
+#endif
+}
+static bool mora_atomic_i64_compare_exchange(MoraAtomicI64 *a, int64_t expected, int64_t desired) {
+#if defined(_WIN32)
+    return InterlockedCompareExchange64((volatile LONG64 *)&a->v, (LONG64)desired, (LONG64)expected) == (LONG64)expected;
+#else
+    _Atomic int64_t *p = (_Atomic int64_t *)&a->v;
+    int64_t exp = expected;
+    return atomic_compare_exchange_strong(p, &exp, desired);
+#endif
+}
+static int64_t mora_atomic_i64_fetch_add(MoraAtomicI64 *a, int64_t v) {
+#if defined(_WIN32)
+    return (int64_t)InterlockedExchangeAdd64((volatile LONG64 *)&a->v, (LONG64)v);
+#else
+    _Atomic int64_t *p = (_Atomic int64_t *)&a->v;
+    return atomic_fetch_add(p, v);
+#endif
+}
+static int64_t mora_atomic_i64_fetch_sub(MoraAtomicI64 *a, int64_t v) {
+#if defined(_WIN32)
+    return (int64_t)InterlockedExchangeAdd64((volatile LONG64 *)&a->v, -(LONG64)v);
+#else
+    _Atomic int64_t *p = (_Atomic int64_t *)&a->v;
+    return atomic_fetch_sub(p, v);
+#endif
+}
+static int64_t mora_atomic_i64_fetch_and(MoraAtomicI64 *a, int64_t v) {
+#if defined(_WIN32)
+    return (int64_t)InterlockedAnd64((volatile LONG64 *)&a->v, (LONG64)v);
+#else
+    _Atomic int64_t *p = (_Atomic int64_t *)&a->v;
+    return atomic_fetch_and(p, v);
+#endif
+}
+static int64_t mora_atomic_i64_fetch_or(MoraAtomicI64 *a, int64_t v) {
+#if defined(_WIN32)
+    return (int64_t)InterlockedOr64((volatile LONG64 *)&a->v, (LONG64)v);
+#else
+    _Atomic int64_t *p = (_Atomic int64_t *)&a->v;
+    return atomic_fetch_or(p, v);
+#endif
+}
+static int64_t mora_atomic_i64_fetch_xor(MoraAtomicI64 *a, int64_t v) {
+#if defined(_WIN32)
+    return (int64_t)InterlockedXor64((volatile LONG64 *)&a->v, (LONG64)v);
+#else
+    _Atomic int64_t *p = (_Atomic int64_t *)&a->v;
+    return atomic_fetch_xor(p, v);
+#endif
+}
+
+static MoraAtomicBool *mora_atomic_bool_new(bool init) {
+    MoraAtomicBool *a = (MoraAtomicBool *)calloc(1u, sizeof(MoraAtomicBool));
+    if (!a) { fprintf(stderr, "mora native OOM (atomic_bool)\n"); exit(1); }
+    a->v = init ? 1 : 0;
+    mora_rt_mutex_lock(&g_mora_conc_alloc_lock);
+    a->alloc_next = g_mora_all_atomic_bool;
+    g_mora_all_atomic_bool = a;
+    mora_rt_mutex_unlock(&g_mora_conc_alloc_lock);
+    return a;
+}
+static bool mora_atomic_bool_load(MoraAtomicBool *a) {
+#if defined(_WIN32)
+    return InterlockedCompareExchange((volatile LONG *)&a->v, 0, 0) != 0;
+#else
+    _Atomic int32_t *p = (_Atomic int32_t *)&a->v;
+    return atomic_load(p) != 0;
+#endif
+}
+static void mora_atomic_bool_store(MoraAtomicBool *a, bool v) {
+#if defined(_WIN32)
+    InterlockedExchange((volatile LONG *)&a->v, v ? 1 : 0);
+#else
+    _Atomic int32_t *p = (_Atomic int32_t *)&a->v;
+    atomic_store(p, v ? 1 : 0);
+#endif
+}
+static bool mora_atomic_bool_swap(MoraAtomicBool *a, bool v) {
+#if defined(_WIN32)
+    return InterlockedExchange((volatile LONG *)&a->v, v ? 1 : 0) != 0;
+#else
+    _Atomic int32_t *p = (_Atomic int32_t *)&a->v;
+    return atomic_exchange(p, v ? 1 : 0) != 0;
+#endif
+}
+static bool mora_atomic_bool_compare_exchange(MoraAtomicBool *a, bool expected, bool desired) {
+#if defined(_WIN32)
+    LONG exp_v = expected ? 1 : 0;
+    return InterlockedCompareExchange((volatile LONG *)&a->v, desired ? 1 : 0, exp_v) == exp_v;
+#else
+    _Atomic int32_t *p = (_Atomic int32_t *)&a->v;
+    int32_t exp = expected ? 1 : 0;
+    return atomic_compare_exchange_strong(p, &exp, desired ? 1 : 0);
+#endif
+}
+
+static MoraAtomicF64 *mora_atomic_f64_new(double init) {
+    MoraAtomicF64 *a = (MoraAtomicF64 *)calloc(1u, sizeof(MoraAtomicF64));
+    if (!a) { fprintf(stderr, "mora native OOM (atomic_f64)\n"); exit(1); }
+    a->v = init;
+    mora_rt_mutex_lock(&g_mora_conc_alloc_lock);
+    a->alloc_next = g_mora_all_atomic_f64;
+    g_mora_all_atomic_f64 = a;
+    mora_rt_mutex_unlock(&g_mora_conc_alloc_lock);
+    return a;
+}
+static double mora_atomic_f64_load(MoraAtomicF64 *a) {
+#if defined(_WIN32)
+    LONG64 bits = InterlockedCompareExchange64((volatile LONG64 *)&a->v, 0, 0);
+    double r = 0.0;
+    memcpy(&r, &bits, sizeof(double));
+    return r;
+#else
+    _Atomic double *p = (_Atomic double *)&a->v;
+    return atomic_load(p);
+#endif
+}
+static void mora_atomic_f64_store(MoraAtomicF64 *a, double v) {
+#if defined(_WIN32)
+    LONG64 bits = 0;
+    memcpy(&bits, &v, sizeof(double));
+    InterlockedExchange64((volatile LONG64 *)&a->v, bits);
+#else
+    _Atomic double *p = (_Atomic double *)&a->v;
+    atomic_store(p, v);
+#endif
+}
+static double mora_atomic_f64_swap(MoraAtomicF64 *a, double v) {
+#if defined(_WIN32)
+    LONG64 bits = 0;
+    memcpy(&bits, &v, sizeof(double));
+    LONG64 prev = InterlockedExchange64((volatile LONG64 *)&a->v, bits);
+    double r = 0.0;
+    memcpy(&r, &prev, sizeof(double));
+    return r;
+#else
+    _Atomic double *p = (_Atomic double *)&a->v;
+    return atomic_exchange(p, v);
+#endif
+}
+static bool mora_atomic_f64_compare_exchange(MoraAtomicF64 *a, double expected, double desired) {
+#if defined(_WIN32)
+    LONG64 exp_bits = 0, des_bits = 0;
+    memcpy(&exp_bits, &expected, sizeof(double));
+    memcpy(&des_bits, &desired, sizeof(double));
+    return InterlockedCompareExchange64((volatile LONG64 *)&a->v, des_bits, exp_bits) == exp_bits;
+#else
+    _Atomic double *p = (_Atomic double *)&a->v;
+    double exp = expected;
+    return atomic_compare_exchange_strong(p, &exp, desired);
+#endif
+}
+
 /* -------- Select Notifier -------- */
 
 static void mora_select_notifier_init(MoraSelectNotifier *n, bool need_pipe) {

@@ -170,6 +170,10 @@ pub(super) fn emit_sys_type_helpers(
             | IrType::Task(_)
             | IrType::Chan(_)
             | IrType::Mutex(_)
+            | IrType::RwLock(_)
+            | IrType::AtomicI64
+            | IrType::AtomicBool
+            | IrType::AtomicF64
             | IrType::UnixListener
             | IrType::UnixStream
             | IrType::TcpListener
@@ -363,6 +367,18 @@ pub(super) fn emit_sys_type_helpers(
             }
             IrType::Mutex(_) => {
                 let _ = writeln!(out, "    mora_sb_push_str(sb, \"<Mutex>\");");
+            }
+            IrType::RwLock(_) => {
+                let _ = writeln!(out, "    mora_sb_push_str(sb, \"<RwLock>\");");
+            }
+            IrType::AtomicI64 => {
+                let _ = writeln!(out, "    mora_sb_push_str(sb, \"<AtomicI64>\");");
+            }
+            IrType::AtomicBool => {
+                let _ = writeln!(out, "    mora_sb_push_str(sb, \"<AtomicBool>\");");
+            }
+            IrType::AtomicF64 => {
+                let _ = writeln!(out, "    mora_sb_push_str(sb, \"<AtomicF64>\");");
             }
             IrType::UnixListener => {
                 let _ = writeln!(
@@ -742,6 +758,10 @@ fn emit_json_and_db_helpers(
                 | IrType::Task(_)
                 | IrType::Chan(_)
                 | IrType::Mutex(_)
+                | IrType::RwLock(_)
+                | IrType::AtomicI64
+                | IrType::AtomicBool
+                | IrType::AtomicF64
                 | IrType::UnixListener
                 | IrType::UnixStream
                 | IrType::TcpListener

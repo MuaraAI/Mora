@@ -72,6 +72,7 @@ fn collect_type_ann_info(ty: &TypeAnn, out: &mut DocAstIndex) {
         | TypeAnn::Task(inner, _)
         | TypeAnn::Chan(inner, _)
         | TypeAnn::Mutex(inner, _)
+        | TypeAnn::RwLock(inner, _)
         | TypeAnn::Calibrated(inner, _)
         | TypeAnn::Option(inner, _) => {
             collect_type_ann_info(inner, out)

@@ -389,6 +389,55 @@ pub fn cbc_decrypt(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Option<Vec<u8>> 
     Some(out)
 }
 
+/// AES-CFB8 encrypt (NIST SP 800-38A CFB with segment size 8, no padding):
+/// register starts as IV; per byte, `ks = E(register)[0]`, `c = p ^ ks`,
+/// then register shifts left by 1 byte and appends `c`.
+pub fn cfb8_encrypt(key: &[u8], iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    let aes = AesKey::new(key).map_err(|_| {
+        "crypto.aes_cfb8_encrypt membutuhkan key 16 byte (AES-128) atau 32 byte (AES-256)".to_string()
+    })?;
+    if iv.len() != 16 {
+        return Err(format!(
+            "crypto.aes_cfb8_encrypt membutuhkan iv 16 byte, ditemukan {} byte",
+            iv.len()
+        ));
+    }
+    let mut reg = [0u8; 16];
+    reg.copy_from_slice(iv);
+    let mut out = Vec::with_capacity(plaintext.len());
+    for &pb in plaintext {
+        let ks = aes.encrypt_block(&reg)[0];
+        let cb = pb ^ ks;
+        out.push(cb);
+        reg.rotate_left(1);
+        reg[15] = cb;
+    }
+    Ok(out)
+}
+
+/// AES-CFB8 decrypt: same register evolution, feeding ciphertext bytes.
+pub fn cfb8_decrypt(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+    let aes = AesKey::new(key).map_err(|_| {
+        "crypto.aes_cfb8_decrypt membutuhkan key 16 byte (AES-128) atau 32 byte (AES-256)".to_string()
+    })?;
+    if iv.len() != 16 {
+        return Err(format!(
+            "crypto.aes_cfb8_decrypt membutuhkan iv 16 byte, ditemukan {} byte",
+            iv.len()
+        ));
+    }
+    let mut reg = [0u8; 16];
+    reg.copy_from_slice(iv);
+    let mut out = Vec::with_capacity(ciphertext.len());
+    for &cb in ciphertext {
+        let ks = aes.encrypt_block(&reg)[0];
+        out.push(cb ^ ks);
+        reg.rotate_left(1);
+        reg[15] = cb;
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,5 +497,30 @@ mod tests {
         let mut bad = ct.clone();
         bad[31] ^= 0x01;
         assert_eq!(cbc_decrypt(&key128, &iv, &bad), None);
+    }
+
+    #[test]
+    fn aes_cfb8_known_vector_and_roundtrip() {
+        // OpenSSL `enc -aes-128-cfb8`: key 2b7e...f3c, iv 0001...0f, pt "hello".
+        let key = [
+            0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf,
+            0x4f, 0x3c,
+        ];
+        let iv = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f,
+        ];
+        let ct = cfb8_encrypt(&key, &iv, b"hello").unwrap();
+        assert_eq!(to_hex(&ct), "384f1f37e7");
+        assert_eq!(cfb8_decrypt(&key, &iv, &ct).unwrap(), b"hello");
+
+        // Empty plaintext and long round-trip.
+        assert!(cfb8_encrypt(&key, &iv, b"").unwrap().is_empty());
+        let long_pt: Vec<u8> = (0..100u32).map(|i| i as u8).collect();
+        let sealed = cfb8_encrypt(&key, &iv, &long_pt).unwrap();
+        assert_eq!(sealed.len(), 100);
+        assert_eq!(cfb8_decrypt(&key, &iv, &sealed).unwrap(), long_pt);
+        assert!(cfb8_encrypt(&[0u8; 3], &iv, b"x").is_err());
+        assert!(cfb8_encrypt(&key, &[0u8; 8], b"x").is_err());
     }
 }

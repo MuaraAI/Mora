@@ -93,7 +93,11 @@ fn var_needs_arena(ty: &IrType) -> bool {
             | IrType::Task(_)
             | IrType::Chan(_)
             | IrType::Mutex(_)
-            | IrType::UnixListener
+            | IrType::RwLock(_)
+            | IrType::AtomicI64
+            | IrType::AtomicBool
+            | IrType::AtomicF64
+                        | IrType::UnixListener
             | IrType::UnixStream
     )
 }

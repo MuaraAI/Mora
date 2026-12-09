@@ -465,6 +465,12 @@ impl<'a> Monomorphizer<'a> {
             TypeAnn::Mutex(inner, sp) => {
                 TypeAnn::Mutex(Box::new(self.rewrite_type_ann(*inner, subst)), sp)
             }
+            TypeAnn::RwLock(inner, sp) => {
+                TypeAnn::RwLock(Box::new(self.rewrite_type_ann(*inner, subst)), sp)
+            }
+            TypeAnn::AtomicI64(sp) => TypeAnn::AtomicI64(sp),
+            TypeAnn::AtomicBool(sp) => TypeAnn::AtomicBool(sp),
+            TypeAnn::AtomicF64(sp) => TypeAnn::AtomicF64(sp),
             TypeAnn::Calibrated(inner, sp) => {
                 TypeAnn::Calibrated(Box::new(self.rewrite_type_ann(*inner, subst)), sp)
             }
@@ -884,6 +890,10 @@ pub fn mangle_type_ann(ty: &TypeAnn) -> String {
         TypeAnn::Task(inner, _) => format!("Task_{}", mangle_type_ann(inner)),
         TypeAnn::Chan(inner, _) => format!("chan_{}", mangle_type_ann(inner)),
         TypeAnn::Mutex(inner, _) => format!("Mutex_{}", mangle_type_ann(inner)),
+        TypeAnn::RwLock(inner, _) => format!("RwLock_{}", mangle_type_ann(inner)),
+        TypeAnn::AtomicI64(_) => "AtomicI64".to_string(),
+        TypeAnn::AtomicBool(_) => "AtomicBool".to_string(),
+        TypeAnn::AtomicF64(_) => "AtomicF64".to_string(),
         TypeAnn::Calibrated(inner, _) => format!("Calibrated_{}", mangle_type_ann(inner)),
         TypeAnn::Tensor(_, _) => "Tensor".to_string(),
         TypeAnn::Generic(name, args, _) => mangle_generic(name, args),

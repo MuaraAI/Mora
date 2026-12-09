@@ -104,6 +104,10 @@ pub enum IrType {
     Task(Box<IrType>),
     Chan(Box<IrType>),
     Mutex(Box<IrType>),
+    RwLock(Box<IrType>),
+    AtomicI64,
+    AtomicBool,
+    AtomicF64,
     UnixListener,
     UnixStream,
     TcpListener,
@@ -140,6 +144,10 @@ impl fmt::Display for IrType {
             IrType::Task(inner) => write!(f, "task<{}>", inner),
             IrType::Chan(inner) => write!(f, "chan<{}>", inner),
             IrType::Mutex(inner) => write!(f, "mutex<{}>", inner),
+            IrType::RwLock(inner) => write!(f, "rwlock<{}>", inner),
+            IrType::AtomicI64 => write!(f, "atomic_i64"),
+            IrType::AtomicBool => write!(f, "atomic_bool"),
+            IrType::AtomicF64 => write!(f, "atomic_f64"),
             IrType::UnixListener => write!(f, "unix_listener"),
             IrType::UnixStream => write!(f, "unix_stream"),
             IrType::TcpListener => write!(f, "tcp_listener"),
@@ -175,6 +183,81 @@ impl fmt::Display for MutexOpKind {
             MutexOpKind::Lock => write!(f, "LOCK"),
             MutexOpKind::Unlock => write!(f, "UNLOCK"),
             MutexOpKind::TryLock => write!(f, "TRY_LOCK"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RwLockOpKind {
+    Get,
+    Set,
+    Swap,
+    ReadLock,
+    ReadUnlock,
+    WriteLock,
+    WriteUnlock,
+    WriteTryLock,
+    ReadTryLock,
+}
+
+impl fmt::Display for RwLockOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RwLockOpKind::Get => write!(f, "GET"),
+            RwLockOpKind::Set => write!(f, "SET"),
+            RwLockOpKind::Swap => write!(f, "SWAP"),
+            RwLockOpKind::ReadLock => write!(f, "READ_LOCK"),
+            RwLockOpKind::ReadUnlock => write!(f, "READ_UNLOCK"),
+            RwLockOpKind::WriteLock => write!(f, "WRITE_LOCK"),
+            RwLockOpKind::WriteUnlock => write!(f, "WRITE_UNLOCK"),
+            RwLockOpKind::WriteTryLock => write!(f, "WRITE_TRY_LOCK"),
+            RwLockOpKind::ReadTryLock => write!(f, "READ_TRY_LOCK"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtomicKind {
+    I64,
+    Bool,
+    F64,
+}
+
+impl fmt::Display for AtomicKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AtomicKind::I64 => write!(f, "i64"),
+            AtomicKind::Bool => write!(f, "bool"),
+            AtomicKind::F64 => write!(f, "f64"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtomicOpKind {
+    Load,
+    Store,
+    Swap,
+    CompareExchange,
+    FetchAdd,
+    FetchSub,
+    FetchAnd,
+    FetchOr,
+    FetchXor,
+}
+
+impl fmt::Display for AtomicOpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AtomicOpKind::Load => write!(f, "LOAD"),
+            AtomicOpKind::Store => write!(f, "STORE"),
+            AtomicOpKind::Swap => write!(f, "SWAP"),
+            AtomicOpKind::CompareExchange => write!(f, "CAS"),
+            AtomicOpKind::FetchAdd => write!(f, "FETCH_ADD"),
+            AtomicOpKind::FetchSub => write!(f, "FETCH_SUB"),
+            AtomicOpKind::FetchAnd => write!(f, "FETCH_AND"),
+            AtomicOpKind::FetchOr => write!(f, "FETCH_OR"),
+            AtomicOpKind::FetchXor => write!(f, "FETCH_XOR"),
         }
     }
 }
@@ -477,6 +560,10 @@ pub enum BytesOpKind {
     ToBase64,
     ToBase64Url,
     ToList,
+    WriteVarint,
+    WriteVarlong,
+    ReadVarint,
+    ReadVarlong,
 }
 
 impl fmt::Display for BytesOpKind {
@@ -498,6 +585,10 @@ impl fmt::Display for BytesOpKind {
             BytesOpKind::ToBase64 => write!(f, "TO_BASE64"),
             BytesOpKind::ToBase64Url => write!(f, "TO_BASE64URL"),
             BytesOpKind::ToList => write!(f, "TO_LIST"),
+            BytesOpKind::WriteVarint => write!(f, "WRITE_VARINT"),
+            BytesOpKind::WriteVarlong => write!(f, "WRITE_VARLONG"),
+            BytesOpKind::ReadVarint => write!(f, "READ_VARINT"),
+            BytesOpKind::ReadVarlong => write!(f, "READ_VARLONG"),
         }
     }
 }
@@ -691,6 +782,8 @@ pub enum CryptoOpKind {
     AesGcmDecrypt,
     AesCbcEncrypt,
     AesCbcDecrypt,
+    AesCfb8Encrypt,
+    AesCfb8Decrypt,
     HkdfSha256,
     Pbkdf2Sha256,
     Scrypt,
@@ -719,6 +812,8 @@ impl fmt::Display for CryptoOpKind {
             CryptoOpKind::AesGcmDecrypt => write!(f, "AES_GCM_DECRYPT"),
             CryptoOpKind::AesCbcEncrypt => write!(f, "AES_CBC_ENCRYPT"),
             CryptoOpKind::AesCbcDecrypt => write!(f, "AES_CBC_DECRYPT"),
+            CryptoOpKind::AesCfb8Encrypt => write!(f, "AES_CFB8_ENCRYPT"),
+            CryptoOpKind::AesCfb8Decrypt => write!(f, "AES_CFB8_DECRYPT"),
             CryptoOpKind::HkdfSha256 => write!(f, "HKDF_SHA256"),
             CryptoOpKind::Pbkdf2Sha256 => write!(f, "PBKDF2_SHA256"),
             CryptoOpKind::Scrypt => write!(f, "SCRYPT"),
@@ -1738,6 +1833,31 @@ pub enum IrInstr {
         op: MutexOpKind,
         arg: Option<Reg>,
         elem_ty: IrType,
+    },
+    RwLockNew {
+        dst: Reg,
+        init: Reg,
+        elem_ty: IrType,
+    },
+    RwLockOp {
+        dst: Reg,
+        rwlock: Reg,
+        op: RwLockOpKind,
+        arg: Option<Reg>,
+        elem_ty: IrType,
+    },
+    AtomicNew {
+        dst: Reg,
+        init: Reg,
+        kind: AtomicKind,
+    },
+    AtomicOp {
+        dst: Reg,
+        atomic: Reg,
+        op: AtomicOpKind,
+        arg: Option<Reg>,
+        arg2: Option<Reg>,
+        kind: AtomicKind,
     },
     SelectWait {
         winner_dst: Reg,

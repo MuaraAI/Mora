@@ -25,6 +25,7 @@
 #include <io.h>
 #include <process.h>
 #else
+#include <stdatomic.h>
 #include <pthread.h>
 #include <unistd.h>
 #endif

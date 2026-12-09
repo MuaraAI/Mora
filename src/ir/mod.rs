@@ -162,6 +162,10 @@ impl<'a> Lowerer<'a> {
             Type::Task(inner) => IrType::Task(Box::new(self.type_to_ir(inner, span))),
             Type::Chan(inner) => IrType::Chan(Box::new(self.type_to_ir(inner, span))),
             Type::Mutex(inner) => IrType::Mutex(Box::new(self.type_to_ir(inner, span))),
+            Type::RwLock(inner) => IrType::RwLock(Box::new(self.type_to_ir(inner, span))),
+            Type::AtomicI64 => IrType::AtomicI64,
+            Type::AtomicBool => IrType::AtomicBool,
+            Type::AtomicF64 => IrType::AtomicF64,
             Type::UnixListener => IrType::UnixListener,
             Type::UnixStream => IrType::UnixStream,
             Type::TcpListener => IrType::TcpListener,
@@ -202,7 +206,10 @@ impl<'a> Lowerer<'a> {
             | Type::UdpSocket
             | Type::WsListener
             | Type::WsConn
-            | Type::ChildProc => {
+            | Type::ChildProc
+            | Type::AtomicI64
+            | Type::AtomicBool
+            | Type::AtomicF64 => {
                 true
             }
             Type::Fn(params, ret) => {
@@ -213,7 +220,8 @@ impl<'a> Lowerer<'a> {
             | Type::Option(inner)
             | Type::Task(inner)
             | Type::Chan(inner)
-            | Type::Mutex(inner) => self.type_is_native(inner, visiting),
+            | Type::Mutex(inner)
+            | Type::RwLock(inner) => self.type_is_native(inner, visiting),
             Type::Map(k, v) | Type::Result(k, v) => {
                 self.type_is_native(k, visiting) && self.type_is_native(v, visiting)
             }

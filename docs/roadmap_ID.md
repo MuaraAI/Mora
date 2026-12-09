@@ -194,7 +194,7 @@ Target gap yang teridentifikasi untuk membangun aplikasi kelas `agent-reach`, `t
    - `packages/lua` (binding FFI `liblua`) untuk parsing, modifikasi, dan eksekusi konfigurasi plugin Lua berdampingan dengan `packages/quickjs`.
    - `os.registry` (baca/tulis Win32 `HKCU`/`HKLM`), inspeksi proses `proc.list` / `proc.find`, serta wrapper codec arsip `zlib`/`zstd`.
 8. **Game Server Performa Tinggi & Ekosistem Plugin Ter-sandbox (kelas `Pumpkin-MC` / `Paper`):**
-   - Primitif konkurensi multi-core (`RwLock[T]`, `Atomic*`, work-stealing thread pool) dan utilitas protokol biner (`VarInt`/`VarLong` streaming buffer, cipher `AES-CFB8`, codec chunk `lz4`/`zstd`).
+   - Primitif konkurensi multi-core (`sync.rwlock`/`RwLock[T]`, `sync.atomic_{i64,bool,f64}`/`AtomicI64`/`AtomicBool`/`AtomicF64` dengan `load`/`store`/`swap`/`compare_exchange`/`fetch_*` — **Selesai**, `p77_`; work-stealing thread pool tersisa) dan utilitas protokol biner (`bytes.{write,read}_varint|varlong` zigzag, `crypto.aes_cfb8_{encrypt,decrypt}` — **Selesai** di Interpreter, Bundler, dan AOT Native, `p77_`; codec chunk `lz4`/`zstd` tersisa).
    - Host plugin WebAssembly ter-sandbox (`packages/wasm` via FFI `wasmtime`/`wasmi`), ABI-stable plugin vtable/event bus (`packages/plugin`), dan bridge JNI `libjvm` opsional.
 9. **Model System One & Keputusan Terkalibrasi Type-Safe (kelas `Jev` / `RLCD`) — Selesai:**
    - Primitif keputusan bertipe kelas satu (`llm.decide`, `llm.decide_many`, `Calibrated[T]` dengan field `value`/`confidence`/`probs`/`logits`/`temperature` dan method `.is_confident()`, `.entropy()`, `.with_temperature()`, `.top_k()`) yang memetakan `enum` unit-variant, `bool`, `f64`/`f32`/`i64`, dan target `schema` ke inferensi terkendala.

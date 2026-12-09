@@ -79,6 +79,10 @@ fn instr_is_hybrid_pure(instr: &IrInstr) -> bool {
             | IrInstr::ChanLen { .. }
             | IrInstr::MutexNew { .. }
             | IrInstr::MutexOp { .. }
+            | IrInstr::RwLockNew { .. }
+            | IrInstr::RwLockOp { .. }
+            | IrInstr::AtomicNew { .. }
+            | IrInstr::AtomicOp { .. }
             | IrInstr::SelectWait { .. }
             | IrInstr::UnixListen { .. }
             | IrInstr::UnixConnect { .. }
