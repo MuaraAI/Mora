@@ -1,0 +1,48 @@
+import "../src/game.mr"
+
+test "vec3 math and fps camera vectors" {
+    let a = vec3(1.0, 2.0, 3.0)
+    let b = vec3(4.0, 5.0, 6.0)
+    let c = vec3_add(a, b)
+    assert_eq(c.x, 5.0)
+    assert_eq(c.y, 7.0)
+    assert_eq(c.z, 9.0)
+
+    let dot = vec3_dot(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0))
+    assert_eq(dot, 0.0)
+
+    let cr = vec3_cross(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0))
+    assert_eq(cr.z, 1.0)
+
+    let cam = FpsCamera { x: 0.0, y: 1.7, z: 0.0, yaw: 0.0, pitch: 0.0 }
+    let fwd = camera_forward(cam)
+    assert(fwd.x > 0.99)
+    assert(math.abs(fwd.z) < 0.001)
+}
+
+test "aabb intersection and raycast hitscan" {
+    let b1 = Aabb { min_x: 0.0, min_y: 0.0, min_z: 0.0, max_x: 2.0, max_y: 2.0, max_z: 2.0 }
+    let b2 = Aabb { min_x: 1.5, min_y: 1.5, min_z: 1.5, max_x: 3.0, max_y: 3.0, max_z: 3.0 }
+    let b3 = Aabb { min_x: 5.0, min_y: 5.0, min_z: 5.0, max_x: 6.0, max_y: 6.0, max_z: 6.0 }
+    assert(aabb_intersects(b1, b2))
+    assert(!aabb_intersects(b1, b3))
+
+    let r_hit = Ray { ox: -3.0, oy: 1.0, oz: 1.0, dx: 1.0, dy: 0.0, dz: 0.0 }
+    let h1 = ray_intersect_aabb(r_hit, b1)
+    assert(h1.hit)
+    assert(math.abs(h1.t - 3.0) < 0.001)
+
+    let r_miss = Ray { ox: -3.0, oy: 5.0, oz: 1.0, dx: 1.0, dy: 0.0, dz: 0.0 }
+    let h2 = ray_intersect_aabb(r_miss, b1)
+    assert(!h2.hit)
+}
+
+test "varint player position packet roundtrip" {
+    let pkt = PlayerPosPacket { entity_id: 42, x_mm: -12500, y_mm: 64000, z_mm: 300 }
+    let buf = encode_player_pos_packet(pkt)
+    let dec = decode_player_pos_packet(buf)
+    assert_eq(dec.entity_id, 42)
+    assert_eq(dec.x_mm, -12500)
+    assert_eq(dec.y_mm, 64000)
+    assert_eq(dec.z_mm, 300)
+}
