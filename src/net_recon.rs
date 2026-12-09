@@ -749,11 +749,12 @@ mod tests {
         sh_body.push(2);
         sh_body.extend_from_slice(b"h2");
 
-        let mut hs = Vec::new();
-        hs.push(0x02); // ServerHello
-        hs.push(0);
-        hs.push(0);
-        hs.push(sh_body.len() as u8);
+        let mut hs = vec![
+            0x02, // ServerHello
+            0,
+            0,
+            sh_body.len() as u8,
+        ];
         hs.extend_from_slice(&sh_body);
 
         // Certificate handshake message with 1 synthetic DER cert [0x30, 0x00]
