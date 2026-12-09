@@ -196,9 +196,9 @@ Target gap yang teridentifikasi untuk membangun aplikasi kelas `agent-reach`, `t
 8. **Game Server Performa Tinggi & Ekosistem Plugin Ter-sandbox (kelas `Pumpkin-MC` / `Paper`):**
    - Primitif konkurensi multi-core (`RwLock[T]`, `Atomic*`, work-stealing thread pool) dan utilitas protokol biner (`VarInt`/`VarLong` streaming buffer, cipher `AES-CFB8`, codec chunk `lz4`/`zstd`).
    - Host plugin WebAssembly ter-sandbox (`packages/wasm` via FFI `wasmtime`/`wasmi`), ABI-stable plugin vtable/event bus (`packages/plugin`), dan bridge JNI `libjvm` opsional.
-9. **Model System One & Keputusan Terkalibrasi Type-Safe (kelas `Jev` / `RLCD`):**
-   - Primitif keputusan bertipe kelas satu (`llm.decide`, `Calibrated[T]` dengan skema `Choice`/`Score`/`Bool`) yang memetakan `enum` Mora ke inferensi non-autoregresif terkendala.
-   - Modul kalibrasi probabilitas & RLCD (temperature scaling, Expected Calibration Error / Brier loss, ordinal regression head) serta evaluasi banyak pertanyaan dalam satu forward pass.
+9. **Model System One & Keputusan Terkalibrasi Type-Safe (kelas `Jev` / `RLCD`) — Selesai:**
+   - Primitif keputusan bertipe kelas satu (`llm.decide`, `llm.decide_many`, `Calibrated[T]` dengan field `value`/`confidence`/`probs`/`logits`/`temperature` dan method `.is_confident()`, `.entropy()`, `.with_temperature()`, `.top_k()`) yang memetakan `enum` unit-variant, `bool`, `f64`/`f32`/`i64`, dan target `schema` ke inferensi terkendala.
+   - Modul kalibrasi probabilitas & RLCD (`calibrate.{softmax, temperature_scale, ece, brier, nll, ordinal_probs, rlcd_contrast}` di `src/calibrate.rs`, plus `packages/rlcd`) serta evaluasi banyak pertanyaan single-pass `llm.decide_many`; hanya Interpreter/Bundler (`E0501` di `--vm`/`--native`, `p76_`).
 
 ---
 

@@ -2803,3 +2803,60 @@ fn p75_url_and_net_recon_e2e() {
     );
 }
 
+#[test]
+fn p76_llm_decide_and_calibrate_e2e() {
+    let dir = TempDirGuard::new("p76_decide");
+    let app_mr = dir.file("decide.mr");
+    let code = r#"
+enum Sentiment {
+    Positive
+    Negative
+    Neutral
+}
+
+fn main() {
+    let d = llm.decide("produk ini bagus sekali", Sentiment)
+    let reconf = d.with_temperature(1.0)
+    let b = llm.decide("apakah ini spam?", bool)
+    let many = llm.decide_many("konteks toko", ["apakah bagus?", "apakah jelek?"], Sentiment)
+    let top = d.top_k(1)
+    let probs = calibrate.softmax([2.0, 1.0, 0.0])
+    let line = str(d.value) + "|" + str(d.confidence) + "|" + str(d.is_confident(0.5)) + "|" + str(d.entropy() > 0.0) + "|" + str(reconf.confidence) + "|" + str(b.value) + "|" + str(len(many)) + "|" + top[0] + "|" + str(probs[0])
+    print(line)
+}
+"#;
+    fs::write(&app_mr, code).unwrap();
+
+    let srv = MockServer::start(MockMode::Decide, "sk-p76-test");
+    let out = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&app_mr)
+        .env("MORA_LLM_BASE_URL", &srv.base_url)
+        .env("MORA_LLM_API_KEY", "sk-p76-test")
+        .env("MORA_LLM_MAX_RETRIES", "0")
+        .output()
+        .unwrap();
+
+    assert!(
+        out.status.success(),
+        "p76 failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let parts: Vec<&str> = stdout.trim().split('|').collect();
+    assert_eq!(parts.len(), 9, "unexpected p76 output: {}", stdout);
+    assert_eq!(parts[0], "Sentiment::Positive");
+    assert_eq!(parts[1], "0.8");
+    assert_eq!(parts[2], "true");
+    assert_eq!(parts[3], "true");
+    assert_eq!(parts[4], "0.8");
+    assert_eq!(parts[5], "true");
+    assert_eq!(parts[6], "2");
+    assert_eq!(parts[7], "Positive");
+    let p0: f64 = parts[8].parse().unwrap();
+    assert!((p0 - 0.6652409557748218).abs() < 1e-12, "softmax p0 = {}", p0);
+    // decide + decide_many must each be a single pass against the mock.
+    assert_eq!(srv.chat_calls.load(Ordering::SeqCst), 3);
+}
+

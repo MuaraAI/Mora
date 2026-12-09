@@ -21,7 +21,7 @@ use tokio::task::LocalSet;
 
 use crate::ast::*;
 use crate::autograd::AutogradTape;
-use crate::checker::{CheckedProgram, FnSig, SchemaDef};
+use crate::checker::{CheckedProgram, EnumDef, FnSig, SchemaDef};
 use crate::diagnostic::RuntimeError;
 use crate::hybrid::{HybridNativeArtifact, HybridWorkerClient};
 use crate::py_bridge::PythonBridge;
@@ -86,6 +86,7 @@ pub(crate) struct WorkerTemplate {
     pub(crate) fn_has_sym_dims: HashMap<String, bool>,
     pub(crate) fn_is_sync: HashMap<String, bool>,
     pub(crate) schemas: HashMap<String, SchemaDef>,
+    pub(crate) enums: HashMap<String, EnumDef>,
     pub(crate) resolved_type_args: HashMap<(usize, usize), Type>,
     pub(crate) mcp_tools: Vec<crate::mcp::McpToolDef>,
     pub(crate) trace: bool,
@@ -104,6 +105,7 @@ impl SharedState {
             fn_has_sym_dims: self.fn_has_sym_dims.clone(),
             fn_is_sync: self.fn_is_sync.clone(),
             schemas: self.schemas.clone(),
+            enums: self.enums.clone(),
             resolved_type_args: self.resolved_type_args.clone(),
             mcp_tools: self.mcp_tools.borrow().clone(),
             trace: self.client.trace,
@@ -128,6 +130,7 @@ impl SharedState {
             fn_has_sym_dims: tpl.fn_has_sym_dims.clone(),
             fn_is_sync: tpl.fn_is_sync.clone(),
             schemas: tpl.schemas.clone(),
+            enums: tpl.enums.clone(),
             resolved_type_args: tpl.resolved_type_args.clone(),
             client,
             output: RefCell::new(Box::new(StdoutSink)),
@@ -151,6 +154,7 @@ pub(crate) struct SharedState {
     pub(crate) fn_has_sym_dims: HashMap<String, bool>,
     pub(crate) fn_is_sync: HashMap<String, bool>,
     pub(crate) schemas: HashMap<String, SchemaDef>,
+    pub(crate) enums: HashMap<String, EnumDef>,
     pub(crate) resolved_type_args: HashMap<(usize, usize), Type>,
     pub(crate) client: RuntimeClient,
     pub(crate) output: RefCell<Box<dyn OutputSink>>,
@@ -352,6 +356,7 @@ pub(crate) fn build_shared_state(
         fn_has_sym_dims,
         fn_is_sync,
         schemas: checked.schemas.clone(),
+        enums: checked.enums.clone(),
         resolved_type_args: checked.resolved_type_args.clone(),
         client,
         output: RefCell::new(sink),

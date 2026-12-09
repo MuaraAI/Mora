@@ -238,6 +238,159 @@ impl<'a> Checker<'a> {
                 }
                 Some(str_map)
             }
+            ("llm", "decide") => {
+                if !(2..=3).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'llm.decide' menerima 2 atau 3 argumen (prompt: str, Target, [options: map[str, str]]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "prompt 'llm.decide'", ctx);
+                let target_ty = self.resolve_decide_target_expr(&args[1])?;
+                if args.len() == 3 {
+                    let str_map = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                    self.expect_arg_type(&args[2], &str_map, "options 'llm.decide'", ctx);
+                }
+                Some(Type::Calibrated(Box::new(target_ty)))
+            }
+            ("llm", "decide_many") => {
+                if !(3..=4).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'llm.decide_many' menerima 3 atau 4 argumen (context: str, questions: list[str], Target, [options: map[str, str]]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "context 'llm.decide_many'", ctx);
+                let q_list = Type::List(Box::new(Type::Str));
+                self.expect_arg_type(&args[1], &q_list, "questions 'llm.decide_many'", ctx);
+                let target_ty = self.resolve_decide_target_expr(&args[2])?;
+                if args.len() == 4 {
+                    let str_map = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                    self.expect_arg_type(&args[3], &str_map, "options 'llm.decide_many'", ctx);
+                }
+                Some(Type::List(Box::new(Type::Calibrated(Box::new(target_ty)))))
+            }
+            ("calibrate", "softmax") => {
+                if !(1..=2).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'calibrate.softmax' menerima 1 atau 2 argumen (logits: list[f64], [temperature: f64]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let f64_list = Type::List(Box::new(Type::F64));
+                self.expect_arg_type(&args[0], &f64_list, "logits 'calibrate.softmax'", ctx);
+                if args.len() == 2 {
+                    self.expect_arg_type(&args[1], &Type::F64, "temperature 'calibrate.softmax'", ctx);
+                }
+                Some(f64_list)
+            }
+            ("calibrate", "temperature_scale") => {
+                if !(2..=4).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'calibrate.temperature_scale' menerima 2..4 argumen (logits: list[list[f64]], labels: list[i64], [lr: f64, steps: i64]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let mat_ty = Type::List(Box::new(Type::List(Box::new(Type::F64))));
+                let lbl_ty = Type::List(Box::new(Type::I64));
+                self.expect_arg_type(&args[0], &mat_ty, "logits 'calibrate.temperature_scale'", ctx);
+                self.expect_arg_type(&args[1], &lbl_ty, "labels 'calibrate.temperature_scale'", ctx);
+                if args.len() >= 3 {
+                    self.expect_arg_type(&args[2], &Type::F64, "lr 'calibrate.temperature_scale'", ctx);
+                }
+                if args.len() == 4 {
+                    self.expect_arg_type(&args[3], &Type::I64, "steps 'calibrate.temperature_scale'", ctx);
+                }
+                Some(Type::F64)
+            }
+            ("calibrate", "ece") => {
+                if !(2..=3).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'calibrate.ece' menerima 2 atau 3 argumen (probs: list[list[f64]], labels: list[i64], [bins: i64]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let mat_ty = Type::List(Box::new(Type::List(Box::new(Type::F64))));
+                let lbl_ty = Type::List(Box::new(Type::I64));
+                self.expect_arg_type(&args[0], &mat_ty, "probs 'calibrate.ece'", ctx);
+                self.expect_arg_type(&args[1], &lbl_ty, "labels 'calibrate.ece'", ctx);
+                if args.len() == 3 {
+                    self.expect_arg_type(&args[2], &Type::I64, "bins 'calibrate.ece'", ctx);
+                }
+                Some(Type::F64)
+            }
+            ("calibrate", "brier") | ("calibrate", "nll") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'calibrate.{}' membutuhkan 2 argumen (probs: list[list[f64]], labels: list[i64]), ditemukan {}", method, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let mat_ty = Type::List(Box::new(Type::List(Box::new(Type::F64))));
+                let lbl_ty = Type::List(Box::new(Type::I64));
+                self.expect_arg_type(&args[0], &mat_ty, "probs", ctx);
+                self.expect_arg_type(&args[1], &lbl_ty, "labels", ctx);
+                Some(Type::F64)
+            }
+            ("calibrate", "ordinal_probs") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'calibrate.ordinal_probs' membutuhkan 1 argumen (threshold_logits: list[f64]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let f64_list = Type::List(Box::new(Type::F64));
+                self.expect_arg_type(&args[0], &f64_list, "threshold_logits 'calibrate.ordinal_probs'", ctx);
+                Some(f64_list)
+            }
+            ("calibrate", "rlcd_contrast") => {
+                if !(2..=4).contains(&args.len()) {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'calibrate.rlcd_contrast' menerima 2..4 argumen (pos_logits: list[f64], neg_logits: list[f64], [alpha: f64, temperature: f64]), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                let f64_list = Type::List(Box::new(Type::F64));
+                self.expect_arg_type(&args[0], &f64_list, "pos_logits 'calibrate.rlcd_contrast'", ctx);
+                self.expect_arg_type(&args[1], &f64_list, "neg_logits 'calibrate.rlcd_contrast'", ctx);
+                if args.len() >= 3 {
+                    self.expect_arg_type(&args[2], &Type::F64, "alpha 'calibrate.rlcd_contrast'", ctx);
+                }
+                if args.len() == 4 {
+                    self.expect_arg_type(&args[3], &Type::F64, "temperature 'calibrate.rlcd_contrast'", ctx);
+                }
+                Some(f64_list)
+            }
             ("toml" | "yaml", "parse") => {
                 if args.len() != 2 {
                     self.error(
@@ -3687,4 +3840,51 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn resolve_decide_target_expr(&mut self, expr: &Expr) -> Option<Type> {
+        let ExprKind::Ident(name) = &expr.kind else {
+            self.error(
+                codes::E0306_TYPE_MISMATCH,
+                expr.span,
+                "target 'llm.decide' harus berupa nama enum, schema, atau tipe skalar (bool, f64, f32, i64)",
+                Some("contoh: `llm.decide(\"prompt\", Sentiment)` atau `llm.decide(\"prompt\", bool)`".to_string()),
+            );
+            return None;
+        };
+        let resolved = match name.as_str() {
+            "bool" => Type::Bool,
+            "f64" => Type::F64,
+            "f32" => Type::F32,
+            "i64" => Type::I64,
+            _ if self.enums.contains_key(name) => {
+                if let Some(def) = self.enums.get(name) {
+                    if let Some((vname, _)) = def.variants.iter().find(|(_, fs)| !fs.is_empty()) {
+                        self.error(
+                            codes::E0306_TYPE_MISMATCH,
+                            expr.span,
+                            format!(
+                                "enum '{}' untuk 'llm.decide' hanya boleh memiliki unit-variant (varian '{}' memiliki field)",
+                                name, vname
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                }
+                Type::Enum(name.clone())
+            }
+            _ if self.schemas.contains_key(name) => Type::Schema(name.clone()),
+            _ => {
+                self.error(
+                    codes::E0307_UNDEFINED_SYMBOL,
+                    expr.span,
+                    format!("target '{}' pada 'llm.decide' tidak ditemukan", name),
+                    None,
+                );
+                return None;
+            }
+        };
+        self.resolved_type_args
+            .insert((expr.span.start, expr.span.end), resolved.clone());
+        Some(resolved)
+    }
 }

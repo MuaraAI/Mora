@@ -58,6 +58,14 @@ Jangan pernah menulis API token atau kredensial di dalam kode `.mr`. Atur endpoi
 - `llm.embed_one(text: str)` mengembalikan vektor 1D.
 - Keduanya **wajib** ditampung ke `let`/`var` dengan anotasi shape eksplisit (`E0304`), dan array embedding dideserialisasi langsung menjadi `Vec<f32>` pada fast path.
 
+### `llm.decide` & `llm.decide_many` (Keputusan Terkalibrasi Type-Safe)
+
+- `llm.decide(prompt: str, Target, [options: map[str, str]]) -> Calibrated[Target]`
+- `llm.decide_many(context: str, questions: list[str], Target, [options: map[str, str]]) -> list[Calibrated[Target]]` (evaluasi multi-pertanyaan single-pass terhadap satu konteks bersama)
+- `Target` harus nama `enum` unit-variant, `bool`, `f64`, `f32`, `i64`, atau nama `schema`. Options (`"model"`, `"temperature"`, `"max_tokens"`, plus `"min"`/`"max"` untuk target numerik) mengikuti aturan retry/validasi `llm.ask`; temperature di sini mengkalibrasi ulang distribusi hasil.
+- Field `Calibrated[T]`: `value: T`, `confidence: f64`, `probs: map[str, f64]`, `logits: list[f64]`, `temperature: f64`. Method: `.is_confident(threshold: f64) -> bool`, `.entropy() -> f64`, `.with_temperature(t: f64) -> Calibrated[T]`, `.top_k(k: i64) -> list[str]`.
+- Helper kalibrasi probabilitas (`calibrate.*`, hanya Interpreter/Bundler, `E0501` di `--vm`/`--native`): `calibrate.softmax(logits, [temperature])`, `calibrate.temperature_scale(logits, labels, [lr, steps])`, `calibrate.ece(probs, labels, [bins])`, `calibrate.brier(probs, labels)`, `calibrate.nll(probs, labels)`, `calibrate.ordinal_probs(threshold_logits)`, `calibrate.rlcd_contrast(pos_logits, neg_logits, [alpha, temperature])`. Wrapper pure-`.mr` ada di `packages/rlcd`.
+
 ```text
 schema Answer {
     text: str

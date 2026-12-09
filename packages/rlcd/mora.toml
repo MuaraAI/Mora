@@ -1,0 +1,4 @@
+[package]
+name = "mora-rlcd"
+version = "0.6.4"
+entry = "src/rlcd.mr"

@@ -276,6 +276,15 @@ impl fmt::Display for MapKey {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct CalibratedValue {
+    pub value: Value,
+    pub confidence: f64,
+    pub probs: Vec<(String, f64)>,
+    pub logits: Vec<f64>,
+    pub temperature: f64,
+}
+
 #[derive(Clone)]
 pub enum Value {
     Int(i64),
@@ -308,6 +317,7 @@ pub enum Value {
     ChildProc(ChildProcHandle),
     Chan(ChanHandle),
     Mutex(MutexHandle),
+    Calibrated(Rc<CalibratedValue>),
     UnixListener(UnixListenerHandle),
     UnixStream(UnixStreamHandle),
     TcpListener(TcpListenerHandle),
@@ -365,6 +375,9 @@ impl fmt::Debug for Value {
                 c.state.try_borrow().map(|s| s.buf.len()).unwrap_or(0)
             ),
             Value::Mutex(_) => write!(f, "<Mutex>"),
+            Value::Calibrated(c) => {
+                write!(f, "Calibrated({:?}, conf={:.4})", c.value, c.confidence)
+            }
             Value::UnixListener(u) => write!(f, "UnixListener({})", u.path),
             Value::UnixStream(u) => write!(f, "UnixStream({})", u.path),
             Value::TcpListener(t) => write!(f, "TcpListener({})", t.local_addr),
@@ -500,6 +513,9 @@ impl fmt::Display for Value {
             Value::ChildProc(p) => write!(f, "ChildProc(pid={})", p.pid),
             Value::Chan(_) => write!(f, "<Chan>"),
             Value::Mutex(_) => write!(f, "<Mutex>"),
+            Value::Calibrated(c) => {
+                write!(f, "Calibrated({}, confidence={:.4})", c.value, c.confidence)
+            }
             Value::UnixListener(u) => write!(f, "UnixListener({})", u.path),
             Value::UnixStream(u) => write!(f, "UnixStream({})", u.path),
             Value::TcpListener(t) => write!(f, "TcpListener({})", t.local_addr),
@@ -573,6 +589,7 @@ impl PartialEq for Value {
             (Value::ChildProc(a), Value::ChildProc(b)) => Rc::ptr_eq(a, b),
             (Value::Chan(a), Value::Chan(b)) => Rc::ptr_eq(a, b),
             (Value::Mutex(a), Value::Mutex(b)) => Rc::ptr_eq(a, b),
+            (Value::Calibrated(a), Value::Calibrated(b)) => a == b,
             (Value::UnixListener(a), Value::UnixListener(b)) => Rc::ptr_eq(a, b),
             (Value::UnixStream(a), Value::UnixStream(b)) => Rc::ptr_eq(a, b),
             (Value::TcpListener(a), Value::TcpListener(b)) => Rc::ptr_eq(a, b),

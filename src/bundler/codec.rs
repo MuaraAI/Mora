@@ -237,6 +237,10 @@ impl Encoder {
                 }
                 self.write_type(ret)?;
             }
+            Type::Calibrated(inner) => {
+                self.write_u8(32);
+                self.write_type(inner)?;
+            }
         }
         Ok(())
     }
@@ -416,6 +420,11 @@ impl Encoder {
                     None => self.write_bool(false),
                 }
                 self.write_span(*span);
+            }
+            TypeAnn::Calibrated(inner, sp) => {
+                self.write_u8(29);
+                self.write_type_ann(inner)?;
+                self.write_span(*sp);
             }
         }
         Ok(())
@@ -1274,6 +1283,7 @@ impl<'a> Decoder<'a> {
                 let ret = Box::new(self.read_type(depth + 1)?);
                 Ok(Type::Fn(params, ret))
             }
+            32 => Ok(Type::Calibrated(Box::new(self.read_type(depth + 1)?))),
             tag => Err(format!("tag Type bundle V2 tidak valid: {}", tag)),
         }
     }
@@ -1381,6 +1391,10 @@ impl<'a> Decoder<'a> {
                 let span = self.read_span()?;
                 Ok(TypeAnn::Fn { params, ret, span })
             }
+            29 => Ok(TypeAnn::Calibrated(
+                Box::new(self.read_type_ann(depth + 1)?),
+                self.read_span()?,
+            )),
             tag => Err(format!("tag TypeAnn bundle V2 tidak valid: {}", tag)),
         }
     }

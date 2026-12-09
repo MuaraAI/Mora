@@ -23,7 +23,7 @@ All three execution modes share the same parser, `import` module resolver, and s
 | `extern fn` + `--link` & C ABI shared exports (`--shared --emit-header`) | No | No | Yes |
 | Bare-metal freestanding C99 (`--freestanding` / `--emit-c --freestanding`) | No | No | Yes (`-ffreestanding -nostdlib`, 64 KiB static arena, `mora_kernel_main`) |
 | `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `time.*`, `db.*`, `mcp.*` | Yes | `E0501` | `E0501` |
-| `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `llm.*`, `http.*`, `toml.parse`, non-literal `json.*`, `py.*`, `spawn`/`join`, `try`/`catch` | Yes | `E0501` | `E0501` |
+| `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `llm.*` (incl. `llm.decide`/`llm.decide_many`/`Calibrated[T]`), `calibrate.*`, `http.*`, `toml.parse`, non-literal `json.*`, `py.*`, `spawn`/`join`, `try`/`catch` | Yes | `E0501` | `E0501` |
 | Hybrid offload (`mora run --hybrid` / `mora build --hybrid`) | Interpreter + embedded C99 worker IPC (`MORA_HYBRID=0` opt-out) | No | Yes (automatic offload for pure tensor functions) |
 
 ---

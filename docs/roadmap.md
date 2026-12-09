@@ -196,9 +196,9 @@ Target gaps identified for building `agent-reach`, `t3code`/`orca` control plane
 8. **High-Performance Game Servers & Sandboxed Plugin Ecosystems (`Pumpkin-MC` / `Paper` class):**
    - Multi-core concurrency primitives (`RwLock[T]`, `Atomic*`, work-stealing thread pool) and binary protocol utilities (`VarInt`/`VarLong` streaming buffer, `AES-CFB8` stream cipher, `lz4`/`zstd` chunk codecs).
    - Sandboxed WebAssembly plugin host (`packages/wasm` via `wasmtime`/`wasmi` FFI), ABI-stable plugin vtable/event bus (`packages/plugin`), and optional `libjvm` JNI bridge.
-9. **System One Models & Type-Safe Calibrated Decisions (`Jev` / `RLCD` class):**
-   - First-class typed decision primitives (`llm.decide`, `Calibrated[T]` with `Choice`/`Score`/`Bool` schemas) mapping Mora `enum`s to constrained non-autoregressive inference.
-   - RLCD & probability calibration modules (temperature scaling, Expected Calibration Error / Brier loss, ordinal regression head) and multi-question single-pass encoder heads.
+9. **System One Models & Type-Safe Calibrated Decisions (`Jev` / `RLCD` class) — Complete:**
+   - First-class typed decision primitives (`llm.decide`, `llm.decide_many`, `Calibrated[T]` with fields `value`/`confidence`/`probs`/`logits`/`temperature` and methods `.is_confident()`, `.entropy()`, `.with_temperature()`, `.top_k()`) mapping unit-variant Mora `enum`s, `bool`, `f64`/`f32`/`i64`, and `schema` targets to constrained inference.
+   - RLCD & probability calibration modules (`calibrate.{softmax, temperature_scale, ece, brier, nll, ordinal_probs, rlcd_contrast}` in `src/calibrate.rs`, plus `packages/rlcd`) and multi-question single-pass `llm.decide_many`; Interpreter/Bundler only (`E0501` under `--vm`/`--native`, `p76_`).
 
 ---
 

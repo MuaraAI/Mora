@@ -449,3 +449,45 @@ fn main() {
             .count();
         assert_eq!(cfg_count, 2);
     }
+
+    #[test]
+    fn llm_decide_and_calibrate_rejected_with_e0501() {
+        let decide_code = r#"
+enum Sentiment {
+    Positive
+    Negative
+}
+
+fn main() {
+    let d = llm.decide("bagus sekali", Sentiment)
+    print(str(d.confidence))
+}
+"#;
+        let decide_src = SourceFile::new("ir_llm_decide.mr", decide_code);
+        let decide_checked = check_source("ir_llm_decide.mr", decide_code).unwrap();
+        let decide_err = lower_program(&decide_src, &decide_checked).unwrap_err();
+        assert!(
+            decide_err
+                .iter()
+                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for llm.decide, got {:?}",
+            decide_err
+        );
+
+        let calibrate_code = r#"
+fn main() {
+    let p = calibrate.softmax([2.0, 1.0, 0.0])
+    print(str(p[0]))
+}
+"#;
+        let calibrate_src = SourceFile::new("ir_calibrate.mr", calibrate_code);
+        let calibrate_checked = check_source("ir_calibrate.mr", calibrate_code).unwrap();
+        let calibrate_err = lower_program(&calibrate_src, &calibrate_checked).unwrap_err();
+        assert!(
+            calibrate_err
+                .iter()
+                .any(|d| d.code == codes::E0501_NATIVE_UNSUPPORTED),
+            "expected E0501 for calibrate.softmax, got {:?}",
+            calibrate_err
+        );
+    }

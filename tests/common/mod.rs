@@ -50,6 +50,7 @@ pub enum MockMode {
     RetryThenSucceed,
     AlwaysInvalidSchema,
     AgentApi,
+    Decide,
 }
 
 pub struct MockServer {
@@ -293,6 +294,31 @@ async fn handle_conn(
                         json!({ "text": "Selesai lambat", "confidence": 0.9 }).to_string()
                     } else {
                         json!({ "text": "Pontianak", "confidence": 0.99 }).to_string()
+                    }
+                }
+                MockMode::Decide => {
+                    let schema_name = parsed["response_format"]["json_schema"]["name"]
+                        .as_str()
+                        .unwrap_or("");
+                    let user_msg = parsed["messages"]
+                        .as_array()
+                        .and_then(|m| m.first())
+                        .and_then(|m| m["content"].as_str())
+                        .unwrap_or("");
+                    if schema_name.ends_with("_batch") {
+                        json!({
+                            "decisions": [
+                                { "choice": "Positive", "confidence": 0.8 },
+                                { "choice": "Negative", "confidence": 0.7 }
+                            ]
+                        })
+                        .to_string()
+                    } else if schema_name == "BoolDecision" {
+                        json!({ "value": true, "confidence": 0.75 }).to_string()
+                    } else if user_msg.contains("bagus") {
+                        json!({ "choice": "Positive", "confidence": 0.8 }).to_string()
+                    } else {
+                        json!({ "choice": "Neutral", "confidence": 0.5 }).to_string()
                     }
                 }
             };

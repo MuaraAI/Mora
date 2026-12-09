@@ -2,17 +2,19 @@
 // Copyright 2026 MuaraAI
 
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value as JsonValue};
 use tokio::io::AsyncReadExt;
 
-use crate::checker::SchemaDef;
+use crate::calibrate;
+use crate::checker::{EnumDef, SchemaDef};
 use crate::diagnostic::RuntimeError;
 use crate::tensor::Tensor;
 use crate::types::Type;
-use crate::value::Value;
+use crate::value::{CalibratedValue, Value};
 
 use super::http_wire::*;
 use super::json::{
@@ -983,5 +985,633 @@ impl RuntimeClient {
         let mat = self.llm_embed(&[text.to_string()]).await?;
         let dim = mat.shape.get(1).copied().unwrap_or(0);
         Tensor::from_vec(vec![dim], mat.data)
+    }
+
+    pub async fn llm_decide(
+        &self,
+        prompt: &str,
+        target_ty: &Type,
+        options: Option<&BTreeMap<String, String>>,
+        schemas: &HashMap<String, SchemaDef>,
+        enums: &HashMap<String, EnumDef>,
+    ) -> Result<Value, RuntimeError> {
+        let (base_url, api_key, default_model, _, max_retries) = self.llm_env()?;
+        let url = format!("{}/chat/completions", base_url);
+        let model = options
+            .and_then(|o| o.get("model"))
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+            .unwrap_or(default_model);
+        let temperature = parse_decide_temperature(options)?;
+        let spec = build_decide_spec(target_ty, options, schemas, enums)?;
+
+        let mut messages = vec![json!({
+            "role": "user",
+            "content": prompt
+        })];
+
+        let mut last_err = String::new();
+        for attempt in 0..=max_retries {
+            let mut payload = json!({
+                "model": model,
+                "messages": messages,
+                "temperature": 0.0,
+                "logprobs": true,
+                "top_logprobs": spec.labels.len().clamp(2, 20),
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": spec.schema_name,
+                        "strict": true,
+                        "schema": spec.json_schema
+                    }
+                }
+            });
+            if let Some(max_tok) = options.and_then(|o| o.get("max_tokens")).and_then(|s| s.parse::<u64>().ok()) {
+                payload["max_tokens"] = json!(max_tok);
+            }
+
+            let resp_json = self.post_llm_json(&url, &api_key, &payload).await?;
+            let content = extract_chat_content(&resp_json)?;
+            let candidate = strip_json_code_fence(&content);
+            let logprobs_opt = extract_choice_logprobs(&resp_json, &spec.labels);
+
+            match serde_json::from_str::<JsonValue>(candidate) {
+                Ok(parsed) => {
+                    match parse_calibrated_decision(
+                        &parsed,
+                        target_ty,
+                        &spec,
+                        logprobs_opt.as_deref(),
+                        temperature,
+                        schemas,
+                    ) {
+                        Ok(val) => return Ok(val),
+                        Err(e) => last_err = e.message,
+                    }
+                }
+                Err(e) => {
+                    last_err = format!("output bukan JSON valid: {}", e);
+                }
+            }
+
+            if attempt < max_retries {
+                messages.push(json!({ "role": "assistant", "content": content }));
+                messages.push(json!({
+                    "role": "user",
+                    "content": format!("Validasi llm.decide gagal: {}. Kembalikan HANYA JSON valid.", last_err)
+                }));
+            }
+        }
+
+        Err(RuntimeError::new(
+            "llm",
+            format!(
+                "llm.decide gagal setelah {} percobaan: {}",
+                max_retries + 1,
+                last_err
+            ),
+        ))
+    }
+
+    pub async fn llm_decide_many(
+        &self,
+        context: &str,
+        questions: &[String],
+        target_ty: &Type,
+        options: Option<&BTreeMap<String, String>>,
+        schemas: &HashMap<String, SchemaDef>,
+        enums: &HashMap<String, EnumDef>,
+    ) -> Result<Value, RuntimeError> {
+        if questions.is_empty() {
+            return Ok(Value::List(Rc::new(Vec::new())));
+        }
+        let (base_url, api_key, default_model, _, max_retries) = self.llm_env()?;
+        let url = format!("{}/chat/completions", base_url);
+        let model = options
+            .and_then(|o| o.get("model"))
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+            .unwrap_or(default_model);
+        let temperature = parse_decide_temperature(options)?;
+        let spec = build_decide_spec(target_ty, options, schemas, enums)?;
+
+        let mut prompt_buf = String::from(context);
+        prompt_buf.push_str("\n\nJawab seluruh pertanyaan berikut dalam 1 pass secara berurutan (array 'decisions' berjumlah ");
+        prompt_buf.push_str(&questions.len().to_string());
+        prompt_buf.push_str("):\n");
+        for (i, q) in questions.iter().enumerate() {
+            prompt_buf.push_str(&format!("{}. {}\n", i + 1, q));
+        }
+
+        let batch_schema = json!({
+            "type": "object",
+            "properties": {
+                "decisions": {
+                    "type": "array",
+                    "items": spec.json_schema
+                }
+            },
+            "required": ["decisions"],
+            "additionalProperties": false
+        });
+
+        let mut messages = vec![json!({
+            "role": "user",
+            "content": prompt_buf
+        })];
+
+        let mut last_err = String::new();
+        for attempt in 0..=max_retries {
+            let payload = json!({
+                "model": model,
+                "messages": messages,
+                "temperature": 0.0,
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": format!("{}_batch", spec.schema_name),
+                        "strict": true,
+                        "schema": batch_schema
+                    }
+                }
+            });
+
+            let resp_json = self.post_llm_json(&url, &api_key, &payload).await?;
+            let content = extract_chat_content(&resp_json)?;
+            let candidate = strip_json_code_fence(&content);
+
+            match serde_json::from_str::<JsonValue>(candidate) {
+                Ok(parsed) => {
+                    if let Some(arr) = parsed.get("decisions").and_then(|v| v.as_array()) {
+                        if arr.len() != questions.len() {
+                            last_err = format!(
+                                "jumlah decisions ({}) != jumlah pertanyaan ({})",
+                                arr.len(),
+                                questions.len()
+                            );
+                        } else {
+                            let mut out = Vec::with_capacity(arr.len());
+                            let mut ok = true;
+                            for item in arr {
+                                match parse_calibrated_decision(
+                                    item,
+                                    target_ty,
+                                    &spec,
+                                    None,
+                                    temperature,
+                                    schemas,
+                                ) {
+                                    Ok(v) => out.push(v),
+                                    Err(e) => {
+                                        last_err = e.message;
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if ok {
+                                return Ok(Value::List(Rc::new(out)));
+                            }
+                        }
+                    } else {
+                        last_err = "response tidak memiliki array 'decisions'".to_string();
+                    }
+                }
+                Err(e) => last_err = format!("output bukan JSON valid: {}", e),
+            }
+
+            if attempt < max_retries {
+                messages.push(json!({ "role": "assistant", "content": content }));
+                messages.push(json!({
+                    "role": "user",
+                    "content": format!("Validasi llm.decide_many gagal: {}. Kembalikan HANYA JSON valid dengan {} item.", last_err, questions.len())
+                }));
+            }
+        }
+
+        Err(RuntimeError::new(
+            "llm",
+            format!(
+                "llm.decide_many gagal setelah {} percobaan: {}",
+                max_retries + 1,
+                last_err
+            ),
+        ))
+    }
+}
+
+struct DecideSpec {
+    schema_name: String,
+    json_schema: JsonValue,
+    labels: Vec<String>,
+    score_min: Option<f64>,
+    score_max: Option<f64>,
+}
+
+fn parse_decide_temperature(
+    options: Option<&BTreeMap<String, String>>,
+) -> Result<f64, RuntimeError> {
+    let Some(raw) = options.and_then(|o| o.get("temperature")) else {
+        return Ok(1.0);
+    };
+    let t = raw.trim().parse::<f64>().map_err(|_| {
+        RuntimeError::new("llm", format!("opsi 'temperature' tidak valid: '{}'", raw))
+    })?;
+    if !t.is_finite() || t <= 0.0 {
+        return Err(RuntimeError::new(
+            "llm",
+            "opsi 'temperature' pada llm.decide harus finite dan > 0",
+        ));
+    }
+    Ok(t)
+}
+
+fn parse_opt_f64(
+    options: Option<&BTreeMap<String, String>>,
+    key: &str,
+) -> Result<Option<f64>, RuntimeError> {
+    let Some(raw) = options.and_then(|o| o.get(key)) else {
+        return Ok(None);
+    };
+    let v = raw.trim().parse::<f64>().map_err(|_| {
+        RuntimeError::new("llm", format!("opsi '{}' tidak valid: '{}'", key, raw))
+    })?;
+    if !v.is_finite() {
+        return Err(RuntimeError::new(
+            "llm",
+            format!("opsi '{}' harus finite", key),
+        ));
+    }
+    Ok(Some(v))
+}
+
+fn build_decide_spec(
+    target_ty: &Type,
+    options: Option<&BTreeMap<String, String>>,
+    schemas: &HashMap<String, SchemaDef>,
+    enums: &HashMap<String, EnumDef>,
+) -> Result<DecideSpec, RuntimeError> {
+    match target_ty {
+        Type::Enum(enum_name) => {
+            let def = enums.get(enum_name).ok_or_else(|| {
+                RuntimeError::new("llm", format!("enum '{}' tidak ditemukan", enum_name))
+            })?;
+            if def.variants.is_empty() {
+                return Err(RuntimeError::new(
+                    "llm",
+                    format!("enum '{}' tidak memiliki varian", enum_name),
+                ));
+            }
+            let mut labels = Vec::with_capacity(def.variants.len());
+            for (vname, fields) in &def.variants {
+                if !fields.is_empty() {
+                    return Err(RuntimeError::new(
+                        "llm",
+                        format!(
+                            "llm.decide hanya mendukung unit-variant enum; '{}' memiliki field",
+                            vname
+                        ),
+                    ));
+                }
+                labels.push(vname.clone());
+            }
+            let json_schema = json!({
+                "type": "object",
+                "properties": {
+                    "choice": { "type": "string", "enum": labels },
+                    "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+                },
+                "required": ["choice", "confidence"],
+                "additionalProperties": false
+            });
+            Ok(DecideSpec {
+                schema_name: enum_name.clone(),
+                json_schema,
+                labels,
+                score_min: None,
+                score_max: None,
+            })
+        }
+        Type::Bool => {
+            let json_schema = json!({
+                "type": "object",
+                "properties": {
+                    "value": { "type": "boolean" },
+                    "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+                },
+                "required": ["value", "confidence"],
+                "additionalProperties": false
+            });
+            Ok(DecideSpec {
+                schema_name: "BoolDecision".to_string(),
+                json_schema,
+                labels: vec!["true".to_string(), "false".to_string()],
+                score_min: None,
+                score_max: None,
+            })
+        }
+        Type::F64 | Type::F32 | Type::I64 => {
+            let score_min = parse_opt_f64(options, "min")?;
+            let score_max = parse_opt_f64(options, "max")?;
+            let mut score_prop = json!({ "type": "number" });
+            if let Some(mn) = score_min {
+                score_prop["minimum"] = json!(mn);
+            }
+            if let Some(mx) = score_max {
+                score_prop["maximum"] = json!(mx);
+            }
+            let json_schema = json!({
+                "type": "object",
+                "properties": {
+                    "score": score_prop,
+                    "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+                },
+                "required": ["score", "confidence"],
+                "additionalProperties": false
+            });
+            Ok(DecideSpec {
+                schema_name: "ScoreDecision".to_string(),
+                json_schema,
+                labels: vec!["score".to_string(), "residual".to_string()],
+                score_min,
+                score_max,
+            })
+        }
+        Type::Schema(schema_name) => {
+            let inner_schema = schema_to_json_schema(schema_name, schemas)?;
+            Ok(DecideSpec {
+                schema_name: schema_name.clone(),
+                json_schema: inner_schema,
+                labels: vec![schema_name.clone()],
+                score_min: None,
+                score_max: None,
+            })
+        }
+        other => Err(RuntimeError::new(
+            "llm",
+            format!("target tipe llm.decide tidak didukung: {}", other),
+        )),
+    }
+}
+
+fn extract_choice_logprobs(resp_json: &JsonValue, labels: &[String]) -> Option<Vec<f64>> {
+    let content = resp_json
+        .get("choices")?
+        .get(0)?
+        .get("logprobs")?
+        .get("content")?
+        .as_array()?;
+
+    for tok_entry in content {
+        let Some(top) = tok_entry.get("top_logprobs").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let mut matched: Vec<Option<f64>> = vec![None; labels.len()];
+        let mut hits = 0usize;
+        for cand in top {
+            let Some(tok) = cand.get("token").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(lp) = cand.get("logprob").and_then(|v| v.as_f64()) else {
+                continue;
+            };
+            let norm = tok.trim().trim_matches('"').to_ascii_lowercase();
+            if norm.is_empty() {
+                continue;
+            }
+            for (idx, lbl) in labels.iter().enumerate() {
+                let lbl_low = lbl.to_ascii_lowercase();
+                if (norm == lbl_low || lbl_low.starts_with(&norm)) && matched[idx].is_none() {
+                    matched[idx] = Some(lp);
+                    hits += 1;
+                }
+            }
+        }
+        if hits >= 1 && matched.iter().filter(|m| m.is_some()).count() >= 1 && hits == labels.len().min(hits) && (labels.len() <= 1 || hits >= 2) {
+            let min_lp = matched
+                .iter()
+                .flatten()
+                .copied()
+                .fold(f64::INFINITY, f64::min);
+            let fallback = if min_lp.is_finite() { min_lp - 4.0 } else { -10.0 };
+            return Some(matched.into_iter().map(|m| m.unwrap_or(fallback)).collect());
+        }
+    }
+    None
+}
+
+type CalibratedDistribution = (Vec<(String, f64)>, Vec<f64>, f64);
+
+fn build_calibrated_distribution(
+    labels: &[String],
+    chosen_idx: usize,
+    parsed: &JsonValue,
+    logprobs_opt: Option<&[f64]>,
+    temperature: f64,
+) -> Result<CalibratedDistribution, RuntimeError> {
+    let (logits, probs) = if let Some(lps) = logprobs_opt {
+        let logits = lps.to_vec();
+        let probs = calibrate::softmax(&logits, temperature)
+            .map_err(|e| RuntimeError::new("llm", e))?;
+        (logits, probs)
+    } else if let Some(prob_obj) = parsed.get("probs").and_then(|v| v.as_object()) {
+        let mut raw_p = Vec::with_capacity(labels.len());
+        let mut sum = 0.0_f64;
+        for lbl in labels {
+            let p = prob_obj
+                .get(lbl)
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            sum += p;
+            raw_p.push(p);
+        }
+        if sum > 0.0 {
+            for p in &mut raw_p {
+                *p /= sum;
+            }
+        } else {
+            let u = 1.0 / (labels.len().max(1) as f64);
+            raw_p.fill(u);
+        }
+        let logits: Vec<f64> = raw_p.iter().map(|&p| p.max(1e-9).ln()).collect();
+        let probs = if (temperature - 1.0).abs() > 1e-9 {
+            calibrate::softmax(&logits, temperature).map_err(|e| RuntimeError::new("llm", e))?
+        } else {
+            raw_p
+        };
+        (logits, probs)
+    } else {
+        let conf = parsed
+            .get("confidence")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.9)
+            .clamp(0.0, 1.0);
+        let k = labels.len().max(1);
+        let mut raw_p = vec![0.0_f64; k];
+        if k == 1 {
+            raw_p[0] = conf;
+        } else {
+            let rem = (1.0 - conf) / ((k - 1) as f64);
+            for (i, slot) in raw_p.iter_mut().enumerate() {
+                *slot = if i == chosen_idx { conf } else { rem };
+            }
+        }
+        let logits: Vec<f64> = raw_p.iter().map(|&p| p.max(1e-9).ln()).collect();
+        let probs = if (temperature - 1.0).abs() > 1e-9 {
+            calibrate::softmax(&logits, temperature).map_err(|e| RuntimeError::new("llm", e))?
+        } else {
+            raw_p
+        };
+        (logits, probs)
+    };
+
+    let mut pairs = Vec::with_capacity(labels.len());
+    for (i, lbl) in labels.iter().enumerate() {
+        pairs.push((lbl.clone(), probs.get(i).copied().unwrap_or(0.0)));
+    }
+    let confidence = pairs
+        .get(chosen_idx)
+        .map(|(_, p)| *p)
+        .unwrap_or_else(|| probs.iter().copied().fold(0.0_f64, f64::max));
+
+    Ok((pairs, logits, confidence))
+}
+
+fn parse_calibrated_decision(
+    parsed: &JsonValue,
+    target_ty: &Type,
+    spec: &DecideSpec,
+    logprobs_opt: Option<&[f64]>,
+    temperature: f64,
+    schemas: &HashMap<String, SchemaDef>,
+) -> Result<Value, RuntimeError> {
+    match target_ty {
+        Type::Enum(enum_name) => {
+            let choice_str = parsed
+                .get("choice")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| RuntimeError::new("llm", "field 'choice' harus string"))?;
+            let chosen_idx = spec
+                .labels
+                .iter()
+                .position(|l| l == choice_str)
+                .ok_or_else(|| {
+                    RuntimeError::new(
+                        "llm",
+                        format!(
+                            "pilihan '{}' bukan varian dari enum '{}'",
+                            choice_str, enum_name
+                        ),
+                    )
+                })?;
+            let (probs, logits, confidence) = build_calibrated_distribution(
+                &spec.labels,
+                chosen_idx,
+                parsed,
+                logprobs_opt,
+                temperature,
+            )?;
+            let best_idx = if logprobs_opt.is_some() {
+                probs
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1 .1.partial_cmp(&b.1 .1).unwrap_or(std::cmp::Ordering::Equal))
+                    .map(|(i, _)| i)
+                    .unwrap_or(chosen_idx)
+            } else {
+                chosen_idx
+            };
+            let best_variant = spec.labels[best_idx].clone();
+            let best_conf = probs[best_idx].1;
+            Ok(Value::Calibrated(Rc::new(CalibratedValue {
+                value: Value::Enum {
+                    enum_name: enum_name.clone(),
+                    variant: best_variant,
+                    fields: Rc::new(Vec::new()),
+                },
+                confidence: best_conf.max(confidence.min(1.0)),
+                probs,
+                logits,
+                temperature,
+            })))
+        }
+        Type::Bool => {
+            let val = parsed
+                .get("value")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| RuntimeError::new("llm", "field 'value' harus boolean"))?;
+            let chosen_idx = if val { 0 } else { 1 };
+            let (probs, logits, confidence) = build_calibrated_distribution(
+                &spec.labels,
+                chosen_idx,
+                parsed,
+                logprobs_opt,
+                temperature,
+            )?;
+            Ok(Value::Calibrated(Rc::new(CalibratedValue {
+                value: Value::Bool(val),
+                confidence,
+                probs,
+                logits,
+                temperature,
+            })))
+        }
+        Type::F64 | Type::F32 | Type::I64 => {
+            let mut score = parsed
+                .get("score")
+                .and_then(|v| v.as_f64())
+                .ok_or_else(|| RuntimeError::new("llm", "field 'score' harus number"))?;
+            if let Some(mn) = spec.score_min {
+                score = score.max(mn);
+            }
+            if let Some(mx) = spec.score_max {
+                score = score.min(mx);
+            }
+            let (probs, logits, confidence) = build_calibrated_distribution(
+                &spec.labels,
+                0,
+                parsed,
+                logprobs_opt,
+                temperature,
+            )?;
+            let val = match target_ty {
+                Type::F64 => Value::F64(score),
+                Type::F32 => Value::float(score as f32),
+                Type::I64 => Value::Int(score.round() as i64),
+                _ => unreachable!(),
+            };
+            Ok(Value::Calibrated(Rc::new(CalibratedValue {
+                value: val,
+                confidence,
+                probs,
+                logits,
+                temperature,
+            })))
+        }
+        Type::Schema(schema_name) => {
+            let mut dummy_dims = HashMap::new();
+            let val = json_value_to_mora_value(
+                parsed,
+                &Type::Schema(schema_name.clone()),
+                schemas,
+                &mut dummy_dims,
+                &HashMap::new(),
+            )?;
+            let conf = parsed
+                .get("confidence")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.0);
+            Ok(Value::Calibrated(Rc::new(CalibratedValue {
+                value: val,
+                confidence: conf,
+                probs: vec![(schema_name.clone(), conf)],
+                logits: vec![conf.max(1e-9).ln()],
+                temperature,
+            })))
+        }
+        _ => Err(RuntimeError::new("llm", "target llm.decide tidak valid")),
     }
 }

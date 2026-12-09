@@ -307,6 +307,7 @@ pub(super) fn collect_matching_dim_anns(
         | TypeAnn::Task(inner, _)
         | TypeAnn::Chan(inner, _)
         | TypeAnn::Mutex(inner, _)
+        | TypeAnn::Calibrated(inner, _)
         | TypeAnn::Option(inner, _) => {
             collect_matching_dim_anns(inner, is_runtime, old_name, out);
         }

@@ -509,6 +509,7 @@ pub enum Type {
     Task(Box<Type>),
     Chan(Box<Type>),
     Mutex(Box<Type>),
+    Calibrated(Box<Type>),
     Schema(String),
     Enum(String),
     Fn(Vec<Type>, Box<Type>),
@@ -556,6 +557,7 @@ impl fmt::Display for Type {
             Type::Task(inner) => write!(f, "Task[{}]", inner),
             Type::Chan(inner) => write!(f, "chan[{}]", inner),
             Type::Mutex(inner) => write!(f, "Mutex[{}]", inner),
+            Type::Calibrated(inner) => write!(f, "Calibrated[{}]", inner),
             Type::Schema(name) | Type::Enum(name) => write!(f, "{}", name),
             Type::Fn(params, ret) => {
                 let parts: Vec<String> = params.iter().map(|p| p.to_string()).collect();

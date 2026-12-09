@@ -177,6 +177,7 @@ pub enum TypeAnn {
     Task(Box<TypeAnn>, Span),
     Chan(Box<TypeAnn>, Span),
     Mutex(Box<TypeAnn>, Span),
+    Calibrated(Box<TypeAnn>, Span),
     Tensor(Vec<DimAnn>, Span),
     Generic(String, Vec<TypeAnn>, Span),
     Fn {
@@ -215,6 +216,7 @@ impl TypeAnn {
             | TypeAnn::Task(_, s)
             | TypeAnn::Chan(_, s)
             | TypeAnn::Mutex(_, s)
+            | TypeAnn::Calibrated(_, s)
             | TypeAnn::Tensor(_, s)
             | TypeAnn::Generic(_, _, s)
             | TypeAnn::Fn { span: s, .. }
