@@ -46,7 +46,7 @@ Menjalankan `./app` langsung mendukung `--trace` dan `--json` di awal via `split
 | `MORA_GPU_MIN_OPS` | `131072` FLOP / `65536` elemen | Native GPU | Ambang batas minimum FLOP matmul atau panjang tensor sebelum dikirim ke GPU |
 | `MORA_RT_BIN` | `mora-rt-slim` / `mora-rt` sefolder | Bundler | Menentukan path eksplisit executable stub runtime untuk `mora build` |
 | `MORA_PKG_CACHE` | `~/.mora/pkg/registry` | Manajer Paket | Direktori cache lokal offline untuk bundel registry dan checkout git |
-| `MORA_REGISTRY_URL` | `https://registry.mora-lang.org` | Manajer Paket | URL registry default untuk `mora publish` dan `mora pkg add --version` |
+| `MORA_REGISTRY_URL` | `https://mora.muaraai.com` | Manajer Paket | URL registry default untuk `mora publish` dan `mora pkg add --version` |
 | `MORA_REGISTRY_TOKEN` | *(kosong)* | Manajer Paket | Token Bearer untuk autentikasi publikasi `mora publish` |
 | `MORA_HYBRID` | `1` (saat memakai `--hybrid`) | Hybrid Offload | Set ke `0` untuk menonaktifkan offload worker IPC `--hybrid` saat runtime |
 | `MORA_HYBRID_TRACE` | `0` | Hybrid Offload | Set ke `1` untuk mencetak log dispatch IPC `--hybrid` ke `stderr` |

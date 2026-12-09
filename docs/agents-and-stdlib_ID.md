@@ -22,7 +22,7 @@ Jangan pernah menulis API token atau kredensial di dalam kode `.mr`. Atur endpoi
 | `MORA_HTTP_WORKERS` | `1` (maks `32`) | Jumlah worker OS default untuk `http.serve` / `mcp.serve_http` bila argumen worker tidak diisi |
 | `MORA_PYTHON_BIN` | `python3` | Path interpreter Python untuk `py.eval` / `py.call` |
 | `MORA_PKG_CACHE` | `~/.mora/pkg/registry` | Direktori cache lokal offline untuk paket registry dan checkout git |
-| `MORA_REGISTRY_URL` | `https://registry.mora-lang.org` | URL registry default untuk `mora publish` dan `mora pkg add --version` |
+| `MORA_REGISTRY_URL` | `https://mora.muaraai.com` | URL registry default untuk `mora publish` dan `mora pkg add --version` |
 | `MORA_REGISTRY_TOKEN` | *(kosong)* | Token autentikasi Bearer untuk `mora publish` |
 | `MORA_HYBRID` | `1` (saat memakai `--hybrid`) | Set ke `0` untuk menonaktifkan offload worker C99 `--hybrid` saat runtime |
 | `MORA_HYBRID_TRACE` | `0` | Set ke `1` untuk mencetak jejak IPC `--hybrid` ke `stderr` |

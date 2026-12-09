@@ -22,7 +22,7 @@ Never hardcode API tokens or credentials inside `.mr` source files. Configure en
 | `MORA_HTTP_WORKERS` | `1` (max `32`) | Default OS worker threads for `http.serve` / `mcp.serve_http` when no explicit worker arg is passed |
 | `MORA_PYTHON_BIN` | `python3` | Python executable path used by `py.eval` / `py.call` |
 | `MORA_PKG_CACHE` | `~/.mora/pkg/registry` | Local offline package cache directory for registry downloads and git checkouts |
-| `MORA_REGISTRY_URL` | `https://registry.mora-lang.org` | Default registry base URL for `mora publish` and versioned `mora pkg add` |
+| `MORA_REGISTRY_URL` | `https://mora.muaraai.com` | Default registry base URL for `mora publish` and versioned `mora pkg add` |
 | `MORA_REGISTRY_TOKEN` | *(none)* | Bearer auth token used by `mora publish` |
 | `MORA_HYBRID` | `1` (under `--hybrid`) | Set to `0` to disable `--hybrid` C99 worker offload at runtime |
 | `MORA_HYBRID_TRACE` | `0` | Set to `1` to log `--hybrid` C99 IPC dispatches to `stderr` |
