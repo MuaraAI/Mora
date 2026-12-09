@@ -14,7 +14,6 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
-#include <stdatomic.h>
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -26,6 +25,7 @@
 #include <io.h>
 #include <process.h>
 #else
+#include <stdatomic.h>
 #include <pthread.h>
 #include <unistd.h>
 #endif

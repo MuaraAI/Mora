@@ -5640,8 +5640,12 @@ fn main() {
     let ct = crypto.aes_cfb8_encrypt(key, iv, bytes.from_str("hello"))
     let pt = crypto.aes_cfb8_decrypt(key, iv, ct)
 
-    let out = str(try_r_while_r) + "|" + str(try_w_while_r) + "|" + str(try_w_while_w) + "|" + str(try_r_while_w) + "|" + str(r1) + "|" + str(w1) + "|" + str(c_after_spawn) + "|" + str(p_add) + "|" + str(p_sub) + "|" + str(p_or) + "|" + str(p_and) + "|" + str(p_xor) + "|" + str(cas_ok) + "|" + str(cas_fail) + "|" + str(sw) + "|" + str(a.load()) + "|" + str(ab_cas) + "|" + str(ab_sw) + "|" + str(ab.load()) + "|" + str(af_cas) + "|" + str(af_val) + "|" + str(vi_dec) + "|" + str(vl_dec) + "|" + pt.to_str() + "|" + ct.to_hex()
-    print(out)
+    let p1 = str(try_r_while_r) + "|" + str(try_w_while_r) + "|" + str(try_w_while_w) + "|" + str(try_r_while_w)
+    let p2 = str(r1) + "|" + str(w1) + "|" + str(c_after_spawn) + "|" + str(p_add) + "|" + str(p_sub) + "|" + str(p_or)
+    let p3 = str(p_and) + "|" + str(p_xor) + "|" + str(cas_ok) + "|" + str(cas_fail) + "|" + str(sw) + "|" + str(a.load())
+    let p4 = str(ab_cas) + "|" + str(ab_sw) + "|" + str(ab.load()) + "|" + str(af_cas) + "|" + str(af_val)
+    let p5 = str(vi_dec) + "|" + str(vl_dec) + "|" + pt.to_str() + "|" + ct.to_hex()
+    print(p1 + "|" + p2 + "|" + p3 + "|" + p4 + "|" + p5)
 }
 "#,
     )
