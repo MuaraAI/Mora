@@ -1049,3 +1049,112 @@ fn main() {
     assert!(mtl_kern_src.contains("#include <metal_stdlib>"));
     assert!(mtl_kern_src.contains("kernel void mora_metal_matmul_fused"));
 }
+
+#[test]
+fn p79_gpu_autograd_matmul_emit_and_parity() {
+    let dir = TempDirGuard::new("p79_gpu_ag");
+    let mr = dir.file("ag_gpu.mr");
+    fs::write(
+        &mr,
+        r#"fn main() {
+    autograd.reset()
+    var x: f32[2, 4] = json.parse("[[1.0, 2.0, -1.0, 0.5], [0.5, -1.5, 2.0, 1.0]]", f32[2, 4])
+    var w: f32[4, 3] = json.parse("[[0.1, -0.2, 0.3], [0.4, 0.1, -0.1], [-0.3, 0.2, 0.5], [0.2, 0.3, -0.2]]", f32[4, 3])
+    var rw: f32[3] = json.parse("[1.0, 1.0, 1.0]", f32[3])
+    x = autograd.track(x)
+    w = autograd.track(w)
+    rw = autograd.track(rw)
+    let h = rmsnorm(x @ w, rw, 0.00001)
+    let loss = mean(tanh(h))
+    autograd.backward(loss)
+    let gx = autograd.grad(x)
+    let gw = autograd.grad(w)
+    print(str(sum(gx)) + "|" + str(sum(gw)))
+}
+"#,
+    )
+    .unwrap();
+
+    for (flag, ext) in [("--gpu=cuda", "cu"), ("--gpu=metal", "mm"), ("--gpu=vulkan", "c")] {
+        let host = dir.file(&format!("ag_host.{ext}"));
+        let out = Command::new(mora_bin())
+            .args(["build", "--native", "--emit-c", flag])
+            .arg(&mr)
+            .arg("-o")
+            .arg(&host)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "emit {flag} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let c_src = fs::read_to_string(&host).unwrap();
+        assert!(
+            c_src.contains("mora_gpu_matmul_tensor(&g_mora_ag.arena, gout_t, bt)"),
+            "{flag} missing GPU matmul in MORA_AG_MATMUL backward"
+        );
+        assert!(
+            c_src.contains("mora_gpu_matmul_tensor(&g_mora_ag.arena, at, gout_t)"),
+            "{flag} missing GPU matmul in MORA_AG_MATMUL backward (rhs)"
+        );
+        assert!(
+            c_src.contains("mora_gpu_broadcast_op("),
+            "{flag} missing GPU broadcast op in autograd runtime"
+        );
+    }
+
+    let interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr)
+        .output()
+        .unwrap();
+    assert!(interp.status.success());
+
+    let nat_cpu = dir.file("ag_cpu");
+    let b_cpu = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&nat_cpu)
+        .output()
+        .unwrap();
+    assert!(
+        b_cpu.status.success(),
+        "build cpu failed: {}",
+        String::from_utf8_lossy(&b_cpu.stderr)
+    );
+    let r_cpu = Command::new(&nat_cpu).output().unwrap();
+    assert!(r_cpu.status.success());
+
+    let nat_vk = dir.file("ag_vk");
+    let b_vk = Command::new(mora_bin())
+        .args(["build", "--native", "--gpu=vulkan"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&nat_vk)
+        .output()
+        .unwrap();
+    assert!(
+        b_vk.status.success(),
+        "build --gpu=vulkan failed: {}",
+        String::from_utf8_lossy(&b_vk.stderr)
+    );
+    let r_vk = Command::new(&nat_vk).output().unwrap();
+    assert!(
+        r_vk.status.success(),
+        "run --gpu=vulkan failed: {}",
+        String::from_utf8_lossy(&r_vk.stderr)
+    );
+
+    let interp_s = String::from_utf8_lossy(&interp.stdout);
+    let cpu_s = String::from_utf8_lossy(&r_cpu.stdout);
+    let vk_s = String::from_utf8_lossy(&r_vk.stdout);
+    assert_eq!(cpu_s, vk_s);
+    let interp_nums: Vec<f32> = interp_s.trim().split('|').map(|v| v.parse().unwrap()).collect();
+    let cpu_nums: Vec<f32> = cpu_s.trim().split('|').map(|v| v.parse().unwrap()).collect();
+    assert_eq!(interp_nums.len(), 2);
+    assert_eq!(cpu_nums.len(), 2);
+    assert!((interp_nums[0] - cpu_nums[0]).abs() < 1e-5);
+    assert!((interp_nums[1] - cpu_nums[1]).abs() < 1e-5);
+}

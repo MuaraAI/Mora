@@ -440,31 +440,18 @@ static void mora_ag_backward(MoraAgFloat loss) {
                 case MORA_AG_MATMUL: {
                     if (node.a_val.rank == 2u && node.b_val.rank == 2u) {
                         size_t m = (size_t)node.a_val.dims[0], k_d = (size_t)node.a_val.dims[1], n = (size_t)node.b_val.dims[1];
+                        int64_t g_dims[2] = { (int64_t)m, (int64_t)n };
+                        MoraTensor gout_t = mora_tensor_alloc(&g_mora_ag.arena, 2u, g_dims);
+                        if (m * n > 0u) memcpy(gout_t.data, gout, m * n * sizeof(float));
                         if (node.a >= 0) {
-                            float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, m * k_d * sizeof(float));
-                            memset(ga, 0, m * k_d * sizeof(float));
-                            for (size_t i = 0; i < m; i++) {
-                                for (size_t j = 0; j < n; j++) {
-                                    float gij = gout[i * n + j];
-                                    for (size_t p = 0; p < k_d; p++) {
-                                        ga[i * k_d + p] += gij * node.b_val.data[p * n + j];
-                                    }
-                                }
-                            }
-                            mora_ag_accum_tensor(node.a, ga, m * k_d);
+                            MoraTensor bt = mora_tensor_transpose(&g_mora_ag.arena, node.b_val);
+                            MoraTensor ga_t = mora_matmul_tensor(&g_mora_ag.arena, gout_t, bt);
+                            mora_ag_accum_tensor(node.a, ga_t.data, m * k_d);
                         }
                         if (node.b >= 0) {
-                            float *gb = (float *)mora_arena_alloc(&g_mora_ag.arena, k_d * n * sizeof(float));
-                            memset(gb, 0, k_d * n * sizeof(float));
-                            for (size_t i = 0; i < m; i++) {
-                                for (size_t p = 0; p < k_d; p++) {
-                                    float aip = node.a_val.data[i * k_d + p];
-                                    for (size_t j = 0; j < n; j++) {
-                                        gb[p * n + j] += aip * gout[i * n + j];
-                                    }
-                                }
-                            }
-                            mora_ag_accum_tensor(node.b, gb, k_d * n);
+                            MoraTensor at = mora_tensor_transpose(&g_mora_ag.arena, node.a_val);
+                            MoraTensor gb_t = mora_matmul_tensor(&g_mora_ag.arena, at, gout_t);
+                            mora_ag_accum_tensor(node.b, gb_t.data, k_d * n);
                         }
                     } else if (node.a_val.rank == 2u && node.b_val.rank == 1u) {
                         size_t m = (size_t)node.a_val.dims[0], k_d = (size_t)node.a_val.dims[1];
