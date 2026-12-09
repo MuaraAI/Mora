@@ -411,6 +411,24 @@ impl<'a> Checker<'a> {
                             None
                         }
                     },
+                    Type::Calibrated(inner) => match field.as_str() {
+                        "value" => Some(*inner),
+                        "confidence" | "temperature" => Some(Type::F64),
+                        "probs" => Some(Type::Map(Box::new(Type::Str), Box::new(Type::F64))),
+                        "logits" => Some(Type::List(Box::new(Type::F64))),
+                        _ => {
+                            self.error(
+                                codes::E0307_UNDEFINED_SYMBOL,
+                                *field_span,
+                                format!(
+                                    "tipe 'Calibrated' hanya memiliki field 'value', 'confidence', 'probs', 'logits', 'temperature', bukan '{}'",
+                                    field
+                                ),
+                                None,
+                            );
+                            None
+                        }
+                    },
                     Type::Tensor(_) => {
                         if field == "shape" {
                             Some(Type::List(Box::new(Type::I64)))

@@ -8,6 +8,7 @@ pub mod archive;
 pub mod ast;
 pub mod autograd;
 pub mod bundler;
+pub mod calibrate;
 pub mod checker;
 #[cfg(feature = "cli")]
 pub mod cli;

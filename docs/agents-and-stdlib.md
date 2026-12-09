@@ -58,6 +58,14 @@ Never hardcode API tokens or credentials inside `.mr` source files. Configure en
 - `llm.embed_one(text: str)` returns a 1D vector tensor.
 - Both calls **must** be bound to an explicit shape annotation on `let`/`var` (`E0304`), and embedding arrays are deserialized directly into `Vec<f32>` on the fast path.
 
+### `llm.decide` & `llm.decide_many` (Type-Safe Calibrated Decisions)
+
+- `llm.decide(prompt: str, Target, [options: map[str, str]]) -> Calibrated[Target]`
+- `llm.decide_many(context: str, questions: list[str], Target, [options: map[str, str]]) -> list[Calibrated[Target]]` (single-pass multi-question evaluation against one shared context)
+- `Target` must be a unit-variant `enum` name, `bool`, `f64`, `f32`, `i64`, or a `schema` name. Options (`"model"`, `"temperature"`, `"max_tokens"`, plus `"min"`/`"max"` for numeric targets) follow the same retry/validation rules as `llm.ask`; temperature here recalibrates the returned distribution.
+- `Calibrated[T]` fields: `value: T`, `confidence: f64`, `probs: map[str, f64]`, `logits: list[f64]`, `temperature: f64`. Methods: `.is_confident(threshold: f64) -> bool`, `.entropy() -> f64`, `.with_temperature(t: f64) -> Calibrated[T]`, `.top_k(k: i64) -> list[str]`.
+- Probability calibration helpers (`calibrate.*`, Interpreter/Bundler only, `E0501` under `--vm`/`--native`): `calibrate.softmax(logits, [temperature])`, `calibrate.temperature_scale(logits, labels, [lr, steps])`, `calibrate.ece(probs, labels, [bins])`, `calibrate.brier(probs, labels)`, `calibrate.nll(probs, labels)`, `calibrate.ordinal_probs(threshold_logits)`, `calibrate.rlcd_contrast(pos_logits, neg_logits, [alpha, temperature])`. Pure-`.mr` wrappers live in `packages/rlcd`.
+
 ```text
 schema Answer {
     text: str

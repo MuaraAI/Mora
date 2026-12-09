@@ -1930,6 +1930,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         _ if matches!(
                             ns.as_str(),
                             "llm"
+                                | "calibrate"
                                 | "http"
                                 | "toml"
                                 | "yaml"

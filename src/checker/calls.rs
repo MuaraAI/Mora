@@ -627,6 +627,79 @@ impl<'a> Checker<'a> {
                     }
                     return Some(Type::Bool);
                 }
+                (Type::Calibrated(_), "is_confident") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.is_confident(threshold)' membutuhkan 1 argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(
+                        &args[0],
+                        &Type::F64,
+                        "argumen '.is_confident()'",
+                        ctx,
+                    );
+                    return Some(Type::Bool);
+                }
+                (Type::Calibrated(_), "entropy") => {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.entropy()' tidak menerima argumen, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    return Some(Type::F64);
+                }
+                (Type::Calibrated(inner), "with_temperature") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.with_temperature(T)' membutuhkan 1 argumen f64, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(
+                        &args[0],
+                        &Type::F64,
+                        "argumen '.with_temperature()'",
+                        ctx,
+                    );
+                    return Some(Type::Calibrated(inner));
+                }
+                (Type::Calibrated(_), "top_k") => {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::E0311_INVALID_CALL,
+                            span,
+                            format!(
+                                "method '.top_k(k)' membutuhkan 1 argumen i64, ditemukan {}",
+                                args.len()
+                            ),
+                            None,
+                        );
+                        return None;
+                    }
+                    self.expect_arg_type(&args[0], &Type::I64, "argumen '.top_k()'", ctx);
+                    return Some(Type::List(Box::new(Type::Str)));
+                }
                 (Type::UnixListener, "accept") => {
                     if args.len() > 1 {
                         self.error(

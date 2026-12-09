@@ -909,6 +909,27 @@ pub(super) fn eval_field_access(
             )
             .with_span(span)),
         },
+        Value::Calibrated(c) => match field {
+            "value" => Ok(c.value.clone()),
+            "confidence" => Ok(Value::F64(c.confidence)),
+            "temperature" => Ok(Value::F64(c.temperature)),
+            "probs" => {
+                let mut map = BTreeMap::new();
+                for (k, v) in &c.probs {
+                    map.insert(MapKey::Str(k.clone()), Value::F64(*v));
+                }
+                Ok(Value::Map(Rc::new(map)))
+            }
+            "logits" => {
+                let list = c.logits.iter().map(|&l| Value::F64(l)).collect();
+                Ok(Value::List(Rc::new(list)))
+            }
+            _ => Err(RuntimeError::new(
+                "runtime",
+                format!("field Calibrated '{}' tidak dikenal", field),
+            )
+            .with_span(span)),
+        },
         Value::Tensor(t) => {
             if field == "shape" {
                 let dims = t.shape.iter().map(|&d| Value::Int(d as i64)).collect();

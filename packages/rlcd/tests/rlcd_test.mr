@@ -1,0 +1,21 @@
+import "../src/rlcd.mr"
+test "evaluate_calibration lowers NLL on overconfident logits" {
+    let logits: list[list[f64]] = [[10.0, 0.0], [10.0, 0.0], [10.0, 0.0], [10.0, 0.0], [10.0, 0.0]]
+    let labels = [0, 0, 0, 0, 1]
+    let report = evaluate_calibration(logits, labels, 5)
+    assert(report.temperature > 1.5)
+    assert(report.ece >= 0.0)
+    assert(report.brier > 0.0)
+    assert(report.nll > 0.0)
+}
+
+test "ordinal_expected_score matches ordinal probs expectation" {
+    let score = ordinal_expected_score([-1.0, 1.0])
+    assert(score > 0.9999 && score < 1.0001)
+}
+
+test "contrastive_probs shifts mass toward the less-penalized class" {
+    let probs = contrastive_probs([2.0, 1.0], [1.5, -1.0], 0.5, 1.0)
+    assert_eq(len(probs), 2)
+    assert(probs[1] > probs[0])
+}

@@ -1051,6 +1051,17 @@ impl<'a> Parser<'a> {
                 let close = self.expect_kind(TokenKind::RBracket, "']' menutup Mutex[...]", true)?;
                 Some(TypeAnn::Mutex(Box::new(inner), span.merge(close.span)))
             }
+            "Calibrated" => {
+                self.expect_kind(TokenKind::LBracket, "'[' setelah 'Calibrated'", false)?;
+                let inner = self.parse_type_ann()?;
+                self.skip_newlines();
+                let close =
+                    self.expect_kind(TokenKind::RBracket, "']' menutup Calibrated[...]", true)?;
+                Some(TypeAnn::Calibrated(
+                    Box::new(inner),
+                    span.merge(close.span),
+                ))
+            }
             "Option" => {
                 self.expect_kind(TokenKind::LBracket, "'[' setelah 'Option'", false)?;
                 let inner = self.parse_type_ann()?;

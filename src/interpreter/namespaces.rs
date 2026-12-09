@@ -2944,6 +2944,7 @@ pub(super) fn call_namespace_sync(
                     .map_err(|e| e.with_span(span)),
             )
         }
+        ("calibrate", method) => Some(call_calibrate_sync(method, args, span)),
         _ => None,
     }
 }
@@ -3048,6 +3049,79 @@ pub(super) async fn call_namespace_eval(
                 .map(|(k, v)| (MapKey::Str(k), Value::Str(Rc::new(v))))
                 .collect();
             Ok(Value::Map(Rc::new(out)))
+        }
+        ("llm", "decide") => {
+            let Value::Str(prompt) = &args[0] else {
+                return Err(RuntimeError::new("llm", "prompt llm.decide harus str").with_span(span));
+            };
+            let Some(target_ty) = type_arg.as_ref() else {
+                return Err(
+                    RuntimeError::new("llm", "target tipe llm.decide tidak ditemukan").with_span(span),
+                );
+            };
+            let options = if args.len() >= 2 {
+                Some(parse_str_map_arg(&args[1], "options", span)?)
+            } else {
+                None
+            };
+            shared
+                .client
+                .llm_decide(
+                    prompt,
+                    target_ty,
+                    options.as_ref(),
+                    &shared.schemas,
+                    &shared.enums,
+                )
+                .await
+                .map_err(|e| e.with_span(span))
+        }
+        ("llm", "decide_many") => {
+            let Value::Str(context) = &args[0] else {
+                return Err(
+                    RuntimeError::new("llm", "context llm.decide_many harus str").with_span(span),
+                );
+            };
+            let Value::List(q_vals) = &args[1] else {
+                return Err(
+                    RuntimeError::new("llm", "questions llm.decide_many harus list[str]")
+                        .with_span(span),
+                );
+            };
+            let mut questions = Vec::with_capacity(q_vals.len());
+            for q in q_vals.iter() {
+                let Value::Str(s) = q else {
+                    return Err(
+                        RuntimeError::new("llm", "elemen questions llm.decide_many harus str")
+                            .with_span(span),
+                    );
+                };
+                questions.push(s.as_str().to_string());
+            }
+            let Some(target_ty) = type_arg.as_ref() else {
+                return Err(RuntimeError::new(
+                    "llm",
+                    "target tipe llm.decide_many tidak ditemukan",
+                )
+                .with_span(span));
+            };
+            let options = if args.len() >= 3 {
+                Some(parse_str_map_arg(&args[2], "options", span)?)
+            } else {
+                None
+            };
+            shared
+                .client
+                .llm_decide_many(
+                    context,
+                    &questions,
+                    target_ty,
+                    options.as_ref(),
+                    &shared.schemas,
+                    &shared.enums,
+                )
+                .await
+                .map_err(|e| e.with_span(span))
         }
         ("http", "get") => {
             let Value::Str(url) = &args[0] else {
@@ -4523,5 +4597,176 @@ fn verify_jwt_hs256(token: &str, secret: &str) -> Value {
         return Value::Option(None);
     };
     Value::Option(Some(Box::new(Value::Str(Rc::new(pay_str)))))
+}
+
+fn call_calibrate_sync(method: &str, args: &[Value], span: Span) -> Result<Value, RuntimeError> {
+    match method {
+        "softmax" => {
+            let logits = parse_f64_list(&args[0], "logits", span)?;
+            let temp = if args.len() >= 2 {
+                parse_f64_val(&args[1], "temperature", span)?
+            } else {
+                1.0
+            };
+            crate::calibrate::softmax(&logits, temp)
+                .map(|v| Value::List(Rc::new(v.into_iter().map(Value::F64).collect())))
+                .map_err(|e| RuntimeError::new("calibrate", e).with_span(span))
+        }
+        "temperature_scale" => {
+            let logits_mat = parse_f64_matrix(&args[0], "logits", span)?;
+            let labels = parse_usize_list(&args[1], "labels", span)?;
+            let lr = if args.len() >= 3 {
+                parse_f64_val(&args[2], "lr", span)?
+            } else {
+                0.5
+            };
+            let steps = if args.len() >= 4 {
+                match args[3] {
+                    Value::Int(n) if n > 0 => n as usize,
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "calibrate",
+                            "steps harus bilangan bulat > 0",
+                        )
+                        .with_span(span));
+                    }
+                }
+            } else {
+                80
+            };
+            crate::calibrate::fit_temperature(&logits_mat, &labels, lr, steps)
+                .map(Value::F64)
+                .map_err(|e| RuntimeError::new("calibrate", e).with_span(span))
+        }
+        "ece" => {
+            let probs_mat = parse_f64_matrix(&args[0], "probs", span)?;
+            let labels = parse_usize_list(&args[1], "labels", span)?;
+            let bins = if args.len() >= 3 {
+                match args[2] {
+                    Value::Int(n) if n > 0 => n as usize,
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "calibrate",
+                            "bins harus bilangan bulat > 0",
+                        )
+                        .with_span(span));
+                    }
+                }
+            } else {
+                10
+            };
+            crate::calibrate::expected_calibration_error(&probs_mat, &labels, bins)
+                .map(Value::F64)
+                .map_err(|e| RuntimeError::new("calibrate", e).with_span(span))
+        }
+        "brier" => {
+            let probs_mat = parse_f64_matrix(&args[0], "probs", span)?;
+            let labels = parse_usize_list(&args[1], "labels", span)?;
+            crate::calibrate::brier_score(&probs_mat, &labels)
+                .map(Value::F64)
+                .map_err(|e| RuntimeError::new("calibrate", e).with_span(span))
+        }
+        "nll" => {
+            let probs_mat = parse_f64_matrix(&args[0], "probs", span)?;
+            let labels = parse_usize_list(&args[1], "labels", span)?;
+            crate::calibrate::nll_loss(&probs_mat, &labels)
+                .map(Value::F64)
+                .map_err(|e| RuntimeError::new("calibrate", e).with_span(span))
+        }
+        "ordinal_probs" => {
+            let logits = parse_f64_list(&args[0], "threshold_logits", span)?;
+            crate::calibrate::ordinal_probs(&logits)
+                .map(|v| Value::List(Rc::new(v.into_iter().map(Value::F64).collect())))
+                .map_err(|e| RuntimeError::new("calibrate", e).with_span(span))
+        }
+        "rlcd_contrast" => {
+            let pos = parse_f64_list(&args[0], "pos_logits", span)?;
+            let neg = parse_f64_list(&args[1], "neg_logits", span)?;
+            let alpha = if args.len() >= 3 {
+                parse_f64_val(&args[2], "alpha", span)?
+            } else {
+                0.5
+            };
+            let temp = if args.len() >= 4 {
+                parse_f64_val(&args[3], "temperature", span)?
+            } else {
+                1.0
+            };
+            crate::calibrate::rlcd_contrast(&pos, &neg, alpha, temp)
+                .map(|v| Value::List(Rc::new(v.into_iter().map(Value::F64).collect())))
+                .map_err(|e| RuntimeError::new("calibrate", e).with_span(span))
+        }
+        other => Err(RuntimeError::new(
+            "calibrate",
+            format!("fungsi calibrate.{} tidak dikenal", other),
+        )
+        .with_span(span)),
+    }
+}
+
+fn parse_f64_val(val: &Value, name: &str, span: Span) -> Result<f64, RuntimeError> {
+    match val {
+        Value::F64(v) => Ok(*v),
+        Value::Float(v, _) => Ok(*v as f64),
+        Value::Int(v) => Ok(*v as f64),
+        _ => Err(
+            RuntimeError::new("calibrate", format!("argumen '{}' harus bertipe f64", name))
+                .with_span(span),
+        ),
+    }
+}
+
+fn parse_f64_list(val: &Value, name: &str, span: Span) -> Result<Vec<f64>, RuntimeError> {
+    let Value::List(items) = val else {
+        return Err(RuntimeError::new(
+            "calibrate",
+            format!("argumen '{}' harus bertipe list[f64]", name),
+        )
+        .with_span(span));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items.iter() {
+        out.push(parse_f64_val(item, name, span)?);
+    }
+    Ok(out)
+}
+
+fn parse_f64_matrix(val: &Value, name: &str, span: Span) -> Result<Vec<Vec<f64>>, RuntimeError> {
+    let Value::List(rows) = val else {
+        return Err(RuntimeError::new(
+            "calibrate",
+            format!("argumen '{}' harus bertipe list[list[f64]]", name),
+        )
+        .with_span(span));
+    };
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows.iter() {
+        out.push(parse_f64_list(row, name, span)?);
+    }
+    Ok(out)
+}
+
+fn parse_usize_list(val: &Value, name: &str, span: Span) -> Result<Vec<usize>, RuntimeError> {
+    let Value::List(items) = val else {
+        return Err(RuntimeError::new(
+            "calibrate",
+            format!("argumen '{}' harus bertipe list[i64]", name),
+        )
+        .with_span(span));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items.iter() {
+        match item {
+            Value::Int(n) if *n >= 0 => out.push(*n as usize),
+            _ => {
+                return Err(RuntimeError::new(
+                    "calibrate",
+                    format!("elemen '{}' harus i64 >= 0", name),
+                )
+                .with_span(span));
+            }
+        }
+    }
+    Ok(out)
 }
 

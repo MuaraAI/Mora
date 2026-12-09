@@ -23,7 +23,7 @@ Ketiga mode eksekusi memakai parser, resolver `import`, dan static shape checker
 | `extern fn` + `--link` & ekspor C ABI (`--shared --emit-header`) | Tidak | Tidak | Ya |
 | C99 bare-metal freestanding (`--freestanding` / `--emit-c --freestanding`) | Tidak | Tidak | Ya (`-ffreestanding -nostdlib`, arena statis 64 KiB, `mora_kernel_main`) |
 | `gguf.save`, `gguf.set_meta`, `gguf.tensors`, `time.*`, `db.*`, `mcp.*` | Ya | `E0501` | `E0501` |
-| `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `llm.*`, `http.*`, `toml.parse`, `json.*` non-literal, `py.*`, `spawn`/`join`, `try`/`catch` | Ya | `E0501` | `E0501` |
+| `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `llm.*` (termasuk `llm.decide`/`llm.decide_many`/`Calibrated[T]`), `calibrate.*`, `http.*`, `toml.parse`, `json.*` non-literal, `py.*`, `spawn`/`join`, `try`/`catch` | Ya | `E0501` | `E0501` |
 | Hybrid offload (`mora run --hybrid` / `mora build --hybrid`) | Interpreter + worker C99 IPC tersemat (`MORA_HYBRID=0` opt-out) | Tidak | Ya (offload otomatis untuk fungsi tensor murni) |
 
 ---

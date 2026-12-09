@@ -94,11 +94,12 @@ pub(super) async fn eval_spawn_call(
                 let mut type_arg = None;
                 for (i, a) in args.iter().enumerate() {
                     let is_type_arg = (i == 1
-                        && ((ns_s == "llm" && method_s == "ask")
+                        && ((ns_s == "llm" && (method_s == "ask" || method_s == "decide"))
                             || (ns_s == "json" && method_s == "parse")
                             || (ns_s == "toml" && method_s == "parse")
                             || (ns_s == "yaml" && method_s == "parse")
                             || (ns_s == "http" && method_s == "get_json")))
+                        || (ns_s == "llm" && method_s == "decide_many" && i == 2)
                         || (ns_s == "db" && method_s == "query" && i == 2)
                         || (ns_s == "db" && method_s == "query_params" && i == 3)
                         || (ns_s == "py" && method_s == "eval" && i == 1)
@@ -403,11 +404,12 @@ pub(super) async fn eval_call(
                 let mut type_arg = None;
                 for (i, a) in args.iter().enumerate() {
                     let is_type_arg = (i == 1
-                        && ((ns == "llm" && field == "ask")
+                        && ((ns == "llm" && (field == "ask" || field == "decide"))
                             || (ns == "json" && field == "parse")
                             || (ns == "toml" && field == "parse")
                             || (ns == "yaml" && field == "parse")
                             || (ns == "http" && field == "get_json")))
+                        || (ns == "llm" && field == "decide_many" && i == 2)
                         || (ns == "db" && field == "query" && i == 2)
                         || (ns == "db" && field == "query_params" && i == 3)
                         || (ns == "py" && field == "eval" && i == 1)
@@ -617,6 +619,77 @@ pub(super) async fn eval_call(
                     return Err(RuntimeError::new("sync", "method '.try_lock()' hanya untuk Mutex[T]").with_span(span));
                 };
                 return Ok(Value::Bool(mutex_try_lock(&mu)));
+            }
+            "is_confident" => {
+                let Value::Calibrated(c) = obj_val else {
+                    return Err(RuntimeError::new("calibrate", "method '.is_confident()' hanya untuk Calibrated[T]").with_span(span));
+                };
+                let thresh_val = eval_expr(shared, &args[0], env).await?;
+                let thresh = match thresh_val {
+                    Value::F64(v) => v,
+                    Value::Float(v, _) => v as f64,
+                    Value::Int(v) => v as f64,
+                    _ => return Err(RuntimeError::new("calibrate", "threshold .is_confident() harus f64").with_span(span)),
+                };
+                return Ok(Value::Bool(c.confidence >= thresh));
+            }
+            "entropy" => {
+                let Value::Calibrated(c) = obj_val else {
+                    return Err(RuntimeError::new("calibrate", "method '.entropy()' hanya untuk Calibrated[T]").with_span(span));
+                };
+                let ps: Vec<f64> = c.probs.iter().map(|(_, p)| *p).collect();
+                return Ok(Value::F64(crate::calibrate::shannon_entropy(&ps)));
+            }
+            "with_temperature" => {
+                let Value::Calibrated(c) = obj_val else {
+                    return Err(RuntimeError::new("calibrate", "method '.with_temperature()' hanya untuk Calibrated[T]").with_span(span));
+                };
+                let temp_val = eval_expr(shared, &args[0], env).await?;
+                let temp = match temp_val {
+                    Value::F64(v) => v,
+                    Value::Float(v, _) => v as f64,
+                    Value::Int(v) => v as f64,
+                    _ => return Err(RuntimeError::new("calibrate", "temperature harus f64").with_span(span)),
+                };
+                if c.logits.is_empty() {
+                    return Err(RuntimeError::new("calibrate", "Calibrated tidak memiliki logits untuk re-kalibrasi").with_span(span));
+                }
+                let scaled = crate::calibrate::softmax(&c.logits, temp)
+                    .map_err(|e| RuntimeError::new("calibrate", e).with_span(span))?;
+                let mut new_probs = Vec::with_capacity(c.probs.len());
+                for (i, (lbl, _)) in c.probs.iter().enumerate() {
+                    let p = scaled.get(i).copied().unwrap_or(0.0);
+                    new_probs.push((lbl.clone(), p));
+                }
+                let best_conf = new_probs
+                    .iter()
+                    .map(|(_, p)| *p)
+                    .fold(0.0_f64, f64::max);
+                return Ok(Value::Calibrated(Rc::new(crate::value::CalibratedValue {
+                    value: c.value.clone(),
+                    confidence: best_conf,
+                    probs: new_probs,
+                    logits: c.logits.clone(),
+                    temperature: temp,
+                })));
+            }
+            "top_k" => {
+                let Value::Calibrated(c) = obj_val else {
+                    return Err(RuntimeError::new("calibrate", "method '.top_k()' hanya untuk Calibrated[T]").with_span(span));
+                };
+                let k_val = eval_expr(shared, &args[0], env).await?;
+                let k = match k_val {
+                    Value::Int(n) => n.max(0) as usize,
+                    _ => return Err(RuntimeError::new("calibrate", "argumen .top_k() harus i64").with_span(span)),
+                };
+                let mut sorted = c.probs.clone();
+                sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                let out: Vec<Value> = sorted
+                    .into_iter()
+                    .take(k)
+                    .map(|(lbl, _)| Value::Str(Rc::new(lbl)))
+                    .collect();
+                return Ok(Value::List(Rc::new(out)));
             }
             "has" => {
                 let key_val = eval_expr(shared, &args[0], env).await?;

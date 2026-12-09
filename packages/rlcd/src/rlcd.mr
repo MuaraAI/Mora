@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/rlcd: helpers kalibrasi probabilitas untuk keputusan
+// System One / Calibrated[T] (temperature scaling, ECE/Brier/NLL,
+// ordinal head, RLCD contrastive decoding). Berjalan di Interpreter
+// dan bundler `mora build`; `--vm`/`--native` menolaknya dengan E0501.
+schema Choice {
+    choice: str
+    confidence: f64
+}
+
+schema Score {
+    score: f64
+    confidence: f64
+}
+
+schema BoolDecision {
+    value: bool
+    confidence: f64
+}
+
+schema CalibrationReport {
+    ece: f64
+    brier: f64
+    nll: f64
+    temperature: f64
+}
+
+fn evaluate_calibration(logits: list[list[f64]], labels: list[i64], bins: i64) -> CalibrationReport {
+    let temp = calibrate.temperature_scale(logits, labels, 0.5, 80)
+    var scaled_probs: list[list[f64]] = []
+    for row in logits {
+        scaled_probs.push(calibrate.softmax(row, temp))
+    }
+    return CalibrationReport {
+        ece: calibrate.ece(scaled_probs, labels, bins),
+        brier: calibrate.brier(scaled_probs, labels),
+        nll: calibrate.nll(scaled_probs, labels),
+        temperature: temp
+    }
+}
+
+fn ordinal_expected_score(threshold_logits: list[f64]) -> f64 {
+    let probs = calibrate.ordinal_probs(threshold_logits)
+    var total: f64 = 0.0
+    var idx = 0
+    for p in probs {
+        total = total + f64(idx) * p
+        idx = idx + 1
+    }
+    return total
+}
+
+fn contrastive_probs(pos_logits: list[f64], neg_logits: list[f64], alpha: f64, temperature: f64) -> list[f64] {
+    return calibrate.rlcd_contrast(pos_logits, neg_logits, alpha, temperature)
+}
