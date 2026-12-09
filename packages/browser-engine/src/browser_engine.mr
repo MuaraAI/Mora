@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/browser-engine: lightweight embeddable browser pipeline in pure Mora.
+// HTML5 parse (packages/html) -> inline CSS cascade -> flexbox layout (packages/ui-layout)
+// -> display list (paint commands) + hit-testing + <script> extraction for packages/quickjs.
+import "../../html/src/html.mr"
+import "../../ui-layout/src/ui_layout.mr"
+schema RenderBox {
+    node_id: i64
+    tag: str
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    bg: str
+    color: str
+    text: str
+}
+
+schema PaintCmd {
+    kind: str
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    color: str
+    text: str
+}
+
+fn css_parse_decls(raw: str) -> map[str, str] {
+    var out: map[str, str] = {}
+    for part in str.split(raw, ";") {
+        let colon = html_find_substr(part, ":", 0)
+        if colon > 0 {
+            let k = str.lower(str.trim(str.slice(part, 0, colon)))
+            let v = str.trim(str.slice(part, colon + 1, part.len()))
+            if k.len() > 0 {
+                out[k] = v
+            }
+        }
+    }
+    return out
+}
+
+fn css_px(v: str) -> f32 {
+    var s = str.trim(v)
+    if str.ends_with(s, "px") {
+        s = str.slice(s, 0, s.len() - 2)
+    }
+    if s.len() == 0 {
+        return 0.0
+    }
+    return float(int(s))
+}
+
+fn css_pct(v: str) -> f32 {
+    let s = str.trim(v)
+    if str.ends_with(s, "%") {
+        return float(int(str.slice(s, 0, s.len() - 1)))
+    }
+    return 0.0
+}
+
+fn css_style_to_layout(d: map[str, str]) -> LayoutStyle {
+    var direction = "column"
+    if d.has("flex-direction") {
+        direction = d.get("flex-direction", "column")
+    }
+    var width_px = 0.0
+    var width_pct = 0.0
+    if d.has("width") {
+        let raw = d.get("width", "")
+        if str.ends_with(raw, "%") {
+            width_pct = css_pct(raw)
+        } else {
+            width_px = css_px(raw)
+        }
+    }
+    var height_px = 0.0
+    var height_pct = 0.0
+    if d.has("height") {
+        let raw = d.get("height", "")
+        if str.ends_with(raw, "%") {
+            height_pct = css_pct(raw)
+        } else {
+            height_px = css_px(raw)
+        }
+    }
+    var grow = 0.0
+    if d.has("flex-grow") {
+        grow = css_px(d.get("flex-grow", "0"))
+    }
+    var padding = 0.0
+    if d.has("padding") {
+        padding = css_px(d.get("padding", "0"))
+    }
+    var gap = 0.0
+    if d.has("gap") {
+        gap = css_px(d.get("gap", "0"))
+    }
+    var align = "stretch"
+    if d.has("align-items") {
+        align = d.get("align-items", "stretch")
+    }
+    return LayoutStyle {
+        direction: direction,
+        width_px: width_px,
+        height_px: height_px,
+        width_pct: width_pct,
+        height_pct: height_pct,
+        flex_grow: grow,
+        padding: padding,
+        gap: gap,
+        align: align,
+    }
+}
+
+fn node_decls(doc: HtmlDoc, node_id: i64) -> map[str, str] {
+    let nd = doc.nodes[node_id]
+    if nd.attrs.has("style") {
+        return css_parse_decls(nd.attrs.get("style", ""))
+    }
+    let empty: map[str, str] = {}
+    return empty
+}
+
+fn is_layout_element(nd: HtmlNode) -> bool {
+    if nd.is_text {
+        return false
+    }
+    return nd.tag != "script" && nd.tag != "style" && nd.tag != "head" && nd.tag != "title" && nd.tag != "meta" && nd.tag != "link"
+}
+
+fn direct_text(doc: HtmlDoc, node_id: i64) -> str {
+    var parts: list[str] = []
+    for cid in doc.nodes[node_id].children {
+        let c = doc.nodes[cid]
+        if c.is_text {
+            parts.push(str.trim(c.text))
+        }
+    }
+    return str.trim(str.join(parts, " "))
+}
+
+fn make_render_box(doc: HtmlDoc, node_id: i64, x: f32, y: f32, w: f32, h: f32) -> RenderBox {
+    let d = node_decls(doc, node_id)
+    var bg = ""
+    if d.has("background") {
+        bg = d.get("background", "")
+    } else if d.has("background-color") {
+        bg = d.get("background-color", "")
+    }
+    var color = "#000000"
+    if d.has("color") {
+        color = d.get("color", "#000000")
+    }
+    return RenderBox {
+        node_id: node_id,
+        tag: doc.nodes[node_id].tag,
+        x: x,
+        y: y,
+        w: w,
+        h: h,
+        bg: bg,
+        color: color,
+        text: direct_text(doc, node_id),
+    }
+}
+
+// Lay out `node_id` children inside the absolute rectangle (x, y, w, h); returns a flat paint-ordered box list.
+fn layout_children(doc: HtmlDoc, node_id: i64, x: f32, y: f32, w: f32, h: f32) -> list[RenderBox] {
+    var out: list[RenderBox] = []
+    var kids: list[i64] = []
+    for cid in doc.nodes[node_id].children {
+        if is_layout_element(doc.nodes[cid]) {
+            kids.push(cid)
+        }
+    }
+    if kids.len() == 0 {
+        return out
+    }
+    var styles: list[LayoutStyle] = []
+    var ids: list[str] = []
+    for cid in kids {
+        styles.push(css_style_to_layout(node_decls(doc, cid)))
+        ids.push(str(cid))
+    }
+    let parent = css_style_to_layout(node_decls(doc, node_id))
+    let boxes = compute_flex(w, h, parent, styles, ids)
+    var i = 0
+    while i < boxes.len() {
+        let b = boxes[i]
+        let cid = kids[i]
+        let ax = x + b.x
+        let ay = y + b.y
+        out.push(make_render_box(doc, cid, ax, ay, b.w, b.h))
+        let sub = layout_children(doc, cid, ax, ay, b.w, b.h)
+        for s in sub {
+            out.push(s)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn render_html(src: str, viewport_w: f32, viewport_h: f32) -> list[RenderBox] {
+    let doc = html_parse(src)
+    var root_id = 0
+    let body = doc.select_first("body")
+    if body.is_some() {
+        root_id = body.unwrap_or(0)
+    }
+    var out: list[RenderBox] = []
+    out.push(make_render_box(doc, root_id, 0.0, 0.0, viewport_w, viewport_h))
+    let sub = layout_children(doc, root_id, 0.0, 0.0, viewport_w, viewport_h)
+    for s in sub {
+        out.push(s)
+    }
+    return out
+}
+
+fn build_display_list(boxes: list[RenderBox]) -> list[PaintCmd] {
+    var out: list[PaintCmd] = []
+    for b in boxes {
+        if b.bg.len() > 0 {
+            out.push(PaintCmd { kind: "rect", x: b.x, y: b.y, w: b.w, h: b.h, color: b.bg, text: "" })
+        }
+        if b.text.len() > 0 {
+            out.push(PaintCmd { kind: "text", x: b.x, y: b.y, w: b.w, h: b.h, color: b.color, text: b.text })
+        }
+    }
+    return out
+}
+
+// Returns the node id of the top-most (last painted) box under the point, or -1.
+fn hit_test(boxes: list[RenderBox], px: f32, py: f32) -> i64 {
+    var hit = -1
+    for b in boxes {
+        if px >= b.x && px < b.x + b.w && py >= b.y && py < b.y + b.h {
+            hit = b.node_id
+        }
+    }
+    return hit
+}
+
+fn extract_scripts(src: str) -> list[str] {
+    let doc = html_parse(src)
+    var out: list[str] = []
+    for id in doc.select("script") {
+        out.push(doc.text_content(id))
+    }
+    return out
+}
