@@ -2068,6 +2068,53 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[0], &Type::Str, "addr 'net.udp_bind'", ctx);
                 Some(Type::UdpSocket)
             }
+            ("net", "dns_lookup") => {
+                if args.is_empty() || args.len() > 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'net.dns_lookup' membutuhkan 1 atau 2 argumen (host: str, [rtype: str]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "host 'net.dns_lookup'", ctx);
+                if args.len() == 2 {
+                    self.expect_arg_type(&args[1], &Type::Str, "rtype 'net.dns_lookup'", ctx);
+                }
+                Some(Type::List(Box::new(Type::Str)))
+            }
+            ("net", "tls_connect") => {
+                if args.len() < 2 || args.len() > 4 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'net.tls_connect' membutuhkan 2 sampai 4 argumen (host: str, port: i64, [sni: str], [alpn: list[str]]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "host 'net.tls_connect'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "port 'net.tls_connect'", ctx);
+                if args.len() >= 3 {
+                    self.expect_arg_type(&args[2], &Type::Str, "sni 'net.tls_connect'", ctx);
+                }
+                if args.len() == 4 {
+                    self.expect_arg_type(
+                        &args[3],
+                        &Type::List(Box::new(Type::Str)),
+                        "alpn 'net.tls_connect'",
+                        ctx,
+                    );
+                }
+                Some(Type::Map(Box::new(Type::Str), Box::new(Type::Str)))
+            }
             ("ws", "listen") => {
                 if args.len() != 1 {
                     self.error(
@@ -3014,6 +3061,60 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[0], &Type::Str, "pattern 'regex.captures'", ctx);
                 self.expect_arg_type(&args[1], &Type::Str, "text 'regex.captures'", ctx);
                 Some(Type::Option(Box::new(Type::List(Box::new(Type::Str)))))
+            }
+            ("url", "parse") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'url.parse' membutuhkan 1 argumen (raw: str), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "raw 'url.parse'", ctx);
+                Some(Type::Map(Box::new(Type::Str), Box::new(Type::Str)))
+            }
+            ("url", "encode" | "decode") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'url.{}' membutuhkan 1 argumen (s: str), ditemukan {}",
+                            method,
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "s 'url'", ctx);
+                Some(Type::Str)
+            }
+            ("url", "build_query") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'url.build_query' membutuhkan 1 argumen (params: map[str, str]), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(
+                    &args[0],
+                    &Type::Map(Box::new(Type::Str), Box::new(Type::Str)),
+                    "params 'url.build_query'",
+                    ctx,
+                );
+                Some(Type::Str)
             }
             ("gzip", "compress" | "decompress") => {
                 if args.len() != 1 {

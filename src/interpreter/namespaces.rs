@@ -133,6 +133,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
             )
             | ("crypto", "sha256" | "keccak256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "aes_cbc_encrypt" | "aes_cbc_decrypt" | "hkdf_sha256" | "pbkdf2_sha256" | "scrypt" | "argon2id" | "p256_keypair" | "p256_sign" | "p256_verify" | "p256_ecdh" | "x25519_keypair" | "x25519_dh" | "ct_eq" | "random_hex" | "uuid4")
             | ("regex", "is_match" | "match" | "find" | "find_all" | "replace" | "captures")
+            | ("url", "parse" | "encode" | "decode" | "build_query")
             | ("gzip", "compress" | "decompress")
             | ("zip", "create" | "extract" | "list")
             | ("ffi", "null" | "is_null" | "to_int" | "from_int" | "dlopen" | "dlsym" | "dlclose" | "bytes_ptr" | "bytes_from_ptr" | "alloc" | "free" | "read_i64" | "write_i64" | "read_f32" | "write_f32" | "read_u32" | "write_u32" | "read_u8" | "write_u8" | "read_ptr" | "write_ptr" | "callback")
@@ -2392,6 +2393,59 @@ pub(super) fn call_namespace_sync(
                     .map_err(|e| RuntimeError::new("regex", e).with_span(span)),
             )
         }
+        ("url", "parse") => {
+            let Value::Str(raw) = &args[0] else {
+                return Some(Err(RuntimeError::new("url", "argumen url.parse harus str").with_span(span)));
+            };
+            Some(
+                crate::net_recon::url_parse(raw.as_str())
+                    .map(|parsed| {
+                        let mut m = BTreeMap::new();
+                        for (k, v) in parsed {
+                            m.insert(MapKey::Str(k), Value::Str(Rc::new(v)));
+                        }
+                        Value::Map(Rc::new(m))
+                    })
+                    .map_err(|e| RuntimeError::new("url", e).with_span(span)),
+            )
+        }
+        ("url", "encode") => {
+            let Value::Str(raw) = &args[0] else {
+                return Some(Err(RuntimeError::new("url", "argumen url.encode harus str").with_span(span)));
+            };
+            Some(Ok(Value::Str(Rc::new(crate::net_recon::url_encode(raw.as_str())))))
+        }
+        ("url", "decode") => {
+            let Value::Str(raw) = &args[0] else {
+                return Some(Err(RuntimeError::new("url", "argumen url.decode harus str").with_span(span)));
+            };
+            Some(
+                crate::net_recon::url_decode(raw.as_str())
+                    .map(|s| Value::Str(Rc::new(s)))
+                    .map_err(|e| RuntimeError::new("url", e).with_span(span)),
+            )
+        }
+        ("url", "build_query") => {
+            let Value::Map(m) = &args[0] else {
+                return Some(Err(RuntimeError::new(
+                    "url",
+                    "argumen url.build_query harus map[str, str]",
+                )
+                .with_span(span)));
+            };
+            let mut params = BTreeMap::new();
+            for (k, v) in m.iter() {
+                let (MapKey::Str(ks), Value::Str(vs)) = (k, v) else {
+                    return Some(Err(RuntimeError::new(
+                        "url",
+                        "entri url.build_query harus (str, str)",
+                    )
+                    .with_span(span)));
+                };
+                params.insert(ks.clone(), vs.as_ref().clone());
+            }
+            Some(Ok(Value::Str(Rc::new(crate::net_recon::url_build_query(&params)))))
+        }
         ("gzip", "compress") => {
             let Value::Bytes(data) = &args[0] else {
                 return Some(Err(RuntimeError::new("gzip", "argumen gzip.compress harus Bytes").with_span(span)));
@@ -3717,6 +3771,61 @@ pub(super) async fn call_namespace_eval(
                 last_peer: RefCell::new(String::new()),
                 socket: RefCell::new(Some(Rc::new(sock))),
             })))
+        }
+        ("net", "dns_lookup") => {
+            let Value::Str(host) = &args[0] else {
+                return Err(RuntimeError::new("net", "argumen host 'net.dns_lookup' harus str").with_span(span));
+            };
+            let rtype = if args.len() == 2 {
+                let Value::Str(rt) = &args[1] else {
+                    return Err(RuntimeError::new("net", "argumen rtype 'net.dns_lookup' harus str").with_span(span));
+                };
+                rt.as_str().to_string()
+            } else {
+                "A".to_string()
+            };
+            let records = crate::net_recon::dns_lookup(host.as_str(), &rtype)
+                .await
+                .map_err(|e| RuntimeError::new("net", e).with_span(span))?;
+            Ok(Value::List(Rc::new(
+                records.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
+            )))
+        }
+        ("net", "tls_connect") => {
+            let Value::Str(host) = &args[0] else {
+                return Err(RuntimeError::new("net", "argumen host 'net.tls_connect' harus str").with_span(span));
+            };
+            let Value::Int(port) = args[1] else {
+                return Err(RuntimeError::new("net", "argumen port 'net.tls_connect' harus i64").with_span(span));
+            };
+            let sni = if args.len() >= 3 {
+                let Value::Str(s) = &args[2] else {
+                    return Err(RuntimeError::new("net", "argumen sni 'net.tls_connect' harus str").with_span(span));
+                };
+                Some(s.as_str())
+            } else {
+                None
+            };
+            let mut alpn = Vec::new();
+            if args.len() == 4 {
+                let Value::List(xs) = &args[3] else {
+                    return Err(RuntimeError::new("net", "argumen alpn 'net.tls_connect' harus list[str]").with_span(span));
+                };
+                for item in xs.iter() {
+                    let Value::Str(s) = item else {
+                        return Err(RuntimeError::new("net", "elemen alpn 'net.tls_connect' harus str").with_span(span));
+                    };
+                    alpn.push(s.as_ref().clone());
+                }
+            }
+            let info = crate::net_recon::tls_connect_inspect(host.as_str(), port, sni, &alpn)
+                .await
+                .map_err(|e| RuntimeError::new("net", e).with_span(span))?;
+            let mut m = BTreeMap::new();
+            for (k, v) in info {
+                m.insert(MapKey::Str(k), Value::Str(Rc::new(v)));
+            }
+            Ok(Value::Map(Rc::new(m)))
         }
         ("ws", "listen") => {
             let Value::Str(addr) = &args[0] else {

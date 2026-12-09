@@ -2707,3 +2707,103 @@ fn main() {
         "hi 9routertrue|gateway-ok|hi 9router|llm|llm"
     );
 }
+
+#[test]
+fn p75_url_and_net_recon_e2e() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let handle = std::thread::spawn(move || {
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req = [0u8; 1024];
+            let _ = sock.read(&mut req);
+
+            // Synthetic TLS 1.2 ServerHello + ALPN ("h2") + 1 Certificate
+            let mut sh_body = Vec::new();
+            sh_body.extend_from_slice(&0x0303u16.to_be_bytes());
+            sh_body.extend_from_slice(&[0x22; 32]);
+            sh_body.push(0);
+            sh_body.extend_from_slice(&0xc02fu16.to_be_bytes());
+            sh_body.push(0);
+            sh_body.extend_from_slice(&9u16.to_be_bytes());
+            sh_body.extend_from_slice(&0x0010u16.to_be_bytes());
+            sh_body.extend_from_slice(&5u16.to_be_bytes());
+            sh_body.extend_from_slice(&3u16.to_be_bytes());
+            sh_body.push(2);
+            sh_body.extend_from_slice(b"h2");
+
+            let mut hs = Vec::new();
+            hs.push(0x02);
+            hs.push(0);
+            hs.push(0);
+            hs.push(sh_body.len() as u8);
+            hs.extend_from_slice(&sh_body);
+
+            hs.push(0x0b);
+            hs.push(0);
+            hs.push(0);
+            hs.push(8);
+            hs.extend_from_slice(&[0, 0, 5]);
+            hs.extend_from_slice(&[0, 0, 2]);
+            hs.extend_from_slice(&[0x30, 0x00]);
+
+            let mut rec = Vec::new();
+            rec.push(0x16);
+            rec.extend_from_slice(&0x0303u16.to_be_bytes());
+            rec.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+            rec.extend_from_slice(&hs);
+
+            let _ = sock.write_all(&rec);
+            let _ = sock.flush();
+        }
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("mora_p75_recon_{}", std::process::id()));
+    let _ = fs::create_dir_all(&tmp_dir);
+    let mr_path = tmp_dir.join("recon.mr");
+
+    let code = format!(
+        r#"fn main() {{
+    let u = url.parse("https://admin:pw@api.example.com:8443/v1/items?a=1&b=hello%20world#top")
+    let enc = url.encode("hi there/1")
+    let dec = url.decode(enc)
+    let qs = url.build_query({{ "k": "v 1", "z": "2" }})
+    var url_err = "none"
+    try {{
+        let _bad = url.parse("no-scheme")
+    }} catch e {{
+        url_err = e.kind
+    }}
+    let ips = net.dns_lookup("localhost", "A")
+    let tls = net.tls_connect("127.0.0.1", {port}, "example.com", ["h2", "http/1.1"])
+    print(u["scheme"] + "|" + u["host"] + "|" + u["port"] + "|" + u["path"] + "|" + dec + "|" + qs + "|" + url_err + "|" + ips[0] + "|" + tls["version"] + "|" + tls["alpn"] + "|" + tls["cert_count"] + "|" + tls["sni"])
+}}
+"#,
+        port = port
+    );
+    fs::write(&mr_path, code).unwrap();
+
+    let out = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr_path)
+        .output()
+        .unwrap();
+
+    let _ = handle.join();
+    let _ = fs::remove_dir_all(&tmp_dir);
+
+    assert!(
+        out.status.success(),
+        "p75 failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "https|api.example.com|8443|/v1/items|hi there/1|k=v%201&z=2|url|127.0.0.1|TLSv1.2|h2|1|example.com"
+    );
+}
+
