@@ -1,0 +1,4 @@
+[package]
+name = "mora-browser-engine"
+version = "0.1.0"
+entry = "src/browser_engine.mr"
