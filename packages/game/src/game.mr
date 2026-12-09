@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/game: Zero-GC 3D Math, FPS Camera, AABB Physics/Raycasting,
+// and VarInt-framed Multiplayer Netcode for Mora.
+
+schema Vec3 {
+    x: f32
+    y: f32
+    z: f32
+}
+
+schema Aabb {
+    min_x: f32
+    min_y: f32
+    min_z: f32
+    max_x: f32
+    max_y: f32
+    max_z: f32
+}
+
+schema Ray {
+    ox: f32
+    oy: f32
+    oz: f32
+    dx: f32
+    dy: f32
+    dz: f32
+}
+
+schema RayHit {
+    hit: bool
+    t: f32
+}
+
+schema FpsCamera {
+    x: f32
+    y: f32
+    z: f32
+    yaw: f32
+    pitch: f32
+}
+
+schema PlayerPosPacket {
+    entity_id: i64
+    x_mm: i64
+    y_mm: i64
+    z_mm: i64
+}
+
+fn vec3(x: f32, y: f32, z: f32) -> Vec3 {
+    return Vec3 { x: x, y: y, z: z }
+}
+
+fn vec3_add(a: Vec3, b: Vec3) -> Vec3 {
+    return Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+fn vec3_sub(a: Vec3, b: Vec3) -> Vec3 {
+    return Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+fn vec3_scale(a: Vec3, s: f32) -> Vec3 {
+    return Vec3 { x: a.x * s, y: a.y * s, z: a.z * s }
+}
+
+fn vec3_dot(a: Vec3, b: Vec3) -> f32 {
+    return a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+fn vec3_cross(a: Vec3, b: Vec3) -> Vec3 {
+    return Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x
+    }
+}
+
+fn vec3_len(a: Vec3) -> f32 {
+    return math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+}
+
+fn vec3_norm(a: Vec3) -> Vec3 {
+    let l = vec3_len(a)
+    if l <= 0.000001 {
+        return Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    }
+    return vec3_scale(a, 1.0 / l)
+}
+
+fn camera_forward(cam: FpsCamera) -> Vec3 {
+    let cp = math.cos(cam.pitch)
+    return Vec3 {
+        x: math.cos(cam.yaw) * cp,
+        y: math.sin(cam.pitch),
+        z: math.sin(cam.yaw) * cp
+    }
+}
+
+fn camera_right(cam: FpsCamera) -> Vec3 {
+    return vec3_norm(Vec3 {
+        x: -math.sin(cam.yaw),
+        y: 0.0,
+        z: math.cos(cam.yaw)
+    })
+}
+
+fn aabb_intersects(a: Aabb, b: Aabb) -> bool {
+    return a.min_x <= b.max_x && a.max_x >= b.min_x && a.min_y <= b.max_y && a.max_y >= b.min_y && a.min_z <= b.max_z && a.max_z >= b.min_z
+}
+
+fn ray_intersect_aabb(r: Ray, box_: Aabb) -> RayHit {
+    var tmin: f32 = 0.0
+    var tmax: f32 = 1000000.0
+
+    if math.abs(r.dx) < 0.000001 {
+        if r.ox < box_.min_x || r.ox > box_.max_x {
+            return RayHit { hit: false, t: 0.0 }
+        }
+    } else {
+        let inv = 1.0 / r.dx
+        var t1 = (box_.min_x - r.ox) * inv
+        var t2 = (box_.max_x - r.ox) * inv
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+        }
+        if t1 > tmin { tmin = t1 }
+        if t2 < tmax { tmax = t2 }
+        if tmin > tmax {
+            return RayHit { hit: false, t: 0.0 }
+        }
+    }
+
+    if math.abs(r.dy) < 0.000001 {
+        if r.oy < box_.min_y || r.oy > box_.max_y {
+            return RayHit { hit: false, t: 0.0 }
+        }
+    } else {
+        let inv = 1.0 / r.dy
+        var t1 = (box_.min_y - r.oy) * inv
+        var t2 = (box_.max_y - r.oy) * inv
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+        }
+        if t1 > tmin { tmin = t1 }
+        if t2 < tmax { tmax = t2 }
+        if tmin > tmax {
+            return RayHit { hit: false, t: 0.0 }
+        }
+    }
+
+    if math.abs(r.dz) < 0.000001 {
+        if r.oz < box_.min_z || r.oz > box_.max_z {
+            return RayHit { hit: false, t: 0.0 }
+        }
+    } else {
+        let inv = 1.0 / r.dz
+        var t1 = (box_.min_z - r.oz) * inv
+        var t2 = (box_.max_z - r.oz) * inv
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+        }
+        if t1 > tmin { tmin = t1 }
+        if t2 < tmax { tmax = t2 }
+        if tmin > tmax {
+            return RayHit { hit: false, t: 0.0 }
+        }
+    }
+
+    return RayHit { hit: true, t: tmin }
+}
+
+fn encode_player_pos_packet(p: PlayerPosPacket) -> Bytes {
+    let b0 = bytes.write_varint(p.entity_id)
+    let b1 = bytes.write_varint(p.x_mm)
+    let b2 = bytes.write_varint(p.y_mm)
+    let b3 = bytes.write_varint(p.z_mm)
+    return b0.concat(b1).concat(b2).concat(b3)
+}
+
+fn varint_encoded_len(v: i64) -> i64 {
+    return len(bytes.write_varint(v))
+}
+
+fn decode_player_pos_packet(buf: Bytes) -> PlayerPosPacket {
+    var off = 0
+    let eid = bytes.read_varint(buf, off)
+    off = off + varint_encoded_len(eid)
+    let xmm = bytes.read_varint(buf, off)
+    off = off + varint_encoded_len(xmm)
+    let ymm = bytes.read_varint(buf, off)
+    off = off + varint_encoded_len(ymm)
+    let zmm = bytes.read_varint(buf, off)
+    return PlayerPosPacket { entity_id: eid, x_mm: xmm, y_mm: ymm, z_mm: zmm }
+}
