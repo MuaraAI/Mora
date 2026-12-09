@@ -195,7 +195,9 @@ static void mora_ffi_dlclose(void *handle) {
     if uses_autograd {
         if gpu.is_enabled() {
             out.push_str(
-                &C99_AUTOGRAD_RUNTIME.replace("mora_matmul_tensor(", "mora_gpu_matmul_tensor("),
+                &C99_AUTOGRAD_RUNTIME
+                    .replace("mora_matmul_tensor(", "mora_gpu_matmul_tensor(")
+                    .replace("mora_broadcast_op(", "mora_gpu_broadcast_op("),
             );
         } else {
             out.push_str(C99_AUTOGRAD_RUNTIME);

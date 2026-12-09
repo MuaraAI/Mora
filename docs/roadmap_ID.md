@@ -199,8 +199,9 @@ Target gap yang teridentifikasi untuk membangun aplikasi kelas `agent-reach`, `t
 9. **Model System One & Keputusan Terkalibrasi Type-Safe (kelas `Jev` / `RLCD`) — Selesai:**
    - Primitif keputusan bertipe kelas satu (`llm.decide`, `llm.decide_many`, `Calibrated[T]` dengan field `value`/`confidence`/`probs`/`logits`/`temperature` dan method `.is_confident()`, `.entropy()`, `.with_temperature()`, `.top_k()`) yang memetakan `enum` unit-variant, `bool`, `f64`/`f32`/`i64`, dan target `schema` ke inferensi terkendala.
    - Modul kalibrasi probabilitas & RLCD (`calibrate.{softmax, temperature_scale, ece, brier, nll, ordinal_probs, rlcd_contrast}` di `src/calibrate.rs`, plus `packages/rlcd`) serta evaluasi banyak pertanyaan single-pass `llm.decide_many`; hanya Interpreter/Bundler (`E0501` di `--vm`/`--native`, `p76_`).
-10. **Paritas Training Transformer (`autograd.*` + `gguf.save` Native):**
-   - Operasi Transformer & embedding terdiferensialkan di Interpreter, Bundler, dan C99 Native AOT (`rmsnorm`, `embed` sparse row scatter-add, `causal_attention`, `concat`, `reshape`, `l2_norm`, `math.sqrt`) plus `gguf.save` (`f32`/`f16`/`bf16`/`q8_0`/`q4_0`) dan `gguf.set_meta` di Native AOT (`p78_`). Tersisa: tape autograd residen-GPU (`--gpu=cuda|vulkan|metal`) serta scheduler `AdamW` / cosine LR stateful bawaan.
+10. **Paritas Training Transformer (`autograd.*` + `gguf.save` Native + GPU Autograd):**
+   - Operasi Transformer & embedding terdiferensialkan di Interpreter, Bundler, dan C99 Native AOT (`rmsnorm`, `embed` sparse row scatter-add, `causal_attention`, `concat`, `reshape`, `l2_norm`, `math.sqrt`) plus `gguf.save` (`f32`/`f16`/`bf16`/`q8_0`/`q4_0`) dan `gguf.set_meta` di Native AOT (`p78_`).
+   - Forward & backward `autograd.*` terakselerasi GPU (`MatMul` forward/backward `dA`/`dB` dan operasi broadcast elementwise diarahkan ke `mora_gpu_matmul_tensor` / `mora_gpu_broadcast_op` pada `--gpu=vulkan|cuda|metal`, `p79_`). Tersisa: buffer GPU persisten antar-step tanpa round-trip CPU.
 
 ---
 
