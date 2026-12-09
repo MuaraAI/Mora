@@ -99,6 +99,51 @@ pub enum TapeOp {
         log_probs: Tensor,
         targets_val: Tensor,
     },
+    ScalarSqrt {
+        a: Option<usize>,
+        out_val: f32,
+    },
+    L2NormScalar {
+        a: Option<usize>,
+        a_val: Tensor,
+        out_val: f32,
+    },
+    L2NormRows {
+        a: Option<usize>,
+        a_val: Tensor,
+        out_val: Tensor,
+    },
+    RmsNorm {
+        x: Option<usize>,
+        w: Option<usize>,
+        x_val: Tensor,
+        w_val: Tensor,
+        eps: f32,
+    },
+    Embed {
+        tbl: Option<usize>,
+        vocab: usize,
+        dim: usize,
+        id: usize,
+    },
+    CausalAttention {
+        q: Option<usize>,
+        k: Option<usize>,
+        v: Option<usize>,
+        q_val: Tensor,
+        k_val: Tensor,
+        v_val: Tensor,
+    },
+    Concat {
+        a: Option<usize>,
+        b: Option<usize>,
+        a_shape: Vec<usize>,
+        b_shape: Vec<usize>,
+        axis: usize,
+    },
+    Reshape {
+        a: Option<usize>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -251,6 +296,22 @@ impl AutogradTape {
                     TapeOp::Leaf => {}
                     TapeOp::ScalarNeg { a: Some(pa) } => {
                         self.accum_scalar(pa, -g);
+                    }
+                    TapeOp::ScalarSqrt { a: Some(pa), out_val } => {
+                        if out_val > 1e-12 {
+                            self.accum_scalar(pa, g * 0.5 / out_val);
+                        }
+                    }
+                    TapeOp::L2NormScalar {
+                        a: Some(pa),
+                        a_val,
+                        out_val,
+                    } => {
+                        if out_val > 1e-12 {
+                            let inv = g / out_val;
+                            let ga: Vec<f32> = a_val.data.iter().map(|&v| v * inv).collect();
+                            self.accum_tensor(pa, &ga);
+                        }
                     }
                     TapeOp::ScalarScalarBin {
                         op,
@@ -684,6 +745,226 @@ impl AutogradTape {
                             }
                         }
                         self.accum_tensor(pa, &ga);
+                    }
+                    TapeOp::L2NormRows {
+                        a: Some(pa),
+                        a_val,
+                        out_val,
+                    } => {
+                        let rows = out_val.data.len();
+                        let cols = a_val.data.len().checked_div(rows).unwrap_or(0);
+                        let mut ga = vec![0.0f32; a_val.data.len()];
+                        for (r, &g_row) in grad_out.iter().enumerate().take(rows) {
+                            let norm = out_val.data[r];
+                            if norm > 1e-12 {
+                                let scale = g_row / norm;
+                                let off = r * cols;
+                                for c in 0..cols {
+                                    ga[off + c] = a_val.data[off + c] * scale;
+                                }
+                            }
+                        }
+                        self.accum_tensor(pa, &ga);
+                    }
+                    TapeOp::RmsNorm {
+                        x,
+                        w,
+                        x_val,
+                        w_val,
+                        eps,
+                    } => {
+                        let cols = w_val.data.len();
+                        let rows = x_val.data.len().checked_div(cols).unwrap_or(0);
+                        let mut gx = if x.is_some() {
+                            vec![0.0f32; x_val.data.len()]
+                        } else {
+                            Vec::new()
+                        };
+                        let mut gw = if w.is_some() {
+                            vec![0.0f32; cols]
+                        } else {
+                            Vec::new()
+                        };
+                        for r in 0..rows {
+                            let off = r * cols;
+                            let x_row = &x_val.data[off..off + cols];
+                            let dy_row = &grad_out[off..off + cols];
+                            let sq_sum: f32 = x_row.iter().map(|&v| v * v).sum();
+                            let inv = 1.0f32 / (sq_sum / (cols as f32) + eps).sqrt();
+                            let mut mean_mx = 0.0f32;
+                            for c in 0..cols {
+                                let x_hat = x_row[c] * inv;
+                                if w.is_some() {
+                                    gw[c] += dy_row[c] * x_hat;
+                                }
+                                mean_mx += dy_row[c] * w_val.data[c] * x_hat;
+                            }
+                            mean_mx /= cols as f32;
+                            if x.is_some() {
+                                for c in 0..cols {
+                                    let x_hat = x_row[c] * inv;
+                                    gx[off + c] = inv * (dy_row[c] * w_val.data[c] - x_hat * mean_mx);
+                                }
+                            }
+                        }
+                        if let Some(px) = x {
+                            self.accum_tensor(px, &gx);
+                        }
+                        if let Some(pw) = w {
+                            self.accum_tensor(pw, &gw);
+                        }
+                    }
+                    TapeOp::Embed {
+                        tbl: Some(pt),
+                        vocab,
+                        dim,
+                        id,
+                    } => {
+                        if id < vocab {
+                            let mut gt = vec![0.0f32; vocab * dim];
+                            let off = id * dim;
+                            let n = dim.min(grad_out.len());
+                            gt[off..off + n].copy_from_slice(&grad_out[..n]);
+                            self.accum_tensor(pt, &gt);
+                        }
+                    }
+                    TapeOp::CausalAttention {
+                        q,
+                        k,
+                        v,
+                        q_val,
+                        k_val,
+                        v_val,
+                    } => {
+                        let [seq, dim] = *q_val.shape.as_slice() else {
+                            continue;
+                        };
+                        let scale = 1.0f32 / (dim as f32).sqrt();
+                        let mut dq = if q.is_some() {
+                            vec![0.0f32; seq * dim]
+                        } else {
+                            Vec::new()
+                        };
+                        let mut dk = if k.is_some() {
+                            vec![0.0f32; seq * dim]
+                        } else {
+                            Vec::new()
+                        };
+                        let mut dv = if v.is_some() {
+                            vec![0.0f32; seq * dim]
+                        } else {
+                            Vec::new()
+                        };
+                        let mut probs = vec![0.0f32; seq];
+                        let mut dp = vec![0.0f32; seq];
+                        for i in 0..seq {
+                            let q_row = &q_val.data[i * dim..(i + 1) * dim];
+                            let do_row = &grad_out[i * dim..(i + 1) * dim];
+                            let mut max_s = f32::NEG_INFINITY;
+                            for (j, prob_slot) in probs.iter_mut().enumerate().take(i + 1) {
+                                let k_row = &k_val.data[j * dim..(j + 1) * dim];
+                                let dot: f32 =
+                                    q_row.iter().zip(k_row.iter()).map(|(&a, &b)| a * b).sum();
+                                let sc = dot * scale;
+                                *prob_slot = sc;
+                                if sc > max_s {
+                                    max_s = sc;
+                                }
+                            }
+                            let mut sum_e = 0.0f32;
+                            for p in &mut probs[..=i] {
+                                let e = (*p - max_s).exp();
+                                *p = e;
+                                sum_e += e;
+                            }
+                            let inv = 1.0f32 / sum_e;
+                            let mut dot_p = 0.0f32;
+                            for j in 0..=i {
+                                let pij = probs[j] * inv;
+                                probs[j] = pij;
+                                let v_row = &v_val.data[j * dim..(j + 1) * dim];
+                                if v.is_some() {
+                                    let dv_row = &mut dv[j * dim..(j + 1) * dim];
+                                    for c in 0..dim {
+                                        dv_row[c] += pij * do_row[c];
+                                    }
+                                }
+                                let dpj: f32 =
+                                    do_row.iter().zip(v_row.iter()).map(|(&a, &b)| a * b).sum();
+                                dp[j] = dpj;
+                                dot_p += pij * dpj;
+                            }
+                            if q.is_some() || k.is_some() {
+                                for j in 0..=i {
+                                    let ds = probs[j] * (dp[j] - dot_p) * scale;
+                                    let k_row = &k_val.data[j * dim..(j + 1) * dim];
+                                    if q.is_some() {
+                                        let dq_row = &mut dq[i * dim..(i + 1) * dim];
+                                        for c in 0..dim {
+                                            dq_row[c] += ds * k_row[c];
+                                        }
+                                    }
+                                    if k.is_some() {
+                                        let dk_row = &mut dk[j * dim..(j + 1) * dim];
+                                        for c in 0..dim {
+                                            dk_row[c] += ds * q_row[c];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(pq) = q {
+                            self.accum_tensor(pq, &dq);
+                        }
+                        if let Some(pk) = k {
+                            self.accum_tensor(pk, &dk);
+                        }
+                        if let Some(pv) = v {
+                            self.accum_tensor(pv, &dv);
+                        }
+                    }
+                    TapeOp::Concat {
+                        a,
+                        b,
+                        a_shape,
+                        b_shape,
+                        axis,
+                    } => {
+                        let outer: usize = out_shape[..axis].iter().product();
+                        let inner: usize = out_shape[axis + 1..].iter().product();
+                        let a_dim = a_shape[axis];
+                        let b_dim = b_shape[axis];
+                        let out_dim = a_dim + b_dim;
+                        let mut ga = if a.is_some() {
+                            Vec::with_capacity(a_shape.iter().product())
+                        } else {
+                            Vec::new()
+                        };
+                        let mut gb = if b.is_some() {
+                            Vec::with_capacity(b_shape.iter().product())
+                        } else {
+                            Vec::new()
+                        };
+                        for o in 0..outer {
+                            let base = o * out_dim * inner;
+                            let mid = base + a_dim * inner;
+                            let end = mid + b_dim * inner;
+                            if a.is_some() {
+                                ga.extend_from_slice(&grad_out[base..mid]);
+                            }
+                            if b.is_some() {
+                                gb.extend_from_slice(&grad_out[mid..end]);
+                            }
+                        }
+                        if let Some(pa) = a {
+                            self.accum_tensor(pa, &ga);
+                        }
+                        if let Some(pb) = b {
+                            self.accum_tensor(pb, &gb);
+                        }
+                    }
+                    TapeOp::Reshape { a: Some(pa) } => {
+                        self.accum_tensor(pa, &grad_out);
                     }
                     _ => {}
                 }

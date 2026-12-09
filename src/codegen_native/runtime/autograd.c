@@ -30,7 +30,15 @@ enum {
     MORA_AG_SUM,
     MORA_AG_MEAN,
     MORA_AG_MSE_LOSS,
-    MORA_AG_CROSS_ENTROPY
+    MORA_AG_CROSS_ENTROPY,
+    MORA_AG_SCALAR_SQRT,
+    MORA_AG_L2_NORM_SCALAR,
+    MORA_AG_L2_NORM_ROWS,
+    MORA_AG_RMSNORM,
+    MORA_AG_EMBED,
+    MORA_AG_CAUSAL_ATTENTION,
+    MORA_AG_CONCAT,
+    MORA_AG_RESHAPE
 };
 
 typedef struct {
@@ -41,13 +49,16 @@ typedef struct {
     bool has_grad_tensor;
     int32_t a;
     int32_t b;
+    int32_t c;
     float grad_scalar;
     float *grad_tensor;
     MoraTensor a_val;
     MoraTensor b_val;
+    MoraTensor c_val;
     MoraTensor out_val;
     float a_scalar;
     float b_scalar;
+    size_t extra_idx;
     size_t rank;
     int64_t dims[8];
     size_t len;
@@ -142,6 +153,7 @@ static MoraAgNode mora_ag_make_node(int op, bool is_scalar, size_t rank, const i
     n.is_scalar = is_scalar;
     n.a = -1;
     n.b = -1;
+    n.c = -1;
     n.rank = rank;
     n.len = len;
     if (dims) {
@@ -229,6 +241,20 @@ static void mora_ag_backward(MoraAgFloat loss) {
                 case MORA_AG_LEAF: break;
                 case MORA_AG_SCALAR_NEG:
                     mora_ag_accum_scalar(node.a, -g);
+                    break;
+                case MORA_AG_SCALAR_SQRT:
+                    if (node.a_scalar > 1e-12f) {
+                        mora_ag_accum_scalar(node.a, g * 0.5f / node.a_scalar);
+                    }
+                    break;
+                case MORA_AG_L2_NORM_SCALAR:
+                    if (node.a >= 0 && node.a_scalar > 1e-12f) {
+                        size_t n = node.a_val.len;
+                        float inv = g / node.a_scalar;
+                        float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, n * sizeof(float));
+                        for (size_t i = 0; i < n; i++) ga[i] = node.a_val.data[i] * inv;
+                        mora_ag_accum_tensor(node.a, ga, n);
+                    }
                     break;
                 case MORA_AG_SCALAR_SCALAR_BIN:
                     if (node.sub_op == 0) {
@@ -557,6 +583,164 @@ static void mora_ag_backward(MoraAgFloat loss) {
                         mora_ag_accum_tensor(node.a, ga, out_len);
                     }
                     break;
+                case MORA_AG_L2_NORM_ROWS:
+                    if (node.a >= 0) {
+                        size_t rows = node.out_val.len;
+                        size_t cols = rows > 0u ? node.a_val.len / rows : 0u;
+                        float *ga = (float *)mora_arena_alloc(&g_mora_ag.arena, node.a_val.len * sizeof(float));
+                        memset(ga, 0, node.a_val.len * sizeof(float));
+                        for (size_t r = 0; r < rows; r++) {
+                            float norm = node.out_val.data[r];
+                            if (norm > 1e-12f) {
+                                float sc = gout[r] / norm;
+                                size_t off = r * cols;
+                                for (size_t c = 0; c < cols; c++) ga[off + c] = node.a_val.data[off + c] * sc;
+                            }
+                        }
+                        mora_ag_accum_tensor(node.a, ga, node.a_val.len);
+                    }
+                    break;
+                case MORA_AG_RMSNORM: {
+                    size_t cols = node.b_val.len;
+                    size_t rows = cols > 0u ? node.a_val.len / cols : 0u;
+                    float *gx = node.a >= 0 ? (float *)mora_arena_alloc(&g_mora_ag.arena, node.a_val.len * sizeof(float)) : NULL;
+                    float *gw = node.b >= 0 ? (float *)mora_arena_alloc(&g_mora_ag.arena, cols * sizeof(float)) : NULL;
+                    if (gw) memset(gw, 0, cols * sizeof(float));
+                    for (size_t r = 0; r < rows; r++) {
+                        size_t off = r * cols;
+                        const float *xr = node.a_val.data + off;
+                        const float *dy = gout + off;
+                        float sq_sum = 0.0f;
+                        for (size_t c = 0; c < cols; c++) sq_sum += xr[c] * xr[c];
+                        float inv = 1.0f / sqrtf(sq_sum / (float)cols + node.a_scalar);
+                        float mean_mx = 0.0f;
+                        for (size_t c = 0; c < cols; c++) {
+                            float x_hat = xr[c] * inv;
+                            if (gw) gw[c] += dy[c] * x_hat;
+                            mean_mx += dy[c] * node.b_val.data[c] * x_hat;
+                        }
+                        mean_mx /= (float)cols;
+                        if (gx) {
+                            for (size_t c = 0; c < cols; c++) {
+                                float x_hat = xr[c] * inv;
+                                gx[off + c] = inv * (dy[c] * node.b_val.data[c] - x_hat * mean_mx);
+                            }
+                        }
+                    }
+                    if (gx) mora_ag_accum_tensor(node.a, gx, node.a_val.len);
+                    if (gw) mora_ag_accum_tensor(node.b, gw, cols);
+                    break;
+                }
+                case MORA_AG_EMBED:
+                    if (node.a >= 0) {
+                        size_t vocab = (size_t)node.dims[0];
+                        size_t dim = (size_t)node.dims[1];
+                        size_t id = node.extra_idx;
+                        if (id < vocab) {
+                            float *gt = (float *)mora_arena_alloc(&g_mora_ag.arena, vocab * dim * sizeof(float));
+                            memset(gt, 0, vocab * dim * sizeof(float));
+                            size_t n = dim < out_len ? dim : out_len;
+                            memcpy(gt + id * dim, gout, n * sizeof(float));
+                            mora_ag_accum_tensor(node.a, gt, vocab * dim);
+                        }
+                    }
+                    break;
+                case MORA_AG_CAUSAL_ATTENTION: {
+                    size_t seq = (size_t)node.a_val.dims[0];
+                    size_t dim = (size_t)node.a_val.dims[1];
+                    float scale = 1.0f / sqrtf((float)dim);
+                    float *dq = node.a >= 0 ? (float *)mora_arena_alloc(&g_mora_ag.arena, seq * dim * sizeof(float)) : NULL;
+                    float *dk = node.b >= 0 ? (float *)mora_arena_alloc(&g_mora_ag.arena, seq * dim * sizeof(float)) : NULL;
+                    float *dv = node.c >= 0 ? (float *)mora_arena_alloc(&g_mora_ag.arena, seq * dim * sizeof(float)) : NULL;
+                    if (dq) memset(dq, 0, seq * dim * sizeof(float));
+                    if (dk) memset(dk, 0, seq * dim * sizeof(float));
+                    if (dv) memset(dv, 0, seq * dim * sizeof(float));
+                    float *probs = (float *)mora_arena_alloc(&g_mora_ag.arena, seq * sizeof(float));
+                    float *dp = (float *)mora_arena_alloc(&g_mora_ag.arena, seq * sizeof(float));
+                    for (size_t i = 0; i < seq; i++) {
+                        const float *qr = node.a_val.data + i * dim;
+                        const float *dor = gout + i * dim;
+                        float max_s = -INFINITY;
+                        for (size_t j = 0; j <= i; j++) {
+                            const float *kr = node.b_val.data + j * dim;
+                            float dot = 0.0f;
+                            for (size_t c = 0; c < dim; c++) dot += qr[c] * kr[c];
+                            float sc = dot * scale;
+                            probs[j] = sc;
+                            if (sc > max_s) max_s = sc;
+                        }
+                        float sum_e = 0.0f;
+                        for (size_t j = 0; j <= i; j++) {
+                            float e = expf(probs[j] - max_s);
+                            probs[j] = e;
+                            sum_e += e;
+                        }
+                        float inv = 1.0f / sum_e;
+                        float dot_p = 0.0f;
+                        for (size_t j = 0; j <= i; j++) {
+                            float pij = probs[j] * inv;
+                            probs[j] = pij;
+                            const float *vr = node.c_val.data + j * dim;
+                            if (dv) {
+                                float *dvr = dv + j * dim;
+                                for (size_t c = 0; c < dim; c++) dvr[c] += pij * dor[c];
+                            }
+                            float dpj = 0.0f;
+                            for (size_t c = 0; c < dim; c++) dpj += dor[c] * vr[c];
+                            dp[j] = dpj;
+                            dot_p += pij * dpj;
+                        }
+                        if (dq || dk) {
+                            for (size_t j = 0; j <= i; j++) {
+                                float ds = probs[j] * (dp[j] - dot_p) * scale;
+                                const float *kr = node.b_val.data + j * dim;
+                                if (dq) {
+                                    float *dqr = dq + i * dim;
+                                    for (size_t c = 0; c < dim; c++) dqr[c] += ds * kr[c];
+                                }
+                                if (dk) {
+                                    float *dkr = dk + j * dim;
+                                    for (size_t c = 0; c < dim; c++) dkr[c] += ds * qr[c];
+                                }
+                            }
+                        }
+                    }
+                    if (dq) mora_ag_accum_tensor(node.a, dq, seq * dim);
+                    if (dk) mora_ag_accum_tensor(node.b, dk, seq * dim);
+                    if (dv) mora_ag_accum_tensor(node.c, dv, seq * dim);
+                    break;
+                }
+                case MORA_AG_CONCAT: {
+                    size_t ax = node.extra_idx;
+                    size_t outer = 1u, inner = 1u;
+                    for (size_t i = 0; i < ax; i++) outer *= (size_t)node.dims[i];
+                    for (size_t i = ax + 1u; i < node.rank; i++) inner *= (size_t)node.dims[i];
+                    size_t a_dim = (size_t)node.a_val.dims[ax];
+                    size_t b_dim = (size_t)node.b_val.dims[ax];
+                    size_t out_dim = a_dim + b_dim;
+                    float *ga = node.a >= 0 ? (float *)mora_arena_alloc(&g_mora_ag.arena, node.a_val.len * sizeof(float)) : NULL;
+                    float *gb = node.b >= 0 ? (float *)mora_arena_alloc(&g_mora_ag.arena, node.b_val.len * sizeof(float)) : NULL;
+                    size_t oa = 0u, ob = 0u;
+                    for (size_t o = 0; o < outer; o++) {
+                        size_t base = o * out_dim * inner;
+                        if (ga && a_dim * inner > 0u) {
+                            memcpy(ga + oa, gout + base, a_dim * inner * sizeof(float));
+                            oa += a_dim * inner;
+                        }
+                        if (gb && b_dim * inner > 0u) {
+                            memcpy(gb + ob, gout + base + a_dim * inner, b_dim * inner * sizeof(float));
+                            ob += b_dim * inner;
+                        }
+                    }
+                    if (ga) mora_ag_accum_tensor(node.a, ga, node.a_val.len);
+                    if (gb) mora_ag_accum_tensor(node.b, gb, node.b_val.len);
+                    break;
+                }
+                case MORA_AG_RESHAPE:
+                    if (node.a >= 0) {
+                        mora_ag_accum_tensor(node.a, gout, out_len);
+                    }
+                    break;
                 default: break;
             }
         }
@@ -881,5 +1065,135 @@ static MoraAgFloat mora_ag_cross_entropy(MoraAgTensor logits, MoraAgTensor targe
     MoraAgFloat out = mora_ag_float(total_loss / (float)rows);
     out.grad_id = mora_ag_push_node(n);
     out.grad_gen = g_mora_ag.gen;
+    return out;
+}
+
+static MoraAgFloat mora_ag_sqrt(MoraAgFloat x) {
+    float v = sqrtf(x.val);
+    int32_t na = mora_ag_active_id(x.grad_id, x.grad_gen);
+    MoraAgFloat out = mora_ag_float(v);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_SCALAR_SQRT, true, 0u, NULL, 0u);
+        n.a = na;
+        n.a_scalar = v;
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static float mora_tensor_l2_norm_scalar(MoraTensor t);
+static MoraTensor mora_tensor_l2_norm_rows(MoraArena *a, MoraTensor t);
+
+static MoraAgFloat mora_ag_l2_norm_scalar(MoraAgTensor src) {
+    float v = mora_tensor_l2_norm_scalar(src.t);
+    int32_t na = mora_ag_active_id(src.grad_id, src.grad_gen);
+    MoraAgFloat out = mora_ag_float(v);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_L2_NORM_SCALAR, true, 0u, NULL, 0u);
+        n.a = na;
+        n.a_val = mora_ag_copy_tensor(src.t);
+        n.a_scalar = v;
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_l2_norm_rows(MoraArena *a, MoraAgTensor src) {
+    MoraTensor t = mora_tensor_l2_norm_rows(a, src.t);
+    int32_t na = mora_ag_active_id(src.grad_id, src.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_L2_NORM_ROWS, false, t.rank, t.dims, t.len);
+        n.a = na;
+        n.a_val = mora_ag_copy_tensor(src.t);
+        n.out_val = mora_ag_copy_tensor(t);
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_rmsnorm(MoraArena *a, MoraAgTensor x, MoraAgTensor w, float eps) {
+    MoraTensor t = mora_tensor_rmsnorm(a, x.t, w.t, eps);
+    int32_t nx = mora_ag_active_id(x.grad_id, x.grad_gen);
+    int32_t nw = mora_ag_active_id(w.grad_id, w.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (nx >= 0 || nw >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_RMSNORM, false, t.rank, t.dims, t.len);
+        n.a = nx;
+        n.b = nw;
+        n.a_val = mora_ag_copy_tensor(x.t);
+        n.b_val = mora_ag_copy_tensor(w.t);
+        n.a_scalar = eps;
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_embed(MoraArena *a, MoraAgTensor tbl, int64_t id) {
+    MoraTensor t = mora_tensor_embed(a, tbl.t, id);
+    int32_t nt = mora_ag_active_id(tbl.grad_id, tbl.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (nt >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_EMBED, false, tbl.t.rank, tbl.t.dims, t.len);
+        n.a = nt;
+        n.extra_idx = (size_t)id;
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_causal_attention(MoraArena *a, MoraAgTensor q, MoraAgTensor k, MoraAgTensor v) {
+    MoraTensor t = mora_tensor_causal_attention(a, q.t, k.t, v.t);
+    int32_t nq = mora_ag_active_id(q.grad_id, q.grad_gen);
+    int32_t nk = mora_ag_active_id(k.grad_id, k.grad_gen);
+    int32_t nv = mora_ag_active_id(v.grad_id, v.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (nq >= 0 || nk >= 0 || nv >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_CAUSAL_ATTENTION, false, t.rank, t.dims, t.len);
+        n.a = nq;
+        n.b = nk;
+        n.c = nv;
+        n.a_val = mora_ag_copy_tensor(q.t);
+        n.b_val = mora_ag_copy_tensor(k.t);
+        n.c_val = mora_ag_copy_tensor(v.t);
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_concat(MoraArena *a, MoraAgTensor ta, MoraAgTensor tb, int64_t axis) {
+    MoraTensor t = mora_tensor_concat(a, ta.t, tb.t, axis);
+    int32_t na = mora_ag_active_id(ta.grad_id, ta.grad_gen);
+    int32_t nb = mora_ag_active_id(tb.grad_id, tb.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (na >= 0 || nb >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_CONCAT, false, t.rank, t.dims, t.len);
+        n.a = na;
+        n.b = nb;
+        n.a_val = mora_ag_copy_tensor(ta.t);
+        n.b_val = mora_ag_copy_tensor(tb.t);
+        n.extra_idx = (size_t)axis;
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
+    return out;
+}
+
+static MoraAgTensor mora_ag_reshape(MoraArena *a, MoraAgTensor src, size_t ndims, const int64_t *dims) {
+    MoraTensor t = mora_tensor_reshape(a, src.t, ndims, dims);
+    int32_t na = mora_ag_active_id(src.grad_id, src.grad_gen);
+    MoraAgTensor out = mora_ag_wrap(t);
+    if (na >= 0) {
+        MoraAgNode n = mora_ag_make_node(MORA_AG_RESHAPE, false, t.rank, t.dims, t.len);
+        n.a = na;
+        out.grad_id = mora_ag_push_node(n);
+        out.grad_gen = g_mora_ag.gen;
+    }
     return out;
 }

@@ -281,6 +281,17 @@ impl fmt::Display for IrInstr {
             } => {
                 write!(f, "{} = GGUF_LOAD {}, {} [{}]", dst, path, name, region)
             }
+            IrInstr::GgufSave {
+                path,
+                name,
+                tensor,
+                quant,
+            } => {
+                write!(f, "GGUF_SAVE {}, {}, {}, {:?}", path, name, tensor, quant)
+            }
+            IrInstr::GgufSetMeta { path, key, value } => {
+                write!(f, "GGUF_SET_META {}, {}, {}", path, key, value)
+            }
             IrInstr::TensorConst {
                 dst,
                 shape,

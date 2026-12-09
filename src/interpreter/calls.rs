@@ -2161,7 +2161,12 @@ pub(super) fn eval_builtin_sync(
                 }
                 dims.push(*d as usize);
             }
-            let out = t.reshape(dims).map_err(|e| e.with_span(span))?;
+            let mut out = t.reshape(dims).map_err(|e| e.with_span(span))?;
+            let mut tape = shared.tape.borrow_mut();
+            if let Some(na) = tape.active_node(t.grad) {
+                let gref = tape.record_tensor(out.shape.clone(), TapeOp::Reshape { a: Some(na) });
+                out.grad = Some(gref);
+            }
             Ok(Value::Tensor(Rc::new(out)))
         }
         "permute" => {
@@ -2188,7 +2193,24 @@ pub(super) fn eval_builtin_sync(
             if *ax < 0 {
                 return Err(RuntimeError::new("shape", format!("axis concat tidak boleh negatif: {}", ax)).with_span(span));
             }
-            let out = Tensor::concat(a, b, *ax as usize).map_err(|e| e.with_span(span))?;
+            let axis = *ax as usize;
+            let mut out = Tensor::concat(a, b, axis).map_err(|e| e.with_span(span))?;
+            let mut tape = shared.tape.borrow_mut();
+            let na = tape.active_node(a.grad);
+            let nb = tape.active_node(b.grad);
+            if na.is_some() || nb.is_some() {
+                let gref = tape.record_tensor(
+                    out.shape.clone(),
+                    TapeOp::Concat {
+                        a: na,
+                        b: nb,
+                        a_shape: a.shape.clone(),
+                        b_shape: b.shape.clone(),
+                        axis,
+                    },
+                );
+                out.grad = Some(gref);
+            }
             Ok(Value::Tensor(Rc::new(out)))
         }
         "split" => {
@@ -2290,9 +2312,29 @@ pub(super) fn eval_builtin_sync(
             };
             if t.shape.len() == 1 {
                 let n = t.l2_norm_scalar().map_err(|e| e.with_span(span))?;
-                Ok(Value::float(n))
+                let mut tape = shared.tape.borrow_mut();
+                let out_g = tape.active_node(t.grad).map(|na| {
+                    tape.record_scalar(TapeOp::L2NormScalar {
+                        a: Some(na),
+                        a_val: (**t).clone(),
+                        out_val: n,
+                    })
+                });
+                Ok(Value::Float(n, out_g))
             } else {
-                let out = t.l2_norm_rows().map_err(|e| e.with_span(span))?;
+                let mut out = t.l2_norm_rows().map_err(|e| e.with_span(span))?;
+                let mut tape = shared.tape.borrow_mut();
+                if let Some(na) = tape.active_node(t.grad) {
+                    let gref = tape.record_tensor(
+                        out.shape.clone(),
+                        TapeOp::L2NormRows {
+                            a: Some(na),
+                            a_val: (**t).clone(),
+                            out_val: out.clone(),
+                        },
+                    );
+                    out.grad = Some(gref);
+                }
                 Ok(Value::Tensor(Rc::new(out)))
             }
         }
@@ -2326,7 +2368,23 @@ pub(super) fn eval_builtin_sync(
                 )
                 .with_span(span));
             };
-            let out = x.rmsnorm(w, *eps).map_err(|e| e.with_span(span))?;
+            let mut out = x.rmsnorm(w, *eps).map_err(|e| e.with_span(span))?;
+            let mut tape = shared.tape.borrow_mut();
+            let nx = tape.active_node(x.grad);
+            let nw = tape.active_node(w.grad);
+            if nx.is_some() || nw.is_some() {
+                let gref = tape.record_tensor(
+                    out.shape.clone(),
+                    TapeOp::RmsNorm {
+                        x: nx,
+                        w: nw,
+                        x_val: (**x).clone(),
+                        w_val: (**w).clone(),
+                        eps: *eps,
+                    },
+                );
+                out.grad = Some(gref);
+            }
             Ok(Value::Tensor(Rc::new(out)))
         }
         "embed" => {
@@ -2336,7 +2394,20 @@ pub(super) fn eval_builtin_sync(
                         .with_span(span),
                 );
             };
-            let out = tbl.embed(*id).map_err(|e| e.with_span(span))?;
+            let mut out = tbl.embed(*id).map_err(|e| e.with_span(span))?;
+            let mut tape = shared.tape.borrow_mut();
+            if let Some(nt) = tape.active_node(tbl.grad) {
+                let gref = tape.record_tensor(
+                    out.shape.clone(),
+                    TapeOp::Embed {
+                        tbl: Some(nt),
+                        vocab: tbl.shape[0],
+                        dim: tbl.shape[1],
+                        id: *id as usize,
+                    },
+                );
+                out.grad = Some(gref);
+            }
             Ok(Value::Tensor(Rc::new(out)))
         }
         "rope" => {
@@ -2393,7 +2464,25 @@ pub(super) fn eval_builtin_sync(
                 )
                 .with_span(span));
             };
-            let out = q.causal_attention(k, v).map_err(|e| e.with_span(span))?;
+            let mut out = q.causal_attention(k, v).map_err(|e| e.with_span(span))?;
+            let mut tape = shared.tape.borrow_mut();
+            let nq = tape.active_node(q.grad);
+            let nk = tape.active_node(k.grad);
+            let nv = tape.active_node(v.grad);
+            if nq.is_some() || nk.is_some() || nv.is_some() {
+                let gref = tape.record_tensor(
+                    out.shape.clone(),
+                    TapeOp::CausalAttention {
+                        q: nq,
+                        k: nk,
+                        v: nv,
+                        q_val: (**q).clone(),
+                        k_val: (**k).clone(),
+                        v_val: (**v).clone(),
+                    },
+                );
+                out.grad = Some(gref);
+            }
             Ok(Value::Tensor(Rc::new(out)))
         }
         "env" => {

@@ -243,6 +243,24 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                 bump(*path);
                 bump(*name);
             }
+            IrInstr::GgufSave {
+                path,
+                name,
+                tensor,
+                quant,
+            } => {
+                bump(*path);
+                bump(*name);
+                bump(*tensor);
+                if let Some(q) = quant {
+                    bump(*q);
+                }
+            }
+            IrInstr::GgufSetMeta { path, key, value } => {
+                bump(*path);
+                bump(*key);
+                bump(*value);
+            }
             IrInstr::AutogradBackward { loss } => bump(*loss),
             IrInstr::StructInit { fields, .. } => {
                 for (_, r, _) in fields {

@@ -199,6 +199,8 @@ Target gaps identified for building `agent-reach`, `t3code`/`orca` control plane
 9. **System One Models & Type-Safe Calibrated Decisions (`Jev` / `RLCD` class) — Complete:**
    - First-class typed decision primitives (`llm.decide`, `llm.decide_many`, `Calibrated[T]` with fields `value`/`confidence`/`probs`/`logits`/`temperature` and methods `.is_confident()`, `.entropy()`, `.with_temperature()`, `.top_k()`) mapping unit-variant Mora `enum`s, `bool`, `f64`/`f32`/`i64`, and `schema` targets to constrained inference.
    - RLCD & probability calibration modules (`calibrate.{softmax, temperature_scale, ece, brier, nll, ordinal_probs, rlcd_contrast}` in `src/calibrate.rs`, plus `packages/rlcd`) and multi-question single-pass `llm.decide_many`; Interpreter/Bundler only (`E0501` under `--vm`/`--native`, `p76_`).
+10. **Transformer Training Parity (`autograd.*` + Native `gguf.save`):**
+   - Differentiable Transformer & embedding ops across Interpreter, Bundler, and C99 Native AOT (`rmsnorm`, `embed` sparse row scatter-add, `causal_attention`, `concat`, `reshape`, `l2_norm`, `math.sqrt`) plus Native AOT `gguf.save` (`f32`/`f16`/`bf16`/`q8_0`/`q4_0`) and `gguf.set_meta` (`p78_`). Remaining: GPU-resident autograd tape (`--gpu=cuda|vulkan|metal`) and built-in stateful `AdamW` / cosine LR scheduler.
 
 ---
 

@@ -5707,3 +5707,144 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&bundle_run.stdout), expected);
     assert_eq!(String::from_utf8_lossy(&nat_run.stdout), expected);
 }
+
+#[test]
+fn p78_transformer_autograd_and_native_gguf_save_parity() {
+    let dir = std::env::temp_dir().join(format!("mora_p78_train_gguf_{}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+    let mr = dir.join("p78.mr");
+    let bundle_bin = dir.join(if cfg!(windows) { "p78_bundle.exe" } else { "p78_bundle" });
+    let nat_bin = dir.join(if cfg!(windows) { "p78_nat.exe" } else { "p78_nat" });
+    let gguf_interp = dir.join("out_interp.gguf");
+    let gguf_bundle = dir.join("out_bundle.gguf");
+    let gguf_nat = dir.join("out_nat.gguf");
+
+    let mr_code = r#"fn main() {
+    let out_path = env.get("MORA_P78_GGUF")
+    autograd.reset()
+
+    var tbl: f32[4, 4] = json.parse("[[0.1, 0.2, 0.3, 0.4], [0.5, -0.2, 0.1, 0.3], [-0.3, 0.4, 0.2, -0.1], [0.2, 0.1, -0.4, 0.5]]", f32[4, 4])
+    var rms_w: f32[4] = json.parse("[1.0, 1.0, 1.0, 1.0]", f32[4])
+    var wq: f32[4, 4] = json.parse("[[0.2, 0.1, 0.0, -0.1], [0.0, 0.3, 0.1, 0.2], [-0.1, 0.0, 0.2, 0.1], [0.1, -0.2, 0.1, 0.3]]", f32[4, 4])
+    var wk: f32[4, 4] = json.parse("[[0.3, 0.0, 0.1, 0.2], [-0.1, 0.2, 0.0, 0.1], [0.1, 0.1, 0.3, -0.1], [0.0, 0.2, -0.1, 0.2]]", f32[4, 4])
+    var wv: f32[4, 4] = json.parse("[[0.1, 0.2, 0.3, 0.0], [0.2, -0.1, 0.1, 0.2], [0.0, 0.3, 0.2, -0.1], [-0.1, 0.1, 0.0, 0.3]]", f32[4, 4])
+
+    tbl = autograd.track(tbl)
+    rms_w = autograd.track(rms_w)
+    wq = autograd.track(wq)
+    wk = autograd.track(wk)
+    wv = autograd.track(wv)
+
+    let e0 = reshape(embed(tbl, 1), 1, 4)
+    let e1 = reshape(embed(tbl, 2), 1, 4)
+    let seq = concat(e0, e1, 0)
+    let norm = rmsnorm(seq, rms_w, 0.00001)
+
+    let q = norm @ wq
+    let k = norm @ wk
+    let v = norm @ wv
+    let attn = causal_attention(q, k, v)
+
+    let row_norms = l2_norm(attn)
+    let s_norm = l2_norm(rms_w)
+    let loss = mean(attn) + mean(row_norms) + math.sqrt(s_norm)
+
+    autograd.backward(loss)
+
+    let g_tbl = autograd.grad(tbl)
+    let g_rms = autograd.grad(rms_w)
+    let g_wq = autograd.grad(wq)
+    let g_wk = autograd.grad(wk)
+    let g_wv = autograd.grad(wv)
+
+    let tbl_new = autograd.detach(tbl) - 0.1 * g_tbl
+    let rms_new = autograd.detach(rms_w) - 0.1 * g_rms
+
+    var q_blk: f32[2, 16] = zeros(2, 16)
+    let q_blk_up = q_blk + 0.25
+
+    gguf.set_meta(out_path, "general.architecture", "mora-embed")
+    gguf.save(out_path, "tok_table", tbl_new, "f32")
+    gguf.save(out_path, "rms_w", rms_new)
+    gguf.save(out_path, "proj_q8", q_blk_up, "q8_0")
+
+    let meta_arch = gguf.meta(out_path, "general.architecture")
+    let loaded_tbl: f32[4, 4] = gguf.load(out_path, "tok_table")
+    let loaded_q8: f32[2, 16] = gguf.load(out_path, "proj_q8")
+
+    let gn_tbl = l2_norm(reshape(g_tbl, 16))
+    let gn_rms = l2_norm(g_rms)
+    let gn_wq = l2_norm(reshape(g_wq, 16))
+    let gn_wk = l2_norm(reshape(g_wk, 16))
+    let gn_wv = l2_norm(reshape(g_wv, 16))
+
+    let s_tbl = sum(loaded_tbl)
+    let s_q8 = sum(loaded_q8)
+    print(meta_arch + "|" + str(gn_tbl > 0.001) + "|" + str(gn_rms > 0.001) + "|" + str(gn_wq > 0.001) + "|" + str(gn_wk > 0.001) + "|" + str(gn_wv > 0.001) + "|" + str(s_tbl != 0.0) + "|" + str(s_q8 > 7.9 && s_q8 < 8.1))
+}
+"#;
+    fs::write(&mr, mr_code).unwrap();
+
+    let interp = Command::new(mora_bin())
+        .args(["run"])
+        .arg(&mr)
+        .env("MORA_P78_GGUF", &gguf_interp)
+        .output()
+        .unwrap();
+    assert!(
+        interp.status.success(),
+        "p78 interpreter failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let bundle_build = Command::new(mora_bin())
+        .args(["build"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&bundle_bin)
+        .output()
+        .unwrap();
+    assert!(
+        bundle_build.status.success(),
+        "p78 bundle build failed: {}",
+        String::from_utf8_lossy(&bundle_build.stderr)
+    );
+    let bundle_run = Command::new(&bundle_bin)
+        .env("MORA_P78_GGUF", &gguf_bundle)
+        .output()
+        .unwrap();
+    assert!(
+        bundle_run.status.success(),
+        "p78 bundle run failed: {}",
+        String::from_utf8_lossy(&bundle_run.stderr)
+    );
+
+    let nat_build = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&nat_bin)
+        .output()
+        .unwrap();
+    assert!(
+        nat_build.status.success(),
+        "p78 native build failed: {}",
+        String::from_utf8_lossy(&nat_build.stderr)
+    );
+    let nat_run = Command::new(&nat_bin)
+        .env("MORA_P78_GGUF", &gguf_nat)
+        .output()
+        .unwrap();
+    assert!(
+        nat_run.status.success(),
+        "p78 native run failed: {}",
+        String::from_utf8_lossy(&nat_run.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+
+    let expected = "mora-embed|true|true|true|true|true|true|true\n";
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&bundle_run.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&nat_run.stdout), expected);
+}

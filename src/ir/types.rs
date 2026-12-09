@@ -1284,6 +1284,17 @@ pub enum IrInstr {
         name: Reg,
         region: ArenaRegion,
     },
+    GgufSave {
+        path: Reg,
+        name: Reg,
+        tensor: Reg,
+        quant: Option<Reg>,
+    },
+    GgufSetMeta {
+        path: Reg,
+        key: Reg,
+        value: Reg,
+    },
     TensorConst {
         dst: Reg,
         shape: Vec<usize>,

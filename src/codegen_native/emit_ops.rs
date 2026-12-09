@@ -138,12 +138,14 @@ pub(super) fn emit_tensor_and_autograd_op(
             }
             IrInstr::TensorReshape { dst, src, dims, region } => {
                 let args: Vec<String> = dims.iter().map(|r| format!("r{}", r.0)).collect();
+                let fn_name = if uses_autograd { "mora_ag_reshape" } else { "mora_tensor_reshape" };
                 let _ = writeln!(
                     out,
-                    "    {{ int64_t _rd{}[] = {{ {} }}; r{} = mora_tensor_reshape({}, r{}, {}, _rd{}); }}",
+                    "    {{ int64_t _rd{}[] = {{ {} }}; r{} = {}({}, r{}, {}, _rd{}); }}",
                     dst.0,
                     args.join(", "),
                     dst.0,
+                    fn_name,
                     arena_expr(*region),
                     src.0,
                     dims.len(),
@@ -165,15 +167,27 @@ pub(super) fn emit_tensor_and_autograd_op(
                 );
             }
             IrInstr::TensorConcat { dst, a, b, axis, region } => {
-                let _ = writeln!(
-                    out,
-                    "    r{} = mora_tensor_concat({}, r{}, r{}, r{});",
-                    dst.0,
-                    arena_expr(*region),
-                    a.0,
-                    b.0,
-                    axis.0
-                );
+                if uses_autograd {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_ag_concat({}, r{}, r{}, r{});",
+                        dst.0,
+                        arena_expr(*region),
+                        a.0,
+                        b.0,
+                        axis.0
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_tensor_concat({}, r{}, r{}, r{});",
+                        dst.0,
+                        arena_expr(*region),
+                        a.0,
+                        b.0,
+                        axis.0
+                    );
+                }
             }
             IrInstr::TensorSplit { dst, src, axis, chunks, region } => {
                 let _ = writeln!(
@@ -275,14 +289,26 @@ pub(super) fn emit_tensor_and_autograd_op(
                 eps,
                 region,
             } => {
-                let call = format!(
-                    "mora_tensor_rmsnorm({}, {}, {}, {})",
-                    arena_expr(*region),
-                    t_arg(*x),
-                    t_arg(*weight),
-                    f_arg(*eps)
-                );
-                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
+                if uses_autograd {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_ag_rmsnorm({}, r{}, r{}, {});",
+                        dst.0,
+                        arena_expr(*region),
+                        x.0,
+                        weight.0,
+                        f_arg(*eps)
+                    );
+                } else {
+                    let call = format!(
+                        "mora_tensor_rmsnorm({}, {}, {}, {})",
+                        arena_expr(*region),
+                        t_arg(*x),
+                        t_arg(*weight),
+                        f_arg(*eps)
+                    );
+                    let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
+                }
             }
             IrInstr::TensorEmbed {
                 dst,
@@ -290,13 +316,24 @@ pub(super) fn emit_tensor_and_autograd_op(
                 id,
                 region,
             } => {
-                let call = format!(
-                    "mora_tensor_embed({}, {}, r{})",
-                    arena_expr(*region),
-                    t_arg(*table),
-                    id.0
-                );
-                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
+                if uses_autograd {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_ag_embed({}, r{}, r{});",
+                        dst.0,
+                        arena_expr(*region),
+                        table.0,
+                        id.0
+                    );
+                } else {
+                    let call = format!(
+                        "mora_tensor_embed({}, {}, r{})",
+                        arena_expr(*region),
+                        t_arg(*table),
+                        id.0
+                    );
+                    let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
+                }
             }
             IrInstr::TensorRope {
                 dst,
@@ -355,14 +392,26 @@ pub(super) fn emit_tensor_and_autograd_op(
                 v,
                 region,
             } => {
-                let call = format!(
-                    "mora_tensor_causal_attention({}, {}, {}, {})",
-                    arena_expr(*region),
-                    t_arg(*q),
-                    t_arg(*k),
-                    t_arg(*v)
-                );
-                let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
+                if uses_autograd {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_ag_causal_attention({}, r{}, r{}, r{});",
+                        dst.0,
+                        arena_expr(*region),
+                        q.0,
+                        k.0,
+                        v.0
+                    );
+                } else {
+                    let call = format!(
+                        "mora_tensor_causal_attention({}, {}, {}, {})",
+                        arena_expr(*region),
+                        t_arg(*q),
+                        t_arg(*k),
+                        t_arg(*v)
+                    );
+                    let _ = writeln!(out, "    r{} = {};", dst.0, wrap_t(&call));
+                }
             }
             IrInstr::TensorArgmax { dst, src } => {
                 let _ = writeln!(out, "    r{} = mora_tensor_argmax({});", dst.0, t_arg(*src));
@@ -428,36 +477,31 @@ pub(super) fn emit_tensor_and_autograd_op(
             IrInstr::TensorL2Norm {
                 dst, src, out_ty, ..
             } => {
-                let ts = if uses_autograd {
-                    format!("r{}.t", src.0)
-                } else {
-                    format!("r{}", src.0)
-                };
                 if *out_ty == IrType::F32 {
                     if uses_autograd {
                         let _ = writeln!(
                             out,
-                            "    r{} = (MoraAgF32){{ mora_tensor_l2_norm_scalar({}), 0.0f, -1, false }};",
-                            dst.0, ts
+                            "    r{} = mora_ag_l2_norm_scalar(r{});",
+                            dst.0, src.0
                         );
                     } else {
                         let _ = writeln!(
                             out,
-                            "    r{} = mora_tensor_l2_norm_scalar({});",
-                            dst.0, ts
+                            "    r{} = mora_tensor_l2_norm_scalar(r{});",
+                            dst.0, src.0
                         );
                     }
                 } else if uses_autograd {
                     let _ = writeln!(
                         out,
-                        "    r{} = (MoraAgTensor){{ mora_tensor_l2_norm_rows(&g_mora_sys_arena, {}), -1, false }};",
-                        dst.0, ts
+                        "    r{} = mora_ag_l2_norm_rows(&g_mora_sys_arena, r{});",
+                        dst.0, src.0
                     );
                 } else {
                     let _ = writeln!(
                         out,
-                        "    r{} = mora_tensor_l2_norm_rows(&g_mora_sys_arena, {});",
-                        dst.0, ts
+                        "    r{} = mora_tensor_l2_norm_rows(&g_mora_sys_arena, r{});",
+                        dst.0, src.0
                     );
                 }
             }
@@ -1000,7 +1044,11 @@ pub(super) fn emit_stdlib_and_server_op(
                     }
                 };
                 if uses_autograd {
-                    let _ = writeln!(out, "    r{} = (MoraAgF32){{ {}, 0.0f, -1, false }};", dst.0, expr);
+                    if matches!(op, crate::ir::MathOpKind::Sqrt) {
+                        let _ = writeln!(out, "    r{} = mora_ag_sqrt(r{});", dst.0, args[0].0);
+                    } else {
+                        let _ = writeln!(out, "    r{} = (MoraAgFloat){{ {}, -1, 0u }};", dst.0, expr);
+                    }
                 } else {
                     let _ = writeln!(out, "    r{} = {};", dst.0, expr);
                 }
