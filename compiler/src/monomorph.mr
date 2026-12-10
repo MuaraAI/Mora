@@ -441,8 +441,9 @@ fn mm_instantiate_schema(sname: str, targs: list[TypeAnn], st: MmState) -> Resul
         if imp.type_params.len() != targs.len() {
             continue
         }
+
         let is_trait_impl = imp.trait_name != ""
-        let ok_bounds = mm_bounds_satisfied(imp.type_params, targs, cur.trait_impls, !is_trait_impl)?
+        let ok_bounds = mm_bounds_satisfied(imp.type_params, targs, cur.trait_impls, false)?
         if !ok_bounds {
             continue
         }
@@ -616,12 +617,13 @@ fn monomorphize_program(prog: Program) -> Result[Program, str] {
 
     let empty_traits: list[TraitDecl] = []
     return Ok(Program {
-        imports: prog.imports,
-        traits: empty_traits,
-        schemas: st.out_schemas,
-        enums: new_enums,
-        impls: st.out_impls,
-        fns: st.out_fns,
-        tests: new_tests
-    })
+            imports: prog.imports,
+            traits: empty_traits,
+            schemas: st.out_schemas,
+            enums: new_enums,
+            impls: st.out_impls,
+            fns: st.out_fns,
+            tests: new_tests
+        }
+    )
 }
