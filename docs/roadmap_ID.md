@@ -1,8 +1,48 @@
-# Cakupan Jujur v0.4.1 / v0.5, Skenario Paling Cocok & Roadmap
+# Roadmap Mora — 0.6.3 sampai 0.7.0
 
 > Bahasa: [English](roadmap.md) | **Bahasa Indonesia**
 
-Dokumen ini merangkum secara jujur apa yang sudah matang di **Mora v0.4.1** (serta Pillar 1-3 `v0.5` yang sudah tergabung di `main`), kapan sebaiknya tidak memilih Mora terlebih dulu, serta roadmap **Fase 6 (`v0.5`)** dan **Fase 7 (`v0.6`)** berbasis urutan prioritas untuk menjadikan Mora bahasa **AI + general-purpose systems, CLI & daemon**.
+Dokumen ini adalah rencana rilis kanonis dari tree **0.6.3** saat ini menuju milestone penyelesaian **0.7.0**. Bagian ini menyaring roadmap historis menjadi pekerjaan seukuran rilis. Bagian 1–2 di bawah menjelaskan produk saat ini secara jujur; Bagian 3 dipertahankan sebagai arsip fase historis. Jika arsip dan peta ini berbeda, peta ini yang berlaku.
+
+## Rencana rilis
+### Cara membaca rencana
+
+- **Sudah tersedia:** ada di `main` atau dalam paket resmi, lengkap dengan tes atau contoh yang berjalan.
+- **Sebagian:** fondasinya ada, tetapi satu atau beberapa backend, target platform, atau contoh end-to-end masih hilang.
+- **Direncanakan:** ditugaskan ke rilis di bawah ini; teks fase lama adalah sumber desain, bukan bukti selesai.
+- **Batas paket/FFI:** sengaja diimplementasikan melalui paket atau library native, bukan dengan memperluas inti compiler.
+
+Dari `0.6.3`, langkah yang direncanakan adalah `0.6.4`, `0.6.5`, `0.6.6`, `0.6.7`, `0.6.8`, `0.6.9`, dan `0.7.0`: tujuh milestone, tanpa janji tanggal.
+
+### Peta rilis kanonis
+
+| Rilis | Tema | Cakupan yang ditugaskan ke rilis | Bukti selesai |
+|---|---|---|---|
+| **0.6.4** | Penutupan fondasi saat ini | Dasar otomasi browser/CDP (`regex.*`, parsing URL, selector HTML, opsi proxy HTTP); control plane interaktif berbasis PTY; fondasi plugin dan scheduler; dasar `fs.watch`, clipboard, dan dialog file; dasar inspeksi jaringan terotorisasi; hook frame browser/WebView deterministik; helper proses/registry/arsip Windows; penyelesaian konkurensi game server dan protokol biner; penutupan catatan paritas training Transformer yang tersisa | Setiap klaim memiliki cakupan Interpreter/VM/native atau batas `E0501` yang eksplisit, plus contoh yang dapat dijalankan atau tes regresi. Klaim mobile, frontend, atau browser penuh tidak dibuat hanya dari fondasi. |
+| **0.6.5** | Bukti target Android | `--target aarch64-linux-android` melalui Android NDK; batas library JNI bersama; jembatan lifecycle aplikasi Android minimal; dasar logging, aset, dan permission; satu fitur `.mr` yang terlihat yang dipanggil dari shell Android | APK debug yang dapat dipasang berjalan di emulator dan perangkat fisik, memanggil kode Mora, serta menghasilkan output yang teramati. CI mencatat versi NDK, SDK, dan emulator/device yang dipakai. |
+| **0.6.6** | SDK frontend web | Memperkuat jalur `--wasm` untuk browser melampaui eksekusi WASI saja; interop JS/DOM untuk elemen, event, dan lifecycle; embedding dan bundling aset; debugging/source map frontend; contoh routing/formulir/komponen kecil | Contoh interaktif yang ditulis dalam `.mr` berjalan di Chromium, Firefox, dan WebKit terkini tanpa lapisan aplikasi JavaScript tulisan tangan. |
+| **0.6.7** | Bukti iOS dan backend langsung | `--target aarch64-apple-ios` yang menghasilkan library statis dan header C untuk shell Swift/Objective-C; alur signing/provisioning; jembatan lifecycle iOS minimal; emisi langsung Linux ELF (`x86-64`/`AArch64`), macOS Mach-O (`arm64`), dan objek Wasm bila bukti menunjukkan kebutuhan; `mora test --fast` paralel terisolasi; persiapan `mora dist` | Contoh iOS terpasang dan berjalan di simulator serta perangkat fisik. Artefak backend langsung berjalan di platformnya, atau catatan rilis secara eksplisit mempertahankan fitur terkait pada jalur C99. |
+| **0.6.8** | Runtime UI desktop, browser, dan game | Memperluas `browser-engine` melampaui inline style: stylesheet `<style>`, cascade class/selector, text wrapping, event, dan mutasi DOM; menyelesaikan binding `packages/wgpu`, `packages/imgui`, text shaping, dan Tree-sitter; contoh editor/viewer native; mengintegrasikan rendering game, scene/aset, audio, dan physics melalui paket seperti Raylib/wgpu; format media/gambar yang lebih luas | Sampel HTML yang lebih kaya ter-render secara interaktif dari pipeline, contoh editor/viewer native berjalan di desktop, dan sampel game desktop yang dapat dimainkan memakai paket game dengan renderer dan loop input nyata. |
+| **0.6.9** | Paritas, ekosistem, dan hardening rilis | Menurunkan perbedaan terdokumentasi Interpreter/VM/native, termasuk cleanup `defer` saat runtime error di native C99; menutup gap paritas `morac` yang tersisa; menyelesaikan pekerjaan training GPU presisi rendah dan kernel terfusi dari jalur ML; membuktikan publish, autentikasi, unduh, dan instalasi registry end-to-end pada domain publik; memperluas template, tutorial, dan contoh; memperbarui benchmark | Matriks dukungan backend yang dipublikasikan sesuai dengan perilaku teramati, round trip registry berfungsi di luar mock lokal, dan release candidate lolos gerbang verifikasi penuh pada platform yang didukung. |
+| **0.7.0** | Milestone penyelesaian platform | Target freestanding/bare-metal dan dukungan linker; MMIO kernel, atomics, memory barrier, serta jembatan interrupt/asm; jalur packaging Android/iOS yang siap produksi; fondasi parsing ELF/PE/Mach-O/DEX/APK yang dapat dipakai ulang; fondasi personality multi-OS; fondasi paket 3D/CAD (`wgpu`, `imgui`, `gltf`, format gambar/HDR) | Matriks rilis mencakup contoh Linux, Windows, macOS, Android, dan iOS yang dapat dijalankan. Keterbatasan yang tersisa didokumentasikan sebagai batas produk, bukan item roadmap yang tersembunyi. |
+
+### Backlog kategori
+
+| Kategori | Status di 0.6.3 | Target | Bukti yang masih diperlukan |
+|---|---|---|---|
+| Bahasa inti, checker, `morac`, VM, dan backend native desktop/server | Sudah tersedia | Hardening 0.6.9 | Lulus paritas penuh dan cleanup runtime error native |
+| Runtime backend, daemon, HTTP, SQLite, MCP, dan AI agent | Sudah tersedia | Penutupan 0.6.4 | Item otomasi/control plane yang tersisa dan contohnya |
+| Tensor, autograd, GGUF, serta inferensi/training GPU | Sebagian | 0.6.4, lalu 0.6.9 | Buffer training persisten di device dan benchmark Transformer end-to-end |
+| Backend web dan SSR | Sudah tersedia | Frontend di 0.6.6 | Contoh frontend `.mr` yang berjalan di browser |
+| Browser engine/viewer | Fondasi | 0.6.8 | Stylesheet, selector, tata letak teks, event, dan mutasi DOM |
+| UI desktop dan editor native | Fondasi melalui `webview`, `raylib`, dan `ui-layout` | 0.6.8 | Contoh editor/viewer native lengkap dan packaging rilis |
+| Fondasi game | Starter plus binding Raylib | 0.6.8 | Game yang dapat dimainkan dengan renderer, aset, audio, input, dan physics terintegrasi |
+| Android | Target direncanakan | 0.6.5 | Bukti APK atau aplikasi di emulator dan perangkat fisik |
+| iOS | Target direncanakan | 0.6.7 | Bukti integrasi `.a`/header di simulator dan perangkat fisik |
+| Freestanding/kernel dan fondasi multi-OS | Direncanakan | 0.7.0 | Contoh bare-metal dan personality yang boot atau berjalan di host terdokumentasi |
+| Paket, registry, dan ekosistem developer | Sebagian | 0.6.9 | Round trip registry publik, template, dan contoh yang dapat dipakai eksternal |
+
+Heading historis Fase 8 menulis `v0.7 - v1.0`. Untuk perencanaan, deliverablenya kini ditugaskan ke milestone penyelesaian `0.7.0` di atas. Batas inti yang eksplisit tidak berubah: jangan memfork Chromium/Gecko, jangan membangun ulang stack UI GPU lengkap di dalam inti compiler, dan jangan menjanjikan dukungan firmware MCU bare-metal `no_std` tanpa alokator OS.
 
 ---
 

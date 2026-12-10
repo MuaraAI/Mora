@@ -1,8 +1,48 @@
-# Honest v0.4.1 / v0.5 Scope, Best-Fit Workloads & Roadmap
+# Mora Roadmap — 0.6.3 to 0.7.0
 
 > Language: **English** | [Bahasa Indonesia](roadmap_ID.md)
 
-This document states what **Mora v0.4.1** (and merged `v0.5` Pillars 1-3 on `main`) already delivers reliably today, where it is not yet the right tool, and the priority-ordered Phase 6 (`v0.5`) and Phase 7 (`v0.6`) roadmap for making Mora an **AI + general-purpose systems, CLI & daemon language**.
+This is the canonical release plan from the current **0.6.3** tree to the **0.7.0 completion milestone**. It filters the historical roadmap into release-sized work. Sections 1–2 below describe the current product honestly; Section 3 is retained as the historical phase archive. If the archive and this map disagree, this map wins.
+
+## Release plan
+### How to read the plan
+
+- **Landed:** present in `main` or in an official package, with tests or a working example.
+- **Partial:** a foundation exists, but one or more backends, platform targets, or end-to-end examples are still missing.
+- **Planned:** assigned to a release below; the old phase text is a design source, not evidence of completion.
+- **Package/FFI boundary:** intentionally implemented through packages or native libraries instead of expanding the compiler core.
+
+From `0.6.3`, the planned steps are `0.6.4`, `0.6.5`, `0.6.6`, `0.6.7`, `0.6.8`, `0.6.9`, and `0.7.0`: seven milestones, with no dates promised.
+
+### Canonical release map
+
+| Release | Theme | Scope assigned to the release | Exit proof |
+|---|---|---|---|
+| **0.6.4** | Close out current foundations | Browser/CDP automation basics (`regex.*`, URL parsing, HTML selectors, HTTP proxy options); PTY-based interactive control planes; plugin and scheduler foundations; `fs.watch`, clipboard and file-dialog groundwork; authorized network-inspection basics; deterministic browser/WebView frame hooks; Windows process/registry/archive helpers; game-server concurrency and binary protocol completion; close the remaining Transformer-training parity notes | Every claimed item has Interpreter/VM/native coverage or an explicit `E0501` boundary, plus a runnable example or regression test. No mobile, frontend, or full-browser completion claim is made from foundations alone. |
+| **0.6.5** | Android target proof | `--target aarch64-linux-android` through the Android NDK; shared JNI library boundary; minimal Android app lifecycle bridge; logging, assets and permission basics; one observable `.mr` feature called from the Android shell | An installable debug APK runs on an emulator and a physical device, calls Mora code, and returns observable output. CI records the exact NDK, SDK and device/emulator versions used. |
+| **0.6.6** | Web frontend SDK | Strengthen the browser-facing `--wasm` path beyond WASI-only execution; JS/DOM interop for elements, events and lifecycle; asset embedding and bundling; frontend debugging/source-map support; a small routing/forms/component example | An interactive example written in `.mr` runs in current Chromium, Firefox and WebKit without a hand-written application layer in JavaScript. |
+| **0.6.7** | iOS proof and direct backends | `--target aarch64-apple-ios` producing a static library and C header for a Swift/Objective-C shell; signing/provisioning workflow; minimal iOS lifecycle bridge; direct Linux ELF (`x86-64`/`AArch64`), macOS Mach-O (`arm64`) and Wasm object emission where proof shows they are needed; isolated parallel `mora test --fast`; `mora dist` preparation | The iOS example installs and runs on a simulator and a physical device. Direct-backend artifacts run on their named platforms, or the release notes explicitly keep the affected feature on the C99 path. |
+| **0.6.8** | Desktop UI, browser and game runtimes | Expand `browser-engine` beyond inline styles: `<style>` sheets, class/selector cascade, text wrapping, events and DOM mutation; complete `packages/wgpu`, `packages/imgui`, text-shaping and Tree-sitter bindings; a native editor/viewer example; integrate game rendering, scenes/assets, audio and physics through packages such as Raylib/wgpu; broader image/media formats | A richer HTML sample renders interactively from the pipeline, a native editor/viewer example runs on desktop, and a playable desktop game sample uses the game package with a real renderer and input loop. |
+| **0.6.9** | Parity, ecosystem and release hardening | Burn down documented Interpreter/VM/native differences, including runtime-error `defer` cleanup in native C99; close remaining `morac` parity gaps; finish low-precision and fused GPU training work assigned by the ML track; prove registry publish, authentication, download and install end to end on the public domain; expand templates, tutorials and examples; refresh benchmarks | A published backend-support matrix matches observed behavior, the registry round trip works outside a local mock, and the release candidate passes the full verification gate on supported platforms. |
+| **0.7.0** | Platform completion milestone | Freestanding/bare-metal targets and linker support; kernel MMIO, atomics, memory barriers and interrupt/asm bridges; production-quality Android/iOS packaging paths; reusable ELF/PE/Mach-O/DEX/APK parsing foundations; multi-OS personality foundations; 3D/CAD package foundations (`wgpu`, `imgui`, `gltf`, image/HDR formats) | The release matrix covers runnable Linux, Windows, macOS, Android and iOS examples. Remaining limitations are documented as product boundaries, not hidden roadmap items. |
+
+### Category backlog
+
+| Category | Status at 0.6.3 | Target | Proof still required |
+|---|---|---|---|
+| Core language, checker, `morac`, VM and desktop/server native backends | Landed | 0.6.9 hardening | Full parity pass and native runtime-error cleanup |
+| Backend, daemon, HTTP, SQLite, MCP and AI-agent runtime | Landed | 0.6.4 closeout | Remaining automation/control-plane items and examples |
+| Tensor, autograd, GGUF and GPU inference/training | Partial | 0.6.4, then 0.6.9 | Persistent device-resident training buffers and end-to-end Transformer benchmark |
+| Web backend and SSR | Landed | 0.6.6 for the frontend | Browser-running `.mr` frontend example |
+| Browser engine/viewer | Foundation | 0.6.8 | Stylesheets, selectors, text layout, events and DOM mutation |
+| Desktop UI and native editors | Foundation through `webview`, `raylib` and `ui-layout` | 0.6.8 | Complete native editor/viewer example and release packaging |
+| Game foundation | Starter plus Raylib binding | 0.6.8 | Playable game with renderer, assets, audio, input and physics integration |
+| Android | Planned target | 0.6.5 | APK or app proof on emulator and physical device |
+| iOS | Planned target | 0.6.7 | `.a`/header integration proof on simulator and physical device |
+| Freestanding/kernel and multi-OS foundations | Planned | 0.7.0 | Bare-metal and personality examples that boot or run under the documented host |
+| Packages, registry and developer ecosystem | Partial | 0.6.9 | Public registry round trip, templates and externally usable examples |
+
+The historical Phase 8 heading says `v0.7 - v1.0`. For planning, its deliverables are now assigned to the `0.7.0` completion milestone above. The explicit core boundaries remain unchanged: do not fork Chromium/Gecko, do not rebuild a complete GPU UI stack inside the compiler core, and do not promise bare-metal `no_std` MCU firmware support without an OS allocator.
 
 ---
 
