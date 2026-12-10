@@ -111,7 +111,7 @@ let attn = kv_attention(q, k_cache, v_cache, pos + 1)
 
 ## 5. Autograd Reverse-Mode (`autograd.*`)
 
-Diferensiasi otomatis *reverse-mode* berjalan identik di **Interpreter** (`mora run` / `mora build`), **Mora Bytecode VM (`--vm`)**, dan **Native C99 AOT (`--native`)** (termasuk inisialisasi literal konstanta `json.parse("<lit>", f32[...])`):
+Diferensiasi otomatis *reverse-mode* tersedia di **Interpreter** (`mora run` / `mora build`), **Mora Bytecode VM (`--vm`)**, dan **Native C99 AOT (`--native`)** (termasuk inisialisasi literal konstanta `json.parse("<lit>", f32[...])`). Cakupan operator berbeda antar-runtime:
 
 - `autograd.reset()`: bersihkan tape sebelum setiap forward pass
 - `autograd.track(w) -> w`: daftarkan parameter tensor ke tape gradien
@@ -120,6 +120,8 @@ Diferensiasi otomatis *reverse-mode* berjalan identik di **Interpreter** (`mora 
 - `autograd.grad(w) -> dw`: ambil gradien terakumulasi sesuai shape `w`
 
 Operasi terdiferensialkan yang didukung: `relu`, `exp`, `log`, `sigmoid`, `silu`, `tanh`, `softmax`, `transpose`, `@`, `+`, `-`, `*`, `/`, `sum`, `mean`, `mse_loss`, dan `cross_entropy`.
+
+Interpreter, VM, dan runtime native juga mencatat gradien untuk `rmsnorm`, `embed`, `causal_attention`, `reshape`, `concat`, `l2_norm`, dan `math.sqrt`. RMSNorm mencatat gradien untuk input dan weight, tetapi tidak untuk `eps`. `rope`, `cache_write`, dan `kv_attention` saat ini tidak mencatat gradien.
 
 Pola loop training (terverifikasi pada [`examples/train_xor.mr`](../examples/train_xor.mr) di Interpreter, `--vm`, dan `--native`):
 

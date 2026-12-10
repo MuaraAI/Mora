@@ -25,15 +25,27 @@ pub(super) fn str_arena_expr(region: ArenaRegion, uses_sys: bool) -> &'static st
 }
 
 pub(super) fn t_arg_val(r: crate::ir::Reg, uses_autograd: bool) -> String {
-    if uses_autograd { format!("r{}.t", r.0) } else { format!("r{}", r.0) }
+    if uses_autograd {
+        format!("r{}.t", r.0)
+    } else {
+        format!("r{}", r.0)
+    }
 }
 
 pub(super) fn f_arg_val(r: crate::ir::Reg, uses_autograd: bool) -> String {
-    if uses_autograd { format!("r{}.val", r.0) } else { format!("r{}", r.0) }
+    if uses_autograd {
+        format!("r{}.val", r.0)
+    } else {
+        format!("r{}", r.0)
+    }
 }
 
 pub(super) fn wrap_t_val(expr: &str, uses_autograd: bool) -> String {
-    if uses_autograd { format!("mora_ag_wrap({})", expr) } else { expr.to_string() }
+    if uses_autograd {
+        format!("mora_ag_wrap({})", expr)
+    } else {
+        expr.to_string()
+    }
 }
 
 pub(super) fn emit_tensor_and_autograd_op(
@@ -44,7 +56,11 @@ pub(super) fn emit_tensor_and_autograd_op(
     let t_arg = |r: crate::ir::Reg| t_arg_val(r, uses_autograd);
     let f_arg = |r: crate::ir::Reg| f_arg_val(r, uses_autograd);
     let wrap_t = |expr: &str| wrap_t_val(expr, uses_autograd);
-    let ag_prefix = if uses_autograd { "mora_ag_" } else { "mora_tensor_" };
+    let ag_prefix = if uses_autograd {
+        "mora_ag_"
+    } else {
+        "mora_tensor_"
+    };
 
     match instr {
             IrInstr::TensorZeros { dst, dims, region } => {
@@ -89,11 +105,19 @@ pub(super) fn emit_tensor_and_autograd_op(
                 let dims_str: Vec<String> = shape.iter().map(|d| format!("{}LL", d)).collect();
                 let a = arena_expr(*region);
                 if data.is_empty() {
-                    let call = format!("mora_tensor_from_const({}, {}u, _cd, 0u, NULL)", a, shape.len());
+                let call = format!(
+                    "mora_tensor_from_const({}, {}u, _cd, 0u, NULL)",
+                    a,
+                    shape.len()
+                );
                     let _ = writeln!(
                         out,
                         "    {{ const int64_t _cd[] = {{{}}}; r{} = {}; }}",
-                        if dims_str.is_empty() { "0LL".to_string() } else { dims_str.join(", ") },
+                    if dims_str.is_empty() {
+                        "0LL".to_string()
+                    } else {
+                        dims_str.join(", ")
+                    },
                         dst.0,
                         wrap_t(&call)
                     );
@@ -136,9 +160,18 @@ pub(super) fn emit_tensor_and_autograd_op(
                     src.0
                 );
             }
-            IrInstr::TensorReshape { dst, src, dims, region } => {
+        IrInstr::TensorReshape {
+            dst,
+            src,
+            dims,
+            region,
+        } => {
                 let args: Vec<String> = dims.iter().map(|r| format!("r{}", r.0)).collect();
-                let fn_name = if uses_autograd { "mora_ag_reshape" } else { "mora_tensor_reshape" };
+            let fn_name = if uses_autograd {
+                "mora_ag_reshape"
+            } else {
+                "mora_tensor_reshape"
+            };
                 let _ = writeln!(
                     out,
                     "    {{ int64_t _rd{}[] = {{ {} }}; r{} = {}({}, r{}, {}, _rd{}); }}",
@@ -152,7 +185,12 @@ pub(super) fn emit_tensor_and_autograd_op(
                     dst.0
                 );
             }
-            IrInstr::TensorPermute { dst, src, axes, region } => {
+        IrInstr::TensorPermute {
+            dst,
+            src,
+            axes,
+            region,
+        } => {
                 let args: Vec<String> = axes.iter().map(|r| format!("r{}", r.0)).collect();
                 let _ = writeln!(
                     out,
@@ -166,7 +204,13 @@ pub(super) fn emit_tensor_and_autograd_op(
                     dst.0
                 );
             }
-            IrInstr::TensorConcat { dst, a, b, axis, region } => {
+        IrInstr::TensorConcat {
+            dst,
+            a,
+            b,
+            axis,
+            region,
+        } => {
                 if uses_autograd {
                     let _ = writeln!(
                         out,
@@ -189,7 +233,13 @@ pub(super) fn emit_tensor_and_autograd_op(
                     );
                 }
             }
-            IrInstr::TensorSplit { dst, src, axis, chunks, region } => {
+        IrInstr::TensorSplit {
+            dst,
+            src,
+            axis,
+            chunks,
+            region,
+        } => {
                 let _ = writeln!(
                     out,
                     "    r{} = mora_tensor_split({}, r{}, r{}, r{});",
@@ -479,11 +529,7 @@ pub(super) fn emit_tensor_and_autograd_op(
             } => {
                 if *out_ty == IrType::F32 {
                     if uses_autograd {
-                        let _ = writeln!(
-                            out,
-                            "    r{} = mora_ag_l2_norm_scalar(r{});",
-                            dst.0, src.0
-                        );
+                    let _ = writeln!(out, "    r{} = mora_ag_l2_norm_scalar(r{});", dst.0, src.0);
                     } else {
                         let _ = writeln!(
                             out,
@@ -612,18 +658,10 @@ pub(super) fn emit_stdlib_and_server_op(
                     );
                 }
                 FsOpKind::Write => {
-                    let _ = writeln!(
-                        out,
-                        "    mora_fs_write(r{}, r{});",
-                        args[0].0, args[1].0
-                    );
+                let _ = writeln!(out, "    mora_fs_write(r{}, r{});", args[0].0, args[1].0);
                 }
                 FsOpKind::ReadBytes => {
-                    let _ = writeln!(
-                        out,
-                        "    r{} = mora_fs_read_bytes(r{});",
-                        dst.0, args[0].0
-                    );
+                let _ = writeln!(out, "    r{} = mora_fs_read_bytes(r{});", dst.0, args[0].0);
                 }
                 FsOpKind::WriteBytes => {
                     let _ = writeln!(
@@ -718,13 +756,29 @@ pub(super) fn emit_stdlib_and_server_op(
                 ..
             } => match op {
                 crate::ir::PtyOpKind::Spawn => {
-                    let cols_e = if args.len() >= 3 { format!("r{}", args[2].0) } else { "80LL".to_string() };
-                    let rows_e = if args.len() == 4 { format!("r{}", args[3].0) } else { "24LL".to_string() };
-                    let _ = writeln!(out, "    r{} = mora_pty_spawn(r{}, r{}, {}, {});", dst.0, args[0].0, args[1].0, cols_e, rows_e);
+                let cols_e = if args.len() >= 3 {
+                    format!("r{}", args[2].0)
+                } else {
+                    "80LL".to_string()
+                };
+                let rows_e = if args.len() == 4 {
+                    format!("r{}", args[3].0)
+                } else {
+                    "24LL".to_string()
+                };
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_pty_spawn(r{}, r{}, {}, {});",
+                    dst.0, args[0].0, args[1].0, cols_e, rows_e
+                );
                 }
                 crate::ir::PtyOpKind::Read => {
                     let opt_ct = c_type_mode(out_ty, uses_autograd);
-                    let to_e = if args.len() == 3 { format!("r{}", args[2].0) } else { "0LL".to_string() };
+                let to_e = if args.len() == 3 {
+                    format!("r{}", args[2].0)
+                } else {
+                    "0LL".to_string()
+                };
                     let _ = writeln!(
                         out,
                         "    {{ {} _opt = {{0}}; MoraBytes _b = {{0}}; if (mora_pty_read_raw(r{}, r{}, {}, &_b)) {{ _opt.tag = 1u; _opt.val = _b; }} else {{ _opt.tag = 0u; }} r{} = _opt; }}",
@@ -732,16 +786,28 @@ pub(super) fn emit_stdlib_and_server_op(
                     );
                 }
                 crate::ir::PtyOpKind::Write => {
-                    let _ = writeln!(out, "    r{} = mora_pty_write(r{}, r{});", dst.0, args[0].0, args[1].0);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_pty_write(r{}, r{});",
+                    dst.0, args[0].0, args[1].0
+                );
                 }
                 crate::ir::PtyOpKind::WriteStr => {
-                    let _ = writeln!(out, "    r{} = mora_pty_write_str(r{}, r{});", dst.0, args[0].0, args[1].0);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_pty_write_str(r{}, r{});",
+                    dst.0, args[0].0, args[1].0
+                );
                 }
                 crate::ir::PtyOpKind::Output => {
                     let _ = writeln!(out, "    r{} = mora_pty_output(r{});", dst.0, args[0].0);
                 }
                 crate::ir::PtyOpKind::Resize => {
-                    let _ = writeln!(out, "    r{} = mora_pty_resize(r{}, r{}, r{});", dst.0, args[0].0, args[1].0, args[2].0);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_pty_resize(r{}, r{}, r{});",
+                    dst.0, args[0].0, args[1].0, args[2].0
+                );
                 }
                 crate::ir::PtyOpKind::Pid => {
                     let _ = writeln!(out, "    r{} = mora_pty_pid(r{});", dst.0, args[0].0);
@@ -753,8 +819,16 @@ pub(super) fn emit_stdlib_and_server_op(
                     let _ = writeln!(out, "    r{} = mora_pty_child_pids(r{});", dst.0, args[0].0);
                 }
                 crate::ir::PtyOpKind::Wait => {
-                    let (has_to, to_e) = if args.len() == 2 { ("true", format!("r{}", args[1].0)) } else { ("false", "0LL".to_string()) };
-                    let _ = writeln!(out, "    r{} = mora_pty_wait(r{}, {}, {});", dst.0, args[0].0, has_to, to_e);
+                let (has_to, to_e) = if args.len() == 2 {
+                    ("true", format!("r{}", args[1].0))
+                } else {
+                    ("false", "0LL".to_string())
+                };
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_pty_wait(r{}, {}, {});",
+                    dst.0, args[0].0, has_to, to_e
+                );
                 }
                 crate::ir::PtyOpKind::Kill => {
                     let _ = writeln!(out, "    mora_pty_kill(r{});", args[0].0);
@@ -763,29 +837,48 @@ pub(super) fn emit_stdlib_and_server_op(
                     let _ = writeln!(out, "    mora_pty_close(r{});", args[0].0);
                 }
             },
-            IrInstr::SysAiOp {
-                dst,
-                op,
-                args,
-                ..
-            } => match op {
+        IrInstr::SysAiOp { dst, op, args, .. } => match op {
                 crate::ir::SysAiOpKind::Hardware => {
-                    let _ = writeln!(out, "    r{} = mora_sys_hardware(&g_mora_sys_arena);", dst.0);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_sys_hardware(&g_mora_sys_arena);",
+                    dst.0
+                );
                 }
                 crate::ir::SysAiOpKind::SafetensorsReadHeader => {
-                    let _ = writeln!(out, "    r{} = mora_safetensors_read_header(&g_mora_sys_arena, r{});", dst.0, args[0].0);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_safetensors_read_header(&g_mora_sys_arena, r{});",
+                    dst.0, args[0].0
+                );
                 }
                 crate::ir::SysAiOpKind::SafetensorsLoadBytes => {
-                    let _ = writeln!(out, "    r{} = mora_safetensors_load_bytes(r{}, r{});", dst.0, args[0].0, args[1].0);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_safetensors_load_bytes(r{}, r{});",
+                    dst.0, args[0].0, args[1].0
+                );
                 }
                 crate::ir::SysAiOpKind::SafetensorsSave => {
-                    let _ = writeln!(out, "    mora_safetensors_save(r{}, r{}, r{}, r{});", args[0].0, args[1].0, args[2].0, args[3].0);
+                let _ = writeln!(
+                    out,
+                    "    mora_safetensors_save(r{}, r{}, r{}, r{});",
+                    args[0].0, args[1].0, args[2].0, args[3].0
+                );
                 }
                 crate::ir::SysAiOpKind::TokEncode => {
-                    let _ = writeln!(out, "    r{} = mora_tok_encode(r{}, r{}, r{});", dst.0, args[0].0, args[1].0, args[2].0);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_tok_encode(r{}, r{}, r{});",
+                    dst.0, args[0].0, args[1].0, args[2].0
+                );
                 }
                 crate::ir::SysAiOpKind::TokDecode => {
-                    let _ = writeln!(out, "    r{} = mora_tok_decode(&g_mora_sys_arena, r{}, r{});", dst.0, args[0].0, args[1].0);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_tok_decode(&g_mora_sys_arena, r{}, r{});",
+                    dst.0, args[0].0, args[1].0
+                );
                 }
             },
             IrInstr::OsArgs { dst } => {
@@ -803,7 +896,13 @@ pub(super) fn emit_stdlib_and_server_op(
             IrInstr::OsSignalChan { dst, signals, .. } => {
                 let _ = writeln!(out, "    r{} = mora_os_signal_chan(r{});", dst.0, signals.0);
             }
-            IrInstr::ProcSpawn { dst, cmd, args, env, .. } => {
+        IrInstr::ProcSpawn {
+            dst,
+            cmd,
+            args,
+            env,
+            ..
+        } => {
                 let (has_e, e_expr) = match env {
                     Some(er) => ("true", format!("r{}", er.0)),
                     None => ("false", "((MoraMap){0})".to_string()),
@@ -814,7 +913,9 @@ pub(super) fn emit_stdlib_and_server_op(
                     dst.0, cmd.0, args.0, has_e, e_expr
                 );
             }
-            IrInstr::ChildProcOp { dst, proc, op, arg, .. } => match op {
+        IrInstr::ChildProcOp {
+            dst, proc, op, arg, ..
+        } => match op {
                 crate::ir::ChildProcOpKind::Pid => {
                     let _ = writeln!(out, "    r{} = mora_child_pid(r{});", dst.0, proc.0);
                 }
@@ -868,7 +969,13 @@ pub(super) fn emit_stdlib_and_server_op(
                     let _ = writeln!(out, "    mora_child_kill(r{});", proc.0);
                 }
             },
-            IrInstr::ProcRun { dst, cmd, args, env, .. } => {
+        IrInstr::ProcRun {
+            dst,
+            cmd,
+            args,
+            env,
+            ..
+        } => {
                 if let Some(er) = env {
                     let _ = writeln!(
                         out,
@@ -899,11 +1006,7 @@ pub(super) fn emit_stdlib_and_server_op(
                     );
                 }
                 IrType::F64 => {
-                    let _ = writeln!(
-                        out,
-                        "    fprintf(stderr, \"%.16g\\n\", r{});",
-                        src.0
-                    );
+                let _ = writeln!(out, "    fprintf(stderr, \"%.16g\\n\", r{});", src.0);
                 }
                 IrType::Bool => {
                     let _ = writeln!(
@@ -994,11 +1097,7 @@ pub(super) fn emit_stdlib_and_server_op(
                 );
             }
             IrInstr::IoWriteBytes { dst, data } => {
-                let _ = writeln!(
-                    out,
-                    "    r{} = mora_io_write_bytes(r{});",
-                    dst.0, data.0
-                );
+            let _ = writeln!(out, "    r{} = mora_io_write_bytes(r{});", dst.0, data.0);
             }
             IrInstr::TimeOp { dst, op, args, .. } => match op {
                 crate::ir::TimeOpKind::NowMs => {
@@ -1025,22 +1124,33 @@ pub(super) fn emit_stdlib_and_server_op(
                     crate::ir::MathOpKind::Asin => format!("asinf({})", f_arg(args[0])),
                     crate::ir::MathOpKind::Acos => format!("acosf({})", f_arg(args[0])),
                     crate::ir::MathOpKind::Atan => format!("atanf({})", f_arg(args[0])),
-                    crate::ir::MathOpKind::Atan2 => format!("atan2f({}, {})", f_arg(args[0]), f_arg(args[1])),
+                crate::ir::MathOpKind::Atan2 => {
+                    format!("atan2f({}, {})", f_arg(args[0]), f_arg(args[1]))
+                }
                     crate::ir::MathOpKind::Sqrt => format!("sqrtf({})", f_arg(args[0])),
-                    crate::ir::MathOpKind::Pow => format!("powf({}, {})", f_arg(args[0]), f_arg(args[1])),
+                crate::ir::MathOpKind::Pow => {
+                    format!("powf({}, {})", f_arg(args[0]), f_arg(args[1]))
+                }
                     crate::ir::MathOpKind::Floor => format!("floorf({})", f_arg(args[0])),
                     crate::ir::MathOpKind::Ceil => format!("ceilf({})", f_arg(args[0])),
                     crate::ir::MathOpKind::Round => format!("roundf({})", f_arg(args[0])),
                     crate::ir::MathOpKind::Abs => format!("fabsf({})", f_arg(args[0])),
                     crate::ir::MathOpKind::Exp => format!("expf({})", f_arg(args[0])),
                     crate::ir::MathOpKind::Ln => format!("logf({})", f_arg(args[0])),
-                    crate::ir::MathOpKind::Min => format!("fminf({}, {})", f_arg(args[0]), f_arg(args[1])),
-                    crate::ir::MathOpKind::Max => format!("fmaxf({}, {})", f_arg(args[0]), f_arg(args[1])),
+                crate::ir::MathOpKind::Min => {
+                    format!("fminf({}, {})", f_arg(args[0]), f_arg(args[1]))
+                }
+                crate::ir::MathOpKind::Max => {
+                    format!("fmaxf({}, {})", f_arg(args[0]), f_arg(args[1]))
+                }
                     crate::ir::MathOpKind::Clamp => {
                         let x = f_arg(args[0]);
                         let lo = f_arg(args[1]);
                         let hi = f_arg(args[2]);
-                        format!("fminf(fmaxf({}, fminf({}, {})), fmaxf({}, {}))", x, lo, hi, lo, hi)
+                    format!(
+                        "fminf(fmaxf({}, fminf({}, {})), fmaxf({}, {}))",
+                        x, lo, hi, lo, hi
+                    )
                     }
                 };
                 if uses_autograd {
@@ -1314,7 +1424,14 @@ pub(super) fn emit_stdlib_and_server_op(
                     );
                 }
             },
-            IrInstr::FfiOp { dst, op, arg, arg2, arg3 } => match op {
+        IrInstr::FfiOp {
+            dst,
+            op,
+            arg,
+            arg2,
+            arg3,
+        } => {
+            match op {
                 crate::ir::FfiOpKind::Null => {
                     let _ = writeln!(out, "    r{} = NULL;", dst.0);
                 }
@@ -1337,7 +1454,11 @@ pub(super) fn emit_stdlib_and_server_op(
                 crate::ir::FfiOpKind::DlSym => {
                     let r1 = arg.expect("ffi.dlsym arg1");
                     let r2 = arg2.expect("ffi.dlsym arg2");
-                    let _ = writeln!(out, "    r{} = mora_ffi_dlsym(r{}, r{});", dst.0, r1.0, r2.0);
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_ffi_dlsym(r{}, r{});",
+                        dst.0, r1.0, r2.0
+                    );
                 }
                 crate::ir::FfiOpKind::DlClose => {
                     let r = arg.expect("ffi.dlclose arg");
@@ -1350,11 +1471,19 @@ pub(super) fn emit_stdlib_and_server_op(
                 crate::ir::FfiOpKind::BytesFromPtr => {
                     let r1 = arg.expect("ffi.bytes_from_ptr arg1");
                     let r2 = arg2.expect("ffi.bytes_from_ptr arg2");
-                    let _ = writeln!(out, "    r{} = mora_ffi_bytes_from_ptr(r{}, r{});", dst.0, r1.0, r2.0);
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_ffi_bytes_from_ptr(r{}, r{});",
+                        dst.0, r1.0, r2.0
+                    );
                 }
                 crate::ir::FfiOpKind::Alloc => {
                     let r = arg.expect("ffi.alloc arg");
-                    let _ = writeln!(out, "    r{} = (r{} > 0) ? calloc(1, (size_t)r{}) : NULL;", dst.0, r.0, r.0);
+                    let _ = writeln!(
+                        out,
+                        "    r{} = (r{} > 0) ? calloc(1, (size_t)r{}) : NULL;",
+                        dst.0, r.0, r.0
+                    );
                 }
                 crate::ir::FfiOpKind::Free => {
                     let r = arg.expect("ffi.free arg");
@@ -1407,7 +1536,11 @@ pub(super) fn emit_stdlib_and_server_op(
                     let r1 = arg.expect("ffi.write_u8 ptr");
                     let r2 = arg2.expect("ffi.write_u8 off");
                     let r3 = arg3.expect("ffi.write_u8 val");
-                    let _ = writeln!(out, "    if (r{} && r{} >= 0) *((uint8_t *)r{} + r{}) = (uint8_t)r{};", r1.0, r2.0, r1.0, r2.0, r3.0);
+                    let _ = writeln!(
+                        out,
+                        "    if (r{} && r{} >= 0) *((uint8_t *)r{} + r{}) = (uint8_t)r{};",
+                        r1.0, r2.0, r1.0, r2.0, r3.0
+                    );
                 }
                 crate::ir::FfiOpKind::ReadPtr => {
                     let r1 = arg.expect("ffi.read_ptr ptr");
@@ -1420,7 +1553,8 @@ pub(super) fn emit_stdlib_and_server_op(
                     let r3 = arg3.expect("ffi.write_ptr val");
                     let _ = writeln!(out, "    if (r{} && r{} >= 0) memcpy((uint8_t *)r{} + r{}, &r{}, sizeof(void *));", r1.0, r2.0, r1.0, r2.0, r3.0);
                 }
-            },
+            }
+        }
             IrInstr::FfiCallback {
                 dst,
                 func: cb_fn,
@@ -1441,9 +1575,10 @@ pub(super) fn emit_stdlib_and_server_op(
                     dst.0
                 );
             }
-            IrInstr::HttpQueryParam { dst, query, key, .. } => {
-                let opt_ct =
-                    c_type_mode(&IrType::Option(Box::new(IrType::Str)), uses_autograd);
+        IrInstr::HttpQueryParam {
+            dst, query, key, ..
+        } => {
+            let opt_ct = c_type_mode(&IrType::Option(Box::new(IrType::Str)), uses_autograd);
                 let _ = writeln!(
                     out,
                     "    {{ bool _found = false; const char *_v = mora_http_query_param_raw(&g_mora_sys_arena, r{}, r{}, &_found); r{} = _found ? ({}){{ .tag = 1u, .val = _v }} : ({}){{ .tag = 0u }}; }}",
@@ -1544,8 +1679,7 @@ pub(super) fn emit_stdlib_and_server_op(
                 target_ty,
                 expected_dims,
                 ..
-            } => {
-                match target_ty {
+        } => match target_ty {
                     IrType::Tensor { rank: 1 } => {
                         let exp0 = expected_dims.first().copied().unwrap_or(-1);
                         let assign = if uses_autograd {
@@ -1588,8 +1722,7 @@ pub(super) fn emit_stdlib_and_server_op(
                             raw.0, raw.0, dst.0, m
                         );
                     }
-                }
-            }
+        },
             IrInstr::DbOp {
                 dst,
                 op,
@@ -1833,7 +1966,11 @@ pub(super) fn emit_stdlib_and_server_op(
                     let _ = writeln!(out, "    r{} = mora_bytes_from_str(r{});", dst.0, args[0].0);
                 }
                 crate::ir::BytesOpKind::FromList => {
-                    let _ = writeln!(out, "    r{} = mora_bytes_from_list(r{});", dst.0, args[0].0);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_bytes_from_list(r{});",
+                    dst.0, args[0].0
+                );
                 }
                 crate::ir::BytesOpKind::FromHex => {
                     let _ = writeln!(out, "    r{} = mora_bytes_from_hex(r{});", dst.0, args[0].0);
@@ -1863,8 +2000,7 @@ pub(super) fn emit_stdlib_and_server_op(
                     );
                 }
                 crate::ir::BytesOpKind::Get => {
-                    let opt_ct =
-                        c_type_mode(&IrType::Option(Box::new(IrType::I64)), uses_autograd);
+                let opt_ct = c_type_mode(&IrType::Option(Box::new(IrType::I64)), uses_autograd);
                     let _ = writeln!(
                         out,
                         "    {{ {} _bopt = {{0}}; int64_t _bv = 0; if (mora_bytes_try_get(r{}, r{}, &_bv)) {{ _bopt.tag = 1u; _bopt.val = _bv; }} r{} = _bopt; }}",
@@ -1914,16 +2050,32 @@ pub(super) fn emit_stdlib_and_server_op(
                     );
                 }
                 crate::ir::BytesOpKind::WriteVarint => {
-                    let _ = writeln!(out, "    r{} = mora_bytes_write_varint(r{});", dst.0, args[0].0);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_bytes_write_varint(r{});",
+                    dst.0, args[0].0
+                );
                 }
                 crate::ir::BytesOpKind::WriteVarlong => {
-                    let _ = writeln!(out, "    r{} = mora_bytes_write_varlong(r{});", dst.0, args[0].0);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_bytes_write_varlong(r{});",
+                    dst.0, args[0].0
+                );
                 }
                 crate::ir::BytesOpKind::ReadVarint => {
-                    let _ = writeln!(out, "    r{} = mora_bytes_read_varint(r{}, r{});", dst.0, args[0].0, args[1].0);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_bytes_read_varint(r{}, r{});",
+                    dst.0, args[0].0, args[1].0
+                );
                 }
                 crate::ir::BytesOpKind::ReadVarlong => {
-                    let _ = writeln!(out, "    r{} = mora_bytes_read_varlong(r{}, r{});", dst.0, args[0].0, args[1].0);
+                let _ = writeln!(
+                    out,
+                    "    r{} = mora_bytes_read_varlong(r{}, r{});",
+                    dst.0, args[0].0, args[1].0
+                );
                 }
                 crate::ir::BytesOpKind::ToList => {
                     let _ = writeln!(out, "    r{} = mora_bytes_to_list(r{});", dst.0, args[0].0);
@@ -1974,7 +2126,12 @@ pub(super) fn emit_binary_c(
                 dst.0, ag, lhs.0, rhs.0
             );
         }
-        (op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div), IrType::Tensor { .. }, IrType::Tensor { .. }, _) => {
+        (
+            op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div),
+            IrType::Tensor { .. },
+            IrType::Tensor { .. },
+            _,
+        ) => {
             let op_id = match op {
                 BinaryOp::Add => 0,
                 BinaryOp::Sub => 1,
@@ -1995,7 +2152,12 @@ pub(super) fn emit_binary_c(
                 );
             }
         }
-        (op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div), IrType::Tensor { .. }, IrType::F32, _) => {
+        (
+            op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div),
+            IrType::Tensor { .. },
+            IrType::F32,
+            _,
+        ) => {
             let op_id = match op {
                 BinaryOp::Add => 0,
                 BinaryOp::Sub => 1,
@@ -2008,7 +2170,12 @@ pub(super) fn emit_binary_c(
                 dst.0, ag, arena, lhs.0, rhs.0, op_id
             );
         }
-        (op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div), IrType::F32, IrType::Tensor { .. }, _) => {
+        (
+            op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div),
+            IrType::F32,
+            IrType::Tensor { .. },
+            _,
+        ) => {
             let op_id = match op {
                 BinaryOp::Add => 0,
                 BinaryOp::Sub => 1,
@@ -2021,9 +2188,12 @@ pub(super) fn emit_binary_c(
                 dst.0, ag, arena, rhs.0, lhs.0, op_id
             );
         }
-        (op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div), IrType::F32, IrType::F32, _)
-            if uses_autograd =>
-        {
+        (
+            op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div),
+            IrType::F32,
+            IrType::F32,
+            _,
+        ) if uses_autograd => {
             let op_id = match op {
                 BinaryOp::Add => 0,
                 BinaryOp::Sub => 1,
@@ -2037,7 +2207,12 @@ pub(super) fn emit_binary_c(
             );
         }
         (
-            op @ (BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq),
+            op @ (BinaryOp::Eq
+            | BinaryOp::NotEq
+            | BinaryOp::Lt
+            | BinaryOp::LtEq
+            | BinaryOp::Gt
+            | BinaryOp::GtEq),
             IrType::F32,
             IrType::F32,
             _,
@@ -2050,7 +2225,26 @@ pub(super) fn emit_binary_c(
                 BinaryOp::Gt => ">",
                 _ => ">=",
             };
-            let _ = writeln!(out, "    r{} = (r{}.val {} r{}.val);", dst.0, lhs.0, c_op, rhs.0);
+            let _ = writeln!(
+                out,
+                "    r{} = (r{}.val {} r{}.val);",
+                dst.0, lhs.0, c_op, rhs.0
+            );
+        }
+        (
+            op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod),
+            IrType::I64,
+            IrType::I64,
+            _,
+        ) => {
+            let helper = match op {
+                BinaryOp::Add => "mora_i64_add",
+                BinaryOp::Sub => "mora_i64_sub",
+                BinaryOp::Mul => "mora_i64_mul",
+                BinaryOp::Div => "mora_i64_div",
+                _ => "mora_i64_mod",
+            };
+            let _ = writeln!(out, "    r{} = {}(r{}, r{});", dst.0, helper, lhs.0, rhs.0);
         }
         (BinaryOp::Add, IrType::Str, IrType::Str, _) => {
             let _ = writeln!(
@@ -2067,10 +2261,18 @@ pub(super) fn emit_binary_c(
             );
         }
         (BinaryOp::Shl, IrType::I64, IrType::I64, _) => {
-            let _ = writeln!(out, "    r{} = mora_shl_i64(r{}, r{});", dst.0, lhs.0, rhs.0);
+            let _ = writeln!(
+                out,
+                "    r{} = mora_shl_i64(r{}, r{});",
+                dst.0, lhs.0, rhs.0
+            );
         }
         (BinaryOp::Shr, IrType::I64, IrType::I64, _) => {
-            let _ = writeln!(out, "    r{} = mora_shr_i64(r{}, r{});", dst.0, lhs.0, rhs.0);
+            let _ = writeln!(
+                out,
+                "    r{} = mora_shr_i64(r{}, r{});",
+                dst.0, lhs.0, rhs.0
+            );
         }
         (BinaryOp::Eq, IrType::Str, IrType::Str, _) => {
             let _ = writeln!(out, "    r{} = strcmp(r{}, r{}) == 0;", dst.0, lhs.0, rhs.0);
@@ -2091,7 +2293,11 @@ pub(super) fn emit_binary_c(
             if uses_sys =>
         {
             let m = ir_type_mangle(lhs_ty);
-            let _ = writeln!(out, "    r{} = mora_eq_{}(r{}, r{});", dst.0, m, lhs.0, rhs.0);
+            let _ = writeln!(
+                out,
+                "    r{} = mora_eq_{}(r{}, r{});",
+                dst.0, m, lhs.0, rhs.0
+            );
         }
         (BinaryOp::NotEq, IrType::List(_), IrType::List(_), _)
         | (BinaryOp::NotEq, IrType::Map(_, _), IrType::Map(_, _), _)
@@ -2106,7 +2312,11 @@ pub(super) fn emit_binary_c(
             if uses_sys =>
         {
             let m = ir_type_mangle(lhs_ty);
-            let _ = writeln!(out, "    r{} = !mora_eq_{}(r{}, r{});", dst.0, m, lhs.0, rhs.0);
+            let _ = writeln!(
+                out,
+                "    r{} = !mora_eq_{}(r{}, r{});",
+                dst.0, m, lhs.0, rhs.0
+            );
         }
         (BinaryOp::Lt, IrType::Str, IrType::Str, _) => {
             let _ = writeln!(out, "    r{} = strcmp(r{}, r{}) < 0;", dst.0, lhs.0, rhs.0);
@@ -2146,4 +2356,3 @@ pub(super) fn emit_binary_c(
         }
     }
 }
-

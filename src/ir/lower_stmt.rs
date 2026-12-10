@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
+use crate::span::Span;
 use crate::types::{Dim, Type};
 
 use super::lower_expr::dim_ann_to_dim;
@@ -34,6 +35,7 @@ pub(super) struct FnLowerer<'a, 'b> {
     pub(super) defer_scopes: Vec<Vec<Block>>,
     pub(super) loop_stack: Vec<LoopTargets>,
     pub(super) instrs: Vec<IrInstr>,
+    pub(super) instr_spans: Vec<Option<Span>>,
     pub(super) sig_syms: HashMap<String, Dim>,
     pub(super) ret_sem_ty: Type,
     pub(super) reg_is_shape_list: HashSet<Reg>,
@@ -101,7 +103,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             } => {
                 let (var, obj_ty, mut steps, root_schema) = self.lower_lvalue_path(object)?;
                 let Type::Schema(sname) = obj_ty else {
-                    self.parent.unsupported(*field_span, "target assignment bukan schema");
+                    self.parent
+                        .unsupported(*field_span, "target assignment bukan schema");
                     return None;
                 };
                 let fty = self
@@ -142,14 +145,17 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         Some((var, *v_ty, steps, root_schema))
                     }
                     _ => {
-                        self.parent
-                            .unsupported(expr.span, "target assignment bukan list[T] atau map[K, V]");
+                        self.parent.unsupported(
+                            expr.span,
+                            "target assignment bukan list[T] atau map[K, V]",
+                        );
                         None
                     }
                 }
             }
             _ => {
-                self.parent.unsupported(expr.span, "target assignment kompleks");
+                self.parent
+                    .unsupported(expr.span, "target assignment kompleks");
                 None
             }
         }
@@ -218,7 +224,10 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         }
         let my_defers = self.defer_scopes.pop().unwrap_or_default();
         if !my_defers.is_empty()
-            && !matches!(self.instrs.last(), Some(IrInstr::Return(_) | IrInstr::Jump(_)))
+            && !matches!(
+                self.instrs.last(),
+                Some(IrInstr::Return(_) | IrInstr::Jump(_))
+            )
         {
             for d in my_defers.into_iter().rev() {
                 self.lower_block(&d, true);
@@ -326,8 +335,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 ..
             } => {
                 let expected_ann = ty.as_ref().map(|a| self.resolve_type_ann(a));
-                let (mut reg, inferred_ty) =
-                    self.lower_expr_expected(value, expected_ann.as_ref());
+                let (mut reg, inferred_ty) = self.lower_expr_expected(value, expected_ann.as_ref());
                 if let Some(TypeAnn::Tensor(ann_dims, _)) = ty {
                     let resolved_dims: Vec<Dim> = ann_dims.iter().map(dim_ann_to_dim).collect();
                     let needs_runtime_assert = matches!(inferred_ty, Type::UncheckedTensor { .. })
@@ -369,8 +377,11 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     ty: ir_ty,
                 });
             }
-            Stmt::Assign { target, value, span } => {
-                match target {
+            Stmt::Assign {
+                target,
+                value,
+                span,
+            } => match target {
                     AssignTarget::Var { name, .. } => {
                         let info = self.lookup_var(name);
                         let expected = info.as_ref().map(|i| i.semantic_ty.clone());
@@ -479,12 +490,12 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                     ty: field_ir_ty,
                                 });
                             } else {
-                                self.parent.unsupported(*field_span, "target assignment bukan schema");
-                            }
-                        }
+                            self.parent
+                                .unsupported(*field_span, "target assignment bukan schema");
                     }
                 }
             }
+            },
             Stmt::If {
                 cond,
                 then_block,
@@ -595,10 +606,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     var: loop_var,
                     ty: IrType::I64,
                 });
-                self.instrs.push(IrInstr::ConstInt {
-                    dst: one_r,
-                    val: 1,
-                });
+                self.instrs.push(IrInstr::ConstInt { dst: one_r, val: 1 });
                 self.instrs.push(IrInstr::Binary {
                     dst: next_r,
                     op: BinaryOp::Add,
@@ -680,7 +688,10 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
 
                 let idx_var = self.alloc_var("__iter_idx", IrType::I64, Type::I64);
                 let zero_r = self.alloc_reg();
-                self.instrs.push(IrInstr::ConstInt { dst: zero_r, val: 0 });
+                self.instrs.push(IrInstr::ConstInt {
+                    dst: zero_r,
+                    val: 0,
+                });
                 self.instrs.push(IrInstr::StoreVar {
                     var: idx_var,
                     src: zero_r,

@@ -12,7 +12,7 @@ Ketiga mode eksekusi memakai parser, resolver `import`, dan static shape checker
 
 | Fitur Bahasa | Interpreter (`mora run` / bundle) | Bytecode VM (`--vm`) | Native C99 AOT (`--native` / `--shared`) |
 | --- | --- | --- | --- |
-| Fungsi, `schema` (termasuk field `str`, `list[T]`, `map[K, V]`, `ProcResult`, `schema` bersarang), blok `impl` (`Type::fn`, `self`, `var self`), closure (`\|x\| ...`, `fn(...) -> ...`), skalar `f64`, kontrol alur (`if`, `while`, `for 0..n`), `import` | Ya | Numerik/Tensor/`schema`/`impl`/closure/`f64` dasar (`list`/`map`/`ProcResult` -> `E0501`) | Ya |
+| Fungsi, `schema` (termasuk field `str`, `list[T]`, `map[K, V]`, `ProcResult`, `schema` bersarang), blok `impl` (`Type::fn`, `self`, `var self`), closure (`\|x\| ...`, `fn(...) -> ...`), skalar `f64`, kontrol alur (`if`, `while`, `for 0..n`), `import` | Ya | Numerik/Tensor/`schema`/`impl`/`f64` dasar (`list`/`map`/`ProcResult`/closure -> `E0501`) | Ya |
 | `list[T]`, `map[K, V]`, `for .. in list[T]`, `.push`, `append`, `.get`/`.has`/`.remove`/`.keys`/`.values`, `enum` (termasuk `list[Self]`/`map[K, Self]`), `Option[T]`, `Result[T, E]`, `match` exhaustive, postfix `?`, `str.*` (`split`, `replace`, `slice`, `join`, `byte_at`, `from_byte`, ...), `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`, `io.{eprint, read_line}` | Ya | `E0501` | Ya (`C99_SYS_RUNTIME` / `C99_OS_RUNTIME` kondisional, nol overhead jika tak dipakai) |
 | Tensor `f32[...]`, `@`, broadcasting `+ - * /`, aktivasi, loss | Ya | Ya | Ya (Auto-SIMD AVX2/NEON + `pthread`) |
 | 7 op Transformer (`silu`, `rmsnorm`, `embed`, `rope`, `cache_write`, `kv_attention`, `causal_attention`) | Ya | Ya | Ya |
@@ -93,6 +93,7 @@ mora build app.mr -o ./host_metal.mm --emit-c --gpu=metal --emit-gpu ./kernels.m
 
 Cara kerja GPU offloading di Mora IR:
 - **Fusi Subgraf (`plan_gpu_offload`):** Saat autograd tidak aktif, rangkaian `MatMul` 2D@2D tunggal, penambahan bias 1D opsional (`[M, N] + [N]` atau `[1]`), dan aktivasi (`relu`, `silu`, `tanh`, `sigmoid`) dilebur menjadi satu instruksi `IrInstr::GpuMatmulFused`, memangkas alokasi Arena perantara dan transfer host/device. Matmul 2D@2D mandiri serta operasi elemen berbentuk sama (`+ - * /`) diarahkan melalui `mora_gpu_matmul_tensor` dan `mora_gpu_broadcast_op`.
+- **Offload autograd:** Build GPU native dapat mengirim matmul 2D dan operasi elemen dengan shape sama dari runtime autograd ke GPU, tetapi graf training tidak menetap di GPU. Vulkan menyalin operand ke buffer GPU dan hasilnya kembali ke memori host pada setiap operasi yang dikirim. Backward RMSNorm, embedding, dan causal attention berjalan di CPU.
 - **Runtime Vulkan 1.0 Live Tanpa Header:** Build `--native` biasa tetap bebas `-ldl` dan bebas kode GPU. Saat `--gpu=vulkan` atau `--gpu=auto` dipakai, `mora` menyematkan biner shader SPIR-V 1.0 tervalidasi (`matmul_fused` tile 16x16 shared-memory dan `elem_bin` 256-thread) lalu memuat `libvulkan.so.1` / `libvulkan.1.dylib` secara dinamis lewat `dlopen`, dengan buffer device *persistently mapped* yang dipakai ulang lintas iterasi loop dan dibersihkan oleh `mora_gpu_free()`.
 - **Fallback CPU Otomatis & Kontrol Runtime:**
   - `MORA_GPU=0`: menonaktifkan inisialisasi GPU dan langsung memakai kernel CPU AVX2/NEON.

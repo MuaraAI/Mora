@@ -1335,9 +1335,11 @@ static int64_t mora_str_to_i64(const char *s) {
         exit(1);
     }
     char *end = NULL;
+    errno = 0;
     long long val = strtoll(ts, &end, 10);
+    bool invalid = end == ts || errno == ERANGE || val < INT64_MIN || val > INT64_MAX;
     while (end && *end && mora_is_ws((unsigned char)*end)) end++;
-    if (!end || *end != '\0') {
+    if (invalid || !end || *end != '\0') {
         fprintf(stderr, "error[E0401]: gagal mengonversi string '%s' ke i64\n", s ? s : "");
         exit(1);
     }

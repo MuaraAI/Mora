@@ -157,7 +157,9 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
                 | IrInstr::MapRemove { var, .. }
                 | IrInstr::BytesSet { var, .. }
                 | IrInstr::BytesMutOp { var, .. }
-                | IrInstr::CallMutSelf { target_var: var, .. } => {
+                | IrInstr::CallMutSelf {
+                    target_var: var, ..
+                } => {
                     stored_arena_vars.insert(*var);
                 }
                 _ => {}
@@ -186,9 +188,9 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
                 | IrInstr::MapRemove { var, .. }
                 | IrInstr::BytesSet { var, .. }
                 | IrInstr::BytesMutOp { var, .. }
-                | IrInstr::CallMutSelf { target_var: var, .. }
-                    if stored_arena_vars.contains(var) =>
-                {
+                | IrInstr::CallMutSelf {
+                    target_var: var, ..
+                } if stored_arena_vars.contains(var) => {
                     escapes_loop = true;
                     break;
                 }
@@ -215,9 +217,10 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
         }
 
         let mut out = Vec::with_capacity(func.instrs.len() + safe_loops.len() * 4);
+        let mut out_spans = Vec::with_capacity(out.capacity());
         let mut active_marks: Vec<(LabelId, LabelId, LabelId, usize)> = Vec::new(); // (header, cont, exit, mark_id)
 
-        for instr in &func.instrs {
+        for (index, instr) in func.instrs.iter().enumerate() {
             match instr {
                 IrInstr::Label(lbl) => {
                     out.push(instr.clone());
@@ -262,18 +265,21 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
                 }
                 _ => out.push(instr.clone()),
             }
+            out_spans.resize(out.len(), func.instr_spans.get(index).copied().flatten());
         }
         func.instrs = out;
+        func.instr_spans = out_spans;
     }
 
     // Wrap function body in frame ArenaMark(0) and promote escaped returns before reset.
     let mut final_instrs = Vec::with_capacity(func.instrs.len() + 8);
+    let mut final_spans = vec![None];
     final_instrs.push(IrInstr::ArenaMark {
         id: 0,
         region: ArenaRegion::Frame,
     });
 
-    for instr in &func.instrs {
+    for (index, instr) in func.instrs.iter().enumerate() {
         match instr {
             IrInstr::Return(Some((ret_reg, IrType::Tensor { rank }))) => {
                 let promoted = Reg(func.num_regs);
@@ -322,6 +328,10 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
                 final_instrs.push(other.clone());
             }
         }
+        final_spans.resize(
+            final_instrs.len(),
+            func.instr_spans.get(index).copied().flatten(),
+        );
     }
 
     // Ensure ArenaReset(0) at implicit end of void functions
@@ -333,6 +343,8 @@ fn plan_fn_arenas(func: &mut IrFn, stats: &mut ArenaPlanStats) {
     }
 
     func.instrs = final_instrs;
+    final_spans.resize(func.instrs.len(), None);
+    func.instr_spans = final_spans;
 }
 
 #[cfg(test)]

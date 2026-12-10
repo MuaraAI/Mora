@@ -8,6 +8,16 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ## [Unreleased]
 
+### Fixed
+- Record VM autograd gradients for Transformer and shape operations, L2 normalization, and scalar square root.
+- Preserve fused activation when CUDA buffer allocation falls back to CPU.
+- Run lexical `defer` blocks on `if`/`while` exit, `break`, `continue`, and `?` in the self-hosted compiler, resolving names in their registration scope.
+- Report native integer overflow, division by zero, and out-of-range `int(str)` conversion instead of wrapping, trapping, or saturating silently.
+- Reject decimal integer literals outside `i64` and duplicate schema fields in the self-hosted compiler.
+- Format `str(tensor)` in native builds, including non-finite values.
+- Allow variables named `list` or `map` to index values, and accept multiline, parenthesized, and trailing-comma compound type arguments.
+- Report VM runtime errors with source locations where IR carries spans, and report unsupported VM closures as `E0501`.
+
 ---
 
 ## [0.6.3] - 2026-12-08

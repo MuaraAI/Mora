@@ -173,7 +173,9 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                 bump(*b);
                 bump(*axis);
             }
-            IrInstr::TensorSplit { src, axis, chunks, .. } => {
+            IrInstr::TensorSplit {
+                src, axis, chunks, ..
+            } => {
                 bump(*src);
                 bump(*axis);
                 bump(*chunks);
@@ -312,7 +314,11 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                 bump(*list);
                 bump(*val);
             }
-            IrInstr::StrOp { args, .. } | IrInstr::FsOp { args, .. } | IrInstr::TermOp { args, .. } | IrInstr::PtyOp { args, .. } | IrInstr::SysAiOp { args, .. } => {
+            IrInstr::StrOp { args, .. }
+            | IrInstr::FsOp { args, .. }
+            | IrInstr::TermOp { args, .. }
+            | IrInstr::PtyOp { args, .. }
+            | IrInstr::SysAiOp { args, .. } => {
                 for r in args {
                     bump(*r);
                 }
@@ -493,7 +499,9 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
                     bump(*r);
                 }
             }
-            IrInstr::FfiOp { arg, arg2, arg3, .. } => {
+            IrInstr::FfiOp {
+                arg, arg2, arg3, ..
+            } => {
                 if let Some(r) = arg {
                     bump(*r);
                 }
@@ -675,7 +683,10 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
     counts
 }
 
-fn match_activation(instr: &IrInstr, expected_src: Reg) -> Option<(Reg, GpuActivation, crate::ir::ArenaRegion)> {
+fn match_activation(
+    instr: &IrInstr,
+    expected_src: Reg,
+) -> Option<(Reg, GpuActivation, crate::ir::ArenaRegion)> {
     match instr {
         IrInstr::TensorRelu { dst, src, region } if *src == expected_src => {
             Some((*dst, GpuActivation::Relu, *region))
@@ -832,7 +843,8 @@ pub fn plan_gpu_offload(program: &mut IrProgram, target: GpuTarget) -> GpuPlanSt
                                 }
                                 break;
                             }
-                            if !matches!(pure_setup_dst(&instrs[j]), Some(d) if d != *lhs && d != *rhs && d != *mm_dst) {
+                            if !matches!(pure_setup_dst(&instrs[j]), Some(d) if d != *lhs && d != *rhs && d != *mm_dst)
+                            {
                                 break;
                             }
                         }
@@ -1462,7 +1474,10 @@ fn format_spirv_c_array(name: &str, words: &[u32]) -> String {
 
 pub fn emit_c99_vulkan_runtime() -> String {
     let mut out = String::with_capacity(16384);
-    out.push_str(&format_spirv_c_array("mora_spv_matmul_fused", SPIRV_MATMUL_FUSED));
+    out.push_str(&format_spirv_c_array(
+        "mora_spv_matmul_fused",
+        SPIRV_MATMUL_FUSED,
+    ));
     out.push('\n');
     out.push_str(&format_spirv_c_array("mora_spv_elem_bin", SPIRV_ELEM_BIN));
     out.push('\n');
@@ -2602,6 +2617,18 @@ static bool mora_cu_ensure(float **ptr, size_t *cap, size_t bytes) {
     *cap = bytes;
     return true;
 }
+static MoraTensor mora_cuda_matmul_fused_cpu(
+    MoraArena *a, MoraTensor lhs, MoraTensor rhs, const MoraTensor *bias, uint32_t act
+) {
+    MoraTensor out = mora_matmul_tensor(a, lhs, rhs);
+    if (bias) out = mora_broadcast_op(a, out, *bias, 0);
+    if (act == 1u) return mora_tensor_relu(a, out);
+    if (act == 2u) return mora_tensor_silu(a, out);
+    if (act == 3u) return mora_tensor_tanh(a, out);
+    if (act == 4u) return mora_tensor_sigmoid(a, out);
+    return out;
+}
+
 
 static MoraTensor mora_gpu_matmul_fused(
     MoraArena *a,
@@ -2613,13 +2640,7 @@ static MoraTensor mora_gpu_matmul_fused(
     const char *env_gpu = getenv("MORA_GPU");
     if ((env_gpu && strcmp(env_gpu, "0") == 0) ||
         lhs.rank != 2 || rhs.rank != 2 || lhs.dims[1] != rhs.dims[0]) {
-        MoraTensor out = mora_matmul_tensor(a, lhs, rhs);
-        if (bias) out = mora_broadcast_op(a, out, *bias, 0);
-        if (act == 1u) return mora_tensor_relu(a, out);
-        if (act == 2u) return mora_tensor_silu(a, out);
-        if (act == 3u) return mora_tensor_tanh(a, out);
-        if (act == 4u) return mora_tensor_sigmoid(a, out);
-        return out;
+        return mora_cuda_matmul_fused_cpu(a, lhs, rhs, bias, act);
     }
     uint32_t M = (uint32_t)lhs.dims[0], K = (uint32_t)lhs.dims[1], N = (uint32_t)rhs.dims[1];
     uint32_t bias_len = bias ? (uint32_t)bias->len : 0u;
@@ -2631,9 +2652,7 @@ static MoraTensor mora_gpu_matmul_fused(
         !mora_cu_ensure(&g_mora_cu_b, &g_mora_cu_cap_b, bb) ||
         !mora_cu_ensure(&g_mora_cu_bias, &g_mora_cu_cap_bias, bbias) ||
         !mora_cu_ensure(&g_mora_cu_c, &g_mora_cu_cap_c, bc)) {
-        MoraTensor out = mora_matmul_tensor(a, lhs, rhs);
-        if (bias) out = mora_broadcast_op(a, out, *bias, 0);
-        return out;
+        return mora_cuda_matmul_fused_cpu(a, lhs, rhs, bias, act);
     }
     cudaMemcpy(g_mora_cu_a, lhs.data, ba, cudaMemcpyHostToDevice);
     cudaMemcpy(g_mora_cu_b, rhs.data, bb, cudaMemcpyHostToDevice);

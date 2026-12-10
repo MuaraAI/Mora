@@ -327,9 +327,19 @@ fn lex_source(filename: str, src: str) -> Result[list[Token], str] {
             }
             var nchars: list[str] = []
             var is_float = false
+            var decimal_acc = 0
+            var decimal_overflow = false
             while cpos < n {
                 let nb = str.byte_at(src, bpos)
                 if is_digit_byte(nb) {
+                    let digit = nb - 48
+                    if !decimal_overflow {
+                        if decimal_acc > (9223372036854775807 - digit) / 10 {
+                            decimal_overflow = true
+                        } else {
+                            decimal_acc = decimal_acc * 10 + digit
+                        }
+                    }
                     nchars.push(str.from_byte(nb))
                     bpos = bpos + 1
                     cpos = cpos + 1
@@ -413,6 +423,9 @@ fn lex_source(filename: str, src: str) -> Result[list[Token], str] {
             if is_float {
                 toks.push(Token { kind: TokKind::FloatLit, text: num_text, line: line, col: n_col })
             } else {
+                if decimal_overflow {
+                    return Err(filename + ":" + str(line) + ":" + str(n_col) + ": literal integer tidak valid atau melebihi i64: '" + num_text + "'")
+                }
                 toks.push(Token { kind: TokKind::IntLit, text: num_text, line: line, col: n_col })
             }
             continue
