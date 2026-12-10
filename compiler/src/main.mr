@@ -72,6 +72,10 @@ fn invoke_cc_binary_ext(c_src: str, out_bin: str, default_opt: str, extra_links:
                 cl_args.push(item)
             }
         }
+        if !shared {
+            cl_args.push("/link")
+            cl_args.push("/STACK:16777216")
+        }
         let pr_cl = proc.run(cc, cl_args)
         if fs.exists(c_tmp) {
             fs.remove(c_tmp)
