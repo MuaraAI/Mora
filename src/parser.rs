@@ -621,7 +621,8 @@ impl<'a> Parser<'a> {
         let kw = self.bump(); // 'impl'
         let type_params = self.parse_type_params()?;
         let (first_name, first_span) = self.expect_ident("nama trait atau target impl")?;
-        let (trait_name, trait_span, target, target_span) = if self.current().kind == TokenKind::For {
+        let (trait_name, trait_span, target, target_span) = if self.current().kind == TokenKind::For
+        {
             self.bump(); // 'for'
             let (tname, tspan) = self.expect_ident("nama schema atau enum target impl")?;
             (Some(first_name), Some(first_span), tname, tspan)
@@ -683,7 +684,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_impl_method(&mut self, target: &str, target_type_args: &[TypeAnn]) -> Option<ImplMethod> {
+    fn parse_impl_method(
+        &mut self,
+        target: &str,
+        target_type_args: &[TypeAnn],
+    ) -> Option<ImplMethod> {
         let kw = self.bump(); // 'fn'
         let ((name, name_span, params, return_type, _), type_params, self_kind) =
             self.parse_fn_signature(Some((target, target_type_args)))?;
@@ -786,7 +791,11 @@ impl<'a> Parser<'a> {
                 let self_ty = if target_targs.is_empty() {
                     TypeAnn::Named(target_name.to_string(), self_tok.span)
                 } else {
-                    TypeAnn::Generic(target_name.to_string(), target_targs.to_vec(), self_tok.span)
+                    TypeAnn::Generic(
+                        target_name.to_string(),
+                        target_targs.to_vec(),
+                        self_tok.span,
+                    )
                 };
                 params.push(Param {
                     name: "self".to_string(),
@@ -838,7 +847,11 @@ impl<'a> Parser<'a> {
             .as_ref()
             .map(|r| r.span())
             .unwrap_or(rparen_span);
-        Some(((name, name_span, params, return_type, sig_end), type_params, self_kind))
+        Some((
+            (name, name_span, params, return_type, sig_end),
+            type_params,
+            self_kind,
+        ))
     }
 
     fn parse_fn(&mut self) -> Option<FnDecl> {
@@ -894,7 +907,10 @@ impl<'a> Parser<'a> {
                 self.error(
                     codes::E0201_SYNTAX_ERROR,
                     tok.span,
-                    format!("mengharapkan nama string setelah 'test', ditemukan {}", tok.kind.describe()),
+                    format!(
+                        "mengharapkan nama string setelah 'test', ditemukan {}",
+                        tok.kind.describe()
+                    ),
                     Some("contoh: `test \"matmul valid\" { ... }`"),
                 );
                 return None;
@@ -929,7 +945,8 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
-            let close = self.expect_kind(TokenKind::RParen, "')' menutup parameter fn(...)", true)?;
+            let close =
+                self.expect_kind(TokenKind::RParen, "')' menutup parameter fn(...)", true)?;
             let mut end_span = close.span;
             let ret = if self.current().kind == TokenKind::Arrow {
                 self.bump();
@@ -1051,14 +1068,16 @@ impl<'a> Parser<'a> {
                 self.expect_kind(TokenKind::LBracket, "'[' setelah 'Mutex'", false)?;
                 let inner = self.parse_type_ann()?;
                 self.skip_newlines();
-                let close = self.expect_kind(TokenKind::RBracket, "']' menutup Mutex[...]", true)?;
+                let close =
+                    self.expect_kind(TokenKind::RBracket, "']' menutup Mutex[...]", true)?;
                 Some(TypeAnn::Mutex(Box::new(inner), span.merge(close.span)))
             }
             "RwLock" => {
                 self.expect_kind(TokenKind::LBracket, "'[' setelah 'RwLock'", false)?;
                 let inner = self.parse_type_ann()?;
                 self.skip_newlines();
-                let close = self.expect_kind(TokenKind::RBracket, "']' menutup RwLock[...]", true)?;
+                let close =
+                    self.expect_kind(TokenKind::RBracket, "']' menutup RwLock[...]", true)?;
                 Some(TypeAnn::RwLock(Box::new(inner), span.merge(close.span)))
             }
             "Calibrated" => {
@@ -1067,10 +1086,7 @@ impl<'a> Parser<'a> {
                 self.skip_newlines();
                 let close =
                     self.expect_kind(TokenKind::RBracket, "']' menutup Calibrated[...]", true)?;
-                Some(TypeAnn::Calibrated(
-                    Box::new(inner),
-                    span.merge(close.span),
-                ))
+                Some(TypeAnn::Calibrated(Box::new(inner), span.merge(close.span)))
             }
             "Option" => {
                 self.expect_kind(TokenKind::LBracket, "'[' setelah 'Option'", false)?;
@@ -1754,11 +1770,9 @@ impl<'a> Parser<'a> {
                     return self.parse_select_expr();
                 }
 
-                // Check for TypeArg like `f32[?N, 1536]`, `list[str]`, `map[str, i64]`, `Task[str]`, `chan[str]`, `Option[str]`, `Result[str, str]`
-                if matches!(
-                    name.as_str(),
-                    "f32" | "list" | "map" | "Task" | "chan" | "Option" | "Result"
-                ) && self.peek_raw(1).kind == TokenKind::LBracket
+                // Compound type arguments other than list/map are unambiguous here.
+                if matches!(name.as_str(), "f32" | "Task" | "chan" | "Option" | "Result")
+                    && self.peek_raw(1).kind == TokenKind::LBracket
                 {
                     let ty = self.parse_type_ann()?;
                     let span = ty.span();
@@ -1945,7 +1959,12 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_struct_lit(&mut self, name: String, name_span: Span, type_args: Vec<TypeAnn>) -> Option<Expr> {
+    fn parse_struct_lit(
+        &mut self,
+        name: String,
+        name_span: Span,
+        type_args: Vec<TypeAnn>,
+    ) -> Option<Expr> {
         self.bump(); // '{'
         let mut fields = Vec::new();
         loop {
@@ -2002,7 +2021,11 @@ impl<'a> Parser<'a> {
         self.parse_call_postfix_with_type_args(callee, Vec::new())
     }
 
-    fn parse_call_postfix_with_type_args(&mut self, callee: Expr, type_args: Vec<TypeAnn>) -> Option<Expr> {
+    fn parse_call_postfix_with_type_args(
+        &mut self,
+        callee: Expr,
+        type_args: Vec<TypeAnn>,
+    ) -> Option<Expr> {
         self.bump(); // '('
         let mut args = Vec::new();
         loop {
@@ -2019,7 +2042,72 @@ impl<'a> Parser<'a> {
                     span,
                 ));
             }
+            let is_type_position = match &callee.kind {
+                ExprKind::Field { object, field, .. } => match &object.kind {
+                    ExprKind::Ident(namespace) => match (namespace.as_str(), field.as_str()) {
+                        ("json" | "toml" | "yaml", "parse")
+                        | ("http", "get_json")
+                        | ("py", "eval") => args.len() == 1,
+                        ("chan", "new") => args.is_empty(),
+                        ("py", "call") => args.len() >= 2,
+                        _ => false,
+                    },
+                    _ => false,
+                },
+                _ => false,
+            };
+            let compound_type = is_type_position
+                && matches!(&self.current().kind, TokenKind::Ident(name) if name == "list" || name == "map")
+                && self.peek_raw(1).kind == TokenKind::LBracket;
+            let parenthesized_type = is_type_position
+                && self.current().kind == TokenKind::LParen
+                && matches!(&self.peek_raw(1).kind, TokenKind::Ident(name) if name == "list" || name == "map")
+                && self.peek_raw(2).kind == TokenKind::LBracket;
+            if compound_type || parenthesized_type {
+                let saved_pos = self.pos;
+                let saved_errors = self.errors.len();
+                let parsed = if parenthesized_type {
+                    self.bump();
+                    self.skip_newlines();
+                    let ty = self.parse_type_ann();
+                    self.skip_newlines();
+                    if self.current().kind == TokenKind::RParen {
+                        self.bump();
+                        ty
+                    } else {
+                        None
+                    }
+                } else {
+                    self.parse_type_ann()
+                };
+                let delimiter_ok = {
+                    let probe = self.pos;
+                    self.skip_newlines();
+                    let ok = match self.current().kind {
+                        TokenKind::RParen => true,
+                        TokenKind::Comma => {
+                            self.bump();
+                            self.skip_newlines();
+                            self.current().kind == TokenKind::RParen
+                        }
+                        _ => false,
+                    };
+                    self.pos = probe;
+                    ok
+                };
+                if let Some(ty) =
+                    parsed.filter(|_| self.errors.len() == saved_errors && delimiter_ok)
+                {
+                    let span = ty.span();
+                    args.push(Expr::new(ExprKind::TypeArg(ty), span));
+                } else {
+                    self.pos = saved_pos;
+                    self.errors.truncate(saved_errors);
+                    args.push(self.parse_expr(true)?);
+                }
+            } else {
             args.push(self.parse_expr(true)?);
+            }
             self.skip_newlines();
             if self.current().kind == TokenKind::Comma {
                 self.bump();
@@ -2164,9 +2252,8 @@ impl<'a> Parser<'a> {
             let (pattern, pat_span) = self.parse_match_pattern()?;
             self.expect_kind(TokenKind::FatArrow, "'=>'", true)?;
             self.skip_newlines();
-            let (body, end_span) = if self.current().kind == TokenKind::LBrace
-                && !self.looks_like_map_lit()
-            {
+            let (body, end_span) =
+                if self.current().kind == TokenKind::LBrace && !self.looks_like_map_lit() {
                 let blk = self.parse_block()?;
                 let sp = blk.span;
                 (MatchArmBody::Block(blk), sp)
@@ -2248,9 +2335,9 @@ impl<'a> Parser<'a> {
             let src_span = src_expr.span;
             let source = match src_expr.kind {
                 ExprKind::Ident(ref name) if name == "default" => SelectSource::Default(src_span),
-                ExprKind::Call { callee, mut args, .. }
-                    if matches!(&callee.kind, ExprKind::Ident(name) if name == "timeout") =>
-                {
+                ExprKind::Call {
+                    callee, mut args, ..
+                } if matches!(&callee.kind, ExprKind::Ident(name) if name == "timeout") => {
                     if args.len() != 1 {
                         self.error(
                             codes::E0201_SYNTAX_ERROR,
@@ -2389,9 +2476,8 @@ impl<'a> Parser<'a> {
                 }
             };
 
-            let (body, end_span) = if self.current().kind == TokenKind::LBrace
-                && !self.looks_like_map_lit()
-            {
+            let (body, end_span) =
+                if self.current().kind == TokenKind::LBrace && !self.looks_like_map_lit() {
                 let blk = self.parse_block()?;
                 let sp = blk.span;
                 (MatchArmBody::Block(blk), sp)

@@ -8,6 +8,16 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ## [Unreleased]
 
+### Diperbaiki
+- VM mencatat gradien autograd untuk operasi Transformer dan shape, normalisasi L2, serta akar kuadrat skalar.
+- Fallback CPU saat alokasi buffer CUDA gagal tetap menerapkan aktivasi terfusi.
+- Menjalankan blok `defer` leksikal pada keluar `if`/`while`, `break`, `continue`, dan `?` di compiler self-hosted, dengan nama yang diresolusi pada scope pendaftarannya.
+- Melaporkan overflow integer native, pembagian dengan nol, dan konversi `int(str)` di luar rentang alih-alih membungkus, mentrap, atau menyaturasi diam-diam.
+- Menolak literal integer desimal di luar `i64` dan field schema duplikat pada compiler self-hosted.
+- Memformat `str(tensor)` pada build native, termasuk nilai non-finit.
+- Mengizinkan variabel bernama `list` atau `map` untuk mengindeks nilai, serta menerima argumen tipe majemuk multibaris, dalam tanda kurung, dan dengan trailing comma.
+- Melaporkan runtime error VM dengan lokasi source saat IR membawa span, dan melaporkan closure yang tidak didukung di VM sebagai `E0501`.
+
 ---
 
 ## [0.6.2] - 2026-12-07

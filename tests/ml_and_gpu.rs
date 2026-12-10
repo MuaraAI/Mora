@@ -8,8 +8,8 @@ use common::*;
 #[test]
 fn p2_gguf_quantized_local_inference() {
     use mora::gguf::{
-        f32_to_bf16, f32_to_f16, quantize_q4_0, quantize_q8_0, write_gguf_v3, GgufMetaValue,
-        GgufWriteTensor, GgmlType,
+        f32_to_bf16, f32_to_f16, quantize_q4_0, quantize_q8_0, write_gguf_v3, GgmlType,
+        GgufMetaValue, GgufWriteTensor,
     };
 
     let dir = TempDirGuard::new("p2_gguf");
@@ -26,7 +26,10 @@ fn p2_gguf_quantized_local_inference() {
     let aux_bf16_data = [0.5f32; 32];
 
     let bytes = write_gguf_v3(
-        &[("general.architecture", GgufMetaValue::Str("mora-mlp".into()))],
+        &[(
+            "general.architecture",
+            GgufMetaValue::Str("mora-mlp".into()),
+        )],
         &[
             GgufWriteTensor {
                 name: "layer0.weight",
@@ -38,7 +41,10 @@ fn p2_gguf_quantized_local_inference() {
                 name: "layer0.bias",
                 shape: vec![16],
                 ggml_type: GgmlType::F16,
-                raw_bytes: b_data.iter().flat_map(|v| f32_to_f16(*v).to_le_bytes()).collect(),
+                raw_bytes: b_data
+                    .iter()
+                    .flat_map(|v| f32_to_f16(*v).to_le_bytes())
+                    .collect(),
             },
             GgufWriteTensor {
                 name: "aux.q4",
@@ -75,7 +81,10 @@ fn p2_gguf_quantized_local_inference() {
     );
     let stdout = String::from_utf8_lossy(&run_out.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines, vec!["arch=mora-mlp", "tensors=4", "[2, 16]", "argmax=7"]);
+    assert_eq!(
+        lines,
+        vec!["arch=mora-mlp", "tensors=4", "[2, 16]", "argmax=7"]
+    );
 
     // 2. Build standalone bundle binary and run it directly
     let gguf_bin = dir.file("local_gguf_app");
@@ -152,7 +161,11 @@ fn p2_2_autograd_xor_training_converges() {
         .parse()
         .unwrap();
     assert!(init_loss > 0.15, "initial loss too small: {}", init_loss);
-    assert!(final_loss < 0.05, "final loss did not converge: {}", final_loss);
+    assert!(
+        final_loss < 0.05,
+        "final loss did not converge: {}",
+        final_loss
+    );
     assert!(lines[2].starts_with("f32[4, 1]("));
 
     // Compile-time loss shape check rejects mismatched mse_loss
@@ -277,7 +290,10 @@ print("CTYPES_OK")
         "python ctypes call into libkernel.so failed: {}",
         String::from_utf8_lossy(&ctypes_out.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&ctypes_out.stdout).trim(), "CTYPES_OK");
+    assert_eq!(
+        String::from_utf8_lossy(&ctypes_out.stdout).trim(),
+        "CTYPES_OK"
+    );
 }
 
 #[test]
@@ -293,7 +309,11 @@ fn p3_fs_and_gguf_save_checkpoint_roundtrip() {
         .env("MORA_CKPT_REPORT", &report_path)
         .output()
         .unwrap();
-    assert!(run.status.success(), "checkpoint_gguf failed: {}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.status.success(),
+        "checkpoint_gguf failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     let out = String::from_utf8_lossy(&run.stdout);
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines[0], "arch=mora-transformer step=42 count=3");
@@ -323,7 +343,11 @@ fn main() {
         .env("MORA_CKPT_PATH", &ckpt_path)
         .output()
         .unwrap();
-    assert!(run2.status.success(), "upsert failed: {}", String::from_utf8_lossy(&run2.stderr));
+    assert!(
+        run2.status.success(),
+        "upsert failed: {}",
+        String::from_utf8_lossy(&run2.stderr)
+    );
     let out2 = String::from_utf8_lossy(&run2.stdout);
     assert!(out2.trim().starts_with("99 2."));
     assert!(out2.trim().ends_with(" 4"));
@@ -332,8 +356,8 @@ fn main() {
 #[test]
 fn p3_transformer_primitives_and_native_gguf_llm_parity() {
     use mora::gguf::{
-        f32_to_bf16, f32_to_f16, quantize_q4_0, quantize_q8_0, write_gguf_v3, GgufMetaValue,
-        GgufWriteTensor, GgmlType,
+        f32_to_bf16, f32_to_f16, quantize_q4_0, quantize_q8_0, write_gguf_v3, GgmlType,
+        GgufMetaValue, GgufWriteTensor,
     };
 
     let dir = TempDirGuard::new("p3_tiny_llm");
@@ -343,10 +367,20 @@ fn p3_transformer_primitives_and_native_gguf_llm_parity() {
     // 1. Verify synthetic fallback parity across interpreter, --vm, and --native
     let nat_bin = dir.file("tiny_llm_native");
     let bld = Command::new(mora_bin())
-        .args(["build", llm_mr.to_str().unwrap(), "-o", nat_bin.to_str().unwrap(), "--native"])
+        .args([
+            "build",
+            llm_mr.to_str().unwrap(),
+            "-o",
+            nat_bin.to_str().unwrap(),
+            "--native",
+        ])
         .output()
         .unwrap();
-    assert!(bld.status.success(), "tiny_llm native build failed: {}", String::from_utf8_lossy(&bld.stderr));
+    assert!(
+        bld.status.success(),
+        "tiny_llm native build failed: {}",
+        String::from_utf8_lossy(&bld.stderr)
+    );
 
     let interp_syn = Command::new(mora_bin())
         .args(["run", llm_mr.to_str().unwrap()])
@@ -374,9 +408,15 @@ fn p3_transformer_primitives_and_native_gguf_llm_parity() {
         }
     }
     let rms_w = [1.0f32; 32];
-    let wq: Vec<f32> = (0..32 * 32).map(|i| ((i % 7) as f32 - 3.0) * 0.05).collect();
-    let wk: Vec<f32> = (0..32 * 32).map(|i| ((i % 5) as f32 - 2.0) * 0.05).collect();
-    let wv: Vec<f32> = (0..32 * 32).map(|i| ((i % 9) as f32 - 4.0) * 0.04).collect();
+    let wq: Vec<f32> = (0..32 * 32)
+        .map(|i| ((i % 7) as f32 - 3.0) * 0.05)
+        .collect();
+    let wk: Vec<f32> = (0..32 * 32)
+        .map(|i| ((i % 5) as f32 - 2.0) * 0.05)
+        .collect();
+    let wv: Vec<f32> = (0..32 * 32)
+        .map(|i| ((i % 9) as f32 - 4.0) * 0.04)
+        .collect();
     let w_gate = vec![0.05f32; 32 * 64];
     let w_up = vec![0.05f32; 32 * 64];
     let w_down = vec![0.05f32; 64 * 32];
@@ -386,7 +426,10 @@ fn p3_transformer_primitives_and_native_gguf_llm_parity() {
     }
 
     let bytes = write_gguf_v3(
-        &[("general.architecture", GgufMetaValue::Str("tiny-mora-llm".into()))],
+        &[(
+            "general.architecture",
+            GgufMetaValue::Str("tiny-mora-llm".into()),
+        )],
         &[
             GgufWriteTensor {
                 name: "tok_emb",
@@ -404,13 +447,19 @@ fn p3_transformer_primitives_and_native_gguf_llm_parity() {
                 name: "wq",
                 shape: vec![32, 32],
                 ggml_type: GgmlType::F16,
-                raw_bytes: wq.iter().flat_map(|v| f32_to_f16(*v).to_le_bytes()).collect(),
+                raw_bytes: wq
+                    .iter()
+                    .flat_map(|v| f32_to_f16(*v).to_le_bytes())
+                    .collect(),
             },
             GgufWriteTensor {
                 name: "wk",
                 shape: vec![32, 32],
                 ggml_type: GgmlType::BF16,
-                raw_bytes: wk.iter().flat_map(|v| f32_to_bf16(*v).to_le_bytes()).collect(),
+                raw_bytes: wk
+                    .iter()
+                    .flat_map(|v| f32_to_bf16(*v).to_le_bytes())
+                    .collect(),
             },
             GgufWriteTensor {
                 name: "wv",
@@ -434,7 +483,10 @@ fn p3_transformer_primitives_and_native_gguf_llm_parity() {
                 name: "w_down",
                 shape: vec![64, 32],
                 ggml_type: GgmlType::F16,
-                raw_bytes: w_down.iter().flat_map(|v| f32_to_f16(*v).to_le_bytes()).collect(),
+                raw_bytes: w_down
+                    .iter()
+                    .flat_map(|v| f32_to_f16(*v).to_le_bytes())
+                    .collect(),
             },
             GgufWriteTensor {
                 name: "lm_head",
@@ -461,16 +513,31 @@ fn p3_transformer_primitives_and_native_gguf_llm_parity() {
         .env("MORA_TINY_LLM_GGUF", &gguf_path)
         .output()
         .unwrap();
-    assert!(interp_g.status.success(), "interp gguf err: {}", String::from_utf8_lossy(&interp_g.stderr));
-    assert!(vm_g.status.success(), "vm gguf err: {}", String::from_utf8_lossy(&vm_g.stderr));
-    assert!(nat_g.status.success(), "native gguf err: {}", String::from_utf8_lossy(&nat_g.stderr));
+    assert!(
+        interp_g.status.success(),
+        "interp gguf err: {}",
+        String::from_utf8_lossy(&interp_g.stderr)
+    );
+    assert!(
+        vm_g.status.success(),
+        "vm gguf err: {}",
+        String::from_utf8_lossy(&vm_g.stderr)
+    );
+    assert!(
+        nat_g.status.success(),
+        "native gguf err: {}",
+        String::from_utf8_lossy(&nat_g.stderr)
+    );
 
     let s_interp = String::from_utf8_lossy(&interp_g.stdout);
     let s_vm = String::from_utf8_lossy(&vm_g.stdout);
     let s_nat = String::from_utf8_lossy(&nat_g.stdout);
     assert!(s_interp.contains("arch=tiny-mora-llm"));
     assert_eq!(s_vm, s_interp, "VM GGUF output differs from Interpreter");
-    assert_eq!(s_nat, s_interp, "Native GGUF output differs from Interpreter");
+    assert_eq!(
+        s_nat, s_interp,
+        "Native GGUF output differs from Interpreter"
+    );
 
     // 3. Verify native AssertTensorShape rejects wrong GGUF shape at runtime with E0402
     let bad_shape_mr = dir.file("bad_gguf_shape.mr");
@@ -526,16 +593,36 @@ fn main() {
         .args(["run", mm_mr.to_str().unwrap(), "--vm"])
         .output()
         .unwrap();
-    assert!(vm_out.status.success(), "vm matmul failed: {}", String::from_utf8_lossy(&vm_out.stderr));
+    assert!(
+        vm_out.status.success(),
+        "vm matmul failed: {}",
+        String::from_utf8_lossy(&vm_out.stderr)
+    );
 
     let bld = Command::new(mora_bin())
-        .args(["build", mm_mr.to_str().unwrap(), "-o", mm_bin.to_str().unwrap(), "--native"])
+        .args([
+            "build",
+            mm_mr.to_str().unwrap(),
+            "-o",
+            mm_bin.to_str().unwrap(),
+            "--native",
+        ])
         .output()
         .unwrap();
-    assert!(bld.status.success(), "native matmul build failed: {}", String::from_utf8_lossy(&bld.stderr));
+    assert!(
+        bld.status.success(),
+        "native matmul build failed: {}",
+        String::from_utf8_lossy(&bld.stderr)
+    );
 
-    let t1 = Command::new(&mm_bin).env("MORA_NUM_THREADS", "1").output().unwrap();
-    let t4 = Command::new(&mm_bin).env("MORA_NUM_THREADS", "4").output().unwrap();
+    let t1 = Command::new(&mm_bin)
+        .env("MORA_NUM_THREADS", "1")
+        .output()
+        .unwrap();
+    let t4 = Command::new(&mm_bin)
+        .env("MORA_NUM_THREADS", "4")
+        .output()
+        .unwrap();
     assert!(t1.status.success() && t4.status.success());
     assert_eq!(t1.stdout, t4.stdout);
     assert_eq!(t4.stdout, vm_out.stdout);
@@ -642,7 +729,11 @@ fn main() {
         .output()
         .unwrap();
 
-    for (name, res) in [("interp", &out_interp), ("vm", &out_vm), ("native", &out_native)] {
+    for (name, res) in [
+        ("interp", &out_interp),
+        ("vm", &out_vm),
+        ("native", &out_native),
+    ] {
         assert!(
             res.status.success(),
             "{} kquant run failed: stderr={}",
@@ -668,8 +759,20 @@ fn main() {
         let vv = parse_prefixed_f32(&s_vm, key);
         let vn = parse_prefixed_f32(&s_nat, key);
         let tol = 1e-4_f32.max(1e-5 * vi.abs());
-        assert!((vi - vv).abs() <= tol, "vm drift on {}: {} vs {}", key, vi, vv);
-        assert!((vi - vn).abs() <= tol, "native drift on {}: {} vs {}", key, vi, vn);
+        assert!(
+            (vi - vv).abs() <= tol,
+            "vm drift on {}: {} vs {}",
+            key,
+            vi,
+            vv
+        );
+        assert!(
+            (vi - vn).abs() <= tol,
+            "native drift on {}: {} vs {}",
+            key,
+            vi,
+            vn
+        );
     }
 }
 
@@ -693,7 +796,11 @@ fn p7_native_and_vm_autograd_train_xor_parity() {
         String::from_utf8_lossy(&build_out.stderr)
     );
 
-    let out_interp = Command::new(mora_bin()).arg("run").arg(&xor_mr).output().unwrap();
+    let out_interp = Command::new(mora_bin())
+        .arg("run")
+        .arg(&xor_mr)
+        .output()
+        .unwrap();
     let out_vm = Command::new(mora_bin())
         .arg("run")
         .arg("--vm")
@@ -702,7 +809,11 @@ fn p7_native_and_vm_autograd_train_xor_parity() {
         .unwrap();
     let out_native = Command::new(&native_bin).output().unwrap();
 
-    for (name, res) in [("interp", &out_interp), ("vm", &out_vm), ("native", &out_native)] {
+    for (name, res) in [
+        ("interp", &out_interp),
+        ("vm", &out_vm),
+        ("native", &out_native),
+    ] {
         assert!(
             res.status.success(),
             "{} train_xor failed: stderr={}",
@@ -724,7 +835,12 @@ fn p7_native_and_vm_autograd_train_xor_parity() {
     assert!(init_i > 0.20 && init_n > 0.20);
     assert!(final_i < 0.01 && final_n < 0.01);
     assert!((init_i - init_n).abs() < 1e-4, "{} vs {}", init_i, init_n);
-    assert!((final_i - final_n).abs() < 1e-4, "{} vs {}", final_i, final_n);
+    assert!(
+        (final_i - final_n).abs() < 1e-4,
+        "{} vs {}",
+        final_i,
+        final_n
+    );
 
     let preds_i = parse_tensor_preview_vals(&s_interp);
     let preds_n = parse_tensor_preview_vals(&s_nat);
@@ -800,7 +916,11 @@ fn main() {
         String::from_utf8_lossy(&build_out.stderr)
     );
 
-    let out_interp = Command::new(mora_bin()).arg("run").arg(&prog).output().unwrap();
+    let out_interp = Command::new(mora_bin())
+        .arg("run")
+        .arg(&prog)
+        .output()
+        .unwrap();
     let out_vm = Command::new(mora_bin())
         .arg("run")
         .arg("--vm")
@@ -809,7 +929,11 @@ fn main() {
         .unwrap();
     let out_native = Command::new(&native_bin).output().unwrap();
 
-    for (name, res) in [("interp", &out_interp), ("vm", &out_vm), ("native", &out_native)] {
+    for (name, res) in [
+        ("interp", &out_interp),
+        ("vm", &out_vm),
+        ("native", &out_native),
+    ] {
         assert!(
             res.status.success(),
             "{} ag_all_ops failed: stderr={}",
@@ -823,13 +947,31 @@ fn main() {
     let s_nat = String::from_utf8_lossy(&out_native.stdout);
 
     assert_eq!(s_interp, s_vm, "interp vs vm mismatch");
-    for key in ["loss=", "gw1_mean=", "gb1_sum=", "gw2_mean=", "w1_after_sum="] {
+    for key in [
+        "loss=",
+        "gw1_mean=",
+        "gb1_sum=",
+        "gw2_mean=",
+        "w1_after_sum=",
+    ] {
         let vi = parse_prefixed_f32(&s_interp, key);
         let vv = parse_prefixed_f32(&s_vm, key);
         let vn = parse_prefixed_f32(&s_nat, key);
         assert!(vi.is_finite() && vn.is_finite());
-        assert!((vi - vv).abs() < 1e-4, "vm drift on {}: {} vs {}", key, vi, vv);
-        assert!((vi - vn).abs() < 1e-4, "native drift on {}: {} vs {}", key, vi, vn);
+        assert!(
+            (vi - vv).abs() < 1e-4,
+            "vm drift on {}: {} vs {}",
+            key,
+            vi,
+            vv
+        );
+        assert!(
+            (vi - vn).abs() < 1e-4,
+            "native drift on {}: {} vs {}",
+            key,
+            vi,
+            vn
+        );
     }
 }
 
@@ -919,7 +1061,11 @@ fn main() {
         .output()
         .unwrap();
 
-    for (name, res) in [("cpu", &out_cpu), ("vulkan_gpu", &out_gpu), ("cpu_fallback", &out_fallback)] {
+    for (name, res) in [
+        ("cpu", &out_cpu),
+        ("vulkan_gpu", &out_gpu),
+        ("cpu_fallback", &out_fallback),
+    ] {
         assert!(
             res.status.success(),
             "{} run failed: stderr={}",
@@ -1075,7 +1221,11 @@ fn p79_gpu_autograd_matmul_emit_and_parity() {
     )
     .unwrap();
 
-    for (flag, ext) in [("--gpu=cuda", "cu"), ("--gpu=metal", "mm"), ("--gpu=vulkan", "c")] {
+    for (flag, ext) in [
+        ("--gpu=cuda", "cu"),
+        ("--gpu=metal", "mm"),
+        ("--gpu=vulkan", "c"),
+    ] {
         let host = dir.file(&format!("ag_host.{ext}"));
         let out = Command::new(mora_bin())
             .args(["build", "--native", "--emit-c", flag])
@@ -1140,21 +1290,71 @@ fn p79_gpu_autograd_matmul_emit_and_parity() {
         "build --gpu=vulkan failed: {}",
         String::from_utf8_lossy(&b_vk.stderr)
     );
-    let r_vk = Command::new(&nat_vk).output().unwrap();
+    let r_vk = Command::new(&nat_vk)
+        .env_remove("MORA_GPU")
+        .env("MORA_GPU_TRACE", "1")
+        .env("MORA_GPU_MIN_OPS", "1")
+        .output()
+        .unwrap();
+    let r_fallback = Command::new(&nat_vk)
+        .env("MORA_GPU", "0")
+        .env("MORA_GPU_TRACE", "1")
+        .env("MORA_GPU_MIN_OPS", "1")
+        .output()
+        .unwrap();
+    for (name, result) in [("vulkan", &r_vk), ("cpu fallback", &r_fallback)] {
     assert!(
-        r_vk.status.success(),
-        "run --gpu=vulkan failed: {}",
-        String::from_utf8_lossy(&r_vk.stderr)
+            result.status.success(),
+            "{name} run failed: {}",
+            String::from_utf8_lossy(&result.stderr)
     );
+    }
 
-    let interp_s = String::from_utf8_lossy(&interp.stdout);
-    let cpu_s = String::from_utf8_lossy(&r_cpu.stdout);
-    let vk_s = String::from_utf8_lossy(&r_vk.stdout);
-    assert_eq!(cpu_s, vk_s);
-    let interp_nums: Vec<f32> = interp_s.trim().split('|').map(|v| v.parse().unwrap()).collect();
-    let cpu_nums: Vec<f32> = cpu_s.trim().split('|').map(|v| v.parse().unwrap()).collect();
-    assert_eq!(interp_nums.len(), 2);
-    assert_eq!(cpu_nums.len(), 2);
-    assert!((interp_nums[0] - cpu_nums[0]).abs() < 1e-5);
-    assert!((interp_nums[1] - cpu_nums[1]).abs() < 1e-5);
+    if !cfg!(windows) {
+        let vk_err = String::from_utf8_lossy(&r_vk.stderr);
+        let summary = vk_err
+            .lines()
+            .find(|line| line.contains("[mora-gpu] summary backend=vulkan"))
+            .expect("missing Vulkan GPU trace summary");
+        let available = summary
+            .split_whitespace()
+            .find_map(|field| field.strip_prefix("available="))
+            .expect("missing Vulkan availability in trace");
+        if available == "1" {
+            let matmul_dispatches: u64 = summary
+                .split_whitespace()
+                .find_map(|field| field.strip_prefix("matmul_dispatches="))
+                .expect("missing Vulkan matmul dispatch count")
+                .parse()
+                .expect("invalid Vulkan matmul dispatch count");
+            assert!(
+                matmul_dispatches >= 3,
+                "expected forward and both backward Vulkan matmul dispatches: {summary}"
+            );
+        } else {
+            assert_eq!(available, "0", "invalid Vulkan availability: {summary}");
+        }
+        assert!(String::from_utf8_lossy(&r_fallback.stderr).contains("disabled via MORA_GPU=0"));
+    }
+
+    let parse_gradients = |output: &[u8]| {
+        let text = String::from_utf8_lossy(output);
+        let values: Vec<f32> = text.trim().split('|').map(|v| v.parse().unwrap()).collect();
+        assert_eq!(values.len(), 2, "expected two gradient sums: {text}");
+        values
+    };
+    let interp_nums = parse_gradients(&interp.stdout);
+    let cpu_nums = parse_gradients(&r_cpu.stdout);
+    let vk_nums = parse_gradients(&r_vk.stdout);
+    let fallback_nums = parse_gradients(&r_fallback.stdout);
+    for i in 0..2 {
+        assert!((interp_nums[i] - cpu_nums[i]).abs() < 1e-5);
+        assert!((cpu_nums[i] - fallback_nums[i]).abs() < 1e-5);
+        assert!(
+            (fallback_nums[i] - vk_nums[i]).abs() < 1e-3,
+            "gradient {i}: CPU fallback={} Vulkan={}",
+            fallback_nums[i],
+            vk_nums[i]
+        );
+    }
 }

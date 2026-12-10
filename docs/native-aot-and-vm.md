@@ -8,11 +8,11 @@ Mora compiles compute, Transformer, autograd, and local GGUF inference workloads
 
 ## 1. Execution Backend Support Matrix (`E0501`)
 
-All three execution modes share the same parser, `import` module resolver, and static shape checker. Features restricted to the Interpreter runtime fail clearly at IR lowering time with diagnostic code **`E0501`**:
+All three execution modes share the same parser, `import` module resolver, and static shape checker. Backend restrictions are reported as **`E0501`** where supported; some VM runtime restrictions may report `E0401`.
 
 | Language Feature | Interpreter (`mora run` / bundle) | Bytecode VM (`--vm`) | Native C99 AOT (`--native` / `--shared`) |
 | --- | --- | --- | --- |
-| Functions, `schema` (incl. `str`, `list[T]`, `map[K, V]`, `ProcResult`, nested `schema`), `impl` blocks (`Type::fn`, `self`, `var self`), closures (`\|x\| ...`, `fn(...) -> ...`), `f64` double-precision scalars, control flow (`if`, `while`, `for 0..n`), `import` | Yes | Numeric/Tensor/`schema`/`impl`/closures/`f64` (`list`/`map`/`ProcResult` -> `E0501`) | Yes |
+| Functions, `schema` (incl. `str`, `list[T]`, `map[K, V]`, `ProcResult`, nested `schema`), `impl` blocks (`Type::fn`, `self`, `var self`), closures (`\|x\| ...`, `fn(...) -> ...`), `f64` double-precision scalars, control flow (`if`, `while`, `for 0..n`), `import` | Yes | Numeric/Tensor/`schema`/`impl`/`f64` (`list`/`map`/`ProcResult`/closures -> `E0501`) | Yes |
 | `list[T]`, `map[K, V]`, `for .. in list[T]`, `.push`, `append`, `.get`/`.has`/`.remove`/`.keys`/`.values`, `enum` (incl. `list[Self]`/`map[K, Self]`), `Option[T]`, `Result[T, E]`, exhaustive `match`, postfix `?`, `str.*` (`split`, `replace`, `slice`, `join`, `byte_at`, `from_byte`, ...), `fs.*`, `os.{args, exit, pid, chmod}`, `proc.run`, `io.{eprint, read_line}` | Yes | `E0501` | Yes (conditional `C99_SYS_RUNTIME` / `C99_OS_RUNTIME`, 0 overhead if unused) |
 | Tensors `f32[...]`, `@`, broadcasting `+ - * /`, activations, losses | Yes | Yes | Yes (Auto-SIMD AVX2/NEON + `pthread`) |
 | 7 Transformer ops (`silu`, `rmsnorm`, `embed`, `rope`, `cache_write`, `kv_attention`, `causal_attention`) | Yes | Yes | Yes |
@@ -93,6 +93,7 @@ mora build app.mr -o ./host_metal.mm --emit-c --gpu=metal --emit-gpu ./kernels.m
 
 How GPU offloading works under the hood:
 - **Subgraph Fusion (`plan_gpu_offload`):** When autograd is inactive, single-use `2D @ 2D` `MatMul`, optional `1D` bias addition (`[M, N] + [N]` or `[1]`), and activation (`relu`, `silu`, `tanh`, `sigmoid`) collapse into one `IrInstr::GpuMatmulFused`, eliminating intermediate Arena allocations and host/device roundtrips. Standalone 2D@2D matmuls and matching-shape tensor elementwise ops (`+ - * /`) dispatch via `mora_gpu_matmul_tensor` and `mora_gpu_broadcast_op`.
+- **Autograd offload:** Native GPU builds can dispatch 2D matmul and matching-shape elementwise operations from the autograd runtime, but the training graph is not GPU-resident. Vulkan copies operands into mapped GPU buffers and copies results back to host memory for each dispatched operation. RMSNorm, embedding, and causal-attention backward run on the CPU.
 - **Zero-Header Live Vulkan 1.0 Runtime:** Non-GPU `--native` builds stay completely untouched (no `-ldl`, no GPU code). When `--gpu=vulkan` or `--gpu=auto` is passed, `mora` embeds pre-validated SPIR-V 1.0 compute shaders (`matmul_fused` 16x16 shared-memory tiled kernel and `elem_bin` 256-thread kernel) and loads `libvulkan.so.1` / `libvulkan.1.dylib` at runtime via `dlopen`, keeping persistently mapped growable device staging buffers (`HOST_VISIBLE | HOST_COHERENT`, preferring `DEVICE_LOCAL`) reused across loop iterations and freed cleanly via `mora_gpu_free()`.
 - **Automatic CPU Fallback & Runtime Tuning:**
   - `MORA_GPU=0`: disables GPU initialization and runs exact CPU AVX2/NEON fallback kernels.

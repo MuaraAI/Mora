@@ -4,6 +4,7 @@
 use std::fmt;
 
 use crate::ast::{BinaryOp, UnaryOp};
+use crate::span::Span;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Reg(pub usize);
@@ -1006,6 +1007,7 @@ pub struct IrFn {
     pub locals: Vec<IrVar>,
     pub ret_ty: IrType,
     pub instrs: Vec<IrInstr>,
+    pub instr_spans: Vec<Option<Span>>,
     pub num_regs: usize,
     pub is_closure: bool,
     pub closure_captures: Vec<(VarId, IrType)>,

@@ -111,7 +111,7 @@ let attn = kv_attention(q, k_cache, v_cache, pos + 1)
 
 ## 5. Reverse-Mode Autograd (`autograd.*`)
 
-Reverse-mode automatic differentiation runs identically across **Interpreter** (`mora run` / `mora build`), **Mora Bytecode VM (`--vm`)**, and **Native C99 AOT (`--native`)** (including compile-time constant `json.parse("<lit>", f32[...])` tensor initializers):
+Reverse-mode automatic differentiation is available in the **Interpreter** (`mora run` / `mora build`), **Mora Bytecode VM (`--vm`)**, and **Native C99 AOT (`--native`)** (including compile-time constant `json.parse("<lit>", f32[...])` tensor initializers). Operator coverage varies between runtimes:
 
 - `autograd.reset()`: clear tape before each forward pass
 - `autograd.track(w) -> w`: register a parameter tensor on the tape
@@ -120,6 +120,8 @@ Reverse-mode automatic differentiation runs identically across **Interpreter** (
 - `autograd.grad(w) -> dw`: read accumulated gradient matching `w`'s shape
 
 Differentiable ops supported on the tape: `relu`, `exp`, `log`, `sigmoid`, `silu`, `tanh`, `softmax`, `transpose`, `@`, `+`, `-`, `*`, `/`, `sum`, `mean`, `mse_loss`, and `cross_entropy`.
+
+The interpreter, VM, and native runtime also record gradients for `rmsnorm`, `embed`, `causal_attention`, `reshape`, `concat`, `l2_norm`, and `math.sqrt`. RMSNorm records gradients for its input and weight, not `eps`. `rope`, `cache_write`, and `kv_attention` do not currently record gradients.
 
 Training loop pattern (verified in [`examples/train_xor.mr`](../examples/train_xor.mr) across Interpreter, `--vm`, and `--native`):
 

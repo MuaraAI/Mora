@@ -9,8 +9,8 @@ use crate::gpu::GpuTarget;
 use crate::ir::{ArenaRegion, IrEnum, IrFn, IrInstr, IrSchema, IrType, StrOpKind};
 
 use super::emit_ops::{
-    arena_expr, emit_binary_c, emit_stdlib_and_server_op, emit_tensor_and_autograd_op,
-    f_arg_val, str_arena_expr as ops_str_arena_expr, t_arg_val, wrap_t_val,
+    arena_expr, emit_binary_c, emit_stdlib_and_server_op, emit_tensor_and_autograd_op, f_arg_val,
+    str_arena_expr as ops_str_arena_expr, t_arg_val, wrap_t_val,
 };
 
 use super::sys_types::{
@@ -63,7 +63,11 @@ pub(super) fn emit_fn(
     for var in &func.locals {
         local_tys.insert(var.id.0, var.ty.clone());
         if param_ids.contains(&var.id.0) {
-            let deref = if mut_self_vid == Some(var.id.0) { "*" } else { "" };
+            let deref = if mut_self_vid == Some(var.id.0) {
+                "*"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
                 "    {} v{} = {}p_{};",
@@ -116,9 +120,8 @@ pub(super) fn emit_fn(
         let _ = writeln!(out, "    MoraMark mark_{} = {{0, 0}};", mid);
     }
 
-    let str_arena_expr = |region: ArenaRegion| -> &'static str {
-        ops_str_arena_expr(region, uses_sys)
-    };
+    let str_arena_expr =
+        |region: ArenaRegion| -> &'static str { ops_str_arena_expr(region, uses_sys) };
     let t_arg = |r: crate::ir::Reg| t_arg_val(r, uses_autograd);
     let f_arg = |r: crate::ir::Reg| f_arg_val(r, uses_autograd);
     let wrap_t = |expr: &str| wrap_t_val(expr, uses_autograd);
@@ -224,7 +227,11 @@ pub(super) fn emit_fn(
                     let _ = writeln!(out, "    r{} = -r{};", dst.0, src.0);
                 }
                 (UnaryOp::Neg, IrType::Tensor { .. }) => {
-                    let fn_name = if uses_autograd { "mora_ag_neg" } else { "mora_tensor_neg" };
+                    let fn_name = if uses_autograd {
+                        "mora_ag_neg"
+                    } else {
+                        "mora_tensor_neg"
+                    };
                     let _ = writeln!(
                         out,
                         "    r{} = {}({}, r{});",
@@ -449,7 +456,8 @@ pub(super) fn emit_fn(
                 let a = str_arena_expr(*region);
                 match src_ty {
                     IrType::I64 => {
-                        let _ = writeln!(out, "    r{} = mora_i64_to_str({}, r{});", dst.0, a, src.0);
+                        let _ =
+                            writeln!(out, "    r{} = mora_i64_to_str({}, r{});", dst.0, a, src.0);
                     }
                     IrType::F32 => {
                         let _ = writeln!(
@@ -461,18 +469,12 @@ pub(super) fn emit_fn(
                         );
                     }
                     IrType::F64 => {
-                        let _ = writeln!(
-                            out,
-                            "    r{} = mora_f64_to_str({}, r{});",
-                            dst.0, a, src.0
-                        );
+                        let _ =
+                            writeln!(out, "    r{} = mora_f64_to_str({}, r{});", dst.0, a, src.0);
                     }
                     IrType::Bool => {
-                        let _ = writeln!(
-                            out,
-                            "    r{} = r{} ? \"true\" : \"false\";",
-                            dst.0, src.0
-                        );
+                        let _ =
+                            writeln!(out, "    r{} = r{} ? \"true\" : \"false\";", dst.0, src.0);
                     }
                     IrType::Str => {
                         let _ = writeln!(out, "    r{} = r{};", dst.0, src.0);
@@ -482,6 +484,13 @@ pub(super) fn emit_fn(
                             out,
                             "    r{} = mora_shape_to_str({}, r{});",
                             dst.0, a, src.0
+                        );
+                    }
+                    IrType::Tensor { .. } => {
+                        let _ = writeln!(
+                            out,
+                            "    {{ MoraTensor _t = {}; size_t _cap = 32u + _t.rank * 24u + 6u * 64u; char *_s = (char *)mora_arena_alloc({}, _cap); size_t _n = (size_t)snprintf(_s, _cap, \"f32[\"); for (size_t _i = 0; _i < _t.rank; _i++) _n += (size_t)snprintf(_s + _n, _cap - _n, \"%s%lld\", _i ? \", \" : \"\", (long long)_t.dims[_i]); _n += (size_t)snprintf(_s + _n, _cap - _n, \"]([\"); size_t _prev = _t.len < 6u ? _t.len : 6u; for (size_t _i = 0; _i < _prev; _i++) {{ double _v = (double)_t.data[_i]; if (isnan(_v)) _n += (size_t)snprintf(_s + _n, _cap - _n, \"%sNaN\", _i ? \", \" : \"\"); else _n += (size_t)snprintf(_s + _n, _cap - _n, \"%s%.4f\", _i ? \", \" : \"\", _v); }} if (_t.len > _prev) _n += (size_t)snprintf(_s + _n, _cap - _n, \", ...\"); snprintf(_s + _n, _cap - _n, \"])\"); r{} = _s; }}",
+                            t_arg(*src), a, dst.0
                         );
                     }
                     IrType::Ptr => {
@@ -596,14 +605,8 @@ pub(super) fn emit_fn(
                     );
                 }
                 let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
-                let (ptr_expr, _) = lvalue_target_c_expr(
-                    *var,
-                    &root_ty,
-                    path,
-                    schema_map,
-                    enum_map,
-                    uses_autograd,
-                );
+                let (ptr_expr, _) =
+                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, enum_map, uses_autograd);
                 let _ = writeln!(out, "    *{} = r{};", ptr_expr, val.0);
             }
             IrInstr::ListNew {
@@ -627,11 +630,8 @@ pub(super) fn emit_fn(
                         } else {
                             "mora_tensor_promote"
                         };
-                        let _ = writeln!(
-                            out,
-                            "    r{} = {}(&g_mora_sys_arena, r{});",
-                            r.0, pfn, r.0
-                        );
+                        let _ =
+                            writeln!(out, "    r{} = {}(&g_mora_sys_arena, r{});", r.0, pfn, r.0);
                     }
                 }
                 let _ = writeln!(
@@ -642,11 +642,7 @@ pub(super) fn emit_fn(
                     items.len()
                 );
                 if !items.is_empty() {
-                    let _ = writeln!(
-                        out,
-                        "    {{ {} *_lp = ({} *)r{}.buf->data;",
-                        ce, ce, dst.0
-                    );
+                    let _ = writeln!(out, "    {{ {} *_lp = ({} *)r{}.buf->data;", ce, ce, dst.0);
                     for (idx, r) in items.iter().enumerate() {
                         let _ = writeln!(out, "      _lp[{}u] = r{};", idx, r.0);
                     }
@@ -704,14 +700,8 @@ pub(super) fn emit_fn(
                     "NULL".to_string()
                 };
                 let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
-                let (list_ptr, _) = lvalue_target_c_expr(
-                    *var,
-                    &root_ty,
-                    path,
-                    schema_map,
-                    enum_map,
-                    uses_autograd,
-                );
+                let (list_ptr, _) =
+                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, enum_map, uses_autograd);
                 let _ = writeln!(
                     out,
                     "    *(({} *)mora_list_get_mut_ptr((MoraList *){}, r{}, sizeof({}), {})) = r{};",
@@ -752,14 +742,8 @@ pub(super) fn emit_fn(
                     "NULL".to_string()
                 };
                 let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
-                let (list_ptr, _) = lvalue_target_c_expr(
-                    *var,
-                    &root_ty,
-                    path,
-                    schema_map,
-                    enum_map,
-                    uses_autograd,
-                );
+                let (list_ptr, _) =
+                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, enum_map, uses_autograd);
                 let _ = writeln!(
                     out,
                     "    mora_list_push_raw((MoraList *){}, &r{}, sizeof({}), {});",
@@ -1034,14 +1018,8 @@ pub(super) fn emit_fn(
                     "NULL".to_string()
                 };
                 let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
-                let (map_ptr, _) = lvalue_target_c_expr(
-                    *var,
-                    &root_ty,
-                    path,
-                    schema_map,
-                    enum_map,
-                    uses_autograd,
-                );
+                let (map_ptr, _) =
+                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, enum_map, uses_autograd);
                 let _ = writeln!(
                     out,
                     "    mora_map_set_raw((MoraMap *){}, {}, sizeof({}), sizeof({}), &r{}, &r{}, {});",
@@ -1065,14 +1043,8 @@ pub(super) fn emit_fn(
                     "NULL".to_string()
                 };
                 let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
-                let (map_ptr, _) = lvalue_target_c_expr(
-                    *var,
-                    &root_ty,
-                    path,
-                    schema_map,
-                    enum_map,
-                    uses_autograd,
-                );
+                let (map_ptr, _) =
+                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, enum_map, uses_autograd);
                 let _ = writeln!(
                     out,
                     "    r{} = mora_map_remove_raw((MoraMap *){}, {}, sizeof({}), sizeof({}), &r{}, {});",
@@ -1325,7 +1297,10 @@ pub(super) fn emit_fn(
                         );
                     }
                 }
-                let root_ty = local_tys.get(&target_var.0).cloned().unwrap_or(IrType::Void);
+                let root_ty = local_tys
+                    .get(&target_var.0)
+                    .cloned()
+                    .unwrap_or(IrType::Void);
                 let (ptr_expr, _) = lvalue_target_c_expr(
                     *target_var,
                     &root_ty,
@@ -1344,7 +1319,11 @@ pub(super) fn emit_fn(
                     call_args.push(format!("r{}", r.0));
                 }
                 let _ = writeln!(out, "    {{");
-                let _ = writeln!(out, "        {} _mora_mut_self = *({});", c_target_ty, ptr_expr);
+                let _ = writeln!(
+                    out,
+                    "        {} _mora_mut_self = *({});",
+                    c_target_ty, ptr_expr
+                );
                 if *ret_ty == IrType::Void {
                     let _ = writeln!(out, "        {}({});", c_name, call_args.join(", "));
                 } else {
@@ -1464,25 +1443,13 @@ pub(super) fn emit_fn(
                     let _ = writeln!(out, "    printf(\"%lld\\n\", (long long)r{});", src.0);
                 }
                 IrType::F32 => {
-                    let _ = writeln!(
-                        out,
-                        "    printf(\"%.7g\\n\", (double){});",
-                        f_arg(*src)
-                    );
+                    let _ = writeln!(out, "    printf(\"%.7g\\n\", (double){});", f_arg(*src));
                 }
                 IrType::F64 => {
-                    let _ = writeln!(
-                        out,
-                        "    printf(\"%.16g\\n\", r{});",
-                        src.0
-                    );
+                    let _ = writeln!(out, "    printf(\"%.16g\\n\", r{});", src.0);
                 }
                 IrType::Bool => {
-                    let _ = writeln!(
-                        out,
-                        "    puts(r{} ? \"true\" : \"false\");",
-                        src.0
-                    );
+                    let _ = writeln!(out, "    puts(r{} ? \"true\" : \"false\");", src.0);
                 }
                 IrType::Str => {
                     let _ = writeln!(out, "    puts(r{});", src.0);
@@ -1801,7 +1768,8 @@ pub(super) fn emit_fn(
                         let _ = writeln!(out, "    mora_mutex_unlock(r{});", mutex.0);
                     }
                     crate::ir::MutexOpKind::TryLock => {
-                        let _ = writeln!(out, "    r{} = mora_mutex_try_lock(r{});", dst.0, mutex.0);
+                        let _ =
+                            writeln!(out, "    r{} = mora_mutex_try_lock(r{});", dst.0, mutex.0);
                     }
                 }
             }
@@ -1918,10 +1886,18 @@ pub(super) fn emit_fn(
                         let _ = writeln!(out, "    mora_rwlock_write_unlock(r{});", rwlock.0);
                     }
                     crate::ir::RwLockOpKind::WriteTryLock => {
-                        let _ = writeln!(out, "    r{} = mora_rwlock_try_write_lock(r{});", dst.0, rwlock.0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_rwlock_try_write_lock(r{});",
+                            dst.0, rwlock.0
+                        );
                     }
                     crate::ir::RwLockOpKind::ReadTryLock => {
-                        let _ = writeln!(out, "    r{} = mora_rwlock_try_read_lock(r{});", dst.0, rwlock.0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_rwlock_try_read_lock(r{});",
+                            dst.0, rwlock.0
+                        );
                     }
                 }
             }
@@ -1941,20 +1917,40 @@ pub(super) fn emit_fn(
                 arg2,
                 kind,
             } => {
-                let (load_m, store_m, swap_m, cas_m, add_m, sub_m, and_m, or_m, xor_m) = match kind {
+                let (load_m, store_m, swap_m, cas_m, add_m, sub_m, and_m, or_m, xor_m) = match kind
+                {
                     crate::ir::AtomicKind::I64 => (
-                        "mora_atomic_i64_load", "mora_atomic_i64_store", "mora_atomic_i64_swap",
-                        "mora_atomic_i64_compare_exchange", "mora_atomic_i64_fetch_add",
-                        "mora_atomic_i64_fetch_sub", "mora_atomic_i64_fetch_and",
-                        "mora_atomic_i64_fetch_or", "mora_atomic_i64_fetch_xor",
+                        "mora_atomic_i64_load",
+                        "mora_atomic_i64_store",
+                        "mora_atomic_i64_swap",
+                        "mora_atomic_i64_compare_exchange",
+                        "mora_atomic_i64_fetch_add",
+                        "mora_atomic_i64_fetch_sub",
+                        "mora_atomic_i64_fetch_and",
+                        "mora_atomic_i64_fetch_or",
+                        "mora_atomic_i64_fetch_xor",
                     ),
                     crate::ir::AtomicKind::Bool => (
-                        "mora_atomic_bool_load", "mora_atomic_bool_store", "mora_atomic_bool_swap",
-                        "mora_atomic_bool_compare_exchange", "", "", "", "", "",
+                        "mora_atomic_bool_load",
+                        "mora_atomic_bool_store",
+                        "mora_atomic_bool_swap",
+                        "mora_atomic_bool_compare_exchange",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
                     ),
                     crate::ir::AtomicKind::F64 => (
-                        "mora_atomic_f64_load", "mora_atomic_f64_store", "mora_atomic_f64_swap",
-                        "mora_atomic_f64_compare_exchange", "", "", "", "", "",
+                        "mora_atomic_f64_load",
+                        "mora_atomic_f64_store",
+                        "mora_atomic_f64_swap",
+                        "mora_atomic_f64_compare_exchange",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
                     ),
                 };
                 match op {
@@ -1967,32 +1963,45 @@ pub(super) fn emit_fn(
                     }
                     crate::ir::AtomicOpKind::Swap => {
                         let ar = arg.expect("AtomicOp Swap requires arg");
-                        let _ = writeln!(out, "    r{} = {}(r{}, r{});", dst.0, swap_m, atomic.0, ar.0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = {}(r{}, r{});",
+                            dst.0, swap_m, atomic.0, ar.0
+                        );
                     }
                     crate::ir::AtomicOpKind::CompareExchange => {
                         let a1 = arg.expect("AtomicOp CAS requires arg");
                         let a2 = arg2.expect("AtomicOp CAS requires arg2");
-                        let _ = writeln!(out, "    r{} = {}(r{}, r{}, r{});", dst.0, cas_m, atomic.0, a1.0, a2.0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = {}(r{}, r{}, r{});",
+                            dst.0, cas_m, atomic.0, a1.0, a2.0
+                        );
                     }
                     crate::ir::AtomicOpKind::FetchAdd => {
                         let ar = arg.expect("AtomicOp FetchAdd requires arg");
-                        let _ = writeln!(out, "    r{} = {}(r{}, r{});", dst.0, add_m, atomic.0, ar.0);
+                        let _ =
+                            writeln!(out, "    r{} = {}(r{}, r{});", dst.0, add_m, atomic.0, ar.0);
                     }
                     crate::ir::AtomicOpKind::FetchSub => {
                         let ar = arg.expect("AtomicOp FetchSub requires arg");
-                        let _ = writeln!(out, "    r{} = {}(r{}, r{});", dst.0, sub_m, atomic.0, ar.0);
+                        let _ =
+                            writeln!(out, "    r{} = {}(r{}, r{});", dst.0, sub_m, atomic.0, ar.0);
                     }
                     crate::ir::AtomicOpKind::FetchAnd => {
                         let ar = arg.expect("AtomicOp FetchAnd requires arg");
-                        let _ = writeln!(out, "    r{} = {}(r{}, r{});", dst.0, and_m, atomic.0, ar.0);
+                        let _ =
+                            writeln!(out, "    r{} = {}(r{}, r{});", dst.0, and_m, atomic.0, ar.0);
                     }
                     crate::ir::AtomicOpKind::FetchOr => {
                         let ar = arg.expect("AtomicOp FetchOr requires arg");
-                        let _ = writeln!(out, "    r{} = {}(r{}, r{});", dst.0, or_m, atomic.0, ar.0);
+                        let _ =
+                            writeln!(out, "    r{} = {}(r{}, r{});", dst.0, or_m, atomic.0, ar.0);
                     }
                     crate::ir::AtomicOpKind::FetchXor => {
                         let ar = arg.expect("AtomicOp FetchXor requires arg");
-                        let _ = writeln!(out, "    r{} = {}(r{}, r{});", dst.0, xor_m, atomic.0, ar.0);
+                        let _ =
+                            writeln!(out, "    r{} = {}(r{}, r{});", dst.0, xor_m, atomic.0, ar.0);
                     }
                 }
             }
@@ -2050,8 +2059,16 @@ pub(super) fn emit_fn(
                                 out_dst.0, out_dst.0, i, i, conn.0, i, i, out_dst.0, i, out_dst.0
                             );
                         }
-                        crate::ir::IrSelectArm::ChildReadLine { proc, is_stderr, out_dst } => {
-                            let kind = if *is_stderr { "MORA_SEL_CHILD_READ_STDERR" } else { "MORA_SEL_CHILD_READ_STDOUT" };
+                        crate::ir::IrSelectArm::ChildReadLine {
+                            proc,
+                            is_stderr,
+                            out_dst,
+                        } => {
+                            let kind = if *is_stderr {
+                                "MORA_SEL_CHILD_READ_STDERR"
+                            } else {
+                                "MORA_SEL_CHILD_READ_STDOUT"
+                            };
                             let _ = writeln!(
                                 out,
                                 "      memset(&r{}, 0, sizeof(r{})); _sc[{}].kind = {}; _sc[{}].handle = r{}; _sc[{}].timeout_ms = 0LL; _sc[{}].tag_out = &r{}.tag; _sc[{}].val_out = &r{}.val;",
@@ -2104,13 +2121,19 @@ pub(super) fn emit_fn(
                 use crate::ir::NetOpKind;
                 match op {
                     NetOpKind::TcpListen => {
-                        let _ = writeln!(out, "    r{} = mora_net_tcp_listen(r{});", dst.0, args[0].0);
+                        let _ =
+                            writeln!(out, "    r{} = mora_net_tcp_listen(r{});", dst.0, args[0].0);
                     }
                     NetOpKind::TcpConnect => {
-                        let _ = writeln!(out, "    r{} = mora_net_tcp_connect(r{});", dst.0, args[0].0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_net_tcp_connect(r{});",
+                            dst.0, args[0].0
+                        );
                     }
                     NetOpKind::UdpBind => {
-                        let _ = writeln!(out, "    r{} = mora_net_udp_bind(r{});", dst.0, args[0].0);
+                        let _ =
+                            writeln!(out, "    r{} = mora_net_udp_bind(r{});", dst.0, args[0].0);
                     }
                     NetOpKind::TcpAccept => {
                         let opt_ct = c_type_mode(out_ty, uses_autograd);
@@ -2124,7 +2147,11 @@ pub(super) fn emit_fn(
                         let _ = writeln!(out, "    mora_net_tcp_close_listener(r{});", args[0].0);
                     }
                     NetOpKind::TcpListenerLocalAddr => {
-                        let _ = writeln!(out, "    r{} = mora_net_tcp_listener_local_addr(&g_mora_sys_arena, r{});", dst.0, args[0].0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_net_tcp_listener_local_addr(&g_mora_sys_arena, r{});",
+                            dst.0, args[0].0
+                        );
                     }
                     NetOpKind::TcpRead => {
                         let opt_ct = c_type_mode(out_ty, uses_autograd);
@@ -2151,22 +2178,42 @@ pub(super) fn emit_fn(
                         );
                     }
                     NetOpKind::TcpWriteStr => {
-                        let _ = writeln!(out, "    r{} = mora_net_tcp_write_str(r{}, r{});", dst.0, args[0].0, args[1].0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_net_tcp_write_str(r{}, r{});",
+                            dst.0, args[0].0, args[1].0
+                        );
                     }
                     NetOpKind::TcpWriteBytes => {
-                        let _ = writeln!(out, "    r{} = mora_net_tcp_write_bytes(r{}, r{});", dst.0, args[0].0, args[1].0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_net_tcp_write_bytes(r{}, r{});",
+                            dst.0, args[0].0, args[1].0
+                        );
                     }
                     NetOpKind::TcpStreamLocalAddr => {
-                        let _ = writeln!(out, "    r{} = mora_net_tcp_stream_local_addr(&g_mora_sys_arena, r{});", dst.0, args[0].0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_net_tcp_stream_local_addr(&g_mora_sys_arena, r{});",
+                            dst.0, args[0].0
+                        );
                     }
                     NetOpKind::TcpStreamPeerAddr => {
-                        let _ = writeln!(out, "    r{} = mora_net_tcp_stream_peer_addr(&g_mora_sys_arena, r{});", dst.0, args[0].0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_net_tcp_stream_peer_addr(&g_mora_sys_arena, r{});",
+                            dst.0, args[0].0
+                        );
                     }
                     NetOpKind::TcpCloseStream => {
                         let _ = writeln!(out, "    mora_net_tcp_close_stream(r{});", args[0].0);
                     }
                     NetOpKind::UdpSendTo => {
-                        let _ = writeln!(out, "    r{} = mora_net_udp_send_to(r{}, r{}, r{});", dst.0, args[0].0, args[1].0, args[2].0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_net_udp_send_to(r{}, r{}, r{});",
+                            dst.0, args[0].0, args[1].0, args[2].0
+                        );
                     }
                     NetOpKind::UdpRecv => {
                         let opt_ct = c_type_mode(out_ty, uses_autograd);
@@ -2177,10 +2224,18 @@ pub(super) fn emit_fn(
                         );
                     }
                     NetOpKind::UdpLastPeer => {
-                        let _ = writeln!(out, "    r{} = mora_net_udp_last_peer(&g_mora_sys_arena, r{});", dst.0, args[0].0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_net_udp_last_peer(&g_mora_sys_arena, r{});",
+                            dst.0, args[0].0
+                        );
                     }
                     NetOpKind::UdpLocalAddr => {
-                        let _ = writeln!(out, "    r{} = mora_net_udp_local_addr(&g_mora_sys_arena, r{});", dst.0, args[0].0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_net_udp_local_addr(&g_mora_sys_arena, r{});",
+                            dst.0, args[0].0
+                        );
                     }
                     NetOpKind::UdpClose => {
                         let _ = writeln!(out, "    mora_net_udp_close(r{});", args[0].0);
@@ -2189,7 +2244,11 @@ pub(super) fn emit_fn(
                         let _ = writeln!(out, "    r{} = mora_ws_listen(r{});", dst.0, args[0].0);
                     }
                     NetOpKind::WsConnect => {
-                        let _ = writeln!(out, "    r{} = mora_ws_connect(r{}, r{});", dst.0, args[0].0, args[1].0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_ws_connect(r{}, r{});",
+                            dst.0, args[0].0, args[1].0
+                        );
                     }
                     NetOpKind::WsAccept => {
                         let opt_ct = c_type_mode(out_ty, uses_autograd);
@@ -2203,13 +2262,25 @@ pub(super) fn emit_fn(
                         let _ = writeln!(out, "    mora_ws_close_listener(r{});", args[0].0);
                     }
                     NetOpKind::WsListenerLocalAddr => {
-                        let _ = writeln!(out, "    r{} = mora_ws_listener_local_addr(&g_mora_sys_arena, r{});", dst.0, args[0].0);
+                        let _ = writeln!(
+                            out,
+                            "    r{} = mora_ws_listener_local_addr(&g_mora_sys_arena, r{});",
+                            dst.0, args[0].0
+                        );
                     }
                     NetOpKind::WsSendText => {
-                        let _ = writeln!(out, "    mora_ws_send_text(r{}, r{});", args[0].0, args[1].0);
+                        let _ = writeln!(
+                            out,
+                            "    mora_ws_send_text(r{}, r{});",
+                            args[0].0, args[1].0
+                        );
                     }
                     NetOpKind::WsSendBytes => {
-                        let _ = writeln!(out, "    mora_ws_send_bytes(r{}, r{});", args[0].0, args[1].0);
+                        let _ = writeln!(
+                            out,
+                            "    mora_ws_send_bytes(r{}, r{});",
+                            args[0].0, args[1].0
+                        );
                     }
                     NetOpKind::WsRecv => {
                         let opt_ct = c_type_mode(out_ty, uses_autograd);
@@ -2334,16 +2405,15 @@ pub(super) fn emit_fn(
                     );
                 }
             }
-            IrInstr::BytesSet { var, path, idx, val } => {
-                let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
-                let (ptr_expr, _) = lvalue_target_c_expr(
-                    *var,
-                    &root_ty,
+            IrInstr::BytesSet {
+                var,
                     path,
-                    schema_map,
-                    enum_map,
-                    uses_autograd,
-                );
+                idx,
+                val,
+            } => {
+                let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
+                let (ptr_expr, _) =
+                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, enum_map, uses_autograd);
                 let _ = writeln!(
                     out,
                     "    mora_bytes_set((MoraBytes *){}, r{}, r{});",
@@ -2352,14 +2422,8 @@ pub(super) fn emit_fn(
             }
             IrInstr::BytesMutOp { var, path, op, arg } => {
                 let root_ty = local_tys.get(&var.0).cloned().unwrap_or(IrType::Void);
-                let (ptr_expr, _) = lvalue_target_c_expr(
-                    *var,
-                    &root_ty,
-                    path,
-                    schema_map,
-                    enum_map,
-                    uses_autograd,
-                );
+                let (ptr_expr, _) =
+                    lvalue_target_c_expr(*var, &root_ty, path, schema_map, enum_map, uses_autograd);
                 match op {
                     crate::ir::BytesMutOpKind::Push => {
                         let ar = arg.expect("BytesMutOp::Push requires arg");
@@ -2402,4 +2466,3 @@ pub(super) fn emit_fn(
 
     let _ = writeln!(out, "}}\n");
 }
-

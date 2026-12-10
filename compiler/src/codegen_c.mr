@@ -7,6 +7,12 @@ schema CgFeatures {
     uses_gguf: bool
 }
 
+schema CgDefer {
+    body: list[Stmt]
+    scopes: list[map[str, MType]]
+    c_names: list[map[str, str]]
+}
+
 schema CgCtx {
     schemas: map[str, SchemaInfo]
     enums: map[str, EnumInfo]
@@ -17,7 +23,8 @@ schema CgCtx {
     c_names: list[map[str, str]]
     loop_id: i64
     mut_self_ptr: str
-    defers: list[list[Stmt]]
+    defers: list[CgDefer]
+    loop_defer_base: i64
 }
 
 schema CgExprRes {
@@ -2593,7 +2600,7 @@ fn cg_emit_match(ctx: CgCtx, scrut_e: Expr, arms: list[MatchArm], expected: Opti
 
         arm_scopes.push(sc_t)
         arm_cnames.push(sc_c)
-        let arm_ctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, use_autograd: ctx.use_autograd, scopes: arm_scopes, c_names: arm_cnames, loop_id: ctx.loop_id, mut_self_ptr: ctx.mut_self_ptr, defers: ctx.defers }
+        let arm_ctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, use_autograd: ctx.use_autograd, scopes: arm_scopes, c_names: arm_cnames, loop_id: ctx.loop_id, mut_self_ptr: ctx.mut_self_ptr, defers: ctx.defers, loop_defer_base: ctx.loop_defer_base }
 
         match arm {
             MatchArm::ArmBlock(_, blk) => {
@@ -3329,24 +3336,40 @@ fn cg_emit_expr(ctx: CgCtx, expr: Expr, expected: Option[MType], nt: i64, nv: i6
             let dst = "_t" + str(cur_t + 1)
             cur_t = cur_t + 2
             stmts.push("    " + cg_c_type(ir.ty, ctx.use_autograd) + " " + stmp + " = " + ir.c_expr + ";")
-            var wb = ""
-            if ctx.mut_self_ptr != "" {
-                wb = "*" + ctx.mut_self_ptr + " = p_0_self; "
+            let dr = cg_emit_defers_lifo(ctx, ctx.defers, 0, cur_t, ir.next_var, ir.next_lbl, ir.next_loop)?
+            cur_t = dr.next_tmp
+            for t in dr.types {
+                types.push(t)
             }
             return match ir.ty {
                 MType::TOption(xs) => {
                     let ok_t = xs[0]
                     types.push(ok_t)
-                    stmts.push("    if (" + stmp + ".tag == 0u) { " + wb + cg_c_type(ctx.ret_ty, ctx.use_autograd) + " _ret_none = {0}; return _ret_none; }")
+                    stmts.push("    if (" + stmp + ".tag == 0u) {")
+                    for s in dr.stmts {
+                        stmts.push(s)
+                    }
+                    if ctx.mut_self_ptr != "" {
+                        stmts.push("    *" + ctx.mut_self_ptr + " = p_0_self;")
+                    }
+                    stmts.push("    " + cg_c_type(ctx.ret_ty, ctx.use_autograd) + " _ret_none = {0}; return _ret_none; }")
                     stmts.push("    " + cg_c_type(ok_t, ctx.use_autograd) + " " + dst + " = " + stmp + ".val;")
-                    return Ok(cg_expr_res(dst, ok_t, cur_t, ir.next_var, ir.next_lbl, ir.next_loop, stmts, types))
+                    return Ok(cg_expr_res(dst, ok_t, cur_t, dr.next_var, dr.next_lbl, dr.next_loop, stmts, types))
                 }
                 MType::TResult(kv) => {
                     let ok_t = kv[0]
                     types.push(ok_t)
-                    stmts.push("    if (" + stmp + ".tag == 1u) { " + wb + cg_c_type(ctx.ret_ty, ctx.use_autograd) + " _ret_err = {0}; _ret_err.tag = 1u; _ret_err.u.err = " + stmp + ".u.err; return _ret_err; }")
+                    stmts.push("    if (" + stmp + ".tag == 1u) {")
+                    stmts.push("    " + cg_c_type(ctx.ret_ty, ctx.use_autograd) + " _ret_err = {0}; _ret_err.tag = 1u; _ret_err.u.err = " + stmp + ".u.err;")
+                    for s in dr.stmts {
+                        stmts.push(s)
+                    }
+                    if ctx.mut_self_ptr != "" {
+                        stmts.push("    *" + ctx.mut_self_ptr + " = p_0_self;")
+                    }
+                    stmts.push("    return _ret_err; }")
                     stmts.push("    " + cg_c_type(ok_t, ctx.use_autograd) + " " + dst + " = " + stmp + ".u.ok;")
-                    return Ok(cg_expr_res(dst, ok_t, cur_t, ir.next_var, ir.next_lbl, ir.next_loop, stmts, types))
+                    return Ok(cg_expr_res(dst, ok_t, cur_t, dr.next_var, dr.next_lbl, dr.next_loop, stmts, types))
                 }
                 _ => Err("codegen invalid ? op")
             }
@@ -3358,18 +3381,19 @@ fn cg_emit_expr(ctx: CgCtx, expr: Expr, expected: Option[MType], nt: i64, nv: i6
     }
 }
 
-fn cg_emit_defers_lifo(ctx: CgCtx, defers: list[list[Stmt]], nt: i64, nv: i64, nl: i64, nlp: i64) -> Result[CgStmtRes, str] {
+fn cg_emit_defers_lifo(ctx: CgCtx, defers: list[CgDefer], start: i64, nt: i64, nv: i64, nl: i64, nlp: i64) -> Result[CgStmtRes, str] {
     var stmts: list[str] = []
     var types: list[MType] = []
     var cur_t = nt
     var cur_v = nv
     var cur_l = nl
     var cur_lp = nlp
-    let empty_defers: list[list[Stmt]] = []
+    let empty_defers: list[CgDefer] = []
     var di = defers.len() - 1
-    while di >= 0 {
-        let dctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: MType::TVoid, use_autograd: ctx.use_autograd, scopes: ctx.scopes, c_names: ctx.c_names, loop_id: ctx.loop_id, mut_self_ptr: "", defers: empty_defers }
-        let dr = cg_emit_block(dctx, defers[di], true, cur_t, cur_v, cur_l, cur_lp)?
+    while di >= start {
+        let deferred = defers[di]
+        let dctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: MType::TVoid, use_autograd: ctx.use_autograd, scopes: deferred.scopes, c_names: deferred.c_names, loop_id: ctx.loop_id, mut_self_ptr: "", defers: empty_defers, loop_defer_base: 0 }
+        let dr = cg_emit_block(dctx, deferred.body, true, cur_t, cur_v, cur_l, cur_lp)?
         for s in dr.stmts {
             stmts.push(s)
         }
@@ -3395,6 +3419,7 @@ fn cg_emit_block(ctx: CgCtx, block: list[Stmt], push_scope: bool, nt: i64, nv: i
     var cur_scopes = ctx.scopes
     var cur_cnames = ctx.c_names
     var cur_defers = ctx.defers
+    let block_defer_base = cur_defers.len()
     if push_scope {
         let es: map[str, MType] = {}
         let ec: map[str, str] = {}
@@ -3403,7 +3428,7 @@ fn cg_emit_block(ctx: CgCtx, block: list[Stmt], push_scope: bool, nt: i64, nv: i
     }
 
     for stmt in block {
-        let step_ctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, use_autograd: ctx.use_autograd, scopes: cur_scopes, c_names: cur_cnames, loop_id: ctx.loop_id, mut_self_ptr: ctx.mut_self_ptr, defers: cur_defers }
+        let step_ctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, use_autograd: ctx.use_autograd, scopes: cur_scopes, c_names: cur_cnames, loop_id: ctx.loop_id, mut_self_ptr: ctx.mut_self_ptr, defers: cur_defers, loop_defer_base: ctx.loop_defer_base }
         match stmt {
             Stmt::LetStmt(_, vname, ann_opt, val_e) => {
                 var exp_t: Option[MType] = None
@@ -3586,7 +3611,7 @@ fn cg_emit_block(ctx: CgCtx, block: list[Stmt], push_scope: bool, nt: i64, nv: i
                 cur_l = cr.next_lbl
                 cur_lp = cr.next_loop
                 stmts.push("    if (!(" + cr.c_expr + ")) goto " + ext + ";")
-                let lctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, use_autograd: ctx.use_autograd, scopes: cur_scopes, c_names: cur_cnames, loop_id: lid, mut_self_ptr: ctx.mut_self_ptr, defers: cur_defers }
+                let lctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, use_autograd: ctx.use_autograd, scopes: cur_scopes, c_names: cur_cnames, loop_id: lid, mut_self_ptr: ctx.mut_self_ptr, defers: cur_defers, loop_defer_base: cur_defers.len() }
                 let br = cg_emit_block(lctx, body_s, true, cur_t, cur_v, cur_l, cur_lp)?
                 for s in br.stmts {
                     stmts.push(s)
@@ -3640,7 +3665,7 @@ fn cg_emit_block(ctx: CgCtx, block: list[Stmt], push_scope: bool, nt: i64, nv: i
                 lsc_c[vname] = ivar
                 ns.push(lsc_t)
                 nc.push(lsc_c)
-                let lctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, use_autograd: ctx.use_autograd, scopes: ns, c_names: nc, loop_id: lid, mut_self_ptr: ctx.mut_self_ptr, defers: cur_defers }
+                let lctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, use_autograd: ctx.use_autograd, scopes: ns, c_names: nc, loop_id: lid, mut_self_ptr: ctx.mut_self_ptr, defers: cur_defers, loop_defer_base: cur_defers.len() }
                 let br = cg_emit_block(lctx, body_s, false, cur_t, cur_v, cur_l, cur_lp)?
                 for s in br.stmts {
                     stmts.push(s)
@@ -3700,7 +3725,7 @@ fn cg_emit_block(ctx: CgCtx, block: list[Stmt], push_scope: bool, nt: i64, nv: i
                 lsc_c[vname] = elem_var
                 ns.push(lsc_t)
                 nc.push(lsc_c)
-                let lctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, use_autograd: ctx.use_autograd, scopes: ns, c_names: nc, loop_id: lid, mut_self_ptr: ctx.mut_self_ptr, defers: cur_defers }
+                let lctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, use_autograd: ctx.use_autograd, scopes: ns, c_names: nc, loop_id: lid, mut_self_ptr: ctx.mut_self_ptr, defers: cur_defers, loop_defer_base: cur_defers.len() }
                 let br = cg_emit_block(lctx, body_s, false, cur_t, cur_v, cur_l, cur_lp)?
                 for s in br.stmts {
                     stmts.push(s)
@@ -3718,9 +3743,31 @@ fn cg_emit_block(ctx: CgCtx, block: list[Stmt], push_scope: bool, nt: i64, nv: i
                 stmts.push(ext + ":;")
             }
             Stmt::BreakStmt => {
+                let dr = cg_emit_defers_lifo(step_ctx, cur_defers, ctx.loop_defer_base, cur_t, cur_v, cur_l, cur_lp)?
+                for s in dr.stmts {
+                    stmts.push(s)
+                }
+                for t in dr.types {
+                    types.push(t)
+                }
+                cur_t = dr.next_tmp
+                cur_v = dr.next_var
+                cur_l = dr.next_lbl
+                cur_lp = dr.next_loop
                 stmts.push("    goto _W" + str(ctx.loop_id) + "_e;")
             }
             Stmt::ContinueStmt => {
+                let dr = cg_emit_defers_lifo(step_ctx, cur_defers, ctx.loop_defer_base, cur_t, cur_v, cur_l, cur_lp)?
+                for s in dr.stmts {
+                    stmts.push(s)
+                }
+                for t in dr.types {
+                    types.push(t)
+                }
+                cur_t = dr.next_tmp
+                cur_v = dr.next_var
+                cur_l = dr.next_lbl
+                cur_lp = dr.next_loop
                 stmts.push("    goto _W" + str(ctx.loop_id) + "_c;")
             }
             Stmt::ReturnStmt(val_opt) => {
@@ -3741,7 +3788,7 @@ fn cg_emit_block(ctx: CgCtx, block: list[Stmt], push_scope: bool, nt: i64, nv: i
                         cur_t = cur_t + 1
                         stmts.push("    " + cg_c_type(ctx.ret_ty, ctx.use_autograd) + " " + rt_tmp + " = " + vr.c_expr + ";")
                         if cur_defers.len() > 0 {
-                            let dr = cg_emit_defers_lifo(step_ctx, cur_defers, cur_t, cur_v, cur_l, cur_lp)?
+                            let dr = cg_emit_defers_lifo(step_ctx, cur_defers, 0, cur_t, cur_v, cur_l, cur_lp)?
                             for s in dr.stmts {
                                 stmts.push(s)
                             }
@@ -3763,7 +3810,7 @@ fn cg_emit_block(ctx: CgCtx, block: list[Stmt], push_scope: bool, nt: i64, nv: i
                     }
                     None => {
                         if cur_defers.len() > 0 {
-                            let dr = cg_emit_defers_lifo(step_ctx, cur_defers, cur_t, cur_v, cur_l, cur_lp)?
+                            let dr = cg_emit_defers_lifo(step_ctx, cur_defers, 0, cur_t, cur_v, cur_l, cur_lp)?
                             for s in dr.stmts {
                                 stmts.push(s)
                             }
@@ -3783,7 +3830,7 @@ fn cg_emit_block(ctx: CgCtx, block: list[Stmt], push_scope: bool, nt: i64, nv: i
                 }
             }
             Stmt::DeferStmt(ds) => {
-                cur_defers.push(ds)
+                cur_defers.push(CgDefer { body: ds, scopes: cur_scopes, c_names: cur_cnames })
             }
             Stmt::ExprStmt(e) => {
                 let no_exp: Option[MType] = None
@@ -3802,9 +3849,9 @@ fn cg_emit_block(ctx: CgCtx, block: list[Stmt], push_scope: bool, nt: i64, nv: i
         }
     }
 
-    if !push_scope && cur_defers.len() > 0 {
-        let end_ctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, use_autograd: ctx.use_autograd, scopes: cur_scopes, c_names: cur_cnames, loop_id: ctx.loop_id, mut_self_ptr: ctx.mut_self_ptr, defers: cur_defers }
-        let dr = cg_emit_defers_lifo(end_ctx, cur_defers, cur_t, cur_v, cur_l, cur_lp)?
+    if cur_defers.len() > block_defer_base {
+        let end_ctx = CgCtx { schemas: ctx.schemas, enums: ctx.enums, fns: ctx.fns, ret_ty: ctx.ret_ty, use_autograd: ctx.use_autograd, scopes: cur_scopes, c_names: cur_cnames, loop_id: ctx.loop_id, mut_self_ptr: ctx.mut_self_ptr, defers: cur_defers, loop_defer_base: ctx.loop_defer_base }
+        let dr = cg_emit_defers_lifo(end_ctx, cur_defers, block_defer_base, cur_t, cur_v, cur_l, cur_lp)?
         for s in dr.stmts {
             stmts.push(s)
         }
@@ -4140,8 +4187,8 @@ fn cg_emit_c99_core(checked: CheckedProgram, is_test_mode: bool, test_indices: l
         }
         let scopes: list[map[str, MType]] = [sc_t]
         let cnames: list[map[str, str]] = [sc_c]
-        let no_defers: list[list[Stmt]] = []
-        let fctx = CgCtx { schemas: checked.schemas, enums: checked.enums, fns: checked.fns, ret_ty: sig.ret_ty, use_autograd: use_ag, scopes: scopes, c_names: cnames, loop_id: 0, mut_self_ptr: mut_ptr_name, defers: no_defers }
+        let no_defers: list[CgDefer] = []
+        let fctx = CgCtx { schemas: checked.schemas, enums: checked.enums, fns: checked.fns, ret_ty: sig.ret_ty, use_autograd: use_ag, scopes: scopes, c_names: cnames, loop_id: 0, mut_self_ptr: mut_ptr_name, defers: no_defers, loop_defer_base: 0 }
         let bres = cg_emit_block(fctx, f.body, false, 0, sig.param_names.len(), 0, 0)?
         for t in bres.types {
             all_types[cg_mangle(t)] = t
@@ -4166,8 +4213,8 @@ fn cg_emit_c99_core(checked: CheckedProgram, is_test_mode: bool, test_indices: l
                 fn_lines.push("static void mc_test_" + str(ti) + "(void) {")
                 let empty_sc_t: map[str, MType] = {}
                 let empty_sc_c: map[str, str] = {}
-                let no_t_defers: list[list[Stmt]] = []
-                let tctx = CgCtx { schemas: checked.schemas, enums: checked.enums, fns: checked.fns, ret_ty: MType::TVoid, use_autograd: use_ag, scopes: [empty_sc_t], c_names: [empty_sc_c], loop_id: 0, mut_self_ptr: "", defers: no_t_defers }
+                let no_t_defers: list[CgDefer] = []
+                let tctx = CgCtx { schemas: checked.schemas, enums: checked.enums, fns: checked.fns, ret_ty: MType::TVoid, use_autograd: use_ag, scopes: [empty_sc_t], c_names: [empty_sc_c], loop_id: 0, mut_self_ptr: "", defers: no_t_defers, loop_defer_base: 0 }
                 let tbres = cg_emit_block(tctx, td.body, false, 0, 0, 0, 0)?
                 for t in tbres.types {
                     all_types[cg_mangle(t)] = t

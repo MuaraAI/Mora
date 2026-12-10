@@ -10,6 +10,7 @@ use crate::ast::{BinaryOp, UnaryOp};
 use crate::autograd::{AutogradTape, GradRef, TapeOp};
 use crate::diagnostic::RuntimeError;
 use crate::ir::{GpuActivation, IrInstr, IrProgram, IrType, LabelId, Reg, VarId};
+use crate::span::Span;
 use crate::tensor::{ElementwiseOp, MatmulOut, Tensor};
 
 #[derive(Debug, Clone)]
@@ -79,7 +80,11 @@ impl fmt::Display for VmVal {
                     .iter()
                     .map(|v| format!("{:.4}", v))
                     .collect();
-                let ellipsis = if t.data.len() > preview_len { ", ..." } else { "" };
+                let ellipsis = if t.data.len() > preview_len {
+                    ", ..."
+                } else {
+                    ""
+                };
                 write!(
                     f,
                     "f32[{}]([{}{}])",
@@ -220,6 +225,14 @@ pub enum VmOp {
         src: Reg,
     },
     TensorSilu {
+        dst: Reg,
+        src: Reg,
+    },
+    TensorL2Norm {
+        dst: Reg,
+        src: Reg,
+    },
+    ScalarSqrt {
         dst: Reg,
         src: Reg,
     },
@@ -413,6 +426,7 @@ pub struct BytecodeFn {
     pub num_locals: usize,
     pub num_regs: usize,
     pub code: Vec<VmOp>,
+    pub instr_spans: Vec<Option<Span>>,
 }
 
 #[derive(Debug, Clone)]
@@ -453,7 +467,9 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
         }
 
         let mut code = Vec::with_capacity(pc);
-        for instr in &func.instrs {
+        let mut instr_spans = Vec::with_capacity(pc);
+        for (index, instr) in func.instrs.iter().enumerate() {
+            let span = func.instr_spans.get(index).copied().flatten();
             match instr {
                 IrInstr::Label(_) | IrInstr::LoopStart { .. } | IrInstr::LoopEnd { .. } => {}
                 IrInstr::ArenaMark { .. } => code.push(VmOp::ArenaMark),
@@ -553,7 +569,9 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                         axes: axes.clone(),
                     });
                 }
-                IrInstr::TensorConcat { dst, a, b, axis, .. } => {
+                IrInstr::TensorConcat {
+                    dst, a, b, axis, ..
+                } => {
                     code.push(VmOp::TensorConcat {
                         dst: *dst,
                         a: *a,
@@ -561,7 +579,13 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                         axis: *axis,
                     });
                 }
-                IrInstr::TensorSplit { dst, src, axis, chunks, .. } => {
+                IrInstr::TensorSplit {
+                    dst,
+                    src,
+                    axis,
+                    chunks,
+                    ..
+                } => {
                     code.push(VmOp::TensorSplit {
                         dst: *dst,
                         src: *src,
@@ -603,6 +627,23 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                     code.push(VmOp::TensorSilu {
                         dst: *dst,
                         src: *src,
+                    });
+                }
+                IrInstr::TensorL2Norm { dst, src, .. } => {
+                    code.push(VmOp::TensorL2Norm {
+                        dst: *dst,
+                        src: *src,
+                    });
+                }
+                IrInstr::MathOp {
+                    dst,
+                    op: crate::ir::MathOpKind::Sqrt,
+                    args,
+                    ..
+                } => {
+                    code.push(VmOp::ScalarSqrt {
+                        dst: *dst,
+                        src: args[0],
                     });
                 }
                 IrInstr::GpuMatmulFused {
@@ -881,9 +922,7 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                         field: field.clone(),
                     });
                 }
-                IrInstr::FieldSet {
-                    var, path, val, ..
-                } => {
+                IrInstr::FieldSet { var, path, val, .. } => {
                     let mut field_names = Vec::with_capacity(path.len());
                     for step in path {
                         match step {
@@ -947,7 +986,6 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::HttpQueryParam { .. }
                 | IrInstr::HttpBinaryOp { .. }
                 | IrInstr::TensorCosineSim { .. }
-                | IrInstr::TensorL2Norm { .. }
                 | IrInstr::TensorTopk { .. }
                 | IrInstr::JsonStringify { .. }
                 | IrInstr::ConfigToJson { .. }
@@ -1053,13 +1091,19 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 IrInstr::Print { src, .. } => code.push(VmOp::Print { src: *src }),
                 IrInstr::Jump(lbl) => {
                     let &target = label_pcs.get(lbl).ok_or_else(|| {
-                        RuntimeError::new("runtime", format!("label '{}' tidak ditemukan di VM", lbl))
+                        RuntimeError::new(
+                            "runtime",
+                            format!("label '{}' tidak ditemukan di VM", lbl),
+                        )
                     })?;
                     code.push(VmOp::Jump(target));
                 }
                 IrInstr::JumpIfFalse { cond, target: lbl } => {
                     let &target = label_pcs.get(lbl).ok_or_else(|| {
-                        RuntimeError::new("runtime", format!("label '{}' tidak ditemukan di VM", lbl))
+                        RuntimeError::new(
+                            "runtime",
+                            format!("label '{}' tidak ditemukan di VM", lbl),
+                        )
                     })?;
                     code.push(VmOp::JumpIfFalse {
                         cond: *cond,
@@ -1089,15 +1133,24 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::HttpClientRequest { .. }
                 | IrInstr::BytesOp { .. }
                 | IrInstr::BytesSet { .. }
-                | IrInstr::BytesMutOp { .. }
-                | IrInstr::MakeClosure { .. }
-                | IrInstr::CallClosure { .. } => {
+                | IrInstr::BytesMutOp { .. } => {
                     return Err(RuntimeError::new(
                         "runtime",
                         "operasi konkurensi/IPC/HTTP client/Bytes tidak didukung di VM tensor sinkron",
                     ));
                 }
+                IrInstr::MakeClosure { .. } | IrInstr::CallClosure { .. } => {
+                    let err = RuntimeError::new(
+                        "native",
+                        "closure belum didukung di --vm; gunakan `mora run` atau `--native`",
+                    );
+                    return Err(match span {
+                        Some(span) => err.with_span(span),
+                        None => err,
+                    });
+                }
             }
+            instr_spans.resize(code.len(), span);
         }
 
         functions.push(BytecodeFn {
@@ -1107,6 +1160,7 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
             num_locals: func.locals.len(),
             num_regs: func.num_regs,
             code,
+            instr_spans,
         });
     }
 
@@ -1116,10 +1170,7 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
     })
 }
 
-fn read_vm_lvalue<'a>(
-    mut cur: &'a VmVal,
-    path: &[String],
-) -> Result<&'a VmVal, RuntimeError> {
+fn read_vm_lvalue<'a>(mut cur: &'a VmVal, path: &[String]) -> Result<&'a VmVal, RuntimeError> {
     for fname in path {
         let VmVal::Schema { name, fields } = cur else {
             return Err(RuntimeError::new("runtime", "akses field VM butuh schema"));
@@ -1185,6 +1236,18 @@ pub fn run_vm_stdout(prog: &BytecodeProgram) -> Result<VmStats, RuntimeError> {
 }
 
 pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats, RuntimeError> {
+    let mut span = None;
+    run_vm_inner(prog, output, &mut span).map_err(|err| match span {
+        Some(span) => err.with_span(span),
+        None => err,
+    })
+}
+
+fn run_vm_inner(
+    prog: &BytecodeProgram,
+    output: &mut dyn Write,
+    current_span: &mut Option<Span>,
+) -> Result<VmStats, RuntimeError> {
     let &main_idx = prog.fn_indices.get("main").ok_or_else(|| {
         RuntimeError::new("runtime", "fungsi 'main()' tidak ditemukan untuk VM")
             .with_help("tambahkan `fn main() { ... }`")
@@ -1225,6 +1288,7 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
             continue;
         }
 
+        *current_span = func.instr_spans.get(frame.pc).copied().flatten();
         let op = func.code[frame.pc].clone();
         frame.pc += 1;
         stats.instructions_executed += 1;
@@ -1309,7 +1373,10 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
             | VmOp::TensorSoftmax { dst, src }
             | VmOp::TensorSilu { dst, src } => {
                 let VmVal::Tensor(ref t) = frame.regs[src.0] else {
-                    return Err(RuntimeError::new("runtime", "operasi tensor VM butuh tensor"));
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "operasi tensor VM butuh tensor",
+                    ));
                 };
                 let mut out = match op {
                     VmOp::TensorRelu { .. } => t.relu(),
@@ -1370,11 +1437,19 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                         return Err(RuntimeError::new("runtime", "dimensi reshape harus i64"));
                     };
                     if d <= 0 {
-                        return Err(RuntimeError::new("shape", format!("dimensi reshape harus > 0, ditemukan {}", d)));
+                        return Err(RuntimeError::new(
+                            "shape",
+                            format!("dimensi reshape harus > 0, ditemukan {}", d),
+                        ));
                     }
                     shape.push(d as usize);
                 }
-                let out = t.reshape(shape)?;
+                let mut out = t.reshape(shape)?;
+                if let Some(na) = tape.active_node(t.grad) {
+                    out.grad = Some(
+                        tape.record_tensor(out.shape.clone(), TapeOp::Reshape { a: Some(na) }),
+                    );
+                }
                 frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
             }
             VmOp::TensorPermute { dst, src, axes } => {
@@ -1387,7 +1462,10 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                         return Err(RuntimeError::new("runtime", "sumbu permute harus i64"));
                     };
                     if ax < 0 {
-                        return Err(RuntimeError::new("shape", format!("sumbu permute negatif: {}", ax)));
+                        return Err(RuntimeError::new(
+                            "shape",
+                            format!("sumbu permute negatif: {}", ax),
+                        ));
                     }
                     ax_vec.push(ax as usize);
                 }
@@ -1398,12 +1476,32 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 let (VmVal::Tensor(ref ta), VmVal::Tensor(ref tb), VmVal::Int(ax)) =
                     (&frame.regs[a.0], &frame.regs[b.0], &frame.regs[axis.0])
                 else {
-                    return Err(RuntimeError::new("runtime", "concat VM butuh (tensor, tensor, i64)"));
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "concat VM butuh (tensor, tensor, i64)",
+                    ));
                 };
                 if *ax < 0 {
-                    return Err(RuntimeError::new("shape", format!("axis concat negatif: {}", ax)));
+                    return Err(RuntimeError::new(
+                        "shape",
+                        format!("axis concat negatif: {}", ax),
+                    ));
                 }
-                let out = Tensor::concat(ta, tb, *ax as usize)?;
+                let mut out = Tensor::concat(ta, tb, *ax as usize)?;
+                let na = tape.active_node(ta.grad);
+                let nb = tape.active_node(tb.grad);
+                if na.is_some() || nb.is_some() {
+                    out.grad = Some(tape.record_tensor(
+                        out.shape.clone(),
+                        TapeOp::Concat {
+                            a: na,
+                            b: nb,
+                            a_shape: ta.shape.clone(),
+                            b_shape: tb.shape.clone(),
+                            axis: *ax as usize,
+                        },
+                    ));
+                }
                 frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
             }
             VmOp::TensorSplit { .. } => {
@@ -1449,7 +1547,12 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 };
                 frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
             }
-            VmOp::TensorRmsNorm { dst, x, weight, eps } => {
+            VmOp::TensorRmsNorm {
+                dst,
+                x,
+                weight,
+                eps,
+            } => {
                 let (VmVal::Tensor(ref xt), VmVal::Tensor(ref wt), VmVal::Float(ev, _)) =
                     (&frame.regs[x.0], &frame.regs[weight.0], &frame.regs[eps.0])
                 else {
@@ -1458,7 +1561,22 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                         "rmsnorm VM membutuhkan (tensor, tensor, f32)",
                     ));
                 };
-                frame.regs[dst.0] = VmVal::Tensor(Rc::new(xt.rmsnorm(wt, *ev)?));
+                let mut out = xt.rmsnorm(wt, *ev)?;
+                let nx = tape.active_node(xt.grad);
+                let nw = tape.active_node(wt.grad);
+                if nx.is_some() || nw.is_some() {
+                    out.grad = Some(tape.record_tensor(
+                        out.shape.clone(),
+                        TapeOp::RmsNorm {
+                            x: nx,
+                            w: nw,
+                            x_val: (**xt).clone(),
+                            w_val: (**wt).clone(),
+                            eps: *ev,
+                        },
+                    ));
+                }
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
             }
             VmOp::TensorEmbed { dst, table, id } => {
                 let (VmVal::Tensor(ref tbl), VmVal::Int(idx)) =
@@ -1469,7 +1587,19 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                         "embed VM membutuhkan (tensor, i64)",
                     ));
                 };
-                frame.regs[dst.0] = VmVal::Tensor(Rc::new(tbl.embed(*idx)?));
+                let mut out = tbl.embed(*idx)?;
+                if let Some(nt) = tape.active_node(tbl.grad) {
+                    out.grad = Some(tape.record_tensor(
+                        out.shape.clone(),
+                        TapeOp::Embed {
+                            tbl: Some(nt),
+                            vocab: tbl.shape[0],
+                            dim: tbl.shape[1],
+                            id: *idx as usize,
+                        },
+                    ));
+                }
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
             }
             VmOp::TensorRope { dst, x, pos, theta } => {
                 let (VmVal::Tensor(ref xt), VmVal::Int(p), VmVal::Float(th, _)) =
@@ -1533,7 +1663,66 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                         "causal_attention VM membutuhkan (tensor, tensor, tensor)",
                     ));
                 };
-                frame.regs[dst.0] = VmVal::Tensor(Rc::new(qt.causal_attention(kt, vt)?));
+                let mut out = qt.causal_attention(kt, vt)?;
+                let nq = tape.active_node(qt.grad);
+                let nk = tape.active_node(kt.grad);
+                let nv = tape.active_node(vt.grad);
+                if nq.is_some() || nk.is_some() || nv.is_some() {
+                    out.grad = Some(tape.record_tensor(
+                        out.shape.clone(),
+                        TapeOp::CausalAttention {
+                            q: nq,
+                            k: nk,
+                            v: nv,
+                            q_val: (**qt).clone(),
+                            k_val: (**kt).clone(),
+                            v_val: (**vt).clone(),
+                        },
+                    ));
+                }
+                frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
+            }
+            VmOp::TensorL2Norm { dst, src } => {
+                let VmVal::Tensor(t) = &frame.regs[src.0] else {
+                    return Err(RuntimeError::new("runtime", "l2_norm VM butuh tensor"));
+                };
+                if t.shape.len() == 1 {
+                    let n = t.l2_norm_scalar()?;
+                    let grad = tape.active_node(t.grad).map(|na| {
+                        tape.record_scalar(TapeOp::L2NormScalar {
+                            a: Some(na),
+                            a_val: (**t).clone(),
+                            out_val: n,
+                        })
+                    });
+                    frame.regs[dst.0] = VmVal::Float(n, grad);
+                } else {
+                    let mut out = t.l2_norm_rows()?;
+                    if let Some(na) = tape.active_node(t.grad) {
+                        out.grad = Some(tape.record_tensor(
+                            out.shape.clone(),
+                            TapeOp::L2NormRows {
+                                a: Some(na),
+                                a_val: (**t).clone(),
+                                out_val: out.clone(),
+                            },
+                        ));
+                    }
+                    frame.regs[dst.0] = VmVal::Tensor(Rc::new(out));
+                }
+            }
+            VmOp::ScalarSqrt { dst, src } => {
+                let VmVal::Float(value, grad) = frame.regs[src.0] else {
+                    return Err(RuntimeError::new("runtime", "math.sqrt VM butuh f32"));
+                };
+                let out = value.sqrt();
+                let out_grad = tape.active_node(grad).map(|na| {
+                    tape.record_scalar(TapeOp::ScalarSqrt {
+                        a: Some(na),
+                        out_val: out,
+                    })
+                });
+                frame.regs[dst.0] = VmVal::Float(out, out_grad);
             }
             VmOp::TensorArgmax { dst, src } => {
                 let VmVal::Tensor(ref t) = frame.regs[src.0] else {
@@ -1596,7 +1785,10 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 let (VmVal::Tensor(ref l), VmVal::Tensor(ref t)) =
                     (&frame.regs[logits.0], &frame.regs[targets.0])
                 else {
-                    return Err(RuntimeError::new("runtime", "cross_entropy butuh dua tensor"));
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "cross_entropy butuh dua tensor",
+                    ));
                 };
                 let (loss, probs, log_probs) = l.cross_entropy_with_cache(t)?;
                 let nl = tape.active_node(l.grad);
@@ -1636,7 +1828,11 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 if *i < 0 || (*i as usize) >= dims.len() {
                     return Err(RuntimeError::new(
                         "runtime",
-                        format!("indeks list {} di luar batas untuk panjang {}", i, dims.len()),
+                        format!(
+                            "indeks list {} di luar batas untuk panjang {}",
+                            i,
+                            dims.len()
+                        ),
                     ));
                 }
                 frame.regs[dst.0] = VmVal::Int(dims[*i as usize]);
@@ -1652,7 +1848,10 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                     return Err(RuntimeError::new("runtime", "nama env var harus str"));
                 };
                 let val = std::env::var(k.as_str()).map_err(|_| {
-                    RuntimeError::new("runtime", format!("environment variable '{}' tidak ditemukan", k))
+                    RuntimeError::new(
+                        "runtime",
+                        format!("environment variable '{}' tidak ditemukan", k),
+                    )
                 })?;
                 frame.regs[dst.0] = VmVal::Str(Rc::new(val));
             }
@@ -1669,7 +1868,10 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 let (VmVal::Str(ref p), VmVal::Str(ref k)) =
                     (&frame.regs[path.0], &frame.regs[key.0])
                 else {
-                    return Err(RuntimeError::new("runtime", "argumen gguf.meta harus (str, str)"));
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "argumen gguf.meta harus (str, str)",
+                    ));
                 };
                 let file = crate::gguf::GgufFile::open(p.as_str())?;
                 let val = file.meta_string(k.as_str())?;
@@ -1679,7 +1881,10 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                 let (VmVal::Str(ref p), VmVal::Str(ref n)) =
                     (&frame.regs[path.0], &frame.regs[name.0])
                 else {
-                    return Err(RuntimeError::new("runtime", "argumen gguf.load harus (str, str)"));
+                    return Err(RuntimeError::new(
+                        "runtime",
+                        "argumen gguf.load harus (str, str)",
+                    ));
                 };
                 let file = crate::gguf::GgufFile::open(p.as_str())?;
                 let tensor = file.load_tensor(n.as_str())?;
@@ -1694,20 +1899,29 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
             }
             VmOp::AutogradTrack { dst, src } => {
                 let VmVal::Tensor(ref t) = frame.regs[src.0] else {
-                    return Err(RuntimeError::new("autograd", "autograd.track mengharapkan tensor"));
+                    return Err(RuntimeError::new(
+                        "autograd",
+                        "autograd.track mengharapkan tensor",
+                    ));
                 };
                 let tracked = tape.track_tensor(t);
                 frame.regs[dst.0] = VmVal::Tensor(Rc::new(tracked));
             }
             VmOp::AutogradDetach { dst, src } => {
                 let VmVal::Tensor(ref t) = frame.regs[src.0] else {
-                    return Err(RuntimeError::new("autograd", "autograd.detach mengharapkan tensor"));
+                    return Err(RuntimeError::new(
+                        "autograd",
+                        "autograd.detach mengharapkan tensor",
+                    ));
                 };
                 frame.regs[dst.0] = VmVal::Tensor(Rc::new(t.detached()));
             }
             VmOp::AutogradBackward { loss } => {
                 let VmVal::Float(_, gref_opt) = frame.regs[loss.0] else {
-                    return Err(RuntimeError::new("autograd", "autograd.backward mengharapkan f32"));
+                    return Err(RuntimeError::new(
+                        "autograd",
+                        "autograd.backward mengharapkan f32",
+                    ));
                 };
                 let Some(gref) = gref_opt else {
                     return Err(RuntimeError::new(
@@ -1719,14 +1933,20 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
             }
             VmOp::AutogradGrad { dst, src } => {
                 let VmVal::Tensor(ref t) = frame.regs[src.0] else {
-                    return Err(RuntimeError::new("autograd", "autograd.grad mengharapkan tensor"));
+                    return Err(RuntimeError::new(
+                        "autograd",
+                        "autograd.grad mengharapkan tensor",
+                    ));
                 };
                 let grad = tape.get_tensor_grad(t)?;
                 frame.regs[dst.0] = VmVal::Tensor(Rc::new(grad));
             }
             VmOp::AssertTensorShape { src, expected_dims } => {
                 let VmVal::Tensor(ref t) = frame.regs[src.0] else {
-                    return Err(RuntimeError::new("shape", "AssertTensorShape mengharapkan tensor"));
+                    return Err(RuntimeError::new(
+                        "shape",
+                        "AssertTensorShape mengharapkan tensor",
+                    ));
                 };
                 if t.shape.len() != expected_dims.len() {
                     return Err(RuntimeError::new(
@@ -1757,7 +1977,13 @@ pub fn run_vm(prog: &BytecodeProgram, output: &mut dyn Write) -> Result<VmStats,
                     VmVal::Int(n) => *n,
                     VmVal::Float(f, _) => *f as i64,
                     VmVal::F64(f) => *f as i64,
-                    VmVal::Bool(b) => if *b { 1 } else { 0 },
+                    VmVal::Bool(b) => {
+                        if *b {
+                            1
+                        } else {
+                            0
+                        }
+                    }
                     VmVal::Str(s) => s.trim().parse::<i64>().map_err(|_| {
                         RuntimeError::new("runtime", format!("gagal konversi '{}' ke i64", s))
                     })?,
@@ -1979,8 +2205,9 @@ fn vm_binary(
             VmVal::Float(a, ga),
             VmVal::Float(b, gb),
         ) => {
-            let ew = vm_to_ew_op(op)
-                .ok_or_else(|| RuntimeError::new("runtime", "operator elementwise VM tidak didukung"))?;
+            let ew = vm_to_ew_op(op).ok_or_else(|| {
+                RuntimeError::new("runtime", "operator elementwise VM tidak didukung")
+            })?;
             let res = match ew {
                 ElementwiseOp::Add => a + b,
                 ElementwiseOp::Sub => a - b,
@@ -2037,8 +2264,9 @@ fn vm_binary(
             VmVal::Tensor(a),
             VmVal::Tensor(b),
         ) => {
-            let ew = vm_to_ew_op(op)
-                .ok_or_else(|| RuntimeError::new("runtime", "operator elementwise VM tidak didukung"))?;
+            let ew = vm_to_ew_op(op).ok_or_else(|| {
+                RuntimeError::new("runtime", "operator elementwise VM tidak didukung")
+            })?;
             let mut out = a.broadcast_op(&b, ew)?;
             let na = tape.active_node(a.grad);
             let nb = tape.active_node(b.grad);
@@ -2062,8 +2290,9 @@ fn vm_binary(
             VmVal::Tensor(a),
             VmVal::Float(s, gs),
         ) => {
-            let ew = vm_to_ew_op(op)
-                .ok_or_else(|| RuntimeError::new("runtime", "operator elementwise VM tidak didukung"))?;
+            let ew = vm_to_ew_op(op).ok_or_else(|| {
+                RuntimeError::new("runtime", "operator elementwise VM tidak didukung")
+            })?;
             let mut out = a.scalar_op(s, false, ew);
             let nt = tape.active_node(a.grad);
             let ns = tape.active_node(gs);
@@ -2088,8 +2317,9 @@ fn vm_binary(
             VmVal::Float(s, gs),
             VmVal::Tensor(b),
         ) => {
-            let ew = vm_to_ew_op(op)
-                .ok_or_else(|| RuntimeError::new("runtime", "operator elementwise VM tidak didukung"))?;
+            let ew = vm_to_ew_op(op).ok_or_else(|| {
+                RuntimeError::new("runtime", "operator elementwise VM tidak didukung")
+            })?;
             let mut out = b.scalar_op(s, true, ew);
             let nt = tape.active_node(b.grad);
             let ns = tape.active_node(gs);
@@ -2207,7 +2437,14 @@ fn main() {
 }
 "#;
         let checked = check_source("vm_test.mr", code).unwrap();
-        let interp_lines = run_program_capturing(&checked, RuntimeConfig { trace: false, ..Default::default() }).unwrap();
+        let interp_lines = run_program_capturing(
+            &checked,
+            RuntimeConfig {
+                trace: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
         let src = SourceFile::new("vm_test.mr", code);
         let mut ir = lower_program(&src, &checked).unwrap();
@@ -2231,7 +2468,14 @@ fn main() {
     fn vm_executes_autograd_xor_matching_interpreter() {
         let code = include_str!("../examples/train_xor.mr");
         let checked = check_source("examples/train_xor.mr", code).unwrap();
-        let interp_lines = run_program_capturing(&checked, RuntimeConfig { trace: false, ..Default::default() }).unwrap();
+        let interp_lines = run_program_capturing(
+            &checked,
+            RuntimeConfig {
+                trace: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
         let src = SourceFile::new("examples/train_xor.mr", code);
         let mut ir = lower_program(&src, &checked).unwrap();
@@ -2247,7 +2491,14 @@ fn main() {
 
         assert_eq!(vm_lines, interp_lines);
         assert!(vm_lines[1].starts_with("final_loss="));
-        let final_loss: f32 = vm_lines[1].trim_start_matches("final_loss=").parse().unwrap();
-        assert!(final_loss < 0.01, "expected convergence < 0.01, got {}", final_loss);
+        let final_loss: f32 = vm_lines[1]
+            .trim_start_matches("final_loss=")
+            .parse()
+            .unwrap();
+        assert!(
+            final_loss < 0.01,
+            "expected convergence < 0.01, got {}",
+            final_loss
+        );
     }
 }

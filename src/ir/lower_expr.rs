@@ -15,7 +15,23 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         self.lower_expr_expected(expr, None)
     }
 
-    pub(super) fn lower_expr_expected(&mut self, expr: &Expr, expected: Option<&Type>) -> (Reg, Type) {
+    pub(super) fn lower_expr_expected(
+        &mut self,
+        expr: &Expr,
+        expected: Option<&Type>,
+    ) -> (Reg, Type) {
+        let start = self.instrs.len();
+        let result = self.lower_expr_expected_inner(expr, expected);
+        self.instr_spans.resize(self.instrs.len(), None);
+        for span in &mut self.instr_spans[start..] {
+            if span.is_none() {
+                *span = Some(expr.span);
+            }
+        }
+        result
+    }
+
+    fn lower_expr_expected_inner(&mut self, expr: &Expr, expected: Option<&Type>) -> (Reg, Type) {
         match &expr.kind {
             ExprKind::IntLit(v) => {
                 let r = self.alloc_reg();
@@ -82,6 +98,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         defer_scopes: Vec::new(),
                         loop_stack: Vec::new(),
                         instrs: Vec::new(),
+                        instr_spans: Vec::new(),
                         sig_syms: HashMap::new(),
                         ret_sem_ty: sig.return_type.clone(),
                         reg_is_shape_list: HashSet::new(),
@@ -113,7 +130,9 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     if ret_ir == IrType::Void {
                         w_low.instrs.push(IrInstr::Return(None));
                     } else {
-                        w_low.instrs.push(IrInstr::Return(Some((call_dst, ret_ir.clone()))));
+                        w_low
+                            .instrs
+                            .push(IrInstr::Return(Some((call_dst, ret_ir.clone()))));
                     }
                     let wrap_fn = IrFn {
                         name: wrap_name.clone(),
@@ -122,6 +141,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         locals: w_low.locals,
                         ret_ty: ret_ir,
                         instrs: w_low.instrs,
+                        instr_spans: w_low.instr_spans,
                         num_regs: w_low.next_reg,
                         is_closure: true,
                         closure_captures: Vec::new(),
@@ -326,8 +346,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 }
 
                 let (mut lhs, lt, mut rhs, rt) = if matches!(*op, BinaryOp::Eq | BinaryOp::NotEq) {
-                    let left_needs_ctx =
-                        matches!(&left.kind, ExprKind::ListLit(items) if items.is_empty())
+                    let left_needs_ctx = matches!(&left.kind, ExprKind::ListLit(items) if items.is_empty())
                             || matches!(&left.kind, ExprKind::MapLit(entries) if entries.is_empty())
                             || is_untyped_variant_ctor(left);
                     if left_needs_ctx {
@@ -345,12 +364,20 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     (lr, lt, rr, rt)
                 } else if matches!(left.kind, ExprKind::FloatLit(_)) {
                     let (rr, rt) = self.lower_expr(right);
-                    let exp = if matches!(rt, Type::F64) { Some(&rt) } else { None };
+                    let exp = if matches!(rt, Type::F64) {
+                        Some(&rt)
+                    } else {
+                        None
+                    };
                     let (lr, lt) = self.lower_expr_expected(left, exp);
                     (lr, lt, rr, rt)
                 } else if matches!(right.kind, ExprKind::FloatLit(_)) {
                     let (lr, lt) = self.lower_expr(left);
-                    let exp = if matches!(lt, Type::F64) { Some(&lt) } else { None };
+                    let exp = if matches!(lt, Type::F64) {
+                        Some(&lt)
+                    } else {
+                        None
+                    };
                     let (rr, rt) = self.lower_expr_expected(right, exp);
                     (lr, lt, rr, rt)
                 } else {
@@ -508,7 +535,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         (dst, fty)
                     }
                     _ => {
-                        self.parent.unsupported(expr.span, &format!("field .{}", field));
+                        self.parent
+                            .unsupported(expr.span, &format!("field .{}", field));
                         (self.alloc_reg(), Type::Void)
                     }
                 }
@@ -572,10 +600,13 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     });
                     return (dst, Type::F32);
                 }
-                self.parent.unsupported(expr.span, "indexing non-list/non-map");
+                self.parent
+                    .unsupported(expr.span, "indexing non-list/non-map");
                 (self.alloc_reg(), Type::Void)
             }
-            ExprKind::Call { callee, args, .. } => self.lower_call(callee, args, expr.span, expected),
+            ExprKind::Call { callee, args, .. } => {
+                self.lower_call(callee, args, expr.span, expected)
+            }
         }
     }
 
@@ -746,12 +777,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         (dst, enum_sem)
     }
 
-    fn lower_try_op(
-        &mut self,
-        inner: &Expr,
-        span: Span,
-        expected: Option<&Type>,
-    ) -> (Reg, Type) {
+    fn lower_try_op(&mut self, inner: &Expr, span: Span, expected: Option<&Type>) -> (Reg, Type) {
         let ret_sem_ty = self.ret_sem_ty.clone();
         let inner_expected = match (expected, &ret_sem_ty) {
             (Some(t), Type::Option(_)) => Some(Type::Option(Box::new(t.clone()))),
@@ -927,7 +953,10 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 MatchPattern::IntLit(v, _) => {
                     if let Some(nl) = next_lbl {
                         let lit_r = self.alloc_reg();
-                        self.instrs.push(IrInstr::ConstInt { dst: lit_r, val: *v });
+                        self.instrs.push(IrInstr::ConstInt {
+                            dst: lit_r,
+                            val: *v,
+                        });
                         let cmp_r = self.alloc_reg();
                         self.instrs.push(IrInstr::Binary {
                             dst: cmp_r,
@@ -948,8 +977,10 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 MatchPattern::BoolLit(b, _) => {
                     if let Some(nl) = next_lbl {
                         let lit_r = self.alloc_reg();
-                        self.instrs
-                            .push(IrInstr::ConstBool { dst: lit_r, val: *b });
+                        self.instrs.push(IrInstr::ConstBool {
+                            dst: lit_r,
+                            val: *b,
+                        });
                         let cmp_r = self.alloc_reg();
                         self.instrs.push(IrInstr::Binary {
                             dst: cmp_r,
@@ -1038,8 +1069,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             target: nl,
                         });
                         let mut binds = Vec::new();
-                        for (f_idx, ((bname, _), fty)) in
-                            bindings.iter().zip(field_tys).enumerate()
+                        for (f_idx, ((bname, _), fty)) in bindings.iter().zip(field_tys).enumerate()
                         {
                             if bname != "_" {
                                 binds.push(VariantFieldBinding {
@@ -1208,9 +1238,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         if is_ns_or_type {
                             let resolved_obj = match &object.kind {
                                 ExprKind::Ident(id) if id == "Self" => Expr {
-                                    kind: ExprKind::Ident(
-                                        self.resolve_target_name(id).to_string(),
-                                    ),
+                                    kind: ExprKind::Ident(self.resolve_target_name(id).to_string()),
                                     span: object.span,
                                 },
                                 _ => (**object).clone(),
@@ -1331,6 +1359,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             defer_scopes: Vec::new(),
             loop_stack: Vec::new(),
             instrs: Vec::new(),
+            instr_spans: Vec::new(),
             sig_syms: HashMap::new(),
             ret_sem_ty: Type::Void,
             reg_is_shape_list: HashSet::new(),
@@ -1350,7 +1379,9 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             thunk_low.instrs.push(IrInstr::Return(None));
         } else {
             let coerced = thunk_low.coerce_shape_to_list(res_r);
-            thunk_low.instrs.push(IrInstr::Return(Some((coerced, ret_ir.clone()))));
+            thunk_low
+                .instrs
+                .push(IrInstr::Return(Some((coerced, ret_ir.clone()))));
         }
         let thunk_fn = IrFn {
             name: thunk_name.clone(),
@@ -1359,6 +1390,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             locals: thunk_low.locals,
             ret_ty: ret_ir.clone(),
             instrs: thunk_low.instrs,
+            instr_spans: thunk_low.instr_spans,
             num_regs: thunk_low.next_reg,
             is_closure: false,
             closure_captures: Vec::new(),
@@ -1415,13 +1447,11 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             conn: ch_r,
                             out_dst,
                         });
-                        bound_regs.push(Some((
-                            out_dst,
-                            Type::Option(Box::new(Type::Bytes)),
-                        )));
+                        bound_regs.push(Some((out_dst, Type::Option(Box::new(Type::Bytes)))));
                     } else {
                         let Type::Chan(elem_sem) = ch_ty else {
-                            self.parent.unsupported(ch_expr.span, "select .recv() non-chan");
+                            self.parent
+                                .unsupported(ch_expr.span, "select .recv() non-chan");
                             return (self.alloc_reg(), Type::Void);
                         };
                         let elem_ir = self.parent.type_to_ir(&elem_sem, ch_expr.span);
@@ -1442,28 +1472,19 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             listener: srv_r,
                             out_dst,
                         });
-                        bound_regs.push(Some((
-                            out_dst,
-                            Type::Option(Box::new(Type::TcpStream)),
-                        )));
+                        bound_regs.push(Some((out_dst, Type::Option(Box::new(Type::TcpStream)))));
                     } else if srv_ty == Type::WsListener {
                         ir_arms.push(IrSelectArm::WsAccept {
                             listener: srv_r,
                             out_dst,
                         });
-                        bound_regs.push(Some((
-                            out_dst,
-                            Type::Option(Box::new(Type::WsConn)),
-                        )));
+                        bound_regs.push(Some((out_dst, Type::Option(Box::new(Type::WsConn)))));
                     } else {
                         ir_arms.push(IrSelectArm::UnixAccept {
                             listener: srv_r,
                             out_dst,
                         });
-                        bound_regs.push(Some((
-                            out_dst,
-                            Type::Option(Box::new(Type::UnixStream)),
-                        )));
+                        bound_regs.push(Some((out_dst, Type::Option(Box::new(Type::UnixStream)))));
                     }
                 }
                 SelectSource::ReadLine(src_expr) => {
@@ -1689,6 +1710,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             defer_scopes: Vec::new(),
             loop_stack: Vec::new(),
             instrs: Vec::new(),
+            instr_spans: Vec::new(),
             sig_syms: HashMap::new(),
             ret_sem_ty: explicit_ret.clone().unwrap_or(Type::Void),
             reg_is_shape_list: HashSet::new(),
@@ -1737,6 +1759,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             locals: lam_low.locals,
             ret_ty: ret_ir.clone(),
             instrs: lam_low.instrs,
+            instr_spans: lam_low.instr_spans,
             num_regs: lam_low.next_reg,
             is_closure: true,
             closure_captures,
@@ -1895,7 +1918,11 @@ fn collect_free_vars_expr(
         | ExprKind::Field { object: e, .. }
         | ExprKind::TryOp(e)
         | ExprKind::Spawn(e) => collect_free_vars_expr(e, bound, seen, out),
-        ExprKind::Binary { left, right, .. } | ExprKind::Index { object: left, index: right } => {
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index {
+            object: left,
+            index: right,
+        } => {
             collect_free_vars_expr(left, bound, seen, out);
             collect_free_vars_expr(right, bound, seen, out);
         }
@@ -1989,4 +2016,3 @@ pub(super) fn substitute_dims(ty: &Type, map: &HashMap<String, Dim>) -> Type {
         other => other.clone(),
     }
 }
-

@@ -7,9 +7,9 @@ mod hybrid;
 mod lower_call;
 mod lower_expr;
 mod lower_stmt;
-mod types;
 #[cfg(all(test, not(feature = "pure_std")))]
 mod tests;
+mod types;
 
 use std::collections::{HashMap, HashSet};
 
@@ -209,9 +209,7 @@ impl<'a> Lowerer<'a> {
             | Type::ChildProc
             | Type::AtomicI64
             | Type::AtomicBool
-            | Type::AtomicF64 => {
-                true
-            }
+            | Type::AtomicF64 => true,
             Type::Fn(params, ret) => {
                 params.iter().all(|p| self.type_is_native(p, visiting))
                     && self.type_is_native(ret, visiting)
@@ -244,9 +242,9 @@ impl<'a> Lowerer<'a> {
                     return true;
                 }
                 let ok = self.checked.enums.get(name).is_some_and(|d| {
-                    d.variants.iter().all(|(_, fts)| {
-                        fts.iter().all(|ft| self.type_is_native(ft, visiting))
-                    })
+                    d.variants
+                        .iter()
+                        .all(|(_, fts)| fts.iter().all(|ft| self.type_is_native(ft, visiting)))
                 });
                 visiting.remove(&key);
                 ok
@@ -422,6 +420,7 @@ impl<'a> Lowerer<'a> {
             defer_scopes: Vec::new(),
             loop_stack: Vec::new(),
             instrs: Vec::new(),
+            instr_spans: Vec::new(),
             sig_syms: HashMap::new(),
             ret_sem_ty: sig.return_type.clone(),
             reg_is_shape_list: HashSet::new(),
@@ -452,6 +451,7 @@ impl<'a> Lowerer<'a> {
             locals: fn_low.locals,
             ret_ty,
             instrs: fn_low.instrs,
+            instr_spans: fn_low.instr_spans,
             num_regs: fn_low.next_reg,
             is_closure: false,
             closure_captures: Vec::new(),

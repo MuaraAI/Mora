@@ -1326,6 +1326,7 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
             let stps = p_parse_type_params(filename, tokens, name_idx + 1)?
             pos = p_expect_kind(filename, tokens, stps.pos, TokKind::LBrace, true)?
             var fields: list[FieldDecl] = []
+            var field_names: map[str, bool] = {}
             while true {
                 while pos < tokens.len() && (tokens[pos].kind == TokKind::Newline || tokens[pos].kind == TokKind::Comma) {
                     pos = pos + 1
@@ -1336,6 +1337,10 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
                 }
                 let f_idx = p_expect_ident(filename, tokens, pos, "field name", false)?
                 let fname = tokens[f_idx].text
+                if field_names.has(fname) {
+                    return Err(p_err(filename, tokens[f_idx], "duplicate field '" + fname + "' in schema '" + sname + "'"))
+                }
+                field_names[fname] = true
                 pos = p_expect_kind(filename, tokens, f_idx + 1, TokKind::Colon, false)?
                 let fty = p_parse_type_ann(filename, tokens, pos)?
                 fields.push(FieldDecl { name: fname, ty: fty.ty })
