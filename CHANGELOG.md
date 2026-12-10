@@ -18,6 +18,9 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 - Allow variables named `list` or `map` to index values, and accept multiline, parenthesized, and trailing-comma compound type arguments.
 - Report VM runtime errors with source locations where IR carries spans, and report unsupported VM closures as `E0501`.
 - Run pending lexical `defer` blocks in LIFO order when a Bytecode VM program fails at runtime, preserving the original error and source location.
+- Reject duplicate parameters, duplicate enum variants, duplicate integer/string `match` arms, and `extern fn main` in the self-hosted compiler.
+- Reject generic `enum` declarations and `return`/`break`/`continue`/`?` inside `defer`, matching the reference compiler.
+- Skip generic impls whose trait bounds are unmet instead of failing schema instantiation, and accept `extern fn` declarations without a return type.
 
 ---
 

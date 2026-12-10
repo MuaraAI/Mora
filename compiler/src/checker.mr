@@ -2325,6 +2325,8 @@ fn c_check_match(ctx: CheckCtx, scrut_e: Expr, arms: list[MatchArm], expected: O
     var seen_variants: map[str, bool] = {}
     var seen_true = false
     var seen_false = false
+    var seen_ints: map[str, bool] = {}
+    var seen_strs: map[str, bool] = {}
     var unified_ty: Option[MType] = None
 
     for arm in arms {
@@ -2339,10 +2341,15 @@ fn c_check_match(ctx: CheckCtx, scrut_e: Expr, arms: list[MatchArm], expected: O
             MatchPat::PatWild => {
                 has_wild = true
             }
-            MatchPat::PatInt(_) => {
+            MatchPat::PatInt(n) => {
                 if scrut_ty != MType::TI64 {
                     return Err("integer pattern does not match " + c_mtype_str(scrut_ty))
                 }
+                let key = str(n)
+                if seen_ints.has(key) {
+                    return Err("duplicate integer match arm")
+                }
+                seen_ints[key] = true
             }
             MatchPat::PatBool(b) => {
                 if scrut_ty != MType::TBool {
@@ -2360,10 +2367,14 @@ fn c_check_match(ctx: CheckCtx, scrut_e: Expr, arms: list[MatchArm], expected: O
                     seen_false = true
                 }
             }
-            MatchPat::PatStr(_) => {
+            MatchPat::PatStr(s) => {
                 if scrut_ty != MType::TStr {
                     return Err("string pattern does not match " + c_mtype_str(scrut_ty))
                 }
+                if seen_strs.has(s) {
+                    return Err("duplicate string match arm")
+                }
+                seen_strs[s] = true
             }
             MatchPat::PatVariant(pat_en, pat_vn, binds) => {
                 var field_tys: list[MType] = []
@@ -3278,6 +3289,9 @@ fn c_check_block(ctx: CheckCtx, stmts: list[Stmt], push_scope: bool) -> Result[B
                 diverged = true
             }
             Stmt::DeferStmt(ds) => {
+                if c_stmts_have_forbidden(ds) {
+                    return Err("return/break/continue/? tidak diizinkan di dalam defer")
+                }
                 let _ = c_check_block(step_ctx, ds, true)?
             }
             Stmt::ExprStmt(e) => {
@@ -3291,6 +3305,145 @@ fn c_check_block(ctx: CheckCtx, stmts: list[Stmt], push_scope: bool) -> Result[B
     }
 
     return Ok(BlockCheckRes { diverges: diverged })
+}
+
+fn c_exprs_have_try(exprs: list[Expr]) -> bool {
+    for e in exprs {
+        if c_expr_has_try(e) {
+            return true
+        }
+    }
+    return false
+}
+
+fn c_expr_has_try(e: Expr) -> bool {
+    var found = false
+    match e {
+        Expr::TryOp(_) => {
+            found = true
+        }
+        Expr::ListLit(xs) => {
+            found = c_exprs_have_try(xs)
+        }
+        Expr::MapLit(ks, vs) => {
+            if c_exprs_have_try(ks) || c_exprs_have_try(vs) {
+                found = true
+            }
+        }
+        Expr::StructLit(_, _, vs) => {
+            found = c_exprs_have_try(vs)
+        }
+        Expr::Unary(_, xs) => {
+            found = c_exprs_have_try(xs)
+        }
+        Expr::Binary(_, xs) => {
+            found = c_exprs_have_try(xs)
+        }
+        Expr::Call(callee, xs) => {
+            found = c_exprs_have_try(callee) || c_exprs_have_try(xs)
+        }
+        Expr::Index(object, xs) => {
+            found = c_exprs_have_try(object) || c_exprs_have_try(xs)
+        }
+        Expr::Field(o, _) => {
+            found = c_exprs_have_try(o)
+        }
+        Expr::EnumCtor(_, _, xs, _) => {
+            found = c_exprs_have_try(xs)
+        }
+        Expr::Match(scrut, arms) => {
+            if c_exprs_have_try(scrut) {
+                found = true
+            }
+            for arm in arms {
+                match arm {
+                    MatchArm::ArmExpr(_, xs) => {
+                        if c_exprs_have_try(xs) {
+                            found = true
+                        }
+                    }
+                    MatchArm::ArmBlock(_, stmts) => {
+                        if c_stmts_have_forbidden(stmts) {
+                            found = true
+                        }
+                    }
+                }
+            }
+        }
+        Expr::GenericCall(_, _, xs) => {
+            found = c_exprs_have_try(xs)
+        }
+        Expr::GenericStructLit(_, _, _, vs) => {
+            found = c_exprs_have_try(vs)
+        }
+        Expr::GenericAssocCall(_, _, _, xs) => {
+            found = c_exprs_have_try(xs)
+        }
+        _ => {}
+    }
+    return found
+}
+
+fn c_stmts_have_forbidden(stmts: list[Stmt]) -> bool {
+    for stmt in stmts {
+        if c_stmt_has_forbidden(stmt) {
+            return true
+        }
+    }
+    return false
+}
+
+fn c_stmt_has_forbidden(stmt: Stmt) -> bool {
+    var found = false
+    match stmt {
+        Stmt::ReturnStmt(_) => {
+            found = true
+        }
+        Stmt::BreakStmt => {
+            found = true
+        }
+        Stmt::ContinueStmt => {
+            found = true
+        }
+        Stmt::LetStmt(_, _, _, e) => {
+            found = c_expr_has_try(e)
+        }
+        Stmt::AssignVar(_, e) => {
+            found = c_expr_has_try(e)
+        }
+        Stmt::ExprStmt(e) => {
+            found = c_expr_has_try(e)
+        }
+        Stmt::AssignPath(a, b) => {
+            if c_expr_has_try(a) || c_expr_has_try(b) {
+                found = true
+            }
+        }
+        Stmt::IfStmt(c, t, e) => {
+            if c_expr_has_try(c) || c_stmts_have_forbidden(t) || c_stmts_have_forbidden(e) {
+                found = true
+            }
+        }
+        Stmt::WhileStmt(c, body) => {
+            if c_expr_has_try(c) || c_stmts_have_forbidden(body) {
+                found = true
+            }
+        }
+        Stmt::ForRangeStmt(_, a, b, body) => {
+            if c_expr_has_try(a) || c_expr_has_try(b) || c_stmts_have_forbidden(body) {
+                found = true
+            }
+        }
+        Stmt::ForInStmt(_, it, body) => {
+            if c_expr_has_try(it) || c_stmts_have_forbidden(body) {
+                found = true
+            }
+        }
+        Stmt::DeferStmt(body) => {
+            found = c_stmts_have_forbidden(body)
+        }
+    }
+    return found
 }
 
 fn check_program(prog: Program) -> Result[CheckedProgram, str] {
@@ -3328,7 +3481,12 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
 
     for e in prog.enums {
         var vars: list[VariantInfo] = []
+        var seen_variants: map[str, bool] = {}
         for v in e.variants {
+            if seen_variants.has(v.name) {
+                return Err("duplicate variant '" + v.name + "' in enum '" + e.name + "'")
+            }
+            seen_variants[v.name] = true
             var vtypes: list[MType] = []
             for ft in v.fields {
                 let es1: map[str, bool] = {}
@@ -3361,8 +3519,13 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
         var pnames: list[str] = []
         var ptypes: list[MType] = []
         var cur_sig: map[str, bool] = {}
+        var seen_params: map[str, bool] = {}
         let empty_rt: map[str, bool] = {}
         for p in f.params {
+            if seen_params.has(p.name) {
+                return Err("duplicate parameter '" + p.name + "' in function '" + f.name + "'")
+            }
+            seen_params[p.name] = true
             pnames.push(p.name)
             let pr = c_resolve_type_ctx(p.ty, "sig_param", schemas, enums, cur_sig, empty_rt)?
             ptypes.push(pr.ty)
@@ -3395,8 +3558,13 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
             var pnames: list[str] = []
             var ptypes: list[MType] = []
             var cur_sig: map[str, bool] = {}
+            var seen_params: map[str, bool] = {}
             let empty_rt: map[str, bool] = {}
             for p in m.func.params {
+                if seen_params.has(p.name) {
+                    return Err("duplicate parameter '" + p.name + "' in method '" + mkey + "'")
+                }
+                seen_params[p.name] = true
                 pnames.push(p.name)
                 let pr = c_resolve_type_ctx(p.ty, "sig_param", schemas, enums, cur_sig, empty_rt)?
                 ptypes.push(pr.ty)
@@ -3412,6 +3580,9 @@ fn check_program(prog: Program) -> Result[CheckedProgram, str] {
     let empty_s: map[str, bool] = {}
     if fns.has("main") {
         let main_sig = fns.get("main", FnSigInfo { name: "main", has_self: false, mut_self: false, param_names: empty_p, param_types: empty_t, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
+        if main_sig.is_extern {
+            return Err("extern fn main is not allowed")
+        }
         if main_sig.param_types.len() != 0 || main_sig.ret_ty != MType::TVoid {
             return Err("'fn main()' must take 0 params and return void")
         }

@@ -1234,12 +1234,15 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
                     return Err(p_err(filename, sep, "expected ',' or ')' in extern function parameters"))
                 }
             }
-            pos = p_skip_nl(tokens, pos)
+            let after_params = pos
+            let probe = p_skip_nl(tokens, pos)
             var ret_ty = TypeAnn::TVoid
-            if p_tok(tokens, pos).kind == TokKind::Arrow {
-                let rt = p_parse_type_ann(filename, tokens, pos + 1)?
+            if p_tok(tokens, probe).kind == TokKind::Arrow {
+                let rt = p_parse_type_ann(filename, tokens, probe + 1)?
                 ret_ty = rt.ty
                 pos = rt.pos
+            } else {
+                pos = after_params
             }
             pos = p_expect_stmt_end(filename, tokens, pos)?
             let empty_body: list[Stmt] = []
@@ -1350,8 +1353,8 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
         } else if tok.kind == TokKind::KwEnum {
             let name_idx = p_expect_ident(filename, tokens, pos + 1, "enum name", false)?
             let ename = tokens[name_idx].text
-            let etps = p_parse_type_params(filename, tokens, name_idx + 1)?
-            pos = p_expect_kind(filename, tokens, etps.pos, TokKind::LBrace, true)?
+            let empty_etps: list[TypeParam] = []
+            pos = p_expect_kind(filename, tokens, name_idx + 1, TokKind::LBrace, true)?
             var variants: list[VariantDecl] = []
             while true {
                 while pos < tokens.len() && (tokens[pos].kind == TokKind::Newline || tokens[pos].kind == TokKind::Comma) {
@@ -1389,7 +1392,7 @@ fn parse_tokens(filename: str, tokens: list[Token]) -> Result[Program, str] {
                 }
                 variants.push(VariantDecl { name: vname, fields: vfields })
             }
-            enums.push(EnumDecl { name: ename, type_params: etps.params, variants: variants })
+            enums.push(EnumDecl { name: ename, type_params: empty_etps, variants: variants })
         } else if tok.kind == TokKind::KwImpl {
             let itps = p_parse_type_params(filename, tokens, pos + 1)?
             let first_idx = p_expect_ident(filename, tokens, itps.pos, "impl target or trait name", false)?

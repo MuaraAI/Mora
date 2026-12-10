@@ -18,6 +18,9 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 - Mengizinkan variabel bernama `list` atau `map` untuk mengindeks nilai, serta menerima argumen tipe majemuk multibaris, dalam tanda kurung, dan dengan trailing comma.
 - Melaporkan runtime error VM dengan lokasi source saat IR membawa span, dan melaporkan closure yang tidak didukung di VM sebagai `E0501`.
 - Menjalankan blok `defer` leksikal yang tertunda secara LIFO ketika program Bytecode VM gagal saat runtime, dengan error asli dan lokasi source tetap dipertahankan.
+- Menolak parameter duplikat, varian enum duplikat, arm `match` integer/string duplikat, dan `extern fn main` pada compiler self-hosted.
+- Menolak deklarasi `enum` generik serta `return`/`break`/`continue`/`?` di dalam `defer`, sesuai compiler referensi.
+- Melewati impl generik yang bound trait-nya tidak terpenuhi alih-alih gagal saat instansiasi schema, serta menerima deklarasi `extern fn` tanpa tipe return.
 
 ---
 
