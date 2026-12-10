@@ -17,6 +17,7 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 - Memformat `str(tensor)` pada build native, termasuk nilai non-finit.
 - Mengizinkan variabel bernama `list` atau `map` untuk mengindeks nilai, serta menerima argumen tipe majemuk multibaris, dalam tanda kurung, dan dengan trailing comma.
 - Melaporkan runtime error VM dengan lokasi source saat IR membawa span, dan melaporkan closure yang tidak didukung di VM sebagai `E0501`.
+- Menjalankan blok `defer` leksikal yang tertunda secara LIFO ketika program Bytecode VM gagal saat runtime, dengan error asli dan lokasi source tetap dipertahankan.
 
 ---
 

@@ -415,6 +415,9 @@ pub enum VmOp {
         cond: Reg,
         target: usize,
     },
+    PushDefer(usize),
+    PopDefer,
+    HandlerEnd,
     Ret(Option<Reg>),
 }
 
@@ -1110,6 +1113,17 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                         target,
                     });
                 }
+                IrInstr::PushDefer(lbl) => {
+                    let &target = label_pcs.get(lbl).ok_or_else(|| {
+                        RuntimeError::new(
+                            "runtime",
+                            format!("label handler defer {} tidak ditemukan", lbl.0),
+                        )
+                    })?;
+                    code.push(VmOp::PushDefer(target));
+                }
+                IrInstr::PopDefer => code.push(VmOp::PopDefer),
+                IrInstr::HandlerEnd => code.push(VmOp::HandlerEnd),
                 IrInstr::Return(opt) => code.push(VmOp::Ret(opt.as_ref().map(|(r, _)| *r))),
                 IrInstr::Spawn { .. }
                 | IrInstr::Join { .. }
@@ -1228,6 +1242,7 @@ struct VmFrame {
     locals: Vec<VmVal>,
     ret_dst: Option<Reg>,
     mut_self_target: Option<(VarId, Vec<String>)>,
+    handlers: Vec<usize>,
 }
 
 pub fn run_vm_stdout(prog: &BytecodeProgram) -> Result<VmStats, RuntimeError> {
@@ -1261,17 +1276,70 @@ fn run_vm_inner(
         locals: vec![VmVal::Void; main_fn.num_locals],
         ret_dst: None,
         mut_self_target: None,
+        handlers: Vec::new(),
     }];
     let mut stats = VmStats::default();
     let mut tape = AutogradTape::new();
 
-    while let Some(frame) = frames.last_mut() {
-        let func = &prog.functions[frame.fn_idx];
-        if frame.pc >= func.code.len() {
+    match run_vm_loop(
+        prog,
+        &mut frames,
+        &mut stats,
+        &mut tape,
+        output,
+        current_span,
+        false,
+    ) {
+        Ok(_) => Ok(stats),
+        Err(original) => {
+            let error_span = *current_span;
+            if original.exit_code.is_none() {
+                unwind_frames(
+                    prog,
+                    &mut frames,
+                    &mut stats,
+                    &mut tape,
+                    output,
+                    current_span,
+                );
+            }
+            Err(match error_span {
+                Some(span) => original.with_span(span),
+                None => original,
+            })
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VmLoopEnd {
+    Program,
+    Handler,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VmOpFlow {
+    Normal,
+    Exit,
+    HandlerEnd,
+}
+
+fn run_vm_loop(
+    prog: &BytecodeProgram,
+    frames: &mut Vec<VmFrame>,
+    stats: &mut VmStats,
+    tape: &mut AutogradTape,
+    output: &mut dyn Write,
+    current_span: &mut Option<Span>,
+    stop_on_handler_end: bool,
+) -> Result<VmLoopEnd, RuntimeError> {
+    while !frames.is_empty() {
+        let idx = frames.len() - 1;
+        let func = &prog.functions[frames[idx].fn_idx];
+        if frames[idx].pc >= func.code.len() {
             let popped = frames
                 .pop()
                 .ok_or_else(|| RuntimeError::new("runtime", "call stack VM kosong"))?;
-            let _ = popped.ret_dst;
             if let Some((caller_var, path)) = popped.mut_self_target {
                 let updated_self = prog.functions[popped.fn_idx]
                     .param_vars
@@ -1282,17 +1350,62 @@ fn run_vm_inner(
                     write_back_vm_lvalue(&mut caller.locals, caller_var, &path, new_self)?;
                 }
             }
-            if frames.is_empty() {
-                break;
-            }
             continue;
         }
 
-        *current_span = func.instr_spans.get(frame.pc).copied().flatten();
-        let op = func.code[frame.pc].clone();
-        frame.pc += 1;
+        *current_span = func.instr_spans.get(frames[idx].pc).copied().flatten();
+        let op = func.code[frames[idx].pc].clone();
+        frames[idx].pc += 1;
         stats.instructions_executed += 1;
+        match execute_vm_op(prog, frames, idx, stats, tape, output, op)? {
+            VmOpFlow::Normal => {}
+            VmOpFlow::Exit => return Ok(VmLoopEnd::Program),
+            VmOpFlow::HandlerEnd => {
+                return Ok(if stop_on_handler_end {
+                    VmLoopEnd::Handler
+                } else {
+                    VmLoopEnd::Program
+                });
+            }
+        }
+    }
+    Ok(VmLoopEnd::Program)
+}
 
+fn unwind_frames(
+    prog: &BytecodeProgram,
+    frames: &mut Vec<VmFrame>,
+    stats: &mut VmStats,
+    tape: &mut AutogradTape,
+    output: &mut dyn Write,
+    current_span: &mut Option<Span>,
+) {
+    loop {
+        let Some(idx) = frames.len().checked_sub(1) else {
+            return;
+        };
+        match frames[idx].handlers.pop() {
+            Some(pc) => {
+                frames[idx].pc = pc;
+                let _ = run_vm_loop(prog, frames, stats, tape, output, current_span, true);
+            }
+            None => {
+                frames.pop();
+            }
+        }
+    }
+}
+
+fn execute_vm_op(
+    prog: &BytecodeProgram,
+    frames: &mut Vec<VmFrame>,
+    idx: usize,
+    stats: &mut VmStats,
+    tape: &mut AutogradTape,
+    output: &mut dyn Write,
+    op: VmOp,
+) -> Result<VmOpFlow, RuntimeError> {
+    let frame = &mut frames[idx];
         match op {
             VmOp::ArenaMark => stats.arena_marks += 1,
             VmOp::ArenaReset => stats.arena_resets += 1,
@@ -1339,7 +1452,7 @@ fn run_vm_inner(
             VmOp::Binary { dst, op, lhs, rhs } => {
                 let lv = frame.regs[lhs.0].clone();
                 let rv = frame.regs[rhs.0].clone();
-                frame.regs[dst.0] = vm_binary(op, lv, rv, &mut tape)?;
+                frame.regs[dst.0] = vm_binary(op, lv, rv, tape)?;
             }
             VmOp::TensorZeros { dst, ref dims }
             | VmOp::TensorOnes { dst, ref dims }
@@ -2073,6 +2186,7 @@ fn run_vm_inner(
                     locals: child_locals,
                     ret_dst: if has_ret { Some(dst) } else { None },
                     mut_self_target: None,
+                    handlers: Vec::new(),
                 });
             }
             VmOp::CallMutSelf {
@@ -2103,6 +2217,7 @@ fn run_vm_inner(
                     locals: child_locals,
                     ret_dst: if has_ret { Some(dst) } else { None },
                     mut_self_target: Some((var, path)),
+                    handlers: Vec::new(),
                 });
             }
             VmOp::Print { src } => {
@@ -2144,13 +2259,16 @@ fn run_vm_inner(
                         caller.regs[dst.0] = ret_val;
                     }
                 } else {
-                    break;
+                    return Ok(VmOpFlow::Exit);
                 }
             }
+            VmOp::PushDefer(handler) => frame.handlers.push(handler),
+            VmOp::PopDefer => {
+                frame.handlers.pop();
+            }
+            VmOp::HandlerEnd => return Ok(VmOpFlow::HandlerEnd),
         }
-    }
-
-    Ok(stats)
+    Ok(VmOpFlow::Normal)
 }
 
 fn vm_to_ew_op(op: BinaryOp) -> Option<ElementwiseOp> {

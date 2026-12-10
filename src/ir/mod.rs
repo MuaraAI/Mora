@@ -418,6 +418,7 @@ impl<'a> Lowerer<'a> {
             locals: Vec::new(),
             scopes: vec![HashMap::new()],
             defer_scopes: Vec::new(),
+            pending_handlers: Vec::new(),
             loop_stack: Vec::new(),
             instrs: Vec::new(),
             instr_spans: Vec::new(),
@@ -443,7 +444,15 @@ impl<'a> Lowerer<'a> {
 
         let ret_ty = fn_low.parent.type_to_ir(&sig.return_type, decl.span);
         fn_low.lower_block(&decl.body, false);
-
+        let skip_label = if matches!(fn_low.instrs.last(), Some(IrInstr::Return(_))) {
+            None
+        } else {
+            let label = fn_low.alloc_label();
+            fn_low.instrs.push(IrInstr::Jump(label));
+            fn_low.instr_spans.push(None);
+            Some(label)
+        };
+        fn_low.finish_defer_handlers(skip_label);
         IrFn {
             name: ir_name,
             mut_self,

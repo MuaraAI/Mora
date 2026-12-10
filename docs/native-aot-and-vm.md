@@ -26,6 +26,8 @@ All three execution modes share the same parser, `import` module resolver, and s
 | `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `llm.*` (incl. `llm.decide`/`llm.decide_many`/`Calibrated[T]`), `calibrate.*`, `http.*`, `toml.parse`, non-literal `json.*`, `py.*`, `spawn`/`join`, `try`/`catch` | Yes | `E0501` | `E0501` |
 | Hybrid offload (`mora run --hybrid` / `mora build --hybrid`) | Interpreter + embedded C99 worker IPC (`MORA_HYBRID=0` opt-out) | No | Yes (automatic offload for pure tensor functions) |
 
+`defer` blocks also run when an Interpreter or `--vm` program fails at runtime, in LIFO order and with the original error preserved. Native C99 builds currently terminate directly from runtime helpers, so their error paths do not run pending `defer` cleanup yet.
+
 ---
 
 ## 2. Mora IR & Automatic Arena Memory Planner (`mora ir`)

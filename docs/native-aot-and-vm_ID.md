@@ -26,6 +26,8 @@ Ketiga mode eksekusi memakai parser, resolver `import`, dan static shape checker
 | `proc.spawn`/`ChildProc`, `chan[T]`/`select`, `os.signal_chan`, `unix.*`, `llm.*` (termasuk `llm.decide`/`llm.decide_many`/`Calibrated[T]`), `calibrate.*`, `http.*`, `toml.parse`, `json.*` non-literal, `py.*`, `spawn`/`join`, `try`/`catch` | Ya | `E0501` | `E0501` |
 | Hybrid offload (`mora run --hybrid` / `mora build --hybrid`) | Interpreter + worker C99 IPC tersemat (`MORA_HYBRID=0` opt-out) | Tidak | Ya (offload otomatis untuk fungsi tensor murni) |
 
+Blok `defer` juga berjalan ketika program Interpreter atau `--vm` gagal saat runtime, dengan urutan LIFO dan error asli tetap dipertahankan. Build native C99 saat ini berhenti langsung dari helper runtime, sehingga jalur error-nya belum menjalankan cleanup `defer` yang tertunda.
+
 ---
 
 ## 2. Mora IR & Automatic Arena Memory Planner (`mora ir`)
