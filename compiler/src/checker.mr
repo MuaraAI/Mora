@@ -3339,11 +3339,11 @@ fn c_expr_has_try(e: Expr) -> bool {
         Expr::Binary(_, xs) => {
             found = c_exprs_have_try(xs)
         }
-        Expr::Call(_, xs) => {
-            found = c_exprs_have_try(xs)
+        Expr::Call(callee, xs) => {
+            found = c_exprs_have_try(callee) || c_exprs_have_try(xs)
         }
-        Expr::Index(_, xs) => {
-            found = c_exprs_have_try(xs)
+        Expr::Index(object, xs) => {
+            found = c_exprs_have_try(object) || c_exprs_have_try(xs)
         }
         Expr::Field(o, _) => {
             found = c_exprs_have_try(o)
