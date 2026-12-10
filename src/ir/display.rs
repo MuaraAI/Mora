@@ -1082,6 +1082,9 @@ impl fmt::Display for IrInstr {
             IrInstr::JumpIfFalse { cond, target } => write!(f, "JZ {}, {}", cond, target),
             IrInstr::Return(Some((r, t))) => write!(f, "RET {} : {}", r, t),
             IrInstr::Return(None) => write!(f, "RET void"),
+            IrInstr::PushDefer(l) => write!(f, "PUSH_DEFER {}", l),
+            IrInstr::PopDefer => write!(f, "POP_DEFER"),
+            IrInstr::HandlerEnd => write!(f, "HANDLER_END"),
         }
     }
 }

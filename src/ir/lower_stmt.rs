@@ -23,6 +23,11 @@ pub(super) struct VarInfo {
     pub(super) ir_ty: IrType,
     pub(super) semantic_ty: Type,
 }
+pub(super) struct PendingHandler {
+    pub(super) label: LabelId,
+    pub(super) instrs: Vec<IrInstr>,
+    pub(super) spans: Vec<Option<Span>>,
+}
 
 pub(super) struct FnLowerer<'a, 'b> {
     pub(super) parent: &'a mut Lowerer<'b>,
@@ -33,6 +38,7 @@ pub(super) struct FnLowerer<'a, 'b> {
     pub(super) locals: Vec<IrVar>,
     pub(super) scopes: Vec<HashMap<String, VarInfo>>,
     pub(super) defer_scopes: Vec<Vec<Block>>,
+    pub(super) pending_handlers: Vec<PendingHandler>,
     pub(super) loop_stack: Vec<LoopTargets>,
     pub(super) instrs: Vec<IrInstr>,
     pub(super) instr_spans: Vec<Option<Span>>,
@@ -210,6 +216,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         for frame in frames.into_iter().rev() {
             for d in frame.into_iter().rev() {
                 self.lower_block(&d, true);
+                self.instrs.push(IrInstr::PopDefer);
+                self.instr_spans.push(None);
             }
         }
     }
@@ -231,10 +239,27 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         {
             for d in my_defers.into_iter().rev() {
                 self.lower_block(&d, true);
+                self.instrs.push(IrInstr::PopDefer);
+                self.instr_spans.push(None);
             }
         }
         if push_scope {
             self.scopes.pop();
+        }
+    }
+
+    pub(super) fn finish_defer_handlers(&mut self, skip_label: Option<LabelId>) {
+        for handler in std::mem::take(&mut self.pending_handlers) {
+            self.instrs.push(IrInstr::Label(handler.label));
+            self.instr_spans.push(None);
+            self.instrs.extend(handler.instrs);
+            self.instr_spans.extend(handler.spans);
+            self.instrs.push(IrInstr::HandlerEnd);
+            self.instr_spans.push(None);
+        }
+        if let Some(label) = skip_label {
+            self.instrs.push(IrInstr::Label(label));
+            self.instr_spans.push(None);
         }
     }
 
@@ -824,6 +849,19 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 if let Some(frame) = self.defer_scopes.last_mut() {
                     frame.push(body.clone());
                 }
+                let label = self.alloc_label();
+                let instr_start = self.instrs.len();
+                let span_start = self.instr_spans.len();
+                self.lower_block(body, true);
+                let instrs = self.instrs.split_off(instr_start);
+                let spans = self.instr_spans.split_off(span_start);
+                self.pending_handlers.push(PendingHandler {
+                    label,
+                    instrs,
+                    spans,
+                });
+                self.instrs.push(IrInstr::PushDefer(label));
+                self.instr_spans.push(None);
             }
             Stmt::Break(_) => {
                 if let Some(t) = self.loop_stack.last().map(|t| (t.exit, t.defer_depth)) {

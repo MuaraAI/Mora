@@ -1951,4 +1951,7 @@ pub enum IrInstr {
         target: LabelId,
     },
     Return(Option<(Reg, IrType)>),
+    PushDefer(LabelId),
+    PopDefer,
+    HandlerEnd,
 }

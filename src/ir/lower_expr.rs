@@ -96,6 +96,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         locals: Vec::new(),
                         scopes: vec![HashMap::new()],
                         defer_scopes: Vec::new(),
+                        pending_handlers: Vec::new(),
                         loop_stack: Vec::new(),
                         instrs: Vec::new(),
                         instr_spans: Vec::new(),
@@ -134,6 +135,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             .instrs
                             .push(IrInstr::Return(Some((call_dst, ret_ir.clone()))));
                     }
+                    w_low.finish_defer_handlers(None);
                     let wrap_fn = IrFn {
                         name: wrap_name.clone(),
                         mut_self: false,
@@ -1357,6 +1359,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             locals: Vec::new(),
             scopes: vec![HashMap::new()],
             defer_scopes: Vec::new(),
+            pending_handlers: Vec::new(),
             loop_stack: Vec::new(),
             instrs: Vec::new(),
             instr_spans: Vec::new(),
@@ -1383,6 +1386,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 .instrs
                 .push(IrInstr::Return(Some((coerced, ret_ir.clone()))));
         }
+        thunk_low.finish_defer_handlers(None);
         let thunk_fn = IrFn {
             name: thunk_name.clone(),
             mut_self: false,
@@ -1708,6 +1712,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             locals: Vec::new(),
             scopes: vec![HashMap::new()],
             defer_scopes: Vec::new(),
+            pending_handlers: Vec::new(),
             loop_stack: Vec::new(),
             instrs: Vec::new(),
             instr_spans: Vec::new(),
@@ -1752,6 +1757,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         };
 
         let ret_ir = lam_low.parent.type_to_ir(&actual_ret_sem, span);
+        lam_low.finish_defer_handlers(None);
         let lam_fn = IrFn {
             name: lam_name.clone(),
             mut_self: false,

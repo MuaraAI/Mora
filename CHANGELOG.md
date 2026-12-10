@@ -17,6 +17,7 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 - Format `str(tensor)` in native builds, including non-finite values.
 - Allow variables named `list` or `map` to index values, and accept multiline, parenthesized, and trailing-comma compound type arguments.
 - Report VM runtime errors with source locations where IR carries spans, and report unsupported VM closures as `E0501`.
+- Run pending lexical `defer` blocks in LIFO order when a Bytecode VM program fails at runtime, preserving the original error and source location.
 
 ---
 
