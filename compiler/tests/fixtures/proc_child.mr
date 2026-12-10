@@ -1,0 +1,14 @@
+fn main() {
+    let args = os.args()
+    if args[0] == "capture" {
+        print(args[1])
+        print(env.get("MORAC_PROC_TEST"))
+        for i in 0..1024 {
+            print("stdout:0123456789012345678901234567890123456789")
+            io.eprint("stderr:0123456789012345678901234567890123456789")
+        }
+        os.exit(7)
+    }
+    print(path.canonicalize("."))
+    print(io.read_line())
+}

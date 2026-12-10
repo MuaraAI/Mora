@@ -1026,7 +1026,7 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             let mp: list[MType] = [MType::TStr, MType::TI64]
             return Ok(MType::TMap(mp))
         }
-        if method == "copy" || method == "atomic_write" {
+        if method == "copy" || method == "atomic_write" || method == "rename" {
             if args.len() != 2 {
                 return Err("fs." + method + " expects 2 arguments")
             }

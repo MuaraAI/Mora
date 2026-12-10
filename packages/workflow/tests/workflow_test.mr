@@ -1,10 +1,12 @@
 import "../src/workflow.mr"
-
 test "workflow idempotent enqueue DAG ordering retry and crash recovery" {
-    let store = path.join(fs.temp_dir(), "mora_wf_test_" + str(os.pid()) + ".json")
+    let store = ".mora_wf_test_" + str(os.pid()) + ".json"
     if fs.exists(store) {
         fs.remove(store)
     }
+    let occupied = ".mora-checkpoint-" + str(os.pid()) + "-0"
+    fs.write(occupied, "other store")
+    defer fs.remove(occupied)
 
     var eng = match workflow_open(store) {
         Ok(e) => e
@@ -80,6 +82,7 @@ test "workflow idempotent enqueue DAG ordering retry and crash recovery" {
     assert_eq(st.get("done", 0), 1)
     assert_eq(st.get("dead", 0), 1)
     assert_eq(st.get("total", 0), 2)
+    assert_eq(fs.read(occupied), "other store")
 
     fs.remove(store)
 }

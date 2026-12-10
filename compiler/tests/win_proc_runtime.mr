@@ -1,0 +1,30 @@
+test "proc.run captures both streams and preserves argument and environment values" {
+    let child = env.get("MORAC_PROC_CHILD")
+    let arg = "space and \"quote\"\\"
+    let result = proc.run(child, ["capture", arg], { "MORAC_PROC_TEST": "child environment" })
+    assert_eq(result.status, 7)
+    let lines = str.split(result.stdout, "\n")
+    assert_eq(str.trim(lines[0]), arg)
+    assert_eq(str.trim(lines[1]), "child environment")
+    assert_eq(lines.len(), 1027)
+    assert_eq(str.split(result.stderr, "\n").len(), 1025)
+}
+
+test "proc.spawn_ex transfers stdin and uses cwd" {
+    let child = env.get("MORAC_PROC_CHILD")
+    let cwd = path.canonicalize(fs.temp_dir())
+    let handle = proc.spawn_ex(child, ["interactive"], cwd, {})
+    let input = bytes.from_str("echo text\n")
+    assert_eq(proc.write_stdin(handle, input), input.len())
+    proc.close_stdin(handle)
+    assert_eq(proc.read_stdout_line(handle), cwd)
+    assert_eq(proc.read_stdout_line(handle), "echo text")
+    assert_eq(proc.wait(handle), 0)
+}
+
+test "proc.kill_tree can terminate a child blocked on stdin" {
+    let child = env.get("MORAC_PROC_CHILD")
+    let handle = proc.spawn_ex(child, ["interactive"], "", {})
+    assert(proc.pid(handle) > 0)
+    assert(proc.kill_tree(handle))
+}

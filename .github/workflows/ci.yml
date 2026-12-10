@@ -38,7 +38,7 @@ jobs:
           CHANGED="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
           echo "Changed files:"
           echo "$CHANGED"
-          if echo "$CHANGED" | grep -Eq '^(src/|fast/|tests/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$|examples/|registry/)'; then
+          if echo "$CHANGED" | grep -Eq '^(src/|compiler/|fast/|tests/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$|examples/|registry/)'; then
             echo "rust_changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "rust_changed=false" >> "$GITHUB_OUTPUT"
@@ -138,6 +138,30 @@ jobs:
 
       - name: Run Native AOT integration tests
         run: cargo test --locked --test native_aot -- --test-threads=4
+
+      - name: Bootstrap morac and test process runtime (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MORA_CC: cl
+          MORA_OPT: /Od
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked --bin mora
+          New-Item -ItemType Directory -Path 'target/morac win' | Out-Null
+          $stage = (Resolve-Path 'target/morac win').Path
+          & ./target/debug/mora.exe build --native compiler/src/main.mr -o "$stage/s1.exe"
+          & "$stage/s1.exe" build compiler/src/main.mr -o "$stage/s2.exe"
+          & "$stage/s2.exe" build compiler/src/main.mr -o "$stage/s3.exe"
+          & "$stage/s2.exe" emit-c compiler/src/main.mr -o "$stage/s2.c"
+          & "$stage/s3.exe" emit-c compiler/src/main.mr -o "$stage/s3.c"
+          if ((Get-FileHash "$stage/s2.c").Hash -ne (Get-FileHash "$stage/s3.c").Hash) {
+            throw 'morac bootstrap did not reach a C fixed point'
+          }
+          & "$stage/s3.exe" build compiler/tests/fixtures/proc_child.mr -o "$stage/child.exe"
+          $env:MORAC_PROC_CHILD = "$stage/child.exe"
+          & "$stage/s3.exe" test compiler/tests/win_proc_runtime.mr
+          & "$stage/s3.exe" test packages/workflow/tests/workflow_test.mr
 
       - name: Build slim and full release binaries
         if: github.event_name == 'push'

@@ -1,5 +1,4 @@
 import "../../mcp/src/json.mr"
-
 schema WorkflowJob {
     id: str
     kind: str
@@ -12,6 +11,7 @@ schema WorkflowJob {
     last_error: str
     result: str
     idempotency_key: str
+    interval_key: str
     depends_on: list[str]
 }
 
@@ -58,6 +58,7 @@ fn wf_job_to_json(j: WorkflowJob) -> JsonVal {
     m["last_error"] = json_str(j.last_error)
     m["result"] = json_str(j.result)
     m["idempotency_key"] = json_str(j.idempotency_key)
+    m["interval_key"] = json_str(j.interval_key)
     m["depends_on"] = json_arr(deps)
     return json_obj(m)
 }
@@ -94,6 +95,7 @@ fn wf_job_from_json(v: JsonVal) -> WorkflowJob {
         last_error: wf_get_str(v, "last_error", ""),
         result: wf_get_str(v, "result", ""),
         idempotency_key: wf_get_str(v, "idempotency_key", ""),
+        interval_key: wf_get_str(v, "interval_key", ""),
         depends_on: deps
     }
 }
@@ -148,9 +150,13 @@ impl WorkflowEngine {
     }
 
     fn enqueue(var self, kind: str, payload: str, max_attempts: i64, backoff_ms: i64, run_at: i64, idempotency_key: str, depends_on: list[str]) -> str {
-        if idempotency_key.len() > 0 {
+        return self.enqueue_keyed(kind, payload, max_attempts, backoff_ms, run_at, idempotency_key, "", depends_on)
+    }
+
+    fn enqueue_keyed(var self, kind: str, payload: str, max_attempts: i64, backoff_ms: i64, run_at: i64, idempotency_key: str, interval_key: str, depends_on: list[str]) -> str {
+        if idempotency_key.len() > 0 || interval_key.len() > 0 {
             for j in self.jobs {
-                if j.idempotency_key == idempotency_key {
+                if (idempotency_key.len() > 0 && j.idempotency_key == idempotency_key) || (interval_key.len() > 0 && j.interval_key == interval_key) {
                     return j.id
                 }
             }
@@ -173,6 +179,7 @@ impl WorkflowEngine {
             last_error: "",
             result: "",
             idempotency_key: idempotency_key,
+            interval_key: interval_key,
             depends_on: depends_on
         }
         self.jobs.push(job)
@@ -196,6 +203,18 @@ impl WorkflowEngine {
         return true
     }
 
+    fn schedule_interval(var self, schedule_id: str, kind: str, payload: str, start_ms: i64, interval_ms: i64, max_attempts: i64, backoff_ms: i64, now_ms: i64) -> Result[Option[str], str] {
+        if schedule_id.len() == 0 || start_ms < 0 || interval_ms <= 0 || max_attempts < 1 || backoff_ms < 0 {
+            return Err("invalid interval schedule")
+        }
+        if now_ms < start_ms {
+            return Ok(None)
+        }
+        let slot_ms = now_ms - (now_ms - start_ms) % interval_ms
+        let key = "interval:" + str(slot_ms) + ":" + schedule_id
+        return Ok(Some(self.enqueue_keyed(kind, payload, max_attempts, backoff_ms, slot_ms, "", key, [])))
+    }
+
     fn claim_next(var self, now_ms: i64) -> Option[WorkflowJob] {
         for i in 0..self.jobs.len() {
             let j = self.jobs[i]
@@ -212,6 +231,7 @@ impl WorkflowEngine {
                     last_error: j.last_error,
                     result: j.result,
                     idempotency_key: j.idempotency_key,
+                    interval_key: j.interval_key,
                     depends_on: j.depends_on
                 }
                 self.jobs[i] = updated
@@ -239,6 +259,7 @@ impl WorkflowEngine {
                     last_error: j.last_error,
                     result: result,
                     idempotency_key: j.idempotency_key,
+                    interval_key: j.interval_key,
                     depends_on: j.depends_on
                 }
                 self.save()
@@ -263,8 +284,18 @@ impl WorkflowEngine {
                     if shift > 10 {
                         shift = 10
                     }
-                    let delay = j.backoff_ms * (1 << shift)
-                    next_run = now_ms + delay
+                    let max_ms = 9223372036854775807
+                    let factor = 1 << shift
+                    if j.backoff_ms < 0 || j.backoff_ms > max_ms / factor {
+                        new_status = "dead"
+                    } else {
+                        let delay = j.backoff_ms * factor
+                        if now_ms > max_ms - delay {
+                            new_status = "dead"
+                        } else {
+                            next_run = now_ms + delay
+                        }
+                    }
                 }
                 self.jobs[i] = WorkflowJob {
                     id: j.id,
@@ -278,6 +309,7 @@ impl WorkflowEngine {
                     last_error: err,
                     result: j.result,
                     idempotency_key: j.idempotency_key,
+                    interval_key: j.interval_key,
                     depends_on: j.depends_on
                 }
                 self.save()
@@ -306,6 +338,7 @@ impl WorkflowEngine {
                     last_error: j.last_error,
                     result: j.result,
                     idempotency_key: j.idempotency_key,
+                    interval_key: j.interval_key,
                     depends_on: j.depends_on
                 }
                 self.save()
@@ -336,6 +369,7 @@ impl WorkflowEngine {
                     last_error: "recovered after crash",
                     result: j.result,
                     idempotency_key: j.idempotency_key,
+                    interval_key: j.interval_key,
                     depends_on: j.depends_on
                 }
                 recovered = recovered + 1

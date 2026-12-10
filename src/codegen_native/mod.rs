@@ -275,6 +275,8 @@ static void mora_ffi_dlclose(void *handle) {
         enum_map.insert(e.name.clone(), e);
     }
 
+    out.push_str("typedef struct { void *fn; void *env; } MoraClosure;\n");
+
     // Unified post-order composite typedefs (Schema, Enum, Option, Result)
     emit_composite_typedefs(out, program, &schema_map, &enum_map, uses_autograd);
 
@@ -334,7 +336,6 @@ static void mora_ffi_dlclose(void *handle) {
     }
 
     // Closure runtime & capture env structs
-    out.push_str("typedef struct { void *fn; void *env; } MoraClosure;\n");
     for func in &program.functions {
         if func.is_closure && !func.closure_captures.is_empty() {
             let env_name = format!("MoraEnv_{}", c_fn_ident(&func.name));

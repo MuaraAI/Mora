@@ -1598,18 +1598,18 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[0], &Type::Str, "path 'fs.file_size'", ctx);
                 Some(Type::I64)
             }
-            ("fs", "rename") => {
+            ("fs", method @ ("rename" | "atomic_write")) => {
                 if args.len() != 2 {
                     self.error(
                         codes::E0311_INVALID_CALL,
                         span,
-                        format!("'fs.rename' membutuhkan 2 argumen (src: str, dst: str), ditemukan {}", args.len()),
+                        format!("'fs.{method}' membutuhkan 2 argumen str, ditemukan {}", args.len()),
                         None,
                     );
                     return None;
                 }
-                self.expect_arg_type(&args[0], &Type::Str, "src 'fs.rename'", ctx);
-                self.expect_arg_type(&args[1], &Type::Str, "dst 'fs.rename'", ctx);
+                self.expect_arg_type(&args[0], &Type::Str, "argumen pertama fs", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "argumen kedua fs", ctx);
                 Some(Type::Void)
             }
             ("fs", "watch") => {

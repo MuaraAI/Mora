@@ -291,7 +291,7 @@ fn cmd_test(args: list[str]) -> i64 {
     var total_passed = 0
     var total_failed = 0
     var had_error = false
-    let tmp_dir = env.get_or("TMPDIR", "/tmp")
+    let tmp_dir = env.get_or("TMPDIR", env.get_or("TEMP", "/tmp"))
 
     for df in files {
         if !df.explicit {
@@ -367,7 +367,10 @@ fn cmd_test(args: list[str]) -> i64 {
                 continue
             }
         }
-        let bin_path = mf_path_join_norm(tmp_dir, "morac_test_" + str.slice(mf_sha256_hex(abs_target), 0, 12))
+        var bin_path = mf_path_join_norm(tmp_dir, "morac_test_" + str.slice(mf_sha256_hex(abs_target), 0, 12))
+        if is_windows_host() {
+            bin_path = bin_path + ".exe"
+        }
         match invoke_cc_binary_opt(c_src, bin_path, "-O0") {
             Err(msg) => {
                 io.eprint("error: " + msg)
@@ -447,8 +450,11 @@ fn cmd_run(args: list[str]) -> i64 {
             return 1
         }
     }
-    let tmp_dir = env.get_or("TMPDIR", "/tmp")
-    let bin_path = mf_path_join_norm(tmp_dir, "morac_run_" + str.slice(mf_sha256_hex(mf_abs_norm(entry_path)), 0, 12))
+    let tmp_dir = env.get_or("TMPDIR", env.get_or("TEMP", "/tmp"))
+    var bin_path = mf_path_join_norm(tmp_dir, "morac_run_" + str.slice(mf_sha256_hex(mf_abs_norm(entry_path)), 0, 12))
+    if is_windows_host() {
+        bin_path = bin_path + ".exe"
+    }
     match invoke_cc_binary_opt(c_src, bin_path, "-O0") {
         Err(msg) => {
             io.eprint("error: " + msg)

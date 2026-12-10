@@ -692,6 +692,9 @@ pub(super) fn emit_stdlib_and_server_op(
                 FsOpKind::FileSize => {
                     let _ = writeln!(out, "    r{} = mora_fs_file_size(r{});", dst.0, args[0].0);
                 }
+                FsOpKind::AtomicWrite => {
+                    let _ = writeln!(out, "    mora_fs_atomic_write(r{}, r{});", args[0].0, args[1].0);
+                }
                 FsOpKind::Rename => {
                     let _ = writeln!(out, "    mora_fs_rename(r{}, r{});", args[0].0, args[1].0);
                 }
