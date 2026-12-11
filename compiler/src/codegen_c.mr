@@ -998,6 +998,16 @@ fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, 
             stmts.push("    McList " + dst + " = mc_fs_glob(&g_mc_arena, " + c_args[0] + ");")
             return Ok(cg_expr_res(dst, rty, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
         }
+        if method == "mmap" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    McBytes " + dst + " = mc_fs_mmap(" + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TBytes, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "file_size" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    int64_t " + dst + " = mc_fs_file_size(" + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TI64, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
     }
 
     if ns == "crypto" {

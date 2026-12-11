@@ -52,6 +52,22 @@ Urutan di bawah ini untuk spike lanjutan di luar syarat rilis 0.6.4. Mulai dari 
 | 3 | ML klasik dan IoT Linux | Latih classifier sensor kecil di Mora, ekspor, dan jalankan secara offline di Linux ARM64. Fit preprocessing hanya pada data training. Ukur macro-F1 pada data uji, latensi inferensi p95, dan RAM di perangkat. |
 | 4 | TinyML / mikrokontroler | Setelah target bare-metal terbukti jalan, uji satu model terkuantisasi di papan yang disebutkan. Catat operator, ukuran arena tetap, total RAM/flash, dan latensi. Kompilasi object freestanding saja belum cukup. |
 
+### Primitif bahasa untuk beban kerja gambar/OCR
+
+Pekerjaan lanjutan terurut dari analisis gap OpenCV/ddddocr 2026-12-11, diukur terhadap repo ini. Ini tidak menambah gate rilis 0.6.4. Target konsolidasi yang dinilai adalah satu binary kecil — decode gambar, preprocess, inferensi ONNX, decode CTC — bukan porting OpenCV: stack OCR referensi hanya menyentuh ~22 simbol `cv2`, dan jalur teks default-nya butuh resize, grayscale, normalisasi, plus satu runtime inferensi.
+
+| Urutan | Primitif atau paket | Bukti pertama |
+|---|---|---|
+| P0 | `ffi.callptr` — memanggil function pointer hasil `ffi.dlsym` dari checker + codegen | Binding `.mr` murni memanggil entri vtable ORT dan mengembalikan nilai (hari ini: `E0307`) |
+| P0 | Tensor integer (elemen `i64`/`i8`/`u8`) | Tensor indeks ONNX `Shape`/`Gather`/`Reshape` menyimpan nilai eksak tanpa simulasi `list[i64]` |
+| P1 | Varian f64 `math.*` (tipenya sudah ada; builtin-nya f32-only) | Kernel geometri cocok dengan referensi f64 dalam toleransi |
+| P1 | `inflate`/`deflate` mentah (hari ini hanya container gzip) | Stream IDAT PNG ter-inflate menjadi byte referensi |
+| P1 | Perluas `packages/protobuf` untuk mem-parsing graf, atribut, dan initializer ONNX | Model kelas `common.onnx` termuat dengan node bernama sesuai urutan teramati |
+| P2 | `packages/media` tumbuh dengan decode PNG/JPEG plus subset OpenCV terukur (resize, grayscale, threshold, morphology, Canny, contour, template match) | Golden test: tensor preprocess Mora cocok dengan referensi Python pada 20 gambar captcha |
+| P2 | Inferensi ONNX nyata untuk set operator terbatas (~20 op), menggantikan scaffold `packages/onnxruntime` | Teks OCR end-to-end cocok dengan stack referensi pada gambar yang sama; footprint terukur, bukan estimasi |
+
+Sampai P2 landed, `packages/onnxruntime` adalah scaffold khusus schema tanpa binding `extern fn`; perlakukan sebagai belum terimplementasi dan gunakan C shim kecil lewat `--link` untuk kebutuhan inferensi produksi apa pun.
+
 ### Backlog kategori
 
 | Kategori | Status di 0.6.3 | Target | Bukti yang masih diperlukan |

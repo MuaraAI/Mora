@@ -704,6 +704,8 @@ fn emit_runtime_c() -> str {
     out.push("    if (sz > 0) { size_t rd = fread(out.buf->data, 1u, (size_t)sz, fp); out.buf->len = rd; }")
     out.push("    fclose(fp); return out;")
     out.push("}")
+    out.push("static McBytes mc_fs_mmap(const char *path) { return mc_fs_read_bytes(path); }")
+    out.push("static int64_t mc_fs_file_size(const char *path) { struct stat st; const char *p = path ? path : \"\"; if (stat(p, &st) != 0) { fprintf(stderr, \"error[E0401]: cannot stat '%s': %s\\n\", p, strerror(errno)); exit(1); } return (int64_t)st.st_size; }")
     out.push("static void mc_fs_write_bytes(const char *path, McBytes b) {")
     out.push("    const char *p = path ? path : \"\"; FILE *fp = fopen(p, \"wb\");")
     out.push("    if (!fp) { fprintf(stderr, \"error[E0401]: gagal menulis '%s': %s\\n\", p, strerror(errno)); exit(1); }")

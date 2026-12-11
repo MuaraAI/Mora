@@ -88,6 +88,11 @@ flipping from expected-fail to pass in the same change.
 3. **`fs.mmap` + `fs.file_size`.** API-compatible with Rust. Implementation
    may read eagerly in morac's runtime; any bounded-memory claim remains
    measured on the Rust native path and the matrix must say so.
+   _(Landed 2026-12-11: `mc_fs_mmap` reads eagerly via `mc_fs_read_bytes`
+   (API-compatible; the documented difference from Rust's zero-copy mmap
+   stands and the bounded-memory claim stays Rust-side). `mc_fs_file_size`
+   via `stat`. Both probes flipped to must-pass; the spike still stops
+   first at the `concat` tensor builtin.)_
 4. **`json.parse` generalisation.** Accept non-literal string expressions
    and scalar annotations (`i64`, `f32`, `f64`, `bool`, `str`) in addition
    to literal tensor annotations. **`json.stringify`** for the shapes the

@@ -1,3 +1,7 @@
+// STATUS: scaffold only — schemas and constructors, no `extern fn` bindings.
+// This package cannot run inference yet. See the roadmap section
+// "Language primitives for image/OCR-class workloads" for the plan; use a
+// small C shim through `--link` for any production inference need today.
 trait InferenceBackend {
     fn backend_name(self) -> str
     fn is_loaded(self) -> bool
