@@ -1127,12 +1127,18 @@ fn main() {
         .arg(&nat_bin)
         .output()
         .unwrap();
-    assert!(!nat_out.status.success());
     assert!(
-        String::from_utf8_lossy(&nat_out.stderr).contains("E0501"),
-        "expected E0501 on --native, got: {}",
+        nat_out.status.success(),
+        "native build failed: {}",
         String::from_utf8_lossy(&nat_out.stderr)
     );
+    let nat_run = Command::new(&nat_bin).output().unwrap();
+    assert!(
+        nat_run.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&nat_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&nat_run.stdout), "PHASE4_CHAN_SELECT_OK\n");
 }
 
 #[cfg(unix)]
