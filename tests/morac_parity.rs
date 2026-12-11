@@ -189,6 +189,47 @@ const PROBES: &[Probe] = &[
 "#,
         expect: Expect::Pass("json_stringify_ok"),
     },
+    Probe {
+        name: "gguf_save_roundtrip",
+        source: r#"fn main() {
+    let t = json.parse("[[1.0, 2.0], [3.0, 4.0]]", f32[2, 2])
+    gguf.save("probe.gguf", "w", t, "f32")
+    let tl: f32[2, 2] = gguf.load("probe.gguf", "w")
+    assert_eq(tl, t)
+    assert_eq(gguf.tensors("probe.gguf").len(), 1)
+    print("gguf_save_ok")
+}
+"#,
+        expect: Expect::Pass("gguf_save_ok"),
+    },
+    Probe {
+        name: "gguf_set_meta",
+        source: r#"fn main() {
+    gguf.save("probe.gguf", "w", ones(2, 2), "f32")
+    gguf.set_meta("probe.gguf", "general.architecture", "mora-probe")
+    assert_eq(gguf.meta("probe.gguf", "general.architecture"), "mora-probe")
+    print("gguf_meta_ok")
+}
+"#,
+        expect: Expect::Pass("gguf_meta_ok"),
+    },
+    Probe {
+        name: "gguf_quant_roundtrip",
+        source: r#"fn main() {
+    let t = json.parse("[0.5, 1.0, -1.5, 2.0]", f32[4])
+    gguf.save("probe_q.gguf", "half", t, "f16")
+    let h: f32[4] = gguf.load("probe_q.gguf", "half")
+    assert_eq(h, t)
+    let q = zeros(2, 16) + 0.25
+    gguf.save("probe_q.gguf", "q8", q, "q8_0")
+    let ql: f32[2, 16] = gguf.load("probe_q.gguf", "q8")
+    let s = sum(ql)
+    assert(s > 7.9 && s < 8.1)
+    print("gguf_quant_ok")
+}
+"#,
+        expect: Expect::Pass("gguf_quant_ok"),
+    },
     // ---- Tier A baseline-unsupported (flip one by one as ports land) -----
     Probe {
         name: "time_now_ms",
@@ -197,22 +238,6 @@ const PROBES: &[Probe] = &[
 }
 "#,
         expect: Expect::Unsupported("unknown namespace 'time'"),
-    },
-    Probe {
-        name: "gguf_save",
-        source: r#"fn main() {
-    gguf.save("probe.gguf", "w", ones(2, 2), "f32")
-}
-"#,
-        expect: Expect::Unsupported("unknown gguf.save()"),
-    },
-    Probe {
-        name: "gguf_set_meta",
-        source: r#"fn main() {
-    gguf.set_meta("probe.gguf", "k", "v")
-}
-"#,
-        expect: Expect::Unsupported("unknown gguf.set_meta()"),
     },
     Probe {
         name: "crypto_keccak256",

@@ -35,6 +35,10 @@ Passing today (build + run under morac):
   rank≤2 tensor annotations (runtime dim checks); `json.stringify` for
   scalars and tensors; `Bytes` `len`, index, `slice`, `to_str`, and `+`
   concatenation pass the checker.
+- `gguf.save` (`f32`/`f16`/`bf16`/`q8_0`/`q4_0`) and `gguf.set_meta` next to
+  `gguf.meta`/`tensors`/`load`; a morac-written GGUF is byte-identical to the
+  Rust native writer's for the same tensors and metadata, and each backend
+  reads the other's file.
 
 Failing today (exact morac errors):
 
@@ -43,7 +47,6 @@ Failing today (exact morac errors):
 | `math.sqrt` (via `packages/optim`) | `unknown namespace 'math'` | Tier A gate blocker #1 |
 | `time.now_ms` | `unknown namespace 'time'` | spike timing/checkpoints |
 | `fs.mmap`, `fs.file_size` | `unknown fs.mmap()` / `unknown fs.file_size()` | dataset loading |
-| `gguf.save`, `gguf.set_meta` | `unknown gguf.save()` (registry has only `meta`/`tensors`/`load`) | checkpoint export + resume metadata |
 | `crypto.keccak256` | `unknown crypto.keccak256()` | dataset fingerprint |
 | `crypto.sha256` contract | morac wants `Bytes`, Rust wants `str` | divergence to align |
 | `Bytes.concat`, `Bytes.to_base64` | `unknown method .concat()/.to_base64() on Bytes` | codec surface |
@@ -115,6 +118,12 @@ flipping from expected-fail to pass in the same change.
 5. **`gguf.save` + `gguf.set_meta`.** Writer side next to the existing
    reader (`load`/`meta`/`tensors`). Checkpoint+resume under morac is the
    proof, not just compilation.
+   _(Landed 2026-12-11: `runtime_gguf_write_c.mr` ports the Rust writer —
+   GGUF v3 header, 32-byte alignment, preserved metadata byte blobs,
+   `f32`/`f16`/`bf16`/`q8_0`/`q4_0` encoders, upsert by key/name. Verified by
+   byte-identical output against the Rust native writer and cross-backend
+   read-back probes; `gguf.save` under autograd detaches via `.t`. Checkpoint
+   +resume through `packages/train` still needs the spike rebuilt.)_
 6. **`crypto.keccak256`** (`Bytes` in, hex `str` out, matching the Rust
    contract) and **sha256 alignment**: morac accepts `str` like Rust while
    keeping `Bytes` accepted; the matrix records the widened contract.

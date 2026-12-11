@@ -1413,6 +1413,43 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             }
             return Ok(MType::TUncheckedTensor(-1, "gguf.load"))
         }
+        if method == "set_meta" {
+            if args.len() != 3 {
+                return Err("gguf.set_meta expects 3 arguments (path, key, value)")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            let a2 = c_check_expr(ctx, args[2], Some(MType::TStr))?
+            if a0 != MType::TStr || a1 != MType::TStr || a2 != MType::TStr {
+                return Err("gguf.set_meta expects (str, str, str)")
+            }
+            return Ok(MType::TVoid)
+        }
+        if method == "save" {
+            if args.len() != 3 && args.len() != 4 {
+                return Err("gguf.save expects 3 or 4 arguments (path, name, tensor, [quant])")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            let no_exp: Option[MType] = None
+            let at = c_check_expr(ctx, args[2], no_exp)?
+            if a0 != MType::TStr || a1 != MType::TStr {
+                return Err("gguf.save expects (str, str, tensor)")
+            }
+            match at {
+                MType::TTensor(_) => {}
+                _ => {
+                    return Err("gguf.save tensor argument must be f32[...], found " + c_mtype_str(at))
+                }
+            }
+            if args.len() == 4 {
+                let aq = c_check_expr(ctx, args[3], Some(MType::TStr))?
+                if aq != MType::TStr {
+                    return Err("gguf.save quant argument must be str")
+                }
+            }
+            return Ok(MType::TVoid)
+        }
         return Err("unknown gguf." + method + "()")
     }
 
