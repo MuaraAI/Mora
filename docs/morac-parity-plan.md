@@ -198,6 +198,10 @@ Acceptance gates:
   `scripts/bootstrap-morac.sh` runs the same corpus and the raw-text
   fixture with the Stage 3 compiler, so acceptance and rejection are both
   gated on the self-built binary.
+  `assert_ne` is the current `.mr`-only feature: its corpus case must run
+  under Stage 3, while
+  `tests/morac_parity.rs::rust_reference_rejects_morac_only_assert_ne`
+  keeps the Rust reference failing closed.
 - **Divergence register.** `read_f32_*`/`write_f32_*`/`read_leb128`/`patch`
   and the sha256 contract: document which side is canonical per item;
   aligning Rust to morac or vice versa is a separate decision per item, not
