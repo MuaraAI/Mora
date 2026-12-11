@@ -69,6 +69,30 @@ artifact). Checkpoint/artifact paths come from `MORA_SPIKE_CKPT`,
 `MORA_TEXT_CKPT`, `MORA_TEXT_MODEL`; `MORA_TEXT_FIXTURE` defaults to
 `fixture.txt` in the working directory.
 
+## Native inference over HTTP
+
+The Linux adapter binds to loopback and runs one `morac`-compiled GGUF
+inference worker at a time. It streams token IDs as SSE `data` events,
+returns 503 when the slot is occupied, and kills and reaps the worker on
+disconnect, deadline, or shutdown. It requires libmicrohttpd and GNU `stdbuf`.
+
+From the repo root, set `MORAC` to the absolute path of the preview compiler:
+
+```sh
+work=$(mktemp -d)
+fixture="$PWD/examples/compare/training/fixture.txt"
+"$MORAC" build examples/compare/training/text.mr -o "$work/inference"
+(cd "$work" && MORA_TEXT_FIXTURE="$fixture" ./inference)
+cc -std=c11 -Wall -Wextra -pthread packages/http/examples/native_inference_host.c \
+    -o "$work/host" $(pkg-config --cflags --libs libmicrohttpd)
+"$work/host" "$work/inference" "$work/text-model.gguf" 8080
+```
+
+In another terminal, run `curl -N 'http://127.0.0.1:8080/infer?prompt=Pagi'`.
+Use `127.0.0.1` in the URL. The host accepts a prompt of 1–15 bytes without
+NUL bytes. A complete stream ends with an SSE `done` event. Stop the host
+with Ctrl-C or `SIGTERM`.
+
 ## Recorded results (2026-12-11, commit after Tier A)
 
 - Smoke losses per step are identical to Rust native on both backends
