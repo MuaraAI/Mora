@@ -1232,7 +1232,6 @@ fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, 
         }
     }
 
-
     return Err("codegen unsupported ns call " + ns + "." + method)
 }
 
