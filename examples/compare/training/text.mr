@@ -334,7 +334,7 @@ fn ids_str(ids: list[i64]) -> str {
     return s
 }
 
-fn generate(m: Model, prompt: list[i64], n_new: i64) -> list[i64] {
+fn generate(m: Model, prompt: list[i64], n_new: i64, stream: bool) -> list[i64] {
     assert(prompt.len() < 16, "prompt exceeds the 15-byte context budget")
     let st = GenState { kc: zeros(16, 16), vc: zeros(16, 16), pos: 0 }
     var r = gen_step(m, st, 256)
@@ -344,6 +344,9 @@ fn generate(m: Model, prompt: list[i64], n_new: i64) -> list[i64] {
     var out: list[i64] = []
     while out.len() < n_new && r.tok != 257 {
         out.push(r.tok)
+        if stream {
+            print("data: " + str(r.tok) + "\n")
+        }
         if out.len() == n_new || r.state.pos == 16 {
             break
         }
@@ -507,18 +510,10 @@ fn export_model(path: str, m: Model, tok_digest: str) {
 }
 
 fn load_export(path: str) -> Model {
-    if gguf.meta(path, "mora.arch") != "mora-text-v1" {
-        print("error: arch mismatch")
-    }
-    if gguf.meta(path, "mora.vocab") != "258" {
-        print("error: vocab mismatch")
-    }
-    if gguf.meta(path, "mora.ctx") != "16" {
-        print("error: ctx mismatch")
-    }
-    if gguf.meta(path, "mora.tok") != "utf8-byte-v1" {
-        print("error: tokenizer mismatch")
-    }
+    assert(gguf.meta(path, "mora.arch") == "mora-text-v1", "arch mismatch")
+    assert(gguf.meta(path, "mora.vocab") == "258", "vocab mismatch")
+    assert(gguf.meta(path, "mora.ctx") == "16", "ctx mismatch")
+    assert(gguf.meta(path, "mora.tok") == "utf8-byte-v1", "tokenizer mismatch")
     var m = init_model()
     let tok: f32[258, 16] = gguf.load(path, "tok_emb")
     m.tok_emb.w = tok
@@ -550,7 +545,7 @@ fn load_export(path: str) -> Model {
 fn report_gen(m: Model, prompt: str) {
     let prompt_bytes = bytes.from_str(prompt)
     let pids = prompt_bytes.to_list()
-    let out = generate(m, pids, 8)
+    let out = generate(m, pids, 8, false)
     let completion = ids_text(out)
     print("prompt_ids=" + ids_str(pids))
     print("output_ids=" + ids_str(out))
@@ -563,6 +558,13 @@ fn main() {
     let ckpt_path = env.get_or("MORA_TEXT_CKPT", "text-ckpt.gguf")
     let model_path = env.get_or("MORA_TEXT_MODEL", "text-model.gguf")
     let prompt = env.get_or("MORA_TEXT_PROMPT", "Pagi")
+    if mode == "stream" {
+        let prompt_bytes = bytes.from_str(prompt)
+        let model = load_export(model_path)
+        generate(model, prompt_bytes.to_list(), 8, true)
+        print("event: done\ndata: {}\n")
+        return
+    }
     let cfg = default_adamw_config(0.01)
     let text = fs.read(fixture)
     let digest = crypto.sha256(text)
