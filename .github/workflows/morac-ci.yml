@@ -6,12 +6,20 @@ on:
     paths:
       - 'compiler/**'
       - 'scripts/bootstrap-morac.sh'
+      - 'packaging/build-morac-preview.sh'
+      - 'examples/compare/training/**'
+      - 'packages/optim/**'
+      - '.github/workflows/release.yml'
       - '.github/workflows/morac-ci.yml'
   pull_request:
     branches: [main]
     paths:
       - 'compiler/**'
       - 'scripts/bootstrap-morac.sh'
+      - 'packaging/build-morac-preview.sh'
+      - 'examples/compare/training/**'
+      - 'packages/optim/**'
+      - '.github/workflows/release.yml'
       - '.github/workflows/morac-ci.yml'
   workflow_dispatch:
 
@@ -30,15 +38,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            asset: mora-0.5.0-x86_64-unknown-linux-gnu.tar.gz
+          - os: ubuntu-22.04
           - os: macos-latest
             asset: mora-0.5.0-aarch64-apple-darwin.tar.gz
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      - name: Build and smoke-test the Linux preview archive
+        if: runner.os == 'Linux'
+        run: ./packaging/build-morac-preview.sh "$RUNNER_TEMP/morac-preview.tar.gz"
+
       - name: Download Stage 0 Mora (v0.5.0)
+        if: runner.os == 'macOS'
         run: |
           mkdir -p /tmp/stage0
           curl -fsSL "https://github.com/MuaraAI/Mora/releases/download/v0.5.0/${{ matrix.asset }}" -o /tmp/stage0/mora.tar.gz
@@ -46,4 +58,5 @@ jobs:
           chmod +x /tmp/stage0/mora
 
       - name: Run 3-stage morac bootstrap & fixed-point check
+        if: runner.os == 'macOS'
         run: STAGE0_MORA=/tmp/stage0/mora ./scripts/bootstrap-morac.sh
