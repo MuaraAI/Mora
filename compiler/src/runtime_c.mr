@@ -1,5 +1,6 @@
 import "./runtime_win_proc.mr"
 import "./runtime_json_c.mr"
+import "./runtime_crypto_keccak_c.mr"
 fn emit_runtime_c() -> str {
     var out: list[str] = []
     out.push("#define _DEFAULT_SOURCE")
@@ -1118,6 +1119,7 @@ fn emit_runtime_c() -> str {
     out.push("    for (size_t i = 0; i < 8u; i++) { dig[i*4u]=(uint8_t)(H[i]>>24); dig[i*4u+1]=(uint8_t)(H[i]>>16); dig[i*4u+2]=(uint8_t)(H[i]>>8); dig[i*4u+3]=(uint8_t)H[i]; }")
     out.push("    return mc_crypto_to_hex(a, dig, 32u);")
     out.push("}")
+    out.push(emit_crypto_keccak_runtime_c())
     out.push("static void mc_sha512_raw(const uint8_t *data, size_t n, uint8_t dig[64]) {")
     out.push("    static const uint64_t K[80] = {")
     out.push("        0x428a2f98d728ae22ULL,0x7137449123ef65cdULL,0xb5c0fbcfec4d3b2fULL,0xe9b5dba58189dbbcULL,0x3956c25bf348b538ULL,0x59f111f1b605d019ULL,0x923f82a4af194f9bULL,0xab1c5ed5da6d8118ULL,")

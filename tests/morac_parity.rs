@@ -102,13 +102,31 @@ const PROBES: &[Probe] = &[
     },
     Probe {
         name: "crypto_sha256_bytes",
-        // Divergent contract: morac sha256 takes Bytes (Rust takes str).
-        // Same hex output; alignment is Tier A item 6.
+        // Bytes and str now share the hex contract; str alignment landed with
+        // Tier A item 6.
         source: r#"fn main() {
     print(crypto.sha256(bytes.from_str("abc")))
 }
 "#,
         expect: Expect::Pass("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+    },
+    Probe {
+        name: "crypto_sha256_str",
+        source: r#"fn main() {
+    assert_eq(crypto.sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    print("sha256_str_ok")
+}
+"#,
+        expect: Expect::Pass("sha256_str_ok"),
+    },
+    Probe {
+        name: "crypto_keccak256",
+        source: r#"fn main() {
+    assert_eq(crypto.keccak256(bytes.from_str("")), "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470")
+    print(crypto.keccak256(bytes.from_str("abc")))
+}
+"#,
+        expect: Expect::Pass("4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"),
     },
     Probe {
         name: "json_parse_tensor_literal",
@@ -238,14 +256,6 @@ const PROBES: &[Probe] = &[
 }
 "#,
         expect: Expect::Unsupported("unknown namespace 'time'"),
-    },
-    Probe {
-        name: "crypto_keccak256",
-        source: r#"fn main() {
-    print(crypto.keccak256(bytes.from_str("abc")))
-}
-"#,
-        expect: Expect::Unsupported("unknown crypto.keccak256()"),
     },
     Probe {
         name: "bytes_concat_method",

@@ -1103,9 +1103,26 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             if args.len() != 1 {
                 return Err("crypto." + method + " expects 1 argument")
             }
+            let no_exp: Option[MType] = None
+            let a0 = c_check_expr(ctx, args[0], no_exp)?
+            if method == "sha256" {
+                if a0 != MType::TBytes && a0 != MType::TStr {
+                    return Err("crypto.sha256 expects str or Bytes")
+                }
+            } else {
+                if a0 != MType::TBytes {
+                    return Err("crypto.sha512 expects Bytes")
+                }
+            }
+            return Ok(MType::TStr)
+        }
+        if method == "keccak256" {
+            if args.len() != 1 {
+                return Err("crypto.keccak256 expects 1 argument")
+            }
             let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
             if a0 != MType::TBytes {
-                return Err("crypto." + method + " expects Bytes")
+                return Err("crypto.keccak256 expects Bytes")
             }
             return Ok(MType::TStr)
         }

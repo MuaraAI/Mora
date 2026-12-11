@@ -1084,9 +1084,23 @@ fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, 
             stmts.push("    McBytes " + dst + " = mc_crypto_random_bytes(" + c_args[0] + ");")
             return Ok(cg_expr_res(dst, MType::TBytes, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
         }
-        if method == "sha256" || method == "sha512" {
+        if method == "sha256" {
             let dst = "_t" + str(cur_t)
-            stmts.push("    const char *" + dst + " = mc_crypto_" + method + "(&g_mc_arena, " + c_args[0] + ");")
+            if a_tys[0] == MType::TStr {
+                stmts.push("    const char *" + dst + " = mc_crypto_sha256_str(&g_mc_arena, " + c_args[0] + ");")
+            } else {
+                stmts.push("    const char *" + dst + " = mc_crypto_sha256(&g_mc_arena, " + c_args[0] + ");")
+            }
+            return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "sha512" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    const char *" + dst + " = mc_crypto_sha512(&g_mc_arena, " + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "keccak256" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    const char *" + dst + " = mc_crypto_keccak256(&g_mc_arena, " + c_args[0] + ");")
             return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
         }
         if method == "blake2b" {

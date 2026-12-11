@@ -39,6 +39,8 @@ Passing today (build + run under morac):
   `gguf.meta`/`tensors`/`load`; a morac-written GGUF is byte-identical to the
   Rust native writer's for the same tensors and metadata, and each backend
   reads the other's file.
+- `crypto.keccak256` over `Bytes` (hex `str`) with canonical Keccak-256
+  vectors, and `crypto.sha256` accepting both `str` and `Bytes` like Rust.
 
 Failing today (exact morac errors):
 
@@ -47,8 +49,6 @@ Failing today (exact morac errors):
 | `math.sqrt` (via `packages/optim`) | `unknown namespace 'math'` | Tier A gate blocker #1 |
 | `time.now_ms` | `unknown namespace 'time'` | spike timing/checkpoints |
 | `fs.mmap`, `fs.file_size` | `unknown fs.mmap()` / `unknown fs.file_size()` | dataset loading |
-| `crypto.keccak256` | `unknown crypto.keccak256()` | dataset fingerprint |
-| `crypto.sha256` contract | morac wants `Bytes`, Rust wants `str` | divergence to align |
 | `Bytes.concat`, `Bytes.to_base64` | `unknown method .concat()/.to_base64() on Bytes` | codec surface |
 | `bytes.read/write_varint`, `read/write_varlong`, `from_base64*` | absent from registry (fallthrough error) | codec surface |
 | `spawn worker(ch)` statement form | parser: `expected newline or '}' after statement` | concurrency (Tier C) |
@@ -127,6 +127,11 @@ flipping from expected-fail to pass in the same change.
 6. **`crypto.keccak256`** (`Bytes` in, hex `str` out, matching the Rust
    contract) and **sha256 alignment**: morac accepts `str` like Rust while
    keeping `Bytes` accepted; the matrix records the widened contract.
+   _(Landed 2026-12-11: `runtime_crypto_keccak_c.mr` ports the Keccak-f[1600]
+   permutation with 0x01 padding; `crypto.sha256` takes `str` (via a
+   zero-copy `Bytes` view) or `Bytes`, both hex. Verified against canonical
+   empty/"abc" vectors and byte-identical to the Rust native backend on a
+   200-byte multi-block input.)_
 7. **`bytes` completion for the codec surface:** `read/write_varint`,
    `read/write_varlong`, `from_base64`/`from_base64url`,
    `to_base64`/`to_base64url`, `.concat()`, and verify `.to_list()`.
