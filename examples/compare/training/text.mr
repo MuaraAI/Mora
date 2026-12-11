@@ -253,18 +253,68 @@ fn gen_step(m: Model, st: GenState, tok: i64) -> GenRes {
     return GenRes { state: GenState { kc: kc, vc: vc, pos: st.pos + 1 }, tok: next }
 }
 
-fn ids_text(ids: list[i64]) -> str {
-    // Greedy byte streams are not guaranteed valid UTF-8; the gate compares
-    // token ids exactly and renders a sanitized, valid-UTF-8 text view.
-    var b = bytes.alloc(0)
-    for i in 0..ids.len() {
-        if ids[i] >= 0 && ids[i] < 128 {
-            b.push(ids[i])
-        } else {
-            b.push(63)
+fn valid_completion(ids: list[i64]) -> bool {
+    var remaining = 0
+    var low = 0x80
+    var high = 0xbf
+    for b in ids {
+        if remaining > 0 {
+            if b < low || b > high {
+                return false
+            }
+            remaining = remaining - 1
+            low = 0x80
+            high = 0xbf
+        } else if b <= 0 || b > 0xf4 {
+            // Native strings are NUL-terminated; BOS and EOS are not bytes.
+            return false
+        } else if b >= 0xf0 {
+            remaining = 3
+            if b == 0xf0 {
+                low = 0x90
+            }
+            if b == 0xf4 {
+                high = 0x8f
+            }
+        } else if b >= 0xe0 {
+            remaining = 2
+            if b == 0xe0 {
+                low = 0xa0
+            }
+            if b == 0xed {
+                high = 0x9f
+            }
+        } else if b >= 0xc2 {
+            remaining = 1
+        } else if b >= 0x80 {
+            return false
         }
     }
+    return ids.len() > 0 && remaining == 0
+}
+
+fn ids_text(ids: list[i64]) -> str {
+    assert(valid_completion(ids), "completion must be nonempty UTF-8 without NUL")
+    let b = bytes.from_list(ids)
     return b.to_str()
+}
+
+test "generated UTF-8 bytes survive decoding intact" {
+    assert_eq(ids_text([0x41, 0xc3, 0xa9, 0xe6, 0x97, 0xa5, 0xf0, 0x9f, 0x99, 0x82]), "Aé日🙂")
+}
+
+test "generated completion rejects malformed UTF-8 and non-text tokens" {
+    assert_eq(valid_completion([]), false)
+    assert_eq(valid_completion([0]), false)
+    assert_eq(valid_completion([256]), false)
+    assert_eq(valid_completion([0x80]), false)
+    assert_eq(valid_completion([0xc0, 0xaf]), false)
+    assert_eq(valid_completion([0xe0, 0x9f, 0xbf]), false)
+    assert_eq(valid_completion([0xe6, 0x97]), false)
+    assert_eq(valid_completion([0xe6, 0x41, 0xa5]), false)
+    assert_eq(valid_completion([0xed, 0xa0, 0x80]), false)
+    assert_eq(valid_completion([0xf0, 0x8f, 0xbf, 0xbf]), false)
+    assert_eq(valid_completion([0xf4, 0x90, 0x80, 0x80]), false)
 }
 
 fn eval_loss(m: Model, text: str, start: i64) -> f32 {
@@ -284,25 +334,20 @@ fn ids_str(ids: list[i64]) -> str {
     return s
 }
 
-fn generate(m: Model, prompt: str, n_new: i64) -> list[i64] {
-    var st = GenState { kc: zeros(16, 16), vc: zeros(16, 16), pos: 0 }
-    var out: list[i64] = []
-    var i = 0
-    while i < prompt.len() {
-        let r = gen_step(m, st, str.byte_at(prompt, i))
-        st = r.state
-        i = i + 1
+fn generate(m: Model, prompt: list[i64], n_new: i64) -> list[i64] {
+    assert(prompt.len() < 16, "prompt exceeds the 15-byte context budget")
+    let st = GenState { kc: zeros(16, 16), vc: zeros(16, 16), pos: 0 }
+    var r = gen_step(m, st, 256)
+    for token in prompt {
+        r = gen_step(m, r.state, token)
     }
-    var g = 0
-    while g < n_new && st.pos < 16 {
-        let r = gen_step(m, st, 256)
-        st = r.state
-        if r.tok == 257 {
-            g = n_new
-        } else {
-            out.push(r.tok)
-            g = g + 1
+    var out: list[i64] = []
+    while out.len() < n_new && r.tok != 257 {
+        out.push(r.tok)
+        if out.len() == n_new || r.state.pos == 16 {
+            break
         }
+        r = gen_step(m, r.state, r.tok)
     }
     return out
 }
@@ -503,16 +548,13 @@ fn load_export(path: str) -> Model {
 }
 
 fn report_gen(m: Model, prompt: str) {
-    var pids: list[i64] = []
-    var i = 0
-    while i < prompt.len() {
-        pids.push(str.byte_at(prompt, i))
-        i = i + 1
-    }
-    let out = generate(m, prompt, 8)
+    let prompt_bytes = bytes.from_str(prompt)
+    let pids = prompt_bytes.to_list()
+    let out = generate(m, pids, 8)
+    let completion = ids_text(out)
     print("prompt_ids=" + ids_str(pids))
     print("output_ids=" + ids_str(out))
-    print("completion=" + ids_text(out))
+    print("completion=" + completion)
 }
 
 fn main() {
@@ -520,7 +562,7 @@ fn main() {
     let fixture = env.get_or("MORA_TEXT_FIXTURE", "fixture.txt")
     let ckpt_path = env.get_or("MORA_TEXT_CKPT", "text-ckpt.gguf")
     let model_path = env.get_or("MORA_TEXT_MODEL", "text-model.gguf")
-    let prompt = env.get_or("MORA_TEXT_PROMPT", "Mora ")
+    let prompt = env.get_or("MORA_TEXT_PROMPT", "Pagi")
     let cfg = default_adamw_config(0.01)
     let text = fs.read(fixture)
     let digest = crypto.sha256(text)
@@ -561,7 +603,9 @@ fn main() {
     let v3 = eval_loss(m, text, n - 36)
     print("held_out=" + str((v1 + v2 + v3) / 3.0))
     save_ckpt(ckpt_path, m, step, digest)
+    if step == 45 {
+        report_gen(m, prompt)
+    }
     export_model(model_path, m, digest)
     print("saved step=" + str(step))
-    report_gen(m, prompt)
 }

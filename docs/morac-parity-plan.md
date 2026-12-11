@@ -175,9 +175,10 @@ Acceptance gates:
   Stage-1 and Stage-2 morac. Smoke losses match Rust native exactly at
   printed precision; cross-backend checkpoint max abs diff `2.94e-6` with
   zero tolerance violations; 3+3 resume is byte-identical per backend.
-  Raw-text 20+25 resume equals the 45-step run (held-out loss, ids,
-  completion, artifact bytes); fresh-process `gen` reproduces the
-  pre-export lines. Evidence table in the spike doc.)_
+  Raw-text 20+25 resume equals the 45-step run per backend (held-out loss,
+  IDs, decoded text, artifact bytes). The fixed prompt `Pagi` generates
+  nonempty, valid UTF-8 without byte replacement. Fresh-process `gen`
+  reproduces the pre-export IDs and text. See the spike doc for evidence.)_
 - **G-A2.** `tests/morac_parity.rs` Tier A probes all pass in CI.
 - **G-A3.** Fixed-point bootstrap stays green after every item
   (`stage2.c == stage3.c`; Stage 3 CI jobs on Ubuntu and macOS).
