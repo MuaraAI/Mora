@@ -1,0 +1,567 @@
+// 0.6.4 raw-text acceptance gate (draft, not a package API).
+// UTF-8 byte tokenizer (BOS=256, EOS=257), tiny FP32 decoder: C=16, D=16,
+// FFN=32, one pre-norm block, SwiGLU, tied embeddings. Train, checkpoint,
+// resume, export, then greedy-generate before export and after a fresh load.
+import "../../../packages/optim/src/optim.mr"
+schema P258 {
+    w: f32[258, 16], m: f32[258, 16], v: f32[258, 16]
+}
+
+schema P16 {
+    w: f32[16, 16], m: f32[16, 16], v: f32[16, 16]
+}
+
+schema P1 {
+    w: f32[16], m: f32[16], v: f32[16]
+}
+
+schema P1632 {
+    w: f32[16, 32], m: f32[16, 32], v: f32[16, 32]
+}
+
+schema P3216 {
+    w: f32[32, 16], m: f32[32, 16], v: f32[32, 16]
+}
+
+schema Model {
+    tok_emb: P258
+    pos_emb: P16
+    ln1: P1
+    ln2: P1
+    lnf: P1
+    q: P16
+    k: P16
+    v: P16
+    o: P16
+    g: P1632
+    u: P1632
+    d: P3216
+}
+
+schema StepRes {
+    model: Model, loss: f32
+}
+
+schema GenState {
+    kc: f32[16, 16], vc: f32[16, 16], pos: i64
+}
+
+schema GenRes {
+    state: GenState, tok: i64
+}
+
+fn mat_json(rows: i64, cols: i64, seed: i64) -> str {
+    var b = bytes.alloc(0)
+    b.push(91)
+    for i in 0..rows {
+        if i > 0 {
+            b.push(44)
+        }
+        b.push(91)
+        for j in 0..cols {
+            if j > 0 {
+                b.push(44)
+            }
+            let h = (i * 37 + j * 101 + seed * 13) % 23
+            let s = str(float(h - 11) * 0.01)
+            for k in 0..s.len() {
+                b.push(str.byte_at(s, k))
+            }
+        }
+        b.push(93)
+    }
+    b.push(93)
+    return b.to_str()
+}
+
+fn onehot_json(ids: list[i64], vocab: i64) -> str {
+    var b = bytes.alloc(0)
+    b.push(91)
+    for i in 0..ids.len() {
+        if i > 0 {
+            b.push(44)
+        }
+        b.push(91)
+        for j in 0..vocab {
+            if j > 0 {
+                b.push(44)
+            }
+            if ids[i] == j {
+                b.push(49)
+            } else {
+                b.push(48)
+            }
+        }
+        b.push(93)
+    }
+    b.push(93)
+    return b.to_str()
+}
+
+fn window_ids(text: str, start: i64, n: i64) -> list[i64] {
+    var xs: list[i64] = []
+    for k in 0..n {
+        xs.push(str.byte_at(text, start + k))
+    }
+    return xs
+}
+
+fn tr1(w: f32[16]) -> f32[16] {
+    return autograd.track(w)
+}
+
+fn tr16(w: f32[16, 16]) -> f32[16, 16] {
+    return autograd.track(w)
+}
+
+fn tr258(w: f32[258, 16]) -> f32[258, 16] {
+    return autograd.track(w)
+}
+
+fn tr1632(w: f32[16, 32]) -> f32[16, 32] {
+    return autograd.track(w)
+}
+
+fn tr3216(w: f32[32, 16]) -> f32[32, 16] {
+    return autograd.track(w)
+}
+
+fn u1(p: P1, step: i64, cfg: AdamWConfig) -> P1 {
+    let g = autograd.grad(p.w)
+    let mn = cfg.beta1 * p.m + (1.0 - cfg.beta1) * g
+    let vn = cfg.beta2 * p.v + (1.0 - cfg.beta2) * (g * g)
+    let b1p = pow_f32(cfg.beta1, step)
+    let b2p = pow_f32(cfg.beta2, step)
+    let mh = mn / (1.0 - b1p)
+    let vh = vn / (1.0 - b2p)
+    let sq = exp(log(vh + 1e-30) * 0.5)
+    let w = autograd.detach(p.w) * (1.0 - cfg.lr * cfg.weight_decay) - cfg.lr * (mh / (sq + cfg.eps))
+    return P1 { w: w, m: mn, v: vn }
+}
+
+fn u16(p: P16, step: i64, cfg: AdamWConfig) -> P16 {
+    let g = autograd.grad(p.w)
+    let mn = adamw_next_m(p.m, g, cfg.beta1)
+    let vn = adamw_next_v(p.v, g, cfg.beta2)
+    return P16 { w: adamw_update_weight(autograd.detach(p.w), mn, vn, cfg, step), m: mn, v: vn }
+}
+
+fn u258(p: P258, step: i64, cfg: AdamWConfig) -> P258 {
+    let g = autograd.grad(p.w)
+    let mn = adamw_next_m(p.m, g, cfg.beta1)
+    let vn = adamw_next_v(p.v, g, cfg.beta2)
+    return P258 { w: adamw_update_weight(autograd.detach(p.w), mn, vn, cfg, step), m: mn, v: vn }
+}
+
+fn u1632(p: P1632, step: i64, cfg: AdamWConfig) -> P1632 {
+    let g = autograd.grad(p.w)
+    let mn = adamw_next_m(p.m, g, cfg.beta1)
+    let vn = adamw_next_v(p.v, g, cfg.beta2)
+    return P1632 { w: adamw_update_weight(autograd.detach(p.w), mn, vn, cfg, step), m: mn, v: vn }
+}
+
+fn u3216(p: P3216, step: i64, cfg: AdamWConfig) -> P3216 {
+    let g = autograd.grad(p.w)
+    let mn = adamw_next_m(p.m, g, cfg.beta1)
+    let vn = adamw_next_v(p.v, g, cfg.beta2)
+    return P3216 { w: adamw_update_weight(autograd.detach(p.w), mn, vn, cfg, step), m: mn, v: vn }
+}
+
+fn init_model() -> Model {
+    return Model {
+        tok_emb: P258 { w: json.parse(mat_json(258, 16, 11), f32[258, 16]), m: zeros(258, 16), v: zeros(258, 16) },
+        pos_emb: P16 { w: json.parse(mat_json(16, 16, 12), f32[16, 16]), m: zeros(16, 16), v: zeros(16, 16) },
+        ln1: P1 { w: ones(16) * 1.0, m: zeros(16), v: zeros(16) },
+        ln2: P1 { w: ones(16) * 1.0, m: zeros(16), v: zeros(16) },
+        lnf: P1 { w: ones(16) * 1.0, m: zeros(16), v: zeros(16) },
+        q: P16 { w: json.parse(mat_json(16, 16, 13), f32[16, 16]), m: zeros(16, 16), v: zeros(16, 16) },
+        k: P16 { w: json.parse(mat_json(16, 16, 14), f32[16, 16]), m: zeros(16, 16), v: zeros(16, 16) },
+        v: P16 { w: json.parse(mat_json(16, 16, 15), f32[16, 16]), m: zeros(16, 16), v: zeros(16, 16) },
+        o: P16 { w: json.parse(mat_json(16, 16, 16), f32[16, 16]), m: zeros(16, 16), v: zeros(16, 16) },
+        g: P1632 { w: json.parse(mat_json(16, 32, 17), f32[16, 32]), m: zeros(16, 32), v: zeros(16, 32) },
+        u: P1632 { w: json.parse(mat_json(16, 32, 18), f32[16, 32]), m: zeros(16, 32), v: zeros(16, 32) },
+        d: P3216 { w: json.parse(mat_json(32, 16, 19), f32[32, 16]), m: zeros(32, 16), v: zeros(32, 16) },
+    }
+}
+
+fn block(x: f32[16, 16], ln1: f32[16], q: f32[16, 16], k: f32[16, 16], v: f32[16, 16], o: f32[16, 16], ln2: f32[16], g: f32[16, 32], u: f32[16, 32], d: f32[32, 16]) -> f32[16, 16] {
+    let n1 = rmsnorm(x, ln1, 0.00001)
+    let att = causal_attention(n1 @ q, n1 @ k, n1 @ v)
+    let h1 = x + att @ o
+    let n2 = rmsnorm(h1, ln2, 0.00001)
+    let gu = silu(n2 @ g) * (n2 @ u)
+    return h1 + gu @ d
+}
+
+fn forward(m: Model, ids: list[i64], tgt: list[i64]) -> f32 {
+    let x0: f32[16, 16] = json.parse(onehot_json(ids, 258), f32[16, 258]) @ m.tok_emb.w + m.pos_emb.w
+    let x1 = block(x0, m.ln1.w, m.q.w, m.k.w, m.v.w, m.o.w, m.ln2.w, m.g.w, m.u.w, m.d.w)
+    let nf = rmsnorm(x1, m.lnf.w, 0.00001)
+    let logits = nf @ transpose(m.tok_emb.w)
+    let targets: f32[16, 258] = json.parse(onehot_json(tgt, 258), f32[16, 258])
+    return cross_entropy(logits, targets)
+}
+
+fn train_step(m: Model, ids: list[i64], tgt: list[i64], cfg: AdamWConfig, step: i64) -> StepRes {
+    autograd.reset()
+    var mt = m
+    mt.tok_emb.w = tr258(mt.tok_emb.w)
+    mt.pos_emb.w = tr16(mt.pos_emb.w)
+    mt.ln1.w = tr1(mt.ln1.w)
+    mt.ln2.w = tr1(mt.ln2.w)
+    mt.lnf.w = tr1(mt.lnf.w)
+    mt.q.w = tr16(mt.q.w)
+    mt.k.w = tr16(mt.k.w)
+    mt.v.w = tr16(mt.v.w)
+    mt.o.w = tr16(mt.o.w)
+    mt.g.w = tr1632(mt.g.w)
+    mt.u.w = tr1632(mt.u.w)
+    mt.d.w = tr3216(mt.d.w)
+    let loss = forward(mt, ids, tgt)
+    autograd.backward(loss)
+    mt.tok_emb = u258(mt.tok_emb, step, cfg)
+    mt.pos_emb = u16(mt.pos_emb, step, cfg)
+    mt.ln1 = u1(mt.ln1, step, cfg)
+    mt.ln2 = u1(mt.ln2, step, cfg)
+    mt.lnf = u1(mt.lnf, step, cfg)
+    mt.q = u16(mt.q, step, cfg)
+    mt.k = u16(mt.k, step, cfg)
+    mt.v = u16(mt.v, step, cfg)
+    mt.o = u16(mt.o, step, cfg)
+    mt.g = u1632(mt.g, step, cfg)
+    mt.u = u1632(mt.u, step, cfg)
+    mt.d = u3216(mt.d, step, cfg)
+    return StepRes { model: mt, loss: loss }
+}
+
+fn gen_step(m: Model, st: GenState, tok: i64) -> GenRes {
+    let x = embed(m.tok_emb.w, tok) + embed(m.pos_emb.w, st.pos)
+    let n1 = rmsnorm(x, m.ln1.w, 0.00001)
+    let qv = n1 @ m.q.w
+    let kv = n1 @ m.k.w
+    let vv = n1 @ m.v.w
+    let kc = cache_write(st.kc, st.pos, kv)
+    let vc = cache_write(st.vc, st.pos, vv)
+    let att = kv_attention(qv, kc, vc, st.pos + 1)
+    let h1 = x + att @ m.o.w
+    let n2 = rmsnorm(h1, m.ln2.w, 0.00001)
+    let gu = silu(n2 @ m.g.w) * (n2 @ m.u.w)
+    let h2 = h1 + gu @ m.d.w
+    let nf = rmsnorm(h2, m.lnf.w, 0.00001)
+    let logits = nf @ transpose(m.tok_emb.w)
+    let next = argmax(logits)
+    return GenRes { state: GenState { kc: kc, vc: vc, pos: st.pos + 1 }, tok: next }
+}
+
+fn ids_text(ids: list[i64]) -> str {
+    // Greedy byte streams are not guaranteed valid UTF-8; the gate compares
+    // token ids exactly and renders a sanitized, valid-UTF-8 text view.
+    var b = bytes.alloc(0)
+    for i in 0..ids.len() {
+        if ids[i] >= 0 && ids[i] < 128 {
+            b.push(ids[i])
+        } else {
+            b.push(63)
+        }
+    }
+    return b.to_str()
+}
+
+fn eval_loss(m: Model, text: str, start: i64) -> f32 {
+    let ids = window_ids(text, start, 16)
+    let tgt = window_ids(text, start + 1, 16)
+    return forward(m, ids, tgt)
+}
+
+fn ids_str(ids: list[i64]) -> str {
+    var s = ""
+    for i in 0..ids.len() {
+        if i > 0 {
+            s = s + ","
+        }
+        s = s + str(ids[i])
+    }
+    return s
+}
+
+fn generate(m: Model, prompt: str, n_new: i64) -> list[i64] {
+    var st = GenState { kc: zeros(16, 16), vc: zeros(16, 16), pos: 0 }
+    var out: list[i64] = []
+    var i = 0
+    while i < prompt.len() {
+        let r = gen_step(m, st, str.byte_at(prompt, i))
+        st = r.state
+        i = i + 1
+    }
+    var g = 0
+    while g < n_new && st.pos < 16 {
+        let r = gen_step(m, st, 256)
+        st = r.state
+        if r.tok == 257 {
+            g = n_new
+        } else {
+            out.push(r.tok)
+            g = g + 1
+        }
+    }
+    return out
+}
+
+fn save_ckpt(path: str, m: Model, step: i64, tok_digest: str) {
+    gguf.save(path, "tok_emb.w", m.tok_emb.w, "f32")
+    gguf.save(path, "tok_emb.m", m.tok_emb.m, "f32")
+    gguf.save(path, "tok_emb.v", m.tok_emb.v, "f32")
+    gguf.save(path, "pos_emb.w", m.pos_emb.w, "f32")
+    gguf.save(path, "pos_emb.m", m.pos_emb.m, "f32")
+    gguf.save(path, "pos_emb.v", m.pos_emb.v, "f32")
+    gguf.save(path, "ln1.w", m.ln1.w, "f32")
+    gguf.save(path, "ln1.m", m.ln1.m, "f32")
+    gguf.save(path, "ln1.v", m.ln1.v, "f32")
+    gguf.save(path, "ln2.w", m.ln2.w, "f32")
+    gguf.save(path, "ln2.m", m.ln2.m, "f32")
+    gguf.save(path, "ln2.v", m.ln2.v, "f32")
+    gguf.save(path, "lnf.w", m.lnf.w, "f32")
+    gguf.save(path, "lnf.m", m.lnf.m, "f32")
+    gguf.save(path, "lnf.v", m.lnf.v, "f32")
+    gguf.save(path, "q.w", m.q.w, "f32")
+    gguf.save(path, "q.m", m.q.m, "f32")
+    gguf.save(path, "q.v", m.q.v, "f32")
+    gguf.save(path, "k.w", m.k.w, "f32")
+    gguf.save(path, "k.m", m.k.m, "f32")
+    gguf.save(path, "k.v", m.k.v, "f32")
+    gguf.save(path, "v.w", m.v.w, "f32")
+    gguf.save(path, "v.m", m.v.m, "f32")
+    gguf.save(path, "v.v", m.v.v, "f32")
+    gguf.save(path, "o.w", m.o.w, "f32")
+    gguf.save(path, "o.m", m.o.m, "f32")
+    gguf.save(path, "o.v", m.o.v, "f32")
+    gguf.save(path, "g.w", m.g.w, "f32")
+    gguf.save(path, "g.m", m.g.m, "f32")
+    gguf.save(path, "g.v", m.g.v, "f32")
+    gguf.save(path, "u.w", m.u.w, "f32")
+    gguf.save(path, "u.m", m.u.m, "f32")
+    gguf.save(path, "u.v", m.u.v, "f32")
+    gguf.save(path, "d.w", m.d.w, "f32")
+    gguf.save(path, "d.m", m.d.m, "f32")
+    gguf.save(path, "d.v", m.d.v, "f32")
+    gguf.set_meta(path, "mora.arch", "mora-text-v1")
+    gguf.set_meta(path, "mora.vocab", "258")
+    gguf.set_meta(path, "mora.ctx", "16")
+    gguf.set_meta(path, "mora.tok", "utf8-byte-v1")
+    gguf.set_meta(path, "mora.fixture", tok_digest)
+    gguf.set_meta(path, "mora.step", str(step))
+}
+
+fn load_ckpt(path: str) -> Model {
+    if gguf.meta(path, "mora.arch") != "mora-text-v1" {
+        print("error: arch mismatch")
+    }
+    if gguf.meta(path, "mora.vocab") != "258" {
+        print("error: vocab mismatch")
+    }
+    if gguf.meta(path, "mora.ctx") != "16" {
+        print("error: ctx mismatch")
+    }
+    if gguf.meta(path, "mora.tok") != "utf8-byte-v1" {
+        print("error: tokenizer mismatch")
+    }
+    var m = init_model()
+    let tok_emb_w: f32[258, 16] = gguf.load(path, "tok_emb.w")
+    m.tok_emb.w = tok_emb_w
+    let tok_emb_m: f32[258, 16] = gguf.load(path, "tok_emb.m")
+    m.tok_emb.m = tok_emb_m
+    let tok_emb_v: f32[258, 16] = gguf.load(path, "tok_emb.v")
+    m.tok_emb.v = tok_emb_v
+    let pos_emb_w: f32[16, 16] = gguf.load(path, "pos_emb.w")
+    m.pos_emb.w = pos_emb_w
+    let pos_emb_m: f32[16, 16] = gguf.load(path, "pos_emb.m")
+    m.pos_emb.m = pos_emb_m
+    let pos_emb_v: f32[16, 16] = gguf.load(path, "pos_emb.v")
+    m.pos_emb.v = pos_emb_v
+    let ln1_w: f32[16] = gguf.load(path, "ln1.w")
+    m.ln1.w = ln1_w
+    let ln1_m: f32[16] = gguf.load(path, "ln1.m")
+    m.ln1.m = ln1_m
+    let ln1_v: f32[16] = gguf.load(path, "ln1.v")
+    m.ln1.v = ln1_v
+    let ln2_w: f32[16] = gguf.load(path, "ln2.w")
+    m.ln2.w = ln2_w
+    let ln2_m: f32[16] = gguf.load(path, "ln2.m")
+    m.ln2.m = ln2_m
+    let ln2_v: f32[16] = gguf.load(path, "ln2.v")
+    m.ln2.v = ln2_v
+    let lnf_w: f32[16] = gguf.load(path, "lnf.w")
+    m.lnf.w = lnf_w
+    let lnf_m: f32[16] = gguf.load(path, "lnf.m")
+    m.lnf.m = lnf_m
+    let lnf_v: f32[16] = gguf.load(path, "lnf.v")
+    m.lnf.v = lnf_v
+    let q_w: f32[16, 16] = gguf.load(path, "q.w")
+    m.q.w = q_w
+    let q_m: f32[16, 16] = gguf.load(path, "q.m")
+    m.q.m = q_m
+    let q_v: f32[16, 16] = gguf.load(path, "q.v")
+    m.q.v = q_v
+    let k_w: f32[16, 16] = gguf.load(path, "k.w")
+    m.k.w = k_w
+    let k_m: f32[16, 16] = gguf.load(path, "k.m")
+    m.k.m = k_m
+    let k_v: f32[16, 16] = gguf.load(path, "k.v")
+    m.k.v = k_v
+    let v_w: f32[16, 16] = gguf.load(path, "v.w")
+    m.v.w = v_w
+    let v_m: f32[16, 16] = gguf.load(path, "v.m")
+    m.v.m = v_m
+    let v_v: f32[16, 16] = gguf.load(path, "v.v")
+    m.v.v = v_v
+    let o_w: f32[16, 16] = gguf.load(path, "o.w")
+    m.o.w = o_w
+    let o_m: f32[16, 16] = gguf.load(path, "o.m")
+    m.o.m = o_m
+    let o_v: f32[16, 16] = gguf.load(path, "o.v")
+    m.o.v = o_v
+    let g_w: f32[16, 32] = gguf.load(path, "g.w")
+    m.g.w = g_w
+    let g_m: f32[16, 32] = gguf.load(path, "g.m")
+    m.g.m = g_m
+    let g_v: f32[16, 32] = gguf.load(path, "g.v")
+    m.g.v = g_v
+    let u_w: f32[16, 32] = gguf.load(path, "u.w")
+    m.u.w = u_w
+    let u_m: f32[16, 32] = gguf.load(path, "u.m")
+    m.u.m = u_m
+    let u_v: f32[16, 32] = gguf.load(path, "u.v")
+    m.u.v = u_v
+    let d_w: f32[32, 16] = gguf.load(path, "d.w")
+    m.d.w = d_w
+    let d_m: f32[32, 16] = gguf.load(path, "d.m")
+    m.d.m = d_m
+    let d_v: f32[32, 16] = gguf.load(path, "d.v")
+    m.d.v = d_v
+    return m
+}
+
+fn export_model(path: str, m: Model, tok_digest: str) {
+    gguf.save(path, "tok_emb", m.tok_emb.w, "f32")
+    gguf.save(path, "pos_emb", m.pos_emb.w, "f32")
+    gguf.save(path, "ln1", m.ln1.w, "f32")
+    gguf.save(path, "ln2", m.ln2.w, "f32")
+    gguf.save(path, "lnf", m.lnf.w, "f32")
+    gguf.save(path, "q", m.q.w, "f32")
+    gguf.save(path, "k", m.k.w, "f32")
+    gguf.save(path, "v", m.v.w, "f32")
+    gguf.save(path, "o", m.o.w, "f32")
+    gguf.save(path, "g", m.g.w, "f32")
+    gguf.save(path, "u", m.u.w, "f32")
+    gguf.save(path, "d", m.d.w, "f32")
+    gguf.set_meta(path, "mora.arch", "mora-text-v1")
+    gguf.set_meta(path, "mora.vocab", "258")
+    gguf.set_meta(path, "mora.ctx", "16")
+    gguf.set_meta(path, "mora.tok", "utf8-byte-v1")
+    gguf.set_meta(path, "mora.fixture", tok_digest)
+}
+
+fn load_export(path: str) -> Model {
+    if gguf.meta(path, "mora.arch") != "mora-text-v1" {
+        print("error: arch mismatch")
+    }
+    if gguf.meta(path, "mora.vocab") != "258" {
+        print("error: vocab mismatch")
+    }
+    if gguf.meta(path, "mora.ctx") != "16" {
+        print("error: ctx mismatch")
+    }
+    if gguf.meta(path, "mora.tok") != "utf8-byte-v1" {
+        print("error: tokenizer mismatch")
+    }
+    var m = init_model()
+    let tok: f32[258, 16] = gguf.load(path, "tok_emb")
+    m.tok_emb.w = tok
+    let pos: f32[16, 16] = gguf.load(path, "pos_emb")
+    m.pos_emb.w = pos
+    let wln1: f32[16] = gguf.load(path, "ln1")
+    m.ln1.w = wln1
+    let wln2: f32[16] = gguf.load(path, "ln2")
+    m.ln2.w = wln2
+    let wlnf: f32[16] = gguf.load(path, "lnf")
+    m.lnf.w = wlnf
+    let wq: f32[16, 16] = gguf.load(path, "q")
+    m.q.w = wq
+    let wk: f32[16, 16] = gguf.load(path, "k")
+    m.k.w = wk
+    let wv: f32[16, 16] = gguf.load(path, "v")
+    m.v.w = wv
+    let wo: f32[16, 16] = gguf.load(path, "o")
+    m.o.w = wo
+    let wg: f32[16, 32] = gguf.load(path, "g")
+    m.g.w = wg
+    let wu: f32[16, 32] = gguf.load(path, "u")
+    m.u.w = wu
+    let wd: f32[32, 16] = gguf.load(path, "d")
+    m.d.w = wd
+    return m
+}
+
+fn report_gen(m: Model, prompt: str) {
+    var pids: list[i64] = []
+    var i = 0
+    while i < prompt.len() {
+        pids.push(str.byte_at(prompt, i))
+        i = i + 1
+    }
+    let out = generate(m, prompt, 8)
+    print("prompt_ids=" + ids_str(pids))
+    print("output_ids=" + ids_str(out))
+    print("completion=" + ids_text(out))
+}
+
+fn main() {
+    let mode = env.get_or("MORA_TEXT_MODE", "full")
+    let fixture = env.get_or("MORA_TEXT_FIXTURE", "fixture.txt")
+    let ckpt_path = env.get_or("MORA_TEXT_CKPT", "text-ckpt.gguf")
+    let model_path = env.get_or("MORA_TEXT_MODEL", "text-model.gguf")
+    let prompt = env.get_or("MORA_TEXT_PROMPT", "Mora ")
+    let cfg = default_adamw_config(0.01)
+    let text = fs.read(fixture)
+    let digest = crypto.sha256(text)
+    print("fixture_sha256=" + digest)
+    let n = text.len()
+    var step = 0
+    var m = init_model()
+    if mode == "resume" {
+        if gguf.meta(ckpt_path, "mora.fixture") != digest {
+            print("error: fixture mismatch")
+            return
+        }
+        m = load_ckpt(ckpt_path)
+        step = 20
+    }
+    if mode == "gen" {
+        m = load_export(model_path)
+        report_gen(m, prompt)
+        return
+    }
+    var target = 20
+    if mode == "full" || mode == "resume" {
+        target = 45
+    }
+    var win = step
+    while step < target {
+        let start = (win * 17) % (n - 90)
+        let ids = window_ids(text, start, 16)
+        let tgt = window_ids(text, start + 1, 16)
+        let r = train_step(m, ids, tgt, cfg, step + 1)
+        m = r.model
+        print("step=" + str(step + 1) + " loss=" + str(r.loss))
+        step = step + 1
+        win = win + 1
+    }
+    let v1 = eval_loss(m, text, n - 70)
+    let v2 = eval_loss(m, text, n - 53)
+    let v3 = eval_loss(m, text, n - 36)
+    print("held_out=" + str((v1 + v2 + v3) / 3.0))
+    save_ckpt(ckpt_path, m, step, digest)
+    export_model(model_path, m, digest)
+    print("saved step=" + str(step))
+    report_gen(m, prompt)
+}
