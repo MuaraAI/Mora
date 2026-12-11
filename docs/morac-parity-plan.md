@@ -172,6 +172,13 @@ Acceptance gates:
   tolerances (`docs/ai-training-benchmark-spike.md`), and the full raw-text
   gate (train → resume → export → fresh-process generate) produces
   identical `prompt_ids`/`output_ids`/`completion` lines.
+  _(Landed 2026-12-11: fixtures in `examples/compare/training/` run on
+  Stage-1 and Stage-2 morac. Smoke losses match Rust native exactly at
+  printed precision; cross-backend checkpoint max abs diff `2.94e-6` with
+  zero tolerance violations; 3+3 resume is byte-identical per backend.
+  Raw-text 20+25 resume equals the 45-step run (held-out loss, ids,
+  completion, artifact bytes); fresh-process `gen` reproduces the
+  pre-export lines. Evidence table in the spike doc.)_
 - **G-A2.** `tests/morac_parity.rs` Tier A probes all pass in CI.
 - **G-A3.** Fixed-point bootstrap stays green after every item
   (`stage2.c == stage3.c`; Stage 3 CI jobs on Ubuntu and macOS).
