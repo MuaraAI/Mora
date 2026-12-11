@@ -1421,44 +1421,47 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             if args.len() != 2 {
                 return Err("json.parse expects 2 arguments (json_str, TargetType)")
             }
-            let raw = match args[0] {
-                Expr::StrLit(s) => s
-                _ => {
-                    return Err("error[E0501]: Stage 2a morac only supports string literal json.parse(..., f32[...])")
-                }
+            let st = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if st != MType::TStr {
+                return Err("json.parse first argument must be str, found " + c_mtype_str(st))
             }
             match args[1] {
                 Expr::TypeArg(ta) => {
-                    return match ta {
-                        TypeAnn::TTensor(das) => {
-                            let res_t = c_resolve_type_ctx(TypeAnn::TTensor(das), "body", ctx.schemas, ctx.enums, ctx.sig_syms, ctx.runtime_syms)?
-                            let parsed = sh_parse_json_tensor_lit(raw)?
-                            return match res_t.ty {
-                                MType::TTensor(dims) => {
-                                    if parsed.dims.len() != dims.len() {
-                                        return Err("error[E0402]: json.parse tensor rank mismatch: expected " + str(dims.len()) + ", found " + str(parsed.dims.len()))
-                                    }
-                                    for i in 0..dims.len() {
-                                        match dims[i] {
-                                            Dim::Lit(expected_d) => {
-                                                if parsed.dims[i] != expected_d {
-                                                    return Err("error[E0402]: json.parse tensor dim mismatch on axis " + str(i) + ": expected " + str(expected_d) + ", found " + str(parsed.dims[i]))
-                                                }
-                                            }
-                                            _ => {}
-                                        }
-                                    }
-                                    return Ok(res_t.ty)
-                                }
-                                _ => Err("internal error resolving tensor type")
+                    let res_t = c_resolve_type_ctx(ta, "body", ctx.schemas, ctx.enums, ctx.sig_syms, ctx.runtime_syms)?
+                    return match res_t.ty {
+                        MType::TI64 => Ok(MType::TI64)
+                        MType::TF32 => Ok(MType::TF32)
+                        MType::TBool => Ok(MType::TBool)
+                        MType::TStr => Ok(MType::TStr)
+                        MType::TTensor(dims) => {
+                            if dims.len() > 2 {
+                                return Err("error[E0501]: Stage 2a morac supports json.parse tensor rank <= 2, found rank " + str(dims.len()))
                             }
+                            return Ok(MType::TTensor(dims))
                         }
-                        _ => Err("error[E0501]: Stage 2a morac only supports json.parse(..., f32[...])")
+                        _ => {
+                            return Err("error[E0501]: morac json.parse supports i64/f32/bool/str/tensor only")
+                        }
                     }
                 }
                 _ => {
-                    return Err("json.parse second argument must be a type annotation (e.g. f32[4, 2])")
+                    return Err("json.parse second argument must be a type annotation (e.g. i64 or f32[4, 2])")
                 }
+            }
+        }
+        if method == "stringify" {
+            if args.len() != 1 {
+                return Err("json.stringify expects 1 argument")
+            }
+            let no_exp: Option[MType] = None
+            let t = c_check_expr(ctx, args[0], no_exp)?
+            return match t {
+                MType::TI64 => Ok(MType::TStr)
+                MType::TF32 => Ok(MType::TStr)
+                MType::TBool => Ok(MType::TStr)
+                MType::TStr => Ok(MType::TStr)
+                MType::TTensor(_) => Ok(MType::TStr)
+                _ => Err("error[E0501]: morac json.stringify supports i64/f32/bool/str/tensor only")
             }
         }
         return Err("unknown json." + method + "()")

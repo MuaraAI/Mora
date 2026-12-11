@@ -31,8 +31,10 @@ Passing today (build + run under morac):
   push/index/`len`, map literal/index/set.
 - `fs.write`, `fs.read`, `fs.rename` (registry + run); `crypto.sha256` over
   `Bytes` returns the same hex as Rust `crypto.sha256` over `str`.
-- `json.parse` with a string-literal tensor annotation; `Bytes` `len`,
-  index, `slice`, `to_str`, and `+` concatenation pass the checker.
+- `json.parse` for dynamic `str` input with `i64`/`f32`/`bool`/`str` or
+  rank≤2 tensor annotations (runtime dim checks); `json.stringify` for
+  scalars and tensors; `Bytes` `len`, index, `slice`, `to_str`, and `+`
+  concatenation pass the checker.
 
 Failing today (exact morac errors):
 
@@ -41,8 +43,6 @@ Failing today (exact morac errors):
 | `math.sqrt` (via `packages/optim`) | `unknown namespace 'math'` | Tier A gate blocker #1 |
 | `time.now_ms` | `unknown namespace 'time'` | spike timing/checkpoints |
 | `fs.mmap`, `fs.file_size` | `unknown fs.mmap()` / `unknown fs.file_size()` | dataset loading |
-| `json.parse(expr, i64)` | `error[E0501]: Stage 2a morac only supports string literal json.parse(..., f32[...])` | spike config (`SPIKE_BATCH`) |
-| `json.stringify` | `unknown json.stringify()` | text tokenizer metadata, prints |
 | `gguf.save`, `gguf.set_meta` | `unknown gguf.save()` (registry has only `meta`/`tensors`/`load`) | checkpoint export + resume metadata |
 | `crypto.keccak256` | `unknown crypto.keccak256()` | dataset fingerprint |
 | `crypto.sha256` contract | morac wants `Bytes`, Rust wants `str` | divergence to align |
@@ -104,6 +104,14 @@ flipping from expected-fail to pass in the same change.
    and scalar annotations (`i64`, `f32`, `f64`, `bool`, `str`) in addition
    to literal tensor annotations. **`json.stringify`** for the shapes the
    spike uses (scalars, strings, tensors, tokenizer metadata).
+   _(Landed 2026-12-11: `json.parse` accepts any `str` expression with
+   `i64`/`f32`/`bool`/`str`/rank≤2 tensor annotations; the runtime cursor
+   parser (`compiler/src/runtime_json_c.mr`) ports Rust's string/number/bool
+   readers, tensor dim validation, and trailing-garbage rejection.
+   `json.stringify` covers `i64`/`f32`/`bool`/`str`/tensor; list/map/schema
+   serialisation stays 0.6.9. Scalar type annotations (`i64`, `bool`, `str`,
+   bare `f32`) are now parsed as type args; `f64` stays out — morac has no
+   f64 value type. Probes flipped to must-pass.)_
 5. **`gguf.save` + `gguf.set_meta`.** Writer side next to the existing
    reader (`load`/`meta`/`tensors`). Checkpoint+resume under morac is the
    proof, not just compilation.

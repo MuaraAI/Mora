@@ -1,3 +1,4 @@
+import "./runtime_json_c.mr"
 fn emit_tensor_runtime_c(uses_autograd: bool) -> str {
     var out: list[str] = []
     out.push("#include <math.h>")
@@ -58,6 +59,7 @@ fn emit_tensor_runtime_c(uses_autograd: bool) -> str {
     out.push("static McTensor mc_tensor_from_const(McArena *a, size_t rank, const int64_t *dims, size_t len, const float *src_data) {")
     out.push("    McTensor t = mc_tensor_alloc(a, rank, dims); if (len > 0 && src_data) memcpy(t.data, src_data, len * sizeof(float)); return t;")
     out.push("}")
+    out.push(emit_json_tensor_runtime_c())
     out.push("")
     out.push("static void mc_vec_fma_scalar(float * MC_RESTRICT dst, const float * MC_RESTRICT src, float alpha, size_t n) {")
     out.push("    size_t j = 0;")

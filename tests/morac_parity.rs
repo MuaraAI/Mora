@@ -151,6 +151,44 @@ const PROBES: &[Probe] = &[
 "#,
         expect: Expect::Pass("fs_file_size_ok"),
     },
+    Probe {
+        name: "json_parse_scalars",
+        source: r#"fn main() {
+    let raw = "3" + "7"
+    assert_eq(json.parse(raw, i64), 37)
+    assert_eq(json.parse("2.5", f32), 2.5)
+    assert_eq(json.parse("true", bool), true)
+    assert_eq(json.parse("\"hi\"", str), "hi")
+    print("json_scalars_ok")
+}
+"#,
+        expect: Expect::Pass("json_scalars_ok"),
+    },
+    Probe {
+        name: "json_parse_tensor_dynamic",
+        source: r#"fn main() {
+    let raw = "[[1.0, 2.0]]" + ""
+    let t = json.parse(raw, f32[1, 2])
+    assert_eq(t, json.parse("[[1.0, 2.0]]", f32[1, 2]))
+    assert_eq(t.shape, [1, 2])
+    print("json_tensor_ok")
+}
+"#,
+        expect: Expect::Pass("json_tensor_ok"),
+    },
+    Probe {
+        name: "json_stringify",
+        source: r#"fn main() {
+    assert_eq(json.stringify(42), "42")
+    assert_eq(json.stringify(true), "true")
+    assert_eq(json.stringify("a\"b"), "\"a\\\"b\"")
+    let t = json.parse("[[1.0, 2.0]]", f32[1, 2])
+    assert_eq(json.stringify(t), "[[1,2]]")
+    print("json_stringify_ok")
+}
+"#,
+        expect: Expect::Pass("json_stringify_ok"),
+    },
     // ---- Tier A baseline-unsupported (flip one by one as ports land) -----
     Probe {
         name: "time_now_ms",
@@ -159,23 +197,6 @@ const PROBES: &[Probe] = &[
 }
 "#,
         expect: Expect::Unsupported("unknown namespace 'time'"),
-    },
-    Probe {
-        name: "json_parse_scalar",
-        source: r#"fn main() {
-    let n = json.parse("42", i64)
-    print(n)
-}
-"#,
-        expect: Expect::Unsupported("json.parse"),
-    },
-    Probe {
-        name: "json_stringify",
-        source: r#"fn main() {
-    print(json.stringify(42))
-}
-"#,
-        expect: Expect::Unsupported("unknown json.stringify()"),
     },
     Probe {
         name: "gguf_save",

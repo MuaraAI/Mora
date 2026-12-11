@@ -1,4 +1,5 @@
 import "./runtime_win_proc.mr"
+import "./runtime_json_c.mr"
 fn emit_runtime_c() -> str {
     var out: list[str] = []
     out.push("#define _DEFAULT_SOURCE")
@@ -348,6 +349,7 @@ fn emit_runtime_c() -> str {
     out.push("    size_t len = en - st; char *b = (char *)mc_alloc(a, len + 1u);")
     out.push("    if (len > 0) memcpy(b, ts + st, len); b[len] = '\\0'; return b;")
     out.push("}")
+    out.push(emit_json_runtime_c())
     out.push("static const char *mc_str_replace(McArena *a, const char *t, const char *from, const char *to) {")
     out.push("    const char *ts = t ? t : \"\"; const char *fs = from ? from : \"\"; const char *tos = to ? to : \"\";")
     out.push("    size_t lf = strlen(fs), lto = strlen(tos); McStrBuf sb; mc_sb_init(&sb);")

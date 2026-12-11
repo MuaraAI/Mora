@@ -628,6 +628,10 @@ fn p_parse_prefix(filename: str, tokens: list[Token], start: i64, allow_struct_l
             let ty_res = p_parse_type_ann(filename, tokens, pos)?
             return Ok(ParseExprRes { expr: Expr::TypeArg(ty_res.ty), pos: ty_res.pos })
         }
+        if (name == "i64" || name == "f32" || name == "bool" || name == "str") && (p_tok(tokens, pos + 1).kind == TokKind::Comma || p_tok(tokens, pos + 1).kind == TokKind::RParen) {
+            let ty_res = p_parse_type_ann(filename, tokens, pos)?
+            return Ok(ParseExprRes { expr: Expr::TypeArg(ty_res.ty), pos: ty_res.pos })
+        }
         pos = pos + 1
         if p_tok(tokens, pos).kind == TokKind::LBracket {
             let rb = p_scan_matching_rbracket(tokens, pos)

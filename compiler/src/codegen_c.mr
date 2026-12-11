@@ -756,37 +756,105 @@ fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, 
     var cur_lp = nlp
 
     if ns == "json" && method == "parse" {
-        let raw = match args[0] {
-            Expr::StrLit(s) => s
-            _ => {
-                return Err("codegen json.parse requires string literal")
-            }
+        if args.len() != 2 {
+            return Err("json.parse expects 2 arguments (json_str, TargetType)")
+        }
+        let ar = cg_emit_expr(ctx, args[0], Some(MType::TStr), nt, nv, nl, nlp)?
+        for s in ar.stmts {
+            stmts.push(s)
+        }
+        for t in ar.types {
+            types.push(t)
         }
         return match args[1] {
             Expr::TypeArg(ta) => {
-                return match ta {
-                    TypeAnn::TTensor(_) => {
-                        let resolved_t = c_resolve_type(ta, ctx.schemas, ctx.enums)?
-                        let parsed = sh_parse_json_tensor_lit(raw)?
-                        let dst = "_t" + str(cur_t)
-                        let dname = "_jd_" + str(cur_t)
-                        let vname = "_jv_" + str(cur_t)
-                        cur_t = cur_t + 1
-                        var dlits: list[str] = []
-                        for dv in parsed.dims {
-                            dlits.push(str(dv) + "LL")
-                        }
-                        stmts.push("    static const int64_t " + dname + "[" + str(parsed.dims.len()) + "] = { " + str.join(dlits, ", ") + " };")
-                        stmts.push("    static const float " + vname + "[" + str(parsed.values.len()) + "] = { " + str.join(parsed.values, ", ") + " };")
-                        let call_s = "mc_tensor_from_const(&g_mc_arena, " + str(parsed.dims.len()) + "u, " + dname + ", " + str(parsed.values.len()) + "u, " + vname + ")"
-                        stmts.push("    " + cg_c_type(resolved_t, ctx.use_autograd) + " " + dst + " = " + cg_wrap_t(call_s, ctx.use_autograd) + ";")
-                        return Ok(cg_expr_res(dst, resolved_t, cur_t, cur_v, cur_l, cur_lp, stmts, types))
+                let resolved_t = c_resolve_type(ta, ctx.schemas, ctx.enums)?
+                let cur = "_jc" + str(ar.next_tmp)
+                let dst = "_t" + str(ar.next_tmp)
+                stmts.push("    McJsonCur " + cur + " = { " + ar.c_expr + " ? " + ar.c_expr + " : \"\" };")
+                match resolved_t {
+                    MType::TI64 => {
+                        stmts.push("    int64_t " + dst + " = mc_json_parse_i64(&" + cur + ");")
                     }
-                    _ => Err("codegen unsupported json.parse target")
+                    MType::TF32 => {
+                        if ctx.use_autograd {
+                            stmts.push("    float " + dst + "_f = mc_json_parse_f32(&" + cur + ");")
+                            stmts.push("    McAgFloat " + dst + " = mc_ag_float(" + dst + "_f);")
+                        } else {
+                            stmts.push("    float " + dst + " = mc_json_parse_f32(&" + cur + ");")
+                        }
+                    }
+                    MType::TBool => {
+                        stmts.push("    bool " + dst + " = mc_json_parse_bool(&" + cur + ");")
+                    }
+                    MType::TStr => {
+                        stmts.push("    const char *" + dst + " = mc_json_parse_str(&" + cur + ", &g_mc_arena);")
+                    }
+                    MType::TTensor(dims) => {
+                        var exps: list[str] = []
+                        for d in dims {
+                            match d {
+                                Dim::Lit(v) => exps.push(str(v) + "LL")
+                                _ => exps.push("-1LL")
+                            }
+                        }
+                        if dims.len() == 1 {
+                            stmts.push("    McTensor " + dst + "_t = mc_json_parse_tensor_1d(&" + cur + ", &g_mc_arena, " + exps[0] + ");")
+                        } else if dims.len() == 2 {
+                            stmts.push("    McTensor " + dst + "_t = mc_json_parse_tensor_2d(&" + cur + ", &g_mc_arena, " + exps[0] + ", " + exps[1] + ");")
+                        } else {
+                            return Err("codegen json.parse tensor rank must be 1 or 2")
+                        }
+                        stmts.push("    " + cg_c_type(resolved_t, ctx.use_autograd) + " " + dst + " = " + cg_wrap_t(dst + "_t", ctx.use_autograd) + ";")
+                    }
+                    _ => {
+                        return Err("codegen unsupported json.parse target")
+                    }
                 }
+                stmts.push("    mc_json_expect_end(&" + cur + ");")
+                return Ok(cg_expr_res(dst, resolved_t, ar.next_tmp + 1, ar.next_var, ar.next_lbl, ar.next_loop, stmts, types))
             }
             _ => Err("codegen json.parse requires type arg")
         }
+    }
+
+    if ns == "json" && method == "stringify" {
+        if args.len() != 1 {
+            return Err("json.stringify expects 1 argument")
+        }
+        let no_exp: Option[MType] = None
+        let ar = cg_emit_expr(ctx, args[0], no_exp, nt, nv, nl, nlp)?
+        for s in ar.stmts {
+            stmts.push(s)
+        }
+        for t in ar.types {
+            types.push(t)
+        }
+        let dst = "_t" + str(ar.next_tmp)
+        let sb = "_jsb" + str(ar.next_tmp)
+        var call_s = ""
+        match ar.ty {
+            MType::TI64 => {
+                call_s = "mc_json_write_i64(&" + sb + ", " + ar.c_expr + ")"
+            }
+            MType::TF32 => {
+                call_s = "mc_json_write_f32(&" + sb + ", " + cg_unwrap_f(ar.c_expr, ctx.use_autograd) + ")"
+            }
+            MType::TBool => {
+                call_s = "mc_json_write_bool(&" + sb + ", " + ar.c_expr + ")"
+            }
+            MType::TStr => {
+                call_s = "mc_json_write_str(&" + sb + ", " + ar.c_expr + ")"
+            }
+            MType::TTensor(_) => {
+                call_s = "mc_json_write_tensor(&" + sb + ", " + cg_unwrap_t(ar.c_expr, ctx.use_autograd) + ")"
+            }
+            _ => {
+                return Err("codegen unsupported json.stringify value")
+            }
+        }
+        stmts.push("    const char *" + dst + "; { McStrBuf " + sb + "; mc_sb_init(&" + sb + "); " + call_s + "; " + dst + " = mc_sb_finish(&g_mc_arena, &" + sb + "); }")
+        return Ok(cg_expr_res(dst, MType::TStr, ar.next_tmp + 1, ar.next_var, ar.next_lbl, ar.next_loop, stmts, types))
     }
 
     var c_args: list[str] = []
