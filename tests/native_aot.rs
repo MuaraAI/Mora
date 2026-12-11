@@ -363,6 +363,9 @@ fn p2_3_native_assert_and_fixed_width_bytes_match_interpreter() {
     assert_eq("mora", "mora")
     assert_eq(true, true)
     assert_eq(1.5, 1.5)
+    assert_eq(f64(2.5), f64(2.5))
+    assert_eq(ones(2, 2), ones(2, 2))
+    assert_eq(zeros(3), zeros(3))
     assert_near(1.0001, 1.0, 0.001)
     print("native_path_ok")
 }
@@ -378,7 +381,8 @@ fn p2_3_native_assert_and_fixed_width_bytes_match_interpreter() {
     );
     assert_eq!(String::from_utf8_lossy(&interp.stdout), "native_path_ok\n");
 
-    // BytesOp remains unsupported in the synchronous tensor VM (E0501).
+    // bytes.from_list/to_list/get still need list/Option values the VM lacks (E0501);
+    // the BytesOp subset without them runs on the VM (see bytes_vm program below).
     let vm = Command::new(mora_bin())
         .args(["run", prog.to_str().unwrap(), "--vm"])
         .output()
@@ -422,6 +426,9 @@ fn p2_3_native_assert_and_fixed_width_bytes_match_interpreter() {
     assert(1 == 1, "satu sama dengan satu")
     assert_eq(42, 42)
     assert_eq("mora", "mora")
+    assert_eq(f64(2.5), f64(2.5))
+    assert_eq(ones(2, 2), ones(2, 2))
+    assert_eq(zeros(3), zeros(3))
     assert_near(2.0001, 2.0, 0.001)
     print("assert_vm_ok")
 }
@@ -438,6 +445,79 @@ fn p2_3_native_assert_and_fixed_width_bytes_match_interpreter() {
         String::from_utf8_lossy(&vm_ok.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&vm_ok.stdout), "assert_vm_ok\n");
+
+    // BytesOp subset (no list/Option operands) runs on the VM with interpreter parity.
+    let bytes_prog = dir.file("bytes_vm.mr");
+    fs::write(
+        &bytes_prog,
+        r#"fn main() {
+    let data = bytes.from_str("mora")
+    assert(data.len() == 4)
+    assert(data[0] == 109)
+    assert(data[1] == 111)
+    assert_eq(data.slice(1, 3).to_str(), "or")
+    assert_eq((data + bytes.from_str("!")).to_str(), "mora!")
+    assert_eq(data.concat(bytes.from_str("?")).to_str(), "mora?")
+    assert_eq(bytes.from_str("hi").to_hex(), "6869")
+    assert_eq(bytes.from_hex("6869").to_str(), "hi")
+    assert_eq(bytes.from_str("hi").to_base64(), "aGk=")
+    assert_eq(bytes.from_str("h").to_base64(), "aA==")
+    assert_eq(bytes.from_str(">>>").to_base64url(), "Pj4-")
+    assert_eq(bytes.from_base64("aGk=").to_str(), "hi")
+    assert_eq(bytes.from_base64url("aGk").to_str(), "hi")
+    assert_eq(bytes.alloc(3).len(), 3)
+    assert_eq(bytes.read_u16_le(bytes.write_u16_le(513), 0), 513)
+    assert_eq(bytes.read_u32_be(bytes.write_u32_be(513), 0), 513)
+    assert_eq(bytes.read_u64_le(bytes.write_u64_le(4), 0), 4)
+    assert_eq(bytes.read_u64_be(bytes.write_u64_be(-1), 0), -1)
+    assert_eq(bytes.read_varint(bytes.write_varint(-12345), 0), -12345)
+    assert_eq(bytes.read_varlong(bytes.write_varlong(9876543210), 0), 9876543210)
+    assert_eq(data.slice(0, 2), bytes.from_str("mo"))
+    print("bytes_vm_ok")
+}
+"#,
+    )
+    .unwrap();
+    let bytes_interp = Command::new(mora_bin()).arg("run").arg(&bytes_prog).output().unwrap();
+    assert!(
+        bytes_interp.status.success(),
+        "interp bytes_vm failed: {}",
+        String::from_utf8_lossy(&bytes_interp.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&bytes_interp.stdout), "bytes_vm_ok\n");
+    let bytes_vm = Command::new(mora_bin())
+        .args(["run", bytes_prog.to_str().unwrap(), "--vm"])
+        .output()
+        .unwrap();
+    assert!(
+        bytes_vm.status.success(),
+        "vm bytes_vm failed: {}",
+        String::from_utf8_lossy(&bytes_vm.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&bytes_vm.stdout), "bytes_vm_ok\n");
+    let bytes_nat_bin = exe_file(&dir, "bytes_vm_bin");
+    let bytes_bld = Command::new(mora_bin())
+        .args([
+            "build",
+            bytes_prog.to_str().unwrap(),
+            "-o",
+            bytes_nat_bin.to_str().unwrap(),
+            "--native",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        bytes_bld.status.success(),
+        "native bytes_vm build failed: {}",
+        String::from_utf8_lossy(&bytes_bld.stderr)
+    );
+    let bytes_nat = Command::new(&bytes_nat_bin).output().unwrap();
+    assert!(
+        bytes_nat.status.success(),
+        "native bytes_vm run failed: {}",
+        String::from_utf8_lossy(&bytes_nat.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&bytes_nat.stdout), "bytes_vm_ok\n");
 
     // A failing assert must exit nonzero with E0408 in native code.
     let fail_prog = dir.file("assert_fail.mr");
@@ -466,6 +546,34 @@ fn p2_3_native_assert_and_fixed_width_bytes_match_interpreter() {
     assert!(!failed.status.success(), "expected failing assert to exit nonzero");
     assert!(stderr.contains("E0408"), "expected E0408, got: {}", stderr);
     assert!(stderr.contains("boom gagal"), "expected assert message, got: {}", stderr);
+
+    // Unequal tensors must fail assert_eq with E0408 in native code.
+    let tensor_fail_prog = dir.file("assert_tensor_fail.mr");
+    fs::write(
+        &tensor_fail_prog,
+        r#"fn main() {
+    assert_eq(ones(2, 2), zeros(2, 2))
+}
+"#,
+    )
+    .unwrap();
+    let tensor_fail_bin = exe_file(&dir, "assert_tensor_fail_bin");
+    let bld = Command::new(mora_bin())
+        .args([
+            "build",
+            tensor_fail_prog.to_str().unwrap(),
+            "-o",
+            tensor_fail_bin.to_str().unwrap(),
+            "--native",
+        ])
+        .output()
+        .unwrap();
+    assert!(bld.status.success());
+    let failed = Command::new(&tensor_fail_bin).output().unwrap();
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(!failed.status.success(), "expected failing tensor assert_eq to exit nonzero");
+    assert!(stderr.contains("E0408"), "expected E0408, got: {}", stderr);
+    assert!(stderr.contains("assert_eq gagal untuk Tensor"), "expected tensor message, got: {}", stderr);
 }
 
 #[test]
