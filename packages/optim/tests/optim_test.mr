@@ -43,3 +43,19 @@ test "adamw_update_weight converges on simple quadratic objective" {
     }
     assert(mean(w) < 0.5)
 }
+
+test "tensor_sqrt is accurate at zero, tiny, and large scales" {
+    assert_near(sum(tensor_sqrt(zeros(1, 1))), 0.0, 0.000000001)
+    assert_near(sum(tensor_sqrt(ones(1, 1) * 1e-8)), 0.0001, 0.000001)
+    assert_near(sum(tensor_sqrt(ones(1, 1) * 1e12)), 1000000.0, 1.0)
+}
+
+test "adamw_update_weight handles a small gradient" {
+    let cfg = default_adamw_config(0.001)
+    let w = ones(1, 1)
+    let g = ones(1, 1) * 0.001
+    let m = adamw_next_m(zeros(1, 1), g, cfg.beta1)
+    let v = adamw_next_v(zeros(1, 1), g, cfg.beta2)
+    let updated = adamw_update_weight(w, m, v, cfg, 1)
+    assert_near(sum(updated), 0.99899, 0.00001)
+}
