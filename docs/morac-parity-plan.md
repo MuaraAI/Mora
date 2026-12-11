@@ -45,22 +45,23 @@ Passing today (build + run under morac):
   `from_base64`/`from_base64url`, `to_base64`/`to_base64url`, `.concat()`,
   `.to_list()`; output matches Rust byte-for-byte.
 - `time.now_ms` (wall clock, epoch ms) matching the Rust native contract.
+- `http.get` / `http.post` over HTTP/1.1 with redirects, chunked responses,
+  64 MB cap, 30 s timeout, and HTTPS via runtime `dlopen` of libssl
+  (POSIX; Windows builds stub the client with an explicit error).
 
 Failing today (exact morac errors):
 
 | Surface | morac error | Needed by |
 |---|---|---|
-| `math.sqrt` (via `packages/optim`) | `unknown namespace 'math'` | Tier A gate blocker #1 |
-| `fs.mmap`, `fs.file_size` | `unknown fs.mmap()` / `unknown fs.file_size()` | dataset loading |
 | `spawn worker(ch)` statement form | parser: `expected newline or '}' after statement` | concurrency (Tier C) |
 | `chan[i64]` annotation with `chan.new` | `unknown generic schema 'chan'` | concurrency (Tier C) |
 | `f64(x)` conversion | `undefined function 'f64'` | Tier A surface check |
-| `http.*` | `unknown namespace 'http'` | Tier C |
 
 Namespaces with no morac checker registry at all (static inspection of
-`compiler/src/checker.mr`): `math`, `time`, `http`, `regex`, `tok`, `net`,
-`db`, `term`, `pty`, `llm`/`ai`, `mcp`, `archive`, `ffi`. Registered:
-`bytes`, `str`, `fs`, `crypto`, `os`, `proc`, `env`, `gguf`, `json`, `path`.
+`compiler/src/checker.mr`): `regex`, `tok`, `net`, `db`, `term`, `pty`,
+`llm`/`ai`, `mcp`, `archive`, `ffi`. Registered: `bytes`, `str`, `fs`,
+`crypto`, `os`, `proc`, `env`, `gguf`, `json`, `path`, `math`, `time`,
+`http`.
 
 Reverse divergences to record in the matrix (present in morac, absent or
 different in Rust): `bytes.read_f32_le/be`, `bytes.write_f32_le/be`,
@@ -156,6 +157,13 @@ flipping from expected-fail to pass in the same change.
    providers and gateways. HTTP server and websocket stay in Tier C.
    Rationale: provider/gateway access is core surface for agent programs,
    not an edge namespace.
+   _(Landed 2026-12-11: `runtime_http_c.mr` implements the client side only —
+   GET/POST text with Rust's status/error contract, up-to-8 redirects,
+   chunked + Content-Length bodies, JSON content-type auto-detection on POST,
+   and HTTPS through the same runtime `dlopen` libssl shim Rust uses (SNI +
+   hostname verification, 30 s deadline). Verified against a local server
+   (200/chunked/302/404/echo) and `https://example.com`. Windows builds emit
+   a stub that fails with an explicit error; server/websocket stay Tier C.)_
 
 Acceptance gates:
 
