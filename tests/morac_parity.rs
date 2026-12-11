@@ -107,14 +107,29 @@ const PROBES: &[Probe] = &[
 "#,
         expect: Expect::Pass("json_tensor_ok"),
     },
-    // ---- Tier A baseline-unsupported (flip one by one as ports land) -----
     Probe {
-        name: "math_sqrt",
+        name: "math_subset",
         source: r#"fn main() {
-    print(math.sqrt(2.0))
+    assert_eq(math.sqrt(16.0), 4.0)
+    assert_eq(math.abs(-2.5), 2.5)
+    assert_eq(math.pow(2.0, 3.0), 8.0)
+    assert_eq(math.clamp(5.0, 0.0, 3.0), 3.0)
+    print("math_ok")
 }
 "#,
-        expect: Expect::Unsupported("unknown namespace 'math'"),
+        expect: Expect::Pass("math_ok"),
+    },
+    // ---- Tier A baseline-unsupported (flip one by one as ports land) -----
+    Probe {
+        name: "tensor_concat_builtin",
+        // Discovered 2026-12-11 while verifying the math port: the spike
+        // fails next at the concat() tensor builtin, before fs/json/gguf.
+        source: r#"fn main() {
+    assert_eq(concat(ones(1, 2), ones(1, 2), 0), ones(2, 2))
+    print("concat_ok")
+}
+"#,
+        expect: Expect::Unsupported("undefined function 'concat'"),
     },
     Probe {
         name: "time_now_ms",
@@ -239,6 +254,7 @@ fn main() {
 "#,
         expect: Expect::Unsupported("expected newline"),
     },
+    // Tier A (promoted 2026-12-11): http client; server/websocket stay Tier C.
     Probe {
         name: "http_get_build",
         source: r#"fn main() {
