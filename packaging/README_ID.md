@@ -13,6 +13,7 @@ Untuk tag `vX.Y.Z` (versi `X.Y.Z`):
 | Platform & Arsitektur | Nama File Aset | Jenis Paket / Installer |
 | --- | --- | --- |
 | **Linux `x86_64`** | `mora-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | Arsip untuk [`install.sh`](../install.sh) & Homebrew |
+| **Linux `x86_64` (preview morac)** | `morac-preview-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | Arsip terpisah; pilih secara manual |
 | **Linux `ARM64` (`aarch64`)** | `mora-X.Y.Z-aarch64-unknown-linux-gnu.tar.gz` | Arsip untuk [`install.sh`](../install.sh) & Homebrew |
 | **Debian / Ubuntu `amd64`** | `mora_X.Y.Z_amd64.deb` | Paket `.deb` via `dpkg -i` / `apt install` |
 | **Debian / Ubuntu `arm64`** | `mora_X.Y.Z_arm64.deb` | Paket ARM64 `.deb` via `dpkg -i` / `apt install` |
@@ -25,10 +26,32 @@ Untuk tag `vX.Y.Z` (versi `X.Y.Z`):
 | **Ekstensi Editor (`.vsix`)** | `mora-lang-X.Y.Z.vsix` | Paket VSIX untuk VS Code / Cursor / Windsurf / Antigravity / FluxCode |
 | **Checksum** | `SHA256SUMS.txt` | Hash SHA-256 yang diverifikasi otomatis oleh `install.sh` / `install.ps1` |
 
+### Coba preview native morac
+
+Kalau rilis menyertakan arsip preview, unduh arsip dan `SHA256SUMS.txt` dari
+rilis yang sama. Preview menargetkan GNU/Linux x86_64 dan membutuhkan
+compiler C host (`cc` secara default) serta linker. Preview tidak mengubah
+`mora`, installer, atau compiler native bawaan.
+Rilis hanya menyertakan preview kalau bootstrap dan smoke test lulus.
+Paket reguler tetap dirilis kalau preview gagal dibangun.
+
+```sh
+archive=morac-preview-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz
+awk -v asset="$archive" '$2 == asset' SHA256SUMS.txt | sha256sum -c - &&
+mkdir -p ./morac-preview &&
+tar --no-same-owner -xzf "$archive" -C ./morac-preview &&
+./morac-preview/morac build main.mr -o app
+```
+
+`morac build` memakai compiler native self-hosted tanpa fallback ke Rust.
+Untuk mode atau flag di luar preview, pakai perintah `mora` yang sudah ada:
+`mora build --native main.mr -o app` untuk build native lewat jalur lama.
+
 ---
 
 ## 2. Daftar File di `packaging/`
 
+- [`build-morac-preview.sh`](build-morac-preview.sh): Memverifikasi seed bootstrap dan menjalankan smoke test dari arsip yang sudah diekstrak sebelum menulis arsip rilis.
 - [`build-deb.sh`](build-deb.sh): Membangun `mora_<ver>_<amd64|arm64>.deb` memakai `dpkg-deb --build --root-owner-group`.
 - [`build-pacman-pkg.sh`](build-pacman-pkg.sh): Membangun `mora-<ver>-1-<x86_64|aarch64>.pkg.tar.zst` berisi `.PKGINFO`, `usr/bin/mora`, dan lisensi Apache-2.0 terkompresi `zstd`.
 - [`arch/PKGBUILD`](arch/PKGBUILD) & [`arch/.SRCINFO`](arch/.SRCINFO): Paket AUR `mora-bin` (`PKGBUILD` & `.SRCINFO` terverifikasi `makepkg`; `updpkgsums` memperbarui hash dari GitHub Releases).

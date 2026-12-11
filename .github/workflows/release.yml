@@ -106,6 +106,22 @@ jobs:
         with:
           ref: ${{ steps.tag.outputs.ref }}
 
+      - name: Build Linux x86_64 morac native preview
+        id: morac_preview
+        if: matrix.target == 'x86_64-unknown-linux-gnu' && hashFiles('packaging/build-morac-preview.sh') != ''
+        continue-on-error: true
+        env:
+          MORA_RELEASE_VERSION: ${{ steps.tag.outputs.ver }}
+        shell: bash
+        run: |
+          ./packaging/build-morac-preview.sh \
+            "artifacts/morac-preview-${MORA_RELEASE_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+
+      - name: Report unavailable morac preview
+        if: steps.morac_preview.outcome == 'failure'
+        shell: bash
+        run: echo "::warning::The morac native preview failed verification and will not be published with this release."
+
       - name: Ensure packaging scripts exist on dispatched historical tags
         if: github.event_name == 'workflow_dispatch'
         uses: actions/checkout@v5
