@@ -342,6 +342,133 @@ fn p2_2_bytecode_vm_matches_interpreter_and_native() {
 }
 
 #[test]
+fn p2_3_native_assert_and_fixed_width_bytes_match_interpreter() {
+    let dir = TempDirGuard::new("p2_3_assert_bytes");
+    let prog = dir.file("assert_bytes.mr");
+    fs::write(
+        &prog,
+        r#"fn main() {
+    let data = bytes.from_list([1, 0, 2, 0, 3, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0])
+    assert(bytes.read_u16_le(data, 0) == 1, "little-endian u16")
+    assert(bytes.read_u16_be(data, 0) == 256, "big-endian u16")
+    assert(bytes.read_u32_le(data, 4) == 3, "little-endian u32")
+    assert(bytes.read_u32_be(data, 4) == 50331648, "big-endian u32")
+    assert(bytes.read_u64_le(data, 8) == 4, "little-endian u64")
+    assert(bytes.read_u64_be(data, 8) == 288230376151711744, "big-endian u64")
+    let encoded = bytes.write_u16_le(513)
+    assert(bytes.read_u16_le(encoded, 0) == 513, "write/read u16")
+    assert_eq(bytes.write_u32_be(513), bytes.from_list([0, 0, 2, 1]))
+    assert_eq(bytes.write_u64_le(4), bytes.from_list([4, 0, 0, 0, 0, 0, 0, 0]))
+    assert_eq(bytes.read_u8(data, 2), 2)
+    assert_eq("mora", "mora")
+    assert_eq(true, true)
+    assert_eq(1.5, 1.5)
+    assert_near(1.0001, 1.0, 0.001)
+    print("native_path_ok")
+}
+"#,
+    )
+    .unwrap();
+
+    let interp = Command::new(mora_bin()).arg("run").arg(&prog).output().unwrap();
+    assert!(
+        interp.status.success(),
+        "interp failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), "native_path_ok\n");
+
+    // BytesOp remains unsupported in the synchronous tensor VM (E0501).
+    let vm = Command::new(mora_bin())
+        .args(["run", prog.to_str().unwrap(), "--vm"])
+        .output()
+        .unwrap();
+    assert!(!vm.status.success());
+    assert!(String::from_utf8_lossy(&vm.stderr).contains("E0501"));
+
+    let nat_bin = exe_file(&dir, "assert_bytes_bin");
+    let bld = Command::new(mora_bin())
+        .args([
+            "build",
+            prog.to_str().unwrap(),
+            "-o",
+            nat_bin.to_str().unwrap(),
+            "--native",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        bld.status.success(),
+        "native build failed: {}",
+        String::from_utf8_lossy(&bld.stderr)
+    );
+    let nat = Command::new(&nat_bin).output().unwrap();
+    assert!(
+        nat.status.success(),
+        "native run failed: {}",
+        String::from_utf8_lossy(&nat.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&nat.stdout),
+        String::from_utf8_lossy(&interp.stdout),
+        "Native vs Interpreter mismatch"
+    );
+
+    // Assert-only program (no BytesOp) must also match on the VM.
+    let assert_prog = dir.file("assert_only.mr");
+    fs::write(
+        &assert_prog,
+        r#"fn main() {
+    assert(1 == 1, "satu sama dengan satu")
+    assert_eq(42, 42)
+    assert_eq("mora", "mora")
+    assert_near(2.0001, 2.0, 0.001)
+    print("assert_vm_ok")
+}
+"#,
+    )
+    .unwrap();
+    let vm_ok = Command::new(mora_bin())
+        .args(["run", assert_prog.to_str().unwrap(), "--vm"])
+        .output()
+        .unwrap();
+    assert!(
+        vm_ok.status.success(),
+        "vm assert run failed: {}",
+        String::from_utf8_lossy(&vm_ok.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&vm_ok.stdout), "assert_vm_ok\n");
+
+    // A failing assert must exit nonzero with E0408 in native code.
+    let fail_prog = dir.file("assert_fail.mr");
+    fs::write(
+        &fail_prog,
+        r#"fn main() {
+    assert(1 == 2, "boom gagal")
+}
+"#,
+    )
+    .unwrap();
+    let fail_bin = exe_file(&dir, "assert_fail_bin");
+    let bld = Command::new(mora_bin())
+        .args([
+            "build",
+            fail_prog.to_str().unwrap(),
+            "-o",
+            fail_bin.to_str().unwrap(),
+            "--native",
+        ])
+        .output()
+        .unwrap();
+    assert!(bld.status.success());
+    let failed = Command::new(&fail_bin).output().unwrap();
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(!failed.status.success(), "expected failing assert to exit nonzero");
+    assert!(stderr.contains("E0408"), "expected E0408, got: {}", stderr);
+    assert!(stderr.contains("boom gagal"), "expected assert message, got: {}", stderr);
+}
+
+#[test]
 fn p6_phase1_interpreter_only_rejected_with_e0501() {
     let dir = TempDirGuard::new("p6_e0501");
     let prog = dir.file("bad_native_phase1.mr");

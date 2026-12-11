@@ -22,21 +22,12 @@ fn default_adamw_config(lr: f32) -> AdamWConfig {
     }
 }
 
-// Fast pure-Mora scalar sqrt using Newton-Raphson (8 iterations).
+// Scalar sqrt for gradient norms.
 fn scalar_sqrt(x: f32) -> f32 {
     if x <= 0.0 {
         return 0.0
     }
-    var g = x
-    if g < 1.0 {
-        g = 1.0
-    }
-    var i = 0
-    while i < 12 {
-        g = 0.5 * (g + x / g)
-        i = i + 1
-    }
-    return g
+    return math.sqrt(x)
 }
 
 // Pure-Mora cos(x) for x in [0, pi] via 7th-order even Taylor polynomial.
@@ -112,15 +103,11 @@ fn pow_f32(base: f32, exp_n: i64) -> f32 {
     return acc
 }
 
-// Elementwise tensor sqrt via Newton-Raphson (6 iterations).
+// Elementwise tensor sqrt for nonnegative second moments. exp/log avoids the
+// scale-sensitive initial guess of a fixed-iteration Newton loop; the tiny
+// offset only guards log(0) and is far below AdamW's eps in the denominator.
 fn tensor_sqrt(t: f32[M, N]) -> f32[M, N] {
-    var g = t * 0.5 + 0.5
-    var i = 0
-    while i < 6 {
-        g = 0.5 * (g + t / (g + 0.00000001))
-        i = i + 1
-    }
-    return g
+    return exp(log(t + 1e-30) * 0.5)
 }
 
 fn adamw_update_weight(

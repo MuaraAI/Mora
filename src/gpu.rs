@@ -141,6 +141,21 @@ fn count_reg_reads(func: &IrFn) -> HashMap<Reg, usize> {
             | IrInstr::CastF64 { src, .. }
             | IrInstr::ToStr { src, .. }
             | IrInstr::Print { src, .. } => bump(*src),
+            IrInstr::Assert { cond, message } => {
+                bump(*cond);
+                if let Some(m) = message {
+                    bump(*m);
+                }
+            }
+            IrInstr::AssertEq { lhs, rhs, .. } => {
+                bump(*lhs);
+                bump(*rhs);
+            }
+            IrInstr::AssertNear { lhs, rhs, tol } => {
+                bump(*lhs);
+                bump(*rhs);
+                bump(*tol);
+            }
             IrInstr::Binary { lhs, rhs, .. } => {
                 bump(*lhs);
                 bump(*rhs);

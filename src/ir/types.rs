@@ -567,6 +567,19 @@ pub enum BytesOpKind {
     WriteVarlong,
     ReadVarint,
     ReadVarlong,
+    ReadU8,
+    ReadU16Le,
+    ReadU16Be,
+    ReadU32Le,
+    ReadU32Be,
+    ReadU64Le,
+    ReadU64Be,
+    WriteU16Le,
+    WriteU16Be,
+    WriteU32Le,
+    WriteU32Be,
+    WriteU64Le,
+    WriteU64Be,
 }
 
 impl fmt::Display for BytesOpKind {
@@ -592,6 +605,19 @@ impl fmt::Display for BytesOpKind {
             BytesOpKind::WriteVarlong => write!(f, "WRITE_VARLONG"),
             BytesOpKind::ReadVarint => write!(f, "READ_VARINT"),
             BytesOpKind::ReadVarlong => write!(f, "READ_VARLONG"),
+            BytesOpKind::ReadU8 => write!(f, "READ_U8"),
+            BytesOpKind::ReadU16Le => write!(f, "READ_U16_LE"),
+            BytesOpKind::ReadU16Be => write!(f, "READ_U16_BE"),
+            BytesOpKind::ReadU32Le => write!(f, "READ_U32_LE"),
+            BytesOpKind::ReadU32Be => write!(f, "READ_U32_BE"),
+            BytesOpKind::ReadU64Le => write!(f, "READ_U64_LE"),
+            BytesOpKind::ReadU64Be => write!(f, "READ_U64_BE"),
+            BytesOpKind::WriteU16Le => write!(f, "WRITE_U16_LE"),
+            BytesOpKind::WriteU16Be => write!(f, "WRITE_U16_BE"),
+            BytesOpKind::WriteU32Le => write!(f, "WRITE_U32_LE"),
+            BytesOpKind::WriteU32Be => write!(f, "WRITE_U32_BE"),
+            BytesOpKind::WriteU64Le => write!(f, "WRITE_U64_LE"),
+            BytesOpKind::WriteU64Be => write!(f, "WRITE_U64_BE"),
         }
     }
 }
@@ -1327,6 +1353,21 @@ pub enum IrInstr {
     AssertTensorShape {
         src: Reg,
         expected_dims: Vec<Option<usize>>,
+    },
+    Assert {
+        cond: Reg,
+        message: Option<Reg>,
+    },
+    AssertEq {
+        lhs: Reg,
+        rhs: Reg,
+        lhs_ty: IrType,
+        rhs_ty: IrType,
+    },
+    AssertNear {
+        lhs: Reg,
+        rhs: Reg,
+        tol: Reg,
     },
     CastInt {
         dst: Reg,

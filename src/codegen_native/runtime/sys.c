@@ -495,6 +495,91 @@ static int64_t mora_bytes_read_varint(MoraBytes b, int64_t off) {
 static int64_t mora_bytes_read_varlong(MoraBytes b, int64_t off) {
     return mora_bytes_read_var_long_impl(b, off, 10u, "bytes.read_varlong");
 }
+static int64_t mora_bytes_read_fixed(MoraBytes b, int64_t off, size_t width, bool be, const char *fname) {
+    if (off < 0 || !b.buf || !b.buf->data || (size_t)off > b.len || width > b.len - (size_t)off) {
+        fprintf(stderr, "error[E0401]: %s offset %lld di luar batas untuk panjang %zu\n", fname, (long long)off, b.len);
+        exit(1);
+    }
+    size_t start = (size_t)off;
+    uint64_t v = 0u;
+    if (be) {
+        for (size_t i = 0u; i < width; i++) {
+            v = (v << 8u) | (uint64_t)b.buf->data[b.off + start + i];
+        }
+    } else {
+        for (size_t i = width; i-- > 0u;) {
+            v = (v << 8u) | (uint64_t)b.buf->data[b.off + start + i];
+        }
+    }
+    return (int64_t)v;
+}
+
+static int64_t mora_bytes_read_u8(MoraBytes b, int64_t off) {
+    return mora_bytes_read_fixed(b, off, 1u, false, "bytes.read_u8");
+}
+
+static int64_t mora_bytes_read_u16_le(MoraBytes b, int64_t off) {
+    return mora_bytes_read_fixed(b, off, 2u, false, "bytes.read_u16_le");
+}
+
+static int64_t mora_bytes_read_u16_be(MoraBytes b, int64_t off) {
+    return mora_bytes_read_fixed(b, off, 2u, true, "bytes.read_u16_be");
+}
+
+static int64_t mora_bytes_read_u32_le(MoraBytes b, int64_t off) {
+    return mora_bytes_read_fixed(b, off, 4u, false, "bytes.read_u32_le");
+}
+
+static int64_t mora_bytes_read_u32_be(MoraBytes b, int64_t off) {
+    return mora_bytes_read_fixed(b, off, 4u, true, "bytes.read_u32_be");
+}
+
+static int64_t mora_bytes_read_u64_le(MoraBytes b, int64_t off) {
+    return mora_bytes_read_fixed(b, off, 8u, false, "bytes.read_u64_le");
+}
+
+static int64_t mora_bytes_read_u64_be(MoraBytes b, int64_t off) {
+    return mora_bytes_read_fixed(b, off, 8u, true, "bytes.read_u64_be");
+}
+
+static MoraBytes mora_bytes_write_fixed(int64_t v, size_t width, bool be) {
+    uint8_t tmp[8];
+    uint64_t u = (uint64_t)v;
+    if (be) {
+        for (size_t i = 0u; i < width; i++) {
+            tmp[i] = (uint8_t)(u >> (8u * (width - 1u - i)));
+        }
+    } else {
+        for (size_t i = 0u; i < width; i++) {
+            tmp[i] = (uint8_t)(u >> (8u * i));
+        }
+    }
+    return mora_bytes_from_raw(tmp, width);
+}
+
+static MoraBytes mora_bytes_write_u16_le(int64_t v) {
+    return mora_bytes_write_fixed(v, 2u, false);
+}
+
+static MoraBytes mora_bytes_write_u16_be(int64_t v) {
+    return mora_bytes_write_fixed(v, 2u, true);
+}
+
+static MoraBytes mora_bytes_write_u32_le(int64_t v) {
+    return mora_bytes_write_fixed(v, 4u, false);
+}
+
+static MoraBytes mora_bytes_write_u32_be(int64_t v) {
+    return mora_bytes_write_fixed(v, 4u, true);
+}
+
+static MoraBytes mora_bytes_write_u64_le(int64_t v) {
+    return mora_bytes_write_fixed(v, 8u, false);
+}
+
+static MoraBytes mora_bytes_write_u64_be(int64_t v) {
+    return mora_bytes_write_fixed(v, 8u, true);
+}
 
 static int64_t mora_bytes_index(MoraBytes b, int64_t idx) {
     if (idx < 0 || (size_t)idx >= b.len || !b.buf || !b.buf->data) {
