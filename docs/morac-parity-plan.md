@@ -55,7 +55,6 @@ Failing today (exact morac errors):
 |---|---|---|
 | `spawn worker(ch)` statement form | parser: `expected newline or '}' after statement` | concurrency (Tier C) |
 | `chan[i64]` annotation with `chan.new` | `unknown generic schema 'chan'` | concurrency (Tier C) |
-| `f64(x)` conversion | `undefined function 'f64'` | Tier A surface check |
 
 Namespaces with no morac checker registry at all (static inspection of
 `compiler/src/checker.mr`): `regex`, `tok`, `net`, `db`, `term`, `pty`,
@@ -115,8 +114,8 @@ flipping from expected-fail to pass in the same change.
    readers, tensor dim validation, and trailing-garbage rejection.
    `json.stringify` covers `i64`/`f32`/`bool`/`str`/tensor; list/map/schema
    serialisation stays 0.6.9. Scalar type annotations (`i64`, `bool`, `str`,
-   bare `f32`) are now parsed as type args; `f64` stays out — morac has no
-   f64 value type. Probes flipped to must-pass.)_
+   bare `f32`) are now parsed as type args; `f64` landed later in item 8.
+   Probes flipped to must-pass.)_
 5. **`gguf.save` + `gguf.set_meta`.** Writer side next to the existing
    reader (`load`/`meta`/`tensors`). Checkpoint+resume under morac is the
    proof, not just compilation.
@@ -148,10 +147,10 @@ flipping from expected-fail to pass in the same change.
    _(Landed 2026-12-11: `time.now_ms` with the Windows FILETIME / POSIX
    `clock_gettime` split; probe flipped to must-pass and value checked
    against the system clock. `time.sleep_ms`/`now_iso` stay unported — the
-   training surface does not call them. `f64()` remains pinned as
-   unsupported: morac has no f64 scalar type, so closing it is a
-   language-level type addition (print/json/math plumbing), not a namespace
-   port; tracked with 0.6.9.)_
+   training surface does not call them. `f64()` conversion landed in the same
+   pass: real `f64` scalar type (annotation, literals, arithmetic,
+   comparisons, `str`/`print` with `%.16g`, `json.parse`/`stringify`,
+   `int`/`float` casts); `math.*` stays f32-only, matching Rust.)_
 9. **`http` client namespace (promoted to Tier A 2026-12-11).** `http.get` /
    `http.post` matching the Rust contracts, so morac-built agents can reach
    providers and gateways. HTTP server and websocket stay in Tier C.

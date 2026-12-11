@@ -2,6 +2,7 @@ import "./shapes.mr"
 enum MType {
     TI64
     TF32
+    TF64
     TTensor(list[Dim])
     TUncheckedTensor(i64, str)
     TBool
@@ -78,6 +79,7 @@ fn c_mtype_str(t: MType) -> str {
     return match t {
         MType::TI64 => "i64"
         MType::TF32 => "f32"
+        MType::TF64 => "f64"
         MType::TTensor(dims) => sh_format_shape(dims)
         MType::TUncheckedTensor(r, src) => {
             if r >= 0 {
@@ -108,6 +110,7 @@ fn c_resolve_type_ctx(ann: TypeAnn, ctx_kind: str, schemas: map[str, SchemaInfo]
     return match ann {
         TypeAnn::TI64 => Ok(TypeResolveRes { ty: MType::TI64, sig_syms: sig_syms, runtime_syms: runtime_syms })
         TypeAnn::TF32 => Ok(TypeResolveRes { ty: MType::TF32, sig_syms: sig_syms, runtime_syms: runtime_syms })
+        TypeAnn::TF64 => Ok(TypeResolveRes { ty: MType::TF64, sig_syms: sig_syms, runtime_syms: runtime_syms })
         TypeAnn::TTensor(dim_anns) => {
             var cur_sig = sig_syms
             var cur_rt = runtime_syms
@@ -1506,6 +1509,7 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
                     return match res_t.ty {
                         MType::TI64 => Ok(MType::TI64)
                         MType::TF32 => Ok(MType::TF32)
+                        MType::TF64 => Ok(MType::TF64)
                         MType::TBool => Ok(MType::TBool)
                         MType::TStr => Ok(MType::TStr)
                         MType::TTensor(dims) => {
@@ -1533,10 +1537,11 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             return match t {
                 MType::TI64 => Ok(MType::TStr)
                 MType::TF32 => Ok(MType::TStr)
+                MType::TF64 => Ok(MType::TStr)
                 MType::TBool => Ok(MType::TStr)
                 MType::TStr => Ok(MType::TStr)
                 MType::TTensor(_) => Ok(MType::TStr)
-                _ => Err("error[E0501]: morac json.stringify supports i64/f32/bool/str/tensor only")
+                _ => Err("error[E0501]: morac json.stringify supports i64/f32/f64/bool/str/tensor only")
             }
         }
         return Err("unknown json." + method + "()")
@@ -1977,7 +1982,7 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
                 }
                 let no_exp: Option[MType] = None
                 let t = c_check_expr(ctx, args[0], no_exp)?
-                if t != MType::TI64 && t != MType::TF32 && t != MType::TStr && t != MType::TBool {
+                if t != MType::TI64 && t != MType::TF32 && t != MType::TF64 && t != MType::TStr && t != MType::TBool {
                     return Err("int() unsupported argument type " + c_mtype_str(t))
                 }
                 return Ok(MType::TI64)
@@ -1988,10 +1993,21 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
                 }
                 let no_exp: Option[MType] = None
                 let t = c_check_expr(ctx, args[0], no_exp)?
-                if t != MType::TI64 && t != MType::TF32 && t != MType::TStr {
+                if t != MType::TI64 && t != MType::TF32 && t != MType::TF64 && t != MType::TStr {
                     return Err("float() unsupported argument type " + c_mtype_str(t))
                 }
                 return Ok(MType::TF32)
+            }
+            if fn_name == "f64" {
+                if args.len() != 1 {
+                    return Err("f64() expects 1 argument")
+                }
+                let no_exp: Option[MType] = None
+                let t = c_check_expr(ctx, args[0], no_exp)?
+                if t != MType::TI64 && t != MType::TF32 && t != MType::TF64 && t != MType::TStr {
+                    return Err("f64() unsupported argument type " + c_mtype_str(t))
+                }
+                return Ok(MType::TF64)
             }
             if fn_name == "append" {
                 if args.len() != 2 {
@@ -2769,7 +2785,12 @@ fn c_check_expr(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Result[MT
 fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Result[MType, str] {
     return match expr {
         Expr::IntLit(_) => Ok(MType::TI64)
-        Expr::FloatLit(_) => Ok(MType::TF32)
+        Expr::FloatLit(_) => {
+            if expected == Some(MType::TF64) {
+                return Ok(MType::TF64)
+            }
+            return Ok(MType::TF32)
+        }
         Expr::BoolLit(_) => Ok(MType::TBool)
         Expr::StrLit(_) => Ok(MType::TStr)
         Expr::Ident(name) => {
@@ -2934,11 +2955,12 @@ fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Resul
                 let neg_ok = match it {
                     MType::TI64 => true
                     MType::TF32 => true
+                    MType::TF64 => true
                     MType::TTensor(_) => true
                     _ => false
                 }
                 if !neg_ok {
-                    return Err("unary '-' expects i64, f32, or f32[...]")
+                    return Err("unary '-' expects i64, f32, f64, or f32[...]")
                 }
                 return Ok(it)
             }
@@ -2976,6 +2998,7 @@ fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Resul
                 let cmp_ok = match lt {
                     MType::TI64 => true
                     MType::TF32 => true
+                    MType::TF64 => true
                     MType::TBool => true
                     MType::TStr => true
                     MType::TOption(_) => true
@@ -2989,7 +3012,20 @@ fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Resul
                 return Ok(MType::TBool)
             }
             let lt = c_check_expr(ctx, left, no_exp)?
-            let rt = c_check_expr(ctx, right, no_exp)?
+            var rt = c_check_expr(ctx, right, no_exp)?
+            var is_num_lit = false
+            match right {
+                Expr::FloatLit(_) => {
+                    is_num_lit = true
+                }
+                Expr::IntLit(_) => {
+                    is_num_lit = true
+                }
+                _ => {}
+            }
+            if is_num_lit && (lt == MType::TI64 || lt == MType::TF32 || lt == MType::TF64) {
+                rt = c_check_expr(ctx, right, Some(lt))?
+            }
             if op == "@" {
                 match lt {
                     MType::TTensor(ldims) => {
@@ -3009,7 +3045,7 @@ fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Resul
                 return Err("error[E0301]: operator '@' requires two f32[...] tensors, found " + c_mtype_str(lt) + " @ " + c_mtype_str(rt))
             }
             if op == "+" || op == "-" || op == "*" || op == "/" {
-                if (lt == MType::TI64 && rt == MType::TI64) || (lt == MType::TF32 && rt == MType::TF32) {
+                if (lt == MType::TI64 && rt == MType::TI64) || (lt == MType::TF32 && rt == MType::TF32) || (lt == MType::TF64 && rt == MType::TF64) {
                     return Ok(lt)
                 }
                 if op == "+" && ((lt == MType::TStr && rt == MType::TStr) || (lt == MType::TBytes && rt == MType::TBytes)) {
@@ -3049,7 +3085,7 @@ fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Resul
                 return Err("operator '" + op + "' expects i64")
             }
             if op == "<" || op == "<=" || op == ">" || op == ">=" {
-                if (lt == MType::TI64 && rt == MType::TI64) || (lt == MType::TF32 && rt == MType::TF32) || (lt == MType::TStr && rt == MType::TStr) {
+                if (lt == MType::TI64 && rt == MType::TI64) || (lt == MType::TF32 && rt == MType::TF32) || (lt == MType::TF64 && rt == MType::TF64) || (lt == MType::TStr && rt == MType::TStr) {
                     return Ok(MType::TBool)
                 }
                 return Err("comparison '" + op + "' unsupported for " + c_mtype_str(lt))

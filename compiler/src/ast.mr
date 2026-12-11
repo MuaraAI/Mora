@@ -8,6 +8,7 @@ enum DimAnn {
 enum TypeAnn {
     TI64
     TF32
+    TF64
     TTensor(list[DimAnn])
     TBool
     TStr

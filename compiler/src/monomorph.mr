@@ -41,6 +41,7 @@ fn mm_mangle_type(t: TypeAnn) -> str {
     return match t {
         TypeAnn::TI64 => "i64"
         TypeAnn::TF32 => "f32"
+        TypeAnn::TF64 => "f64"
         TypeAnn::TBool => "bool"
         TypeAnn::TStr => "str"
         TypeAnn::TVoid => "void"

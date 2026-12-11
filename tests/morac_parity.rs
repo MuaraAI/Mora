@@ -199,6 +199,23 @@ const PROBES: &[Probe] = &[
         expect: Expect::Pass("time_ok"),
     },
     Probe {
+        name: "f64_conversion",
+        source: r#"fn main() {
+    let a: f64 = f64(2.5)
+    let b: f64 = f64(7) / f64(2)
+    let c: f64 = f64("3.25")
+    assert(a == 2.5)
+    assert(b == 3.5)
+    assert(c == 3.25)
+    assert(a * 2.0 == 5.0)
+    assert(int(b) == 3)
+    assert_eq(str(a), "2.5")
+    print("f64_ok")
+}
+"#,
+        expect: Expect::Pass("f64_ok"),
+    },
+    Probe {
         name: "http_get_build",
         source: r#"fn main() {
     print(http.get("http://127.0.0.1:9/"))
@@ -335,14 +352,6 @@ const PROBES: &[Probe] = &[
         expect: Expect::Pass("gguf_quant_ok"),
     },
     // ---- Tier A baseline-unsupported (flip one by one as ports land) -----
-    Probe {
-        name: "f64_conversion",
-        source: r#"fn main() {
-    print(f64(2.5))
-}
-"#,
-        expect: Expect::Unsupported("undefined function 'f64'"),
-    },
     // ---- Tier C baseline-unsupported (post-0.6.4) ------------------------
     Probe {
         name: "spawn_statement",

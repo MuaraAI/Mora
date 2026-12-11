@@ -268,6 +268,7 @@ fn cg_mangle(t: MType) -> str {
     return match t {
         MType::TI64 => "i64"
         MType::TF32 => "f32"
+        MType::TF64 => "f64"
         MType::TTensor(_) => "tensor"
         MType::TUncheckedTensor(_, _) => "tensor"
         MType::TBool => "bool"
@@ -301,6 +302,7 @@ fn cg_c_type(t: MType, use_ag: bool) -> str {
             }
             return "float"
         }
+        MType::TF64 => "double"
         MType::TTensor(_) => {
             if use_ag {
                 return "McAgTensor"
@@ -784,6 +786,9 @@ fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, 
                             stmts.push("    float " + dst + " = mc_json_parse_f32(&" + cur + ");")
                         }
                     }
+                    MType::TF64 => {
+                        stmts.push("    double " + dst + " = mc_json_parse_f64(&" + cur + ");")
+                    }
                     MType::TBool => {
                         stmts.push("    bool " + dst + " = mc_json_parse_bool(&" + cur + ");")
                     }
@@ -839,6 +844,9 @@ fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, 
             }
             MType::TF32 => {
                 call_s = "mc_json_write_f32(&" + sb + ", " + cg_unwrap_f(ar.c_expr, ctx.use_autograd) + ")"
+            }
+            MType::TF64 => {
+                call_s = "mc_json_write_f64(&" + sb + ", " + ar.c_expr + ")"
             }
             MType::TBool => {
                 call_s = "mc_json_write_bool(&" + sb + ", " + ar.c_expr + ")"
@@ -1930,6 +1938,8 @@ fn cg_emit_call(ctx: CgCtx, callee: Expr, args: list[Expr], expected: Option[MTy
                     stmts.push("    printf(\"%lld\\n\", (long long)" + ar.c_expr + ");")
                 } else if ar.ty == MType::TF32 {
                     stmts.push("    printf(\"%.7g\\n\", (double)" + cg_unwrap_f(ar.c_expr, ctx.use_autograd) + ");")
+                } else if ar.ty == MType::TF64 {
+                    stmts.push("    printf(\"%.16g\\n\", " + ar.c_expr + ");")
                 } else if ar.ty == MType::TBool {
                     stmts.push("    puts(" + ar.c_expr + " ? \"true\" : \"false\");")
                 } else if ar.ty == MType::TStr {
@@ -1980,6 +1990,8 @@ fn cg_emit_call(ctx: CgCtx, callee: Expr, args: list[Expr], expected: Option[MTy
                     stmts.push("    const char *" + dst + " = mc_i64_to_str(&g_mc_arena, " + ar.c_expr + ");")
                 } else if ar.ty == MType::TF32 {
                     stmts.push("    const char *" + dst + " = mc_f32_to_str(&g_mc_arena, " + cg_unwrap_f(ar.c_expr, ctx.use_autograd) + ");")
+                } else if ar.ty == MType::TF64 {
+                    stmts.push("    const char *" + dst + " = mc_f64_to_str(&g_mc_arena, " + ar.c_expr + ");")
                 } else if ar.ty == MType::TBool {
                     stmts.push("    const char *" + dst + " = " + ar.c_expr + " ? \"true\" : \"false\";")
                 } else {
@@ -2000,6 +2012,8 @@ fn cg_emit_call(ctx: CgCtx, callee: Expr, args: list[Expr], expected: Option[MTy
                     stmts.push("    int64_t " + dst + " = " + ar.c_expr + ";")
                 } else if ar.ty == MType::TF32 {
                     stmts.push("    int64_t " + dst + " = (int64_t)" + cg_unwrap_f(ar.c_expr, ctx.use_autograd) + ";")
+                } else if ar.ty == MType::TF64 {
+                    stmts.push("    int64_t " + dst + " = (int64_t)" + ar.c_expr + ";")
                 } else if ar.ty == MType::TBool {
                     stmts.push("    int64_t " + dst + " = " + ar.c_expr + " ? 1LL : 0LL;")
                 } else {
@@ -2021,10 +2035,32 @@ fn cg_emit_call(ctx: CgCtx, callee: Expr, args: list[Expr], expected: Option[MTy
                     stmts.push("    " + fc + " " + dst + " = " + ar.c_expr + ";")
                 } else if ar.ty == MType::TI64 {
                     stmts.push("    " + fc + " " + dst + " = " + cg_wrap_f("(float)(" + ar.c_expr + ")", ctx.use_autograd) + ";")
+                } else if ar.ty == MType::TF64 {
+                    stmts.push("    " + fc + " " + dst + " = " + cg_wrap_f("(float)(" + ar.c_expr + ")", ctx.use_autograd) + ";")
                 } else {
                     stmts.push("    " + fc + " " + dst + " = " + cg_wrap_f("mc_str_to_f32(" + ar.c_expr + ")", ctx.use_autograd) + ";")
                 }
                 return Ok(cg_expr_res(dst, MType::TF32, ar.next_tmp + 1, ar.next_var, ar.next_lbl, ar.next_loop, stmts, types))
+            }
+            if fn_name == "f64" {
+                let ar = cg_emit_expr(ctx, args[0], no_exp, nt, nv, nl, nlp)?
+                for s in ar.stmts {
+                    stmts.push(s)
+                }
+                for t in ar.types {
+                    types.push(t)
+                }
+                let dst = "_t" + str(ar.next_tmp)
+                if ar.ty == MType::TF64 {
+                    stmts.push("    double " + dst + " = " + ar.c_expr + ";")
+                } else if ar.ty == MType::TI64 {
+                    stmts.push("    double " + dst + " = (double)(" + ar.c_expr + ");")
+                } else if ar.ty == MType::TF32 {
+                    stmts.push("    double " + dst + " = (double)(" + cg_unwrap_f(ar.c_expr, ctx.use_autograd) + ");")
+                } else {
+                    stmts.push("    double " + dst + " = mc_str_to_f64(" + ar.c_expr + ");")
+                }
+                return Ok(cg_expr_res(dst, MType::TF64, ar.next_tmp + 1, ar.next_var, ar.next_lbl, ar.next_loop, stmts, types))
             }
             if fn_name == "append" {
                 let lr = cg_emit_expr(ctx, args[0], no_exp, nt, nv, nl, nlp)?
@@ -2946,7 +2982,12 @@ fn cg_emit_expr(ctx: CgCtx, expr: Expr, expected: Option[MType], nt: i64, nv: i6
 
     return match expr {
         Expr::IntLit(v) => Ok(cg_expr_res(str(v) + "LL", MType::TI64, nt, nv, nl, nlp, stmts, types))
-        Expr::FloatLit(fs) => Ok(cg_expr_res(cg_wrap_f(fs + "f", ctx.use_autograd), MType::TF32, nt, nv, nl, nlp, stmts, types))
+        Expr::FloatLit(fs) => {
+            if expected == Some(MType::TF64) {
+                return Ok(cg_expr_res(fs, MType::TF64, nt, nv, nl, nlp, stmts, types))
+            }
+            return Ok(cg_expr_res(cg_wrap_f(fs + "f", ctx.use_autograd), MType::TF32, nt, nv, nl, nlp, stmts, types))
+        }
         Expr::BoolLit(b) => {
             var bl = "false"
             if b {
@@ -3265,7 +3306,11 @@ fn cg_emit_expr(ctx: CgCtx, expr: Expr, expected: Option[MType], nt: i64, nv: i6
                 if op == "!=" {
                     neg = "!"
                 }
-                stmts.push("    bool " + dst + " = " + neg + "mc_eq_" + cg_fn_suffix(cmp_ty, ctx.use_autograd) + "(" + lc + ", " + rc + ");")
+                if cmp_ty == MType::TF64 {
+                    stmts.push("    bool " + dst + " = " + neg + "(" + lc + " == " + rc + ");")
+                } else {
+                    stmts.push("    bool " + dst + " = " + neg + "mc_eq_" + cg_fn_suffix(cmp_ty, ctx.use_autograd) + "(" + lc + ", " + rc + ");")
+                }
                 return Ok(cg_expr_res(dst, MType::TBool, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
             }
 
@@ -4370,6 +4415,7 @@ fn cg_is_primitive_builtin(t: MType) -> bool {
     return match t {
         MType::TI64 => true
         MType::TF32 => true
+        MType::TF64 => true
         MType::TTensor(_) => true
         MType::TUncheckedTensor(_, _) => true
         MType::TBool => true
