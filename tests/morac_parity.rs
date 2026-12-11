@@ -23,6 +23,8 @@ enum Expect {
     Pass(&'static str),
     /// morac build must fail with stderr/stdout containing the needle.
     Unsupported(&'static str),
+    /// morac build must succeed; the binary must fail at runtime with the needle in stderr.
+    RunError(&'static str),
 }
 
 struct Probe {
@@ -197,6 +199,22 @@ const PROBES: &[Probe] = &[
         expect: Expect::Pass("time_ok"),
     },
     Probe {
+        name: "http_get_build",
+        source: r#"fn main() {
+    print(http.get("http://127.0.0.1:9/"))
+}
+"#,
+        expect: Expect::RunError("gagal terhubung ke 127.0.0.1:9"),
+    },
+    Probe {
+        name: "http_post_build",
+        source: r#"fn main() {
+    print(http.post("http://127.0.0.1:9/", "{\"a\":1}"))
+}
+"#,
+        expect: Expect::RunError("gagal terhubung ke 127.0.0.1:9"),
+    },
+    Probe {
         name: "json_parse_tensor_literal",
         source: r#"fn main() {
     let t = json.parse("[[1.0, 2.0], [3.0, 4.0]]", f32[2, 2])
@@ -339,15 +357,6 @@ fn main() {
 "#,
         expect: Expect::Unsupported("expected newline"),
     },
-    // Tier A (promoted 2026-12-11): http client; server/websocket stay Tier C.
-    Probe {
-        name: "http_get_build",
-        source: r#"fn main() {
-    print(http.get("http://127.0.0.1:9/"))
-}
-"#,
-        expect: Expect::Unsupported("unknown namespace 'http'"),
-    },
 ];
 
 #[test]
@@ -423,6 +432,28 @@ fn morac_probe_suite_matches_baseline() {
                     name,
                     needle,
                     combined
+                );
+            }
+            Expect::RunError(needle) => {
+                assert!(
+                    out.status.success(),
+                    "probe {} must build under morac: {}",
+                    name,
+                    combined
+                );
+                let run = Command::new(&bin).current_dir(&work).output().unwrap();
+                assert!(
+                    !run.status.success(),
+                    "probe {} must fail at runtime",
+                    name
+                );
+                let stderr = String::from_utf8_lossy(&run.stderr);
+                assert!(
+                    stderr.contains(needle),
+                    "probe {} stderr {:?} missing {:?}",
+                    name,
+                    stderr,
+                    needle
                 );
             }
         }

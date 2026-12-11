@@ -1541,6 +1541,30 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
         }
         return Err("unknown json." + method + "()")
     }
+    if ns == "http" {
+        if method == "get" {
+            if args.len() != 1 {
+                return Err("http.get expects 1 argument (url)")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("http.get expects str url")
+            }
+            return Ok(MType::TStr)
+        }
+        if method == "post" {
+            if args.len() != 2 {
+                return Err("http.post expects 2 arguments (url, body)")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            if a0 != MType::TStr || a1 != MType::TStr {
+                return Err("http.post expects (str, str)")
+            }
+            return Ok(MType::TStr)
+        }
+        return Err("unknown http." + method + "()")
+    }
     if ns == "time" {
         if method == "now_ms" {
             if args.len() != 0 {
