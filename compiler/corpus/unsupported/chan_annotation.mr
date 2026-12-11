@@ -1,0 +1,5 @@
+// corpus-error: unknown generic schema 'chan'
+fn main() {
+    let ch: chan[i64] = chan.new(i64, 1)
+    print(len(ch))
+}

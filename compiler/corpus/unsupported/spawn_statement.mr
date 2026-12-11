@@ -1,0 +1,8 @@
+// corpus-error: expected newline or '}' after statement
+fn worker(ch: chan[i64]) {
+    print("worker")
+}
+
+fn main() {
+    spawn worker(chan.new(i64, 1))
+}

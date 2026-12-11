@@ -94,5 +94,18 @@ test -s "$OUT_DIR/liblinear_relu.a"
 "$OUT_DIR/morac_s3" test packages/html/tests/html_test.mr
 "$OUT_DIR/morac_s3" test packages/onnxruntime/tests/onnxruntime_test.mr
 
+# Stage 3 compiler must accept the compatibility corpus and run the raw-text
+# training fixture (P0 gate, not just self-rebuild).
+"$REPO_ROOT/scripts/morac-corpus.sh" "$OUT_DIR/morac_s3"
+"$OUT_DIR/morac_s3" build examples/compare/training/text.mr -o "$OUT_DIR/text_fixture"
+mkdir -p "$OUT_DIR/text_fixture_run"
+(
+  cd "$OUT_DIR/text_fixture_run"
+  MORA_TEXT_FIXTURE="$REPO_ROOT/examples/compare/training/fixture.txt" \
+    MORA_TEXT_MODE=full "$OUT_DIR/text_fixture" > full.log
+)
+grep -q '^held_out=' "$OUT_DIR/text_fixture_run/full.log"
+grep -q '^completion=' "$OUT_DIR/text_fixture_run/full.log"
+
 T_ALL_END="$(now_ms)"
 echo "Total bootstrap + smoke time: $((T_ALL_END - T_ALL_START)) ms"

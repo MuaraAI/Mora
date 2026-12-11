@@ -1,0 +1,5 @@
+// corpus-error: unknown namespace 'ws'
+fn main() {
+    let listener = ws.listen("127.0.0.1:0")
+    print("ws")
+}
