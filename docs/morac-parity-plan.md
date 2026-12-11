@@ -73,6 +73,9 @@ flipping from expected-fail to pass in the same change.
    per run, then compiles+runs one tiny program per surface item below.
    Baseline records today's failures as expected-unsupported; each port
    moves its probe to must-pass. This suite is the gate, not prose.
+   _(Landed: `tests/morac_parity.rs`, baseline suite green 2026-12-11. Stage 1
+   morac may come from the `mora` build cache on warm machines; cold builds
+   take minutes, so the suite builds morac exactly once.)_
 2. **`math` namespace (scalar subset).** Start with `sqrt` (the only member
    `packages/optim` uses today); inventory `packages/train` usage when that
    package lands and port what it actually calls. Unblocks the spike's

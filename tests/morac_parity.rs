@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+//! Tier A morac parity probe suite (docs/morac-parity-plan.md).
+//!
+//! Builds Stage 1 `morac` once via the Stage 0 Rust binary, then compiles
+//! and runs one tiny program per surface item. `Pass` probes lock parity
+//! that exists today; `Unsupported` probes assert the exact explicit
+//! errors measured on 2026-12-11 so that porting a surface fails here
+//! until the probe is deliberately flipped to `Pass`.
+
+mod common;
+#[allow(unused_imports)]
+use common::*;
+
+fn exe_file(dir: &TempDirGuard, name: &str) -> PathBuf {
+    dir.file(&format!("{}{}", name, std::env::consts::EXE_SUFFIX))
+}
+
+#[derive(Clone, Copy)]
+enum Expect {
+    /// morac build must succeed, the binary must run, stdout must contain the marker.
+    Pass(&'static str),
+    /// morac build must fail with stderr/stdout containing the needle.
+    Unsupported(&'static str),
+}
+
+struct Probe {
+    name: &'static str,
+    source: &'static str,
+    expect: Expect,
+}
+
+const PROBES: &[Probe] = &[
+    // ---- must-pass today -------------------------------------------------
+    Probe {
+        name: "assert_fixed_bytes",
+        source: r#"fn main() {
+    let data = bytes.from_list([1, 0, 2, 0, 3, 0, 0, 0])
+    assert(bytes.read_u16_le(data, 0) == 1, "little-endian u16")
+    assert(bytes.read_u16_be(data, 0) == 256, "big-endian u16")
+    assert(bytes.read_u32_le(data, 4) == 3, "little-endian u32")
+    let encoded = bytes.write_u16_le(513)
+    assert(bytes.read_u16_le(encoded, 0) == 513, "write/read u16")
+    assert_eq(bytes.read_u8(data, 2), 2)
+    assert_near(1.0001, 1.0, 0.001)
+    print("native_path_ok")
+}
+"#,
+        expect: Expect::Pass("native_path_ok"),
+    },
+    Probe {
+        name: "tensor_assert_eq",
+        source: r#"fn main() {
+    assert_eq(ones(2, 2), ones(2, 2))
+    assert_eq(zeros(3), zeros(3))
+    print("tensor_ok")
+}
+"#,
+        expect: Expect::Pass("tensor_ok"),
+    },
+    Probe {
+        name: "collections",
+        source: r#"fn main() {
+    assert(str.contains("hello mora world", "mora"))
+    print(str.split("hello mora world", " ").len())
+    var xs = [1, 2, 3]
+    xs.push(4)
+    assert_eq(xs.len(), 4)
+    assert_eq(xs[3], 4)
+    var m = {"a": 1}
+    m["b"] = 2
+    assert_eq(m["a"], 1)
+    print("collections_ok")
+}
+"#,
+        expect: Expect::Pass("collections_ok"),
+    },
+    Probe {
+        name: "fs_write_read_rename",
+        source: r#"fn main() {
+    fs.write("probe_data.txt", "hello mora")
+    assert_eq(fs.read("probe_data.txt"), "hello mora")
+    fs.rename("probe_data.txt", "probe_data2.txt")
+    assert_eq(fs.read("probe_data2.txt"), "hello mora")
+    print("fs_ok")
+}
+"#,
+        expect: Expect::Pass("fs_ok"),
+    },
+    Probe {
+        name: "crypto_sha256_bytes",
+        // Divergent contract: morac sha256 takes Bytes (Rust takes str).
+        // Same hex output; alignment is Tier A item 6.
+        source: r#"fn main() {
+    print(crypto.sha256(bytes.from_str("abc")))
+}
+"#,
+        expect: Expect::Pass("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+    },
+    Probe {
+        name: "json_parse_tensor_literal",
+        source: r#"fn main() {
+    let t = json.parse("[[1.0, 2.0], [3.0, 4.0]]", f32[2, 2])
+    print("json_tensor_ok")
+}
+"#,
+        expect: Expect::Pass("json_tensor_ok"),
+    },
+    // ---- Tier A baseline-unsupported (flip one by one as ports land) -----
+    Probe {
+        name: "math_sqrt",
+        source: r#"fn main() {
+    print(math.sqrt(2.0))
+}
+"#,
+        expect: Expect::Unsupported("unknown namespace 'math'"),
+    },
+    Probe {
+        name: "time_now_ms",
+        source: r#"fn main() {
+    print(time.now_ms() > 0)
+}
+"#,
+        expect: Expect::Unsupported("unknown namespace 'time'"),
+    },
+    Probe {
+        name: "fs_mmap",
+        source: r#"fn main() {
+    fs.write("probe_data.txt", "hello mora")
+    print(fs.mmap("probe_data.txt").len())
+}
+"#,
+        expect: Expect::Unsupported("unknown fs.mmap()"),
+    },
+    Probe {
+        name: "fs_file_size",
+        source: r#"fn main() {
+    fs.write("probe_data.txt", "hello mora")
+    print(fs.file_size("probe_data.txt"))
+}
+"#,
+        expect: Expect::Unsupported("unknown fs.file_size()"),
+    },
+    Probe {
+        name: "json_parse_scalar",
+        source: r#"fn main() {
+    let n = json.parse("42", i64)
+    print(n)
+}
+"#,
+        expect: Expect::Unsupported("json.parse"),
+    },
+    Probe {
+        name: "json_stringify",
+        source: r#"fn main() {
+    print(json.stringify(42))
+}
+"#,
+        expect: Expect::Unsupported("unknown json.stringify()"),
+    },
+    Probe {
+        name: "gguf_save",
+        source: r#"fn main() {
+    gguf.save("probe.gguf", "w", ones(2, 2), "f32")
+}
+"#,
+        expect: Expect::Unsupported("unknown gguf.save()"),
+    },
+    Probe {
+        name: "gguf_set_meta",
+        source: r#"fn main() {
+    gguf.set_meta("probe.gguf", "k", "v")
+}
+"#,
+        expect: Expect::Unsupported("unknown gguf.set_meta()"),
+    },
+    Probe {
+        name: "crypto_keccak256",
+        source: r#"fn main() {
+    print(crypto.keccak256(bytes.from_str("abc")))
+}
+"#,
+        expect: Expect::Unsupported("unknown crypto.keccak256()"),
+    },
+    Probe {
+        name: "bytes_concat_method",
+        source: r#"fn main() {
+    let a = bytes.from_str("a")
+    print(a.concat(bytes.from_str("b")).len())
+}
+"#,
+        expect: Expect::Unsupported("unknown method .concat() on Bytes"),
+    },
+    Probe {
+        name: "bytes_to_base64_method",
+        source: r#"fn main() {
+    print(bytes.from_str("hi").to_base64())
+}
+"#,
+        expect: Expect::Unsupported("unknown method .to_base64() on Bytes"),
+    },
+    Probe {
+        name: "bytes_varint_roundtrip",
+        source: r#"fn main() {
+    let b = bytes.write_varint(-12345)
+    print(bytes.read_varint(b, 0))
+}
+"#,
+        expect: Expect::Unsupported("bytes"),
+    },
+    Probe {
+        name: "bytes_from_base64",
+        source: r#"fn main() {
+    print(bytes.from_base64("aGk=").to_str())
+}
+"#,
+        expect: Expect::Unsupported("bytes"),
+    },
+    Probe {
+        name: "f64_conversion",
+        source: r#"fn main() {
+    print(f64(2.5))
+}
+"#,
+        expect: Expect::Unsupported("undefined function 'f64'"),
+    },
+    // ---- Tier C baseline-unsupported (post-0.6.4) ------------------------
+    Probe {
+        name: "spawn_statement",
+        source: r#"fn worker(ch: chan[i64]) {
+    ch.send(42)
+}
+fn main() {
+    let ch: chan[i64] = chan.new(i64, 1)
+    let w = spawn worker(ch)
+    print("spawn_ok")
+}
+"#,
+        expect: Expect::Unsupported("expected newline"),
+    },
+    Probe {
+        name: "http_get_build",
+        source: r#"fn main() {
+    print(http.get("http://127.0.0.1:9/"))
+}
+"#,
+        expect: Expect::Unsupported("unknown namespace 'http'"),
+    },
+];
+
+#[test]
+fn morac_probe_suite_matches_baseline() {
+    let dir = TempDirGuard::new("morac_parity");
+    let morac = exe_file(&dir, "morac_s1");
+    let build = Command::new(mora_bin())
+        .arg("build")
+        .arg("--native")
+        .arg(repo_path("compiler/src/main.mr"))
+        .args(["-o"])
+        .arg(&morac)
+        .env("MORA_OPT", "-O0")
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "stage1 morac build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let work = dir.file("work");
+    fs::create_dir_all(&work).unwrap();
+
+    let run_probe = |name: &str, src: &Path, expect: Expect| {
+        let bin = exe_file(&dir, &format!("probe_{}", name));
+        let out = Command::new(&morac)
+            .arg("build")
+            .arg(src)
+            .args(["-o"])
+            .arg(&bin)
+            .output()
+            .unwrap();
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        match expect {
+            Expect::Pass(marker) => {
+                assert!(
+                    out.status.success(),
+                    "probe {} must build under morac: {}",
+                    name,
+                    combined
+                );
+                let run = Command::new(&bin).current_dir(&work).output().unwrap();
+                assert!(
+                    run.status.success(),
+                    "probe {} must run under morac: {}",
+                    name,
+                    String::from_utf8_lossy(&run.stderr)
+                );
+                let stdout = String::from_utf8_lossy(&run.stdout);
+                assert!(
+                    stdout.contains(marker),
+                    "probe {} stdout {:?} missing {:?}",
+                    name,
+                    stdout,
+                    marker
+                );
+            }
+            Expect::Unsupported(needle) => {
+                assert!(
+                    !out.status.success(),
+                    "probe {} unexpectedly builds under morac; flip it to must-pass: {}",
+                    name,
+                    combined
+                );
+                assert!(
+                    combined.contains(needle),
+                    "probe {} expected error containing {:?}, got: {}",
+                    name,
+                    needle,
+                    combined
+                );
+            }
+        }
+    };
+
+    for probe in PROBES {
+        let src = dir.file(&format!("{}.mr", probe.name));
+        fs::write(&src, probe.source).unwrap();
+        run_probe(probe.name, &src, probe.expect);
+    }
+
+    // Repository examples that must keep building and running under morac.
+    for (name, rel, marker) in [
+        ("impl_methods", "examples/impl_methods.mr", "eval step=1 sum=24"),
+        ("linear_relu", "examples/linear_relu.mr", "[4, 256]"),
+    ] {
+        run_probe(name, &repo_path(rel), Expect::Pass(marker));
+    }
+}
