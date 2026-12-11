@@ -44,13 +44,13 @@ Passing today (build + run under morac):
 - `bytes` codec surface: `read/write_varint`, `read/write_varlong`,
   `from_base64`/`from_base64url`, `to_base64`/`to_base64url`, `.concat()`,
   `.to_list()`; output matches Rust byte-for-byte.
+- `time.now_ms` (wall clock, epoch ms) matching the Rust native contract.
 
 Failing today (exact morac errors):
 
 | Surface | morac error | Needed by |
 |---|---|---|
 | `math.sqrt` (via `packages/optim`) | `unknown namespace 'math'` | Tier A gate blocker #1 |
-| `time.now_ms` | `unknown namespace 'time'` | spike timing/checkpoints |
 | `fs.mmap`, `fs.file_size` | `unknown fs.mmap()` / `unknown fs.file_size()` | dataset loading |
 | `spawn worker(ch)` statement form | parser: `expected newline or '}' after statement` | concurrency (Tier C) |
 | `chan[i64]` annotation with `chan.new` | `unknown generic schema 'chan'` | concurrency (Tier C) |
@@ -144,6 +144,13 @@ flipping from expected-fail to pass in the same change.
    overlong varint errors.)_
 8. **`time.now_ms`** (and only the `time` members the spike/train code
    calls), plus the `f64()` conversion check from the probe table.
+   _(Landed 2026-12-11: `time.now_ms` with the Windows FILETIME / POSIX
+   `clock_gettime` split; probe flipped to must-pass and value checked
+   against the system clock. `time.sleep_ms`/`now_iso` stay unported — the
+   training surface does not call them. `f64()` remains pinned as
+   unsupported: morac has no f64 scalar type, so closing it is a
+   language-level type addition (print/json/math plumbing), not a namespace
+   port; tracked with 0.6.9.)_
 9. **`http` client namespace (promoted to Tier A 2026-12-11).** `http.get` /
    `http.post` matching the Rust contracts, so morac-built agents can reach
    providers and gateways. HTTP server and websocket stay in Tier C.

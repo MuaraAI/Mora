@@ -1541,6 +1541,15 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
         }
         return Err("unknown json." + method + "()")
     }
+    if ns == "time" {
+        if method == "now_ms" {
+            if args.len() != 0 {
+                return Err("time.now_ms expects 0 arguments")
+            }
+            return Ok(MType::TI64)
+        }
+        return Err("unknown time." + method + "()")
+    }
 
     if ns == "math" {
         if method == "pi" || method == "e" {

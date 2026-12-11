@@ -185,6 +185,18 @@ const PROBES: &[Probe] = &[
         expect: Expect::Pass("bytes_to_list_ok"),
     },
     Probe {
+        name: "time_now_ms",
+        source: r#"fn main() {
+    let t0 = time.now_ms()
+    assert(t0 > 0)
+    let t1 = time.now_ms()
+    assert(t1 >= t0)
+    print("time_ok")
+}
+"#,
+        expect: Expect::Pass("time_ok"),
+    },
+    Probe {
         name: "json_parse_tensor_literal",
         source: r#"fn main() {
     let t = json.parse("[[1.0, 2.0], [3.0, 4.0]]", f32[2, 2])
@@ -305,14 +317,6 @@ const PROBES: &[Probe] = &[
         expect: Expect::Pass("gguf_quant_ok"),
     },
     // ---- Tier A baseline-unsupported (flip one by one as ports land) -----
-    Probe {
-        name: "time_now_ms",
-        source: r#"fn main() {
-    print(time.now_ms() > 0)
-}
-"#,
-        expect: Expect::Unsupported("unknown namespace 'time'"),
-    },
     Probe {
         name: "f64_conversion",
         source: r#"fn main() {
