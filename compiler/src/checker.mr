@@ -1065,6 +1065,26 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             let inner: list[MType] = [MType::TStr]
             return Ok(MType::TList(inner))
         }
+        if method == "mmap" {
+            if args.len() != 1 {
+                return Err("fs.mmap expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("fs.mmap expects str")
+            }
+            return Ok(MType::TBytes)
+        }
+        if method == "file_size" {
+            if args.len() != 1 {
+                return Err("fs.file_size expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if a0 != MType::TStr {
+                return Err("fs.file_size expects str")
+            }
+            return Ok(MType::TI64)
+        }
         return Err("unknown fs." + method + "()")
     }
 

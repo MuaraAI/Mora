@@ -119,6 +119,26 @@ const PROBES: &[Probe] = &[
 "#,
         expect: Expect::Pass("math_ok"),
     },
+    Probe {
+        name: "fs_mmap",
+        source: r#"fn main() {
+    fs.write("probe_data.txt", "hello mora")
+    assert_eq(fs.mmap("probe_data.txt").len(), 10)
+    print("fs_mmap_ok")
+}
+"#,
+        expect: Expect::Pass("fs_mmap_ok"),
+    },
+    Probe {
+        name: "fs_file_size",
+        source: r#"fn main() {
+    fs.write("probe_data.txt", "hello mora")
+    assert_eq(fs.file_size("probe_data.txt"), 10)
+    print("fs_file_size_ok")
+}
+"#,
+        expect: Expect::Pass("fs_file_size_ok"),
+    },
     // ---- Tier A baseline-unsupported (flip one by one as ports land) -----
     Probe {
         name: "tensor_concat_builtin",
@@ -138,24 +158,6 @@ const PROBES: &[Probe] = &[
 }
 "#,
         expect: Expect::Unsupported("unknown namespace 'time'"),
-    },
-    Probe {
-        name: "fs_mmap",
-        source: r#"fn main() {
-    fs.write("probe_data.txt", "hello mora")
-    print(fs.mmap("probe_data.txt").len())
-}
-"#,
-        expect: Expect::Unsupported("unknown fs.mmap()"),
-    },
-    Probe {
-        name: "fs_file_size",
-        source: r#"fn main() {
-    fs.write("probe_data.txt", "hello mora")
-    print(fs.file_size("probe_data.txt"))
-}
-"#,
-        expect: Expect::Unsupported("unknown fs.file_size()"),
     },
     Probe {
         name: "json_parse_scalar",
