@@ -2067,6 +2067,21 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
                 }
                 return Ok(MType::TVoid)
             }
+            if fn_name == "assert_ne" {
+                if args.len() != 2 {
+                    return Err("assert_ne() expects 2 arguments")
+                }
+                let no_exp: Option[MType] = None
+                let lt = c_check_expr(ctx, args[0], no_exp)?
+                let rt = c_check_expr(ctx, args[1], Some(lt))?
+                if lt == MType::TVoid {
+                    return Err("assert_ne() does not support void")
+                }
+                if lt != rt {
+                    return Err("assert_ne() type mismatch: " + c_mtype_str(lt) + " vs " + c_mtype_str(rt))
+                }
+                return Ok(MType::TVoid)
+            }
             if fn_name == "assert_near" {
                 if args.len() != 3 {
                     return Err("assert_near() expects 3 arguments (a, b, tol)")
