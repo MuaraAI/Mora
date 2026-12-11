@@ -129,6 +129,62 @@ const PROBES: &[Probe] = &[
         expect: Expect::Pass("4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"),
     },
     Probe {
+        name: "bytes_concat_method",
+        source: r#"fn main() {
+    let c = bytes.from_str("a").concat(bytes.from_str("b"))
+    assert_eq(c.len(), 2)
+    assert_eq(c.to_str(), "ab")
+    print("bytes_concat_ok")
+}
+"#,
+        expect: Expect::Pass("bytes_concat_ok"),
+    },
+    Probe {
+        name: "bytes_base64_methods",
+        source: r#"fn main() {
+    let b = bytes.from_str("hi")
+    assert_eq(b.to_base64(), "aGk=")
+    assert_eq(b.to_base64url(), "aGk")
+    print("bytes_b64_ok")
+}
+"#,
+        expect: Expect::Pass("bytes_b64_ok"),
+    },
+    Probe {
+        name: "bytes_varint_roundtrip",
+        source: r#"fn main() {
+    let b = bytes.write_varint(-12345)
+    assert_eq(bytes.read_varint(b, 0), -12345)
+    let l = bytes.write_varlong(1234567890123)
+    assert_eq(bytes.read_varlong(l, 0), 1234567890123)
+    print("bytes_var_ok")
+}
+"#,
+        expect: Expect::Pass("bytes_var_ok"),
+    },
+    Probe {
+        name: "bytes_from_base64",
+        source: r#"fn main() {
+    assert_eq(bytes.from_base64("aGk=").to_str(), "hi")
+    assert_eq(bytes.from_base64url("SGVsbG8").to_str(), "Hello")
+    print("bytes_from_b64_ok")
+}
+"#,
+        expect: Expect::Pass("bytes_from_b64_ok"),
+    },
+    Probe {
+        name: "bytes_to_list",
+        source: r#"fn main() {
+    let xs = bytes.from_str("AB").to_list()
+    assert_eq(xs.len(), 2)
+    assert_eq(xs[0], 65)
+    assert_eq(xs[1], 66)
+    print("bytes_to_list_ok")
+}
+"#,
+        expect: Expect::Pass("bytes_to_list_ok"),
+    },
+    Probe {
         name: "json_parse_tensor_literal",
         source: r#"fn main() {
     let t = json.parse("[[1.0, 2.0], [3.0, 4.0]]", f32[2, 2])
@@ -256,40 +312,6 @@ const PROBES: &[Probe] = &[
 }
 "#,
         expect: Expect::Unsupported("unknown namespace 'time'"),
-    },
-    Probe {
-        name: "bytes_concat_method",
-        source: r#"fn main() {
-    let a = bytes.from_str("a")
-    print(a.concat(bytes.from_str("b")).len())
-}
-"#,
-        expect: Expect::Unsupported("unknown method .concat() on Bytes"),
-    },
-    Probe {
-        name: "bytes_to_base64_method",
-        source: r#"fn main() {
-    print(bytes.from_str("hi").to_base64())
-}
-"#,
-        expect: Expect::Unsupported("unknown method .to_base64() on Bytes"),
-    },
-    Probe {
-        name: "bytes_varint_roundtrip",
-        source: r#"fn main() {
-    let b = bytes.write_varint(-12345)
-    print(bytes.read_varint(b, 0))
-}
-"#,
-        expect: Expect::Unsupported("bytes"),
-    },
-    Probe {
-        name: "bytes_from_base64",
-        source: r#"fn main() {
-    print(bytes.from_base64("aGk=").to_str())
-}
-"#,
-        expect: Expect::Unsupported("bytes"),
     },
     Probe {
         name: "f64_conversion",

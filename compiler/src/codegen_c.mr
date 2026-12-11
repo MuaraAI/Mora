@@ -926,6 +926,15 @@ fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, 
             stmts.push("    McBytes " + dst + " = mc_bytes_" + method + "(" + c_args[0] + ");")
             return Ok(cg_expr_res(dst, MType::TBytes, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
         }
+        if method == "from_base64" || method == "from_base64url" {
+            let dst = "_t" + str(cur_t)
+            var url = "false"
+            if method == "from_base64url" {
+                url = "true"
+            }
+            stmts.push("    McBytes " + dst + " = mc_bytes_b64_decode(&g_mc_arena, " + c_args[0] + ", " + url + ");")
+            return Ok(cg_expr_res(dst, MType::TBytes, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
         if method == "read_u8" || method == "read_u16_le" || method == "read_u16_be" || method == "read_u32_le" || method == "read_u32_be" || method == "read_u64_le" || method == "read_u64_be" {
             let dst = "_t" + str(cur_t)
             stmts.push("    int64_t " + dst + " = mc_bytes_" + method + "(" + c_args[0] + ", " + c_args[1] + ");")
@@ -947,6 +956,20 @@ fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, 
             let dst = "_t" + str(cur_t)
             stmts.push("    McBytes " + dst + " = mc_bytes_" + method + "(" + c_args[0] + ");")
             return Ok(cg_expr_res(dst, MType::TBytes, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "write_varint" || method == "write_varlong" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    McBytes " + dst + " = mc_bytes_write_var(" + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TBytes, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "read_varint" || method == "read_varlong" {
+            let dst = "_t" + str(cur_t)
+            var mb = "5"
+            if method == "read_varlong" {
+                mb = "10"
+            }
+            stmts.push("    int64_t " + dst + " = mc_bytes_read_var(" + c_args[0] + ", " + c_args[1] + ", " + mb + ", \"bytes." + method + "\");")
+            return Ok(cg_expr_res(dst, MType::TI64, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
         }
         if method == "patch" {
             let dst = "_t" + str(cur_t)
@@ -1609,9 +1632,30 @@ fn cg_emit_call(ctx: CgCtx, callee: Expr, args: list[Expr], expected: Option[MTy
                         stmts.push("    McBytes " + dst + " = mc_bytes_slice(" + objr.c_expr + ", " + r0.c_expr + ", " + r1.c_expr + ");")
                         return Ok(cg_expr_res(dst, MType::TBytes, r1.next_tmp + 1, r1.next_var, r1.next_lbl, r1.next_loop, stmts, types))
                     }
+                    if method == "concat" {
+                        let r0 = cg_emit_expr(ctx, args[0], Some(MType::TBytes), cur_t, cur_v, cur_l, cur_lp)?
+                        for s in r0.stmts {
+                            stmts.push(s)
+                        }
+                        for t in r0.types {
+                            types.push(t)
+                        }
+                        let dst = "_t" + str(r0.next_tmp)
+                        stmts.push("    McBytes " + dst + " = mc_bytes_concat(" + objr.c_expr + ", " + r0.c_expr + ");")
+                        return Ok(cg_expr_res(dst, MType::TBytes, r0.next_tmp + 1, r0.next_var, r0.next_lbl, r0.next_loop, stmts, types))
+                    }
                     if method == "to_str" || method == "to_hex" {
                         let dst = "_t" + str(cur_t)
                         stmts.push("    const char *" + dst + " = mc_bytes_" + method + "(&g_mc_arena, " + objr.c_expr + ");")
+                        return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+                    }
+                    if method == "to_base64" || method == "to_base64url" {
+                        let dst = "_t" + str(cur_t)
+                        var url = "false"
+                        if method == "to_base64url" {
+                            url = "true"
+                        }
+                        stmts.push("    const char *" + dst + " = mc_bytes_b64_encode(&g_mc_arena, " + objr.c_expr + ", " + url + ");")
                         return Ok(cg_expr_res(dst, MType::TStr, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
                     }
                     if method == "to_list" {

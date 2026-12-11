@@ -1,6 +1,7 @@
 import "./runtime_win_proc.mr"
 import "./runtime_json_c.mr"
 import "./runtime_crypto_keccak_c.mr"
+import "./runtime_bytes_codec_c.mr"
 fn emit_runtime_c() -> str {
     var out: list[str] = []
     out.push("#define _DEFAULT_SOURCE")
@@ -695,6 +696,7 @@ fn emit_runtime_c() -> str {
     out.push("    for (size_t i = 0; i < n; i++) arr[i] = (int64_t)b.buf->data[i];")
     out.push("    return out;")
     out.push("}")
+    out.push(emit_bytes_codec_runtime_c())
     out.push("static void mc_fmt_bytes(McStrBuf *sb, McBytes v, bool q) {")
     out.push("    (void)q; size_t n = v.buf ? v.buf->len : 0; char tmp[64];")
     out.push("    snprintf(tmp, sizeof(tmp), \"<Bytes len=%zu>\", n); mc_sb_push_str(sb, tmp);")

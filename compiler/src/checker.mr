@@ -735,7 +735,7 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             }
             return Ok(MType::TBytes)
         }
-        if method == "from_str" || method == "from_hex" {
+        if method == "from_str" || method == "from_hex" || method == "from_base64" || method == "from_base64url" {
             if args.len() != 1 {
                 return Err("bytes." + method + " expects 1 argument")
             }
@@ -810,6 +810,27 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
                 return Err("bytes." + method + " expects f32")
             }
             return Ok(MType::TBytes)
+        }
+        if method == "write_varint" || method == "write_varlong" {
+            if args.len() != 1 {
+                return Err("bytes." + method + " expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+            if a0 != MType::TI64 {
+                return Err("bytes." + method + " expects i64")
+            }
+            return Ok(MType::TBytes)
+        }
+        if method == "read_varint" || method == "read_varlong" {
+            if args.len() != 2 {
+                return Err("bytes." + method + " expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TI64))?
+            if a0 != MType::TBytes || a1 != MType::TI64 {
+                return Err("bytes." + method + " expects (Bytes, i64)")
+            }
+            return Ok(MType::TI64)
         }
         if method == "patch" {
             if args.len() != 3 {
@@ -1728,6 +1749,19 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
                         return Ok(MType::TStr)
                     }
                     if method == "to_hex" && args.len() == 0 {
+                        return Ok(MType::TStr)
+                    }
+                    if method == "concat" {
+                        if args.len() != 1 {
+                            return Err(".concat() expects 1 argument")
+                        }
+                        let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
+                        if a0 != MType::TBytes {
+                            return Err(".concat() expects Bytes")
+                        }
+                        return Ok(MType::TBytes)
+                    }
+                    if (method == "to_base64" || method == "to_base64url") && args.len() == 0 {
                         return Ok(MType::TStr)
                     }
                     if method == "to_list" && args.len() == 0 {

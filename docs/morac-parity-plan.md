@@ -41,6 +41,9 @@ Passing today (build + run under morac):
   reads the other's file.
 - `crypto.keccak256` over `Bytes` (hex `str`) with canonical Keccak-256
   vectors, and `crypto.sha256` accepting both `str` and `Bytes` like Rust.
+- `bytes` codec surface: `read/write_varint`, `read/write_varlong`,
+  `from_base64`/`from_base64url`, `to_base64`/`to_base64url`, `.concat()`,
+  `.to_list()`; output matches Rust byte-for-byte.
 
 Failing today (exact morac errors):
 
@@ -49,8 +52,6 @@ Failing today (exact morac errors):
 | `math.sqrt` (via `packages/optim`) | `unknown namespace 'math'` | Tier A gate blocker #1 |
 | `time.now_ms` | `unknown namespace 'time'` | spike timing/checkpoints |
 | `fs.mmap`, `fs.file_size` | `unknown fs.mmap()` / `unknown fs.file_size()` | dataset loading |
-| `Bytes.concat`, `Bytes.to_base64` | `unknown method .concat()/.to_base64() on Bytes` | codec surface |
-| `bytes.read/write_varint`, `read/write_varlong`, `from_base64*` | absent from registry (fallthrough error) | codec surface |
 | `spawn worker(ch)` statement form | parser: `expected newline or '}' after statement` | concurrency (Tier C) |
 | `chan[i64]` annotation with `chan.new` | `unknown generic schema 'chan'` | concurrency (Tier C) |
 | `f64(x)` conversion | `undefined function 'f64'` | Tier A surface check |
@@ -135,6 +136,12 @@ flipping from expected-fail to pass in the same change.
 7. **`bytes` completion for the codec surface:** `read/write_varint`,
    `read/write_varlong`, `from_base64`/`from_base64url`,
    `to_base64`/`to_base64url`, `.concat()`, and verify `.to_list()`.
+   _(Landed 2026-12-11: `runtime_bytes_codec_c.mr` ports zigzag LEB128
+   varint/varlong (5/10-byte read limits), standard and URL-safe base64 with
+   Rust's padding/validation rules, plus `.concat()` and `.to_list()`.
+   Verified against Rust native output — including the all-byte alphabet
+   `AAEC+vv8/f7/` / `AAEC-vv8_f7_`, URL-safe padding input, and truncated or
+   overlong varint errors.)_
 8. **`time.now_ms`** (and only the `time` members the spike/train code
    calls), plus the `f64()` conversion check from the probe table.
 9. **`http` client namespace (promoted to Tier A 2026-12-11).** `http.get` /
