@@ -1,4 +1,7 @@
 import "./runtime_win_proc.mr"
+import "./runtime_json_c.mr"
+import "./runtime_crypto_keccak_c.mr"
+import "./runtime_bytes_codec_c.mr"
 fn emit_runtime_c() -> str {
     var out: list[str] = []
     out.push("#define _DEFAULT_SOURCE")
@@ -18,6 +21,7 @@ fn emit_runtime_c() -> str {
     out.push("#include <sys/stat.h>")
     out.push("#include <fcntl.h>")
     out.push("#include <math.h>")
+    out.push("#include <time.h>")
     out.push("#ifdef _WIN32")
     out.push("#include <windows.h>")
     out.push("#include <io.h>")
@@ -61,6 +65,17 @@ fn emit_runtime_c() -> str {
     out.push("#include <poll.h>")
     out.push("#include <signal.h>")
     out.push("#endif")
+    out.push("static int64_t mc_time_now_ms(void) {")
+    out.push("#if defined(_WIN32)")
+    out.push("    FILETIME ft; GetSystemTimeAsFileTime(&ft); ULARGE_INTEGER uli;")
+    out.push("    uli.LowPart = ft.dwLowDateTime; uli.HighPart = ft.dwHighDateTime;")
+    out.push("    return (int64_t)((uli.QuadPart - 116444736000000000ULL) / 10000ULL);")
+    out.push("#else")
+    out.push("    struct timespec ts;")
+    out.push("    if (clock_gettime(CLOCK_REALTIME, &ts) == 0) { return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L); }")
+    out.push("    return (int64_t)time(NULL) * 1000LL;")
+    out.push("#endif")
+    out.push("}")
     out.push("")
     out.push("typedef struct { uint8_t *buf; size_t used; size_t cap; } McSlab;")
     out.push("typedef struct { McSlab *slabs; size_t num_slabs; size_t cap_slabs; size_t cur_slab; } McArena;")
@@ -348,6 +363,7 @@ fn emit_runtime_c() -> str {
     out.push("    size_t len = en - st; char *b = (char *)mc_alloc(a, len + 1u);")
     out.push("    if (len > 0) memcpy(b, ts + st, len); b[len] = '\\0'; return b;")
     out.push("}")
+    out.push(emit_json_runtime_c())
     out.push("static const char *mc_str_replace(McArena *a, const char *t, const char *from, const char *to) {")
     out.push("    const char *ts = t ? t : \"\"; const char *fs = from ? from : \"\"; const char *tos = to ? to : \"\";")
     out.push("    size_t lf = strlen(fs), lto = strlen(tos); McStrBuf sb; mc_sb_init(&sb);")
@@ -692,6 +708,7 @@ fn emit_runtime_c() -> str {
     out.push("    for (size_t i = 0; i < n; i++) arr[i] = (int64_t)b.buf->data[i];")
     out.push("    return out;")
     out.push("}")
+    out.push(emit_bytes_codec_runtime_c())
     out.push("static void mc_fmt_bytes(McStrBuf *sb, McBytes v, bool q) {")
     out.push("    (void)q; size_t n = v.buf ? v.buf->len : 0; char tmp[64];")
     out.push("    snprintf(tmp, sizeof(tmp), \"<Bytes len=%zu>\", n); mc_sb_push_str(sb, tmp);")
@@ -1116,6 +1133,7 @@ fn emit_runtime_c() -> str {
     out.push("    for (size_t i = 0; i < 8u; i++) { dig[i*4u]=(uint8_t)(H[i]>>24); dig[i*4u+1]=(uint8_t)(H[i]>>16); dig[i*4u+2]=(uint8_t)(H[i]>>8); dig[i*4u+3]=(uint8_t)H[i]; }")
     out.push("    return mc_crypto_to_hex(a, dig, 32u);")
     out.push("}")
+    out.push(emit_crypto_keccak_runtime_c())
     out.push("static void mc_sha512_raw(const uint8_t *data, size_t n, uint8_t dig[64]) {")
     out.push("    static const uint64_t K[80] = {")
     out.push("        0x428a2f98d728ae22ULL,0x7137449123ef65cdULL,0xb5c0fbcfec4d3b2fULL,0xe9b5dba58189dbbcULL,0x3956c25bf348b538ULL,0x59f111f1b605d019ULL,0x923f82a4af194f9bULL,0xab1c5ed5da6d8118ULL,")

@@ -735,7 +735,7 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             }
             return Ok(MType::TBytes)
         }
-        if method == "from_str" || method == "from_hex" {
+        if method == "from_str" || method == "from_hex" || method == "from_base64" || method == "from_base64url" {
             if args.len() != 1 {
                 return Err("bytes." + method + " expects 1 argument")
             }
@@ -810,6 +810,27 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
                 return Err("bytes." + method + " expects f32")
             }
             return Ok(MType::TBytes)
+        }
+        if method == "write_varint" || method == "write_varlong" {
+            if args.len() != 1 {
+                return Err("bytes." + method + " expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TI64))?
+            if a0 != MType::TI64 {
+                return Err("bytes." + method + " expects i64")
+            }
+            return Ok(MType::TBytes)
+        }
+        if method == "read_varint" || method == "read_varlong" {
+            if args.len() != 2 {
+                return Err("bytes." + method + " expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TI64))?
+            if a0 != MType::TBytes || a1 != MType::TI64 {
+                return Err("bytes." + method + " expects (Bytes, i64)")
+            }
+            return Ok(MType::TI64)
         }
         if method == "patch" {
             if args.len() != 3 {
@@ -1103,9 +1124,26 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             if args.len() != 1 {
                 return Err("crypto." + method + " expects 1 argument")
             }
+            let no_exp: Option[MType] = None
+            let a0 = c_check_expr(ctx, args[0], no_exp)?
+            if method == "sha256" {
+                if a0 != MType::TBytes && a0 != MType::TStr {
+                    return Err("crypto.sha256 expects str or Bytes")
+                }
+            } else {
+                if a0 != MType::TBytes {
+                    return Err("crypto.sha512 expects Bytes")
+                }
+            }
+            return Ok(MType::TStr)
+        }
+        if method == "keccak256" {
+            if args.len() != 1 {
+                return Err("crypto.keccak256 expects 1 argument")
+            }
             let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
             if a0 != MType::TBytes {
-                return Err("crypto." + method + " expects Bytes")
+                return Err("crypto.keccak256 expects Bytes")
             }
             return Ok(MType::TStr)
         }
@@ -1413,6 +1451,43 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             }
             return Ok(MType::TUncheckedTensor(-1, "gguf.load"))
         }
+        if method == "set_meta" {
+            if args.len() != 3 {
+                return Err("gguf.set_meta expects 3 arguments (path, key, value)")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            let a2 = c_check_expr(ctx, args[2], Some(MType::TStr))?
+            if a0 != MType::TStr || a1 != MType::TStr || a2 != MType::TStr {
+                return Err("gguf.set_meta expects (str, str, str)")
+            }
+            return Ok(MType::TVoid)
+        }
+        if method == "save" {
+            if args.len() != 3 && args.len() != 4 {
+                return Err("gguf.save expects 3 or 4 arguments (path, name, tensor, [quant])")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TStr))?
+            let no_exp: Option[MType] = None
+            let at = c_check_expr(ctx, args[2], no_exp)?
+            if a0 != MType::TStr || a1 != MType::TStr {
+                return Err("gguf.save expects (str, str, tensor)")
+            }
+            match at {
+                MType::TTensor(_) => {}
+                _ => {
+                    return Err("gguf.save tensor argument must be f32[...], found " + c_mtype_str(at))
+                }
+            }
+            if args.len() == 4 {
+                let aq = c_check_expr(ctx, args[3], Some(MType::TStr))?
+                if aq != MType::TStr {
+                    return Err("gguf.save quant argument must be str")
+                }
+            }
+            return Ok(MType::TVoid)
+        }
         return Err("unknown gguf." + method + "()")
     }
 
@@ -1421,47 +1496,59 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
             if args.len() != 2 {
                 return Err("json.parse expects 2 arguments (json_str, TargetType)")
             }
-            let raw = match args[0] {
-                Expr::StrLit(s) => s
-                _ => {
-                    return Err("error[E0501]: Stage 2a morac only supports string literal json.parse(..., f32[...])")
-                }
+            let st = c_check_expr(ctx, args[0], Some(MType::TStr))?
+            if st != MType::TStr {
+                return Err("json.parse first argument must be str, found " + c_mtype_str(st))
             }
             match args[1] {
                 Expr::TypeArg(ta) => {
-                    return match ta {
-                        TypeAnn::TTensor(das) => {
-                            let res_t = c_resolve_type_ctx(TypeAnn::TTensor(das), "body", ctx.schemas, ctx.enums, ctx.sig_syms, ctx.runtime_syms)?
-                            let parsed = sh_parse_json_tensor_lit(raw)?
-                            return match res_t.ty {
-                                MType::TTensor(dims) => {
-                                    if parsed.dims.len() != dims.len() {
-                                        return Err("error[E0402]: json.parse tensor rank mismatch: expected " + str(dims.len()) + ", found " + str(parsed.dims.len()))
-                                    }
-                                    for i in 0..dims.len() {
-                                        match dims[i] {
-                                            Dim::Lit(expected_d) => {
-                                                if parsed.dims[i] != expected_d {
-                                                    return Err("error[E0402]: json.parse tensor dim mismatch on axis " + str(i) + ": expected " + str(expected_d) + ", found " + str(parsed.dims[i]))
-                                                }
-                                            }
-                                            _ => {}
-                                        }
-                                    }
-                                    return Ok(res_t.ty)
-                                }
-                                _ => Err("internal error resolving tensor type")
+                    let res_t = c_resolve_type_ctx(ta, "body", ctx.schemas, ctx.enums, ctx.sig_syms, ctx.runtime_syms)?
+                    return match res_t.ty {
+                        MType::TI64 => Ok(MType::TI64)
+                        MType::TF32 => Ok(MType::TF32)
+                        MType::TBool => Ok(MType::TBool)
+                        MType::TStr => Ok(MType::TStr)
+                        MType::TTensor(dims) => {
+                            if dims.len() > 2 {
+                                return Err("error[E0501]: Stage 2a morac supports json.parse tensor rank <= 2, found rank " + str(dims.len()))
                             }
+                            return Ok(MType::TTensor(dims))
                         }
-                        _ => Err("error[E0501]: Stage 2a morac only supports json.parse(..., f32[...])")
+                        _ => {
+                            return Err("error[E0501]: morac json.parse supports i64/f32/bool/str/tensor only")
+                        }
                     }
                 }
                 _ => {
-                    return Err("json.parse second argument must be a type annotation (e.g. f32[4, 2])")
+                    return Err("json.parse second argument must be a type annotation (e.g. i64 or f32[4, 2])")
                 }
             }
         }
+        if method == "stringify" {
+            if args.len() != 1 {
+                return Err("json.stringify expects 1 argument")
+            }
+            let no_exp: Option[MType] = None
+            let t = c_check_expr(ctx, args[0], no_exp)?
+            return match t {
+                MType::TI64 => Ok(MType::TStr)
+                MType::TF32 => Ok(MType::TStr)
+                MType::TBool => Ok(MType::TStr)
+                MType::TStr => Ok(MType::TStr)
+                MType::TTensor(_) => Ok(MType::TStr)
+                _ => Err("error[E0501]: morac json.stringify supports i64/f32/bool/str/tensor only")
+            }
+        }
         return Err("unknown json." + method + "()")
+    }
+    if ns == "time" {
+        if method == "now_ms" {
+            if args.len() != 0 {
+                return Err("time.now_ms expects 0 arguments")
+            }
+            return Ok(MType::TI64)
+        }
+        return Err("unknown time." + method + "()")
     }
 
     if ns == "math" {
@@ -1671,6 +1758,19 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
                         return Ok(MType::TStr)
                     }
                     if method == "to_hex" && args.len() == 0 {
+                        return Ok(MType::TStr)
+                    }
+                    if method == "concat" {
+                        if args.len() != 1 {
+                            return Err(".concat() expects 1 argument")
+                        }
+                        let a0 = c_check_expr(ctx, args[0], Some(MType::TBytes))?
+                        if a0 != MType::TBytes {
+                            return Err(".concat() expects Bytes")
+                        }
+                        return Ok(MType::TBytes)
+                    }
+                    if (method == "to_base64" || method == "to_base64url") && args.len() == 0 {
                         return Ok(MType::TStr)
                     }
                     if method == "to_list" && args.len() == 0 {
@@ -2007,6 +2107,52 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
                     }
                     _ => Err("transpose() expects 2D tensor f32[M, N], found " + c_mtype_str(t))
                 }
+            }
+            if fn_name == "concat" {
+                if args.len() != 3 {
+                    return Err("concat() expects 3 arguments (a, b, axis)")
+                }
+                let no_exp: Option[MType] = None
+                let ta = c_check_expr(ctx, args[0], no_exp)?
+                let tb = c_check_expr(ctx, args[1], no_exp)?
+                let tax = c_check_expr(ctx, args[2], Some(MType::TI64))?
+                if tax != MType::TI64 {
+                    return Err("concat() axis must be i64, found " + c_mtype_str(tax))
+                }
+                let da = match ta {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("concat() expects two tensor arguments, found " + c_mtype_str(ta))
+                    }
+                }
+                let db = match tb {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("concat() expects two tensor arguments, found " + c_mtype_str(tb))
+                    }
+                }
+                if da.len() != db.len() {
+                    return Err("error[E0302]: concat() requires equal rank: " + sh_format_shape(da) + " vs " + sh_format_shape(db))
+                }
+                let ax = match args[2] {
+                    Expr::IntLit(v) => v
+                    _ => {
+                        return Err("error[E0302]: concat() axis must be an integer literal for compile-time shape checking")
+                    }
+                }
+                if ax < 0 || ax >= da.len() {
+                    return Err("error[E0302]: concat() axis " + str(ax) + " out of rank " + str(da.len()))
+                }
+                var out: list[Dim] = []
+                for d in 0..da.len() {
+                    if d == ax {
+                        out.push(sh_simplify_add(da[d], db[d]))
+                    } else {
+                        let _ = c_check_dim_eq("concat", da[d], db[d])?
+                        out.push(da[d])
+                    }
+                }
+                return Ok(MType::TTensor(out))
             }
             if fn_name == "softmax" {
                 if args.len() != 1 {

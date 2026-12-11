@@ -60,6 +60,18 @@ const PROBES: &[Probe] = &[
         expect: Expect::Pass("tensor_ok"),
     },
     Probe {
+        name: "tensor_concat_builtin",
+        source: r#"fn main() {
+    assert_eq(concat(ones(1, 2), ones(1, 2), 0), ones(2, 2))
+    assert_eq(concat(zeros(2, 1), zeros(2, 1), 1), zeros(2, 2))
+    let c = concat(ones(2, 3), zeros(2, 3), 1)
+    assert_eq(c.shape, [2, 6])
+    print("concat_ok")
+}
+"#,
+        expect: Expect::Pass("concat_ok"),
+    },
+    Probe {
         name: "collections",
         source: r#"fn main() {
     assert(str.contains("hello mora world", "mora"))
@@ -90,13 +102,99 @@ const PROBES: &[Probe] = &[
     },
     Probe {
         name: "crypto_sha256_bytes",
-        // Divergent contract: morac sha256 takes Bytes (Rust takes str).
-        // Same hex output; alignment is Tier A item 6.
+        // Bytes and str now share the hex contract; str alignment landed with
+        // Tier A item 6.
         source: r#"fn main() {
     print(crypto.sha256(bytes.from_str("abc")))
 }
 "#,
         expect: Expect::Pass("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+    },
+    Probe {
+        name: "crypto_sha256_str",
+        source: r#"fn main() {
+    assert_eq(crypto.sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    print("sha256_str_ok")
+}
+"#,
+        expect: Expect::Pass("sha256_str_ok"),
+    },
+    Probe {
+        name: "crypto_keccak256",
+        source: r#"fn main() {
+    assert_eq(crypto.keccak256(bytes.from_str("")), "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470")
+    print(crypto.keccak256(bytes.from_str("abc")))
+}
+"#,
+        expect: Expect::Pass("4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"),
+    },
+    Probe {
+        name: "bytes_concat_method",
+        source: r#"fn main() {
+    let c = bytes.from_str("a").concat(bytes.from_str("b"))
+    assert_eq(c.len(), 2)
+    assert_eq(c.to_str(), "ab")
+    print("bytes_concat_ok")
+}
+"#,
+        expect: Expect::Pass("bytes_concat_ok"),
+    },
+    Probe {
+        name: "bytes_base64_methods",
+        source: r#"fn main() {
+    let b = bytes.from_str("hi")
+    assert_eq(b.to_base64(), "aGk=")
+    assert_eq(b.to_base64url(), "aGk")
+    print("bytes_b64_ok")
+}
+"#,
+        expect: Expect::Pass("bytes_b64_ok"),
+    },
+    Probe {
+        name: "bytes_varint_roundtrip",
+        source: r#"fn main() {
+    let b = bytes.write_varint(-12345)
+    assert_eq(bytes.read_varint(b, 0), -12345)
+    let l = bytes.write_varlong(1234567890123)
+    assert_eq(bytes.read_varlong(l, 0), 1234567890123)
+    print("bytes_var_ok")
+}
+"#,
+        expect: Expect::Pass("bytes_var_ok"),
+    },
+    Probe {
+        name: "bytes_from_base64",
+        source: r#"fn main() {
+    assert_eq(bytes.from_base64("aGk=").to_str(), "hi")
+    assert_eq(bytes.from_base64url("SGVsbG8").to_str(), "Hello")
+    print("bytes_from_b64_ok")
+}
+"#,
+        expect: Expect::Pass("bytes_from_b64_ok"),
+    },
+    Probe {
+        name: "bytes_to_list",
+        source: r#"fn main() {
+    let xs = bytes.from_str("AB").to_list()
+    assert_eq(xs.len(), 2)
+    assert_eq(xs[0], 65)
+    assert_eq(xs[1], 66)
+    print("bytes_to_list_ok")
+}
+"#,
+        expect: Expect::Pass("bytes_to_list_ok"),
+    },
+    Probe {
+        name: "time_now_ms",
+        source: r#"fn main() {
+    let t0 = time.now_ms()
+    assert(t0 > 0)
+    let t1 = time.now_ms()
+    assert(t1 >= t0)
+    print("time_ok")
+}
+"#,
+        expect: Expect::Pass("time_ok"),
     },
     Probe {
         name: "json_parse_tensor_literal",
@@ -139,101 +237,86 @@ const PROBES: &[Probe] = &[
 "#,
         expect: Expect::Pass("fs_file_size_ok"),
     },
-    // ---- Tier A baseline-unsupported (flip one by one as ports land) -----
     Probe {
-        name: "tensor_concat_builtin",
-        // Discovered 2026-12-11 while verifying the math port: the spike
-        // fails next at the concat() tensor builtin, before fs/json/gguf.
+        name: "json_parse_scalars",
         source: r#"fn main() {
-    assert_eq(concat(ones(1, 2), ones(1, 2), 0), ones(2, 2))
-    print("concat_ok")
+    let raw = "3" + "7"
+    assert_eq(json.parse(raw, i64), 37)
+    assert_eq(json.parse("2.5", f32), 2.5)
+    assert_eq(json.parse("true", bool), true)
+    assert_eq(json.parse("\"hi\"", str), "hi")
+    print("json_scalars_ok")
 }
 "#,
-        expect: Expect::Unsupported("undefined function 'concat'"),
+        expect: Expect::Pass("json_scalars_ok"),
     },
     Probe {
-        name: "time_now_ms",
+        name: "json_parse_tensor_dynamic",
         source: r#"fn main() {
-    print(time.now_ms() > 0)
+    let raw = "[[1.0, 2.0]]" + ""
+    let t = json.parse(raw, f32[1, 2])
+    assert_eq(t, json.parse("[[1.0, 2.0]]", f32[1, 2]))
+    assert_eq(t.shape, [1, 2])
+    print("json_tensor_ok")
 }
 "#,
-        expect: Expect::Unsupported("unknown namespace 'time'"),
-    },
-    Probe {
-        name: "json_parse_scalar",
-        source: r#"fn main() {
-    let n = json.parse("42", i64)
-    print(n)
-}
-"#,
-        expect: Expect::Unsupported("json.parse"),
+        expect: Expect::Pass("json_tensor_ok"),
     },
     Probe {
         name: "json_stringify",
         source: r#"fn main() {
-    print(json.stringify(42))
+    assert_eq(json.stringify(42), "42")
+    assert_eq(json.stringify(true), "true")
+    assert_eq(json.stringify("a\"b"), "\"a\\\"b\"")
+    let t = json.parse("[[1.0, 2.0]]", f32[1, 2])
+    assert_eq(json.stringify(t), "[[1,2]]")
+    print("json_stringify_ok")
 }
 "#,
-        expect: Expect::Unsupported("unknown json.stringify()"),
+        expect: Expect::Pass("json_stringify_ok"),
     },
     Probe {
-        name: "gguf_save",
+        name: "gguf_save_roundtrip",
         source: r#"fn main() {
-    gguf.save("probe.gguf", "w", ones(2, 2), "f32")
+    let t = json.parse("[[1.0, 2.0], [3.0, 4.0]]", f32[2, 2])
+    gguf.save("probe.gguf", "w", t, "f32")
+    let tl: f32[2, 2] = gguf.load("probe.gguf", "w")
+    assert_eq(tl, t)
+    assert_eq(gguf.tensors("probe.gguf").len(), 1)
+    print("gguf_save_ok")
 }
 "#,
-        expect: Expect::Unsupported("unknown gguf.save()"),
+        expect: Expect::Pass("gguf_save_ok"),
     },
     Probe {
         name: "gguf_set_meta",
         source: r#"fn main() {
-    gguf.set_meta("probe.gguf", "k", "v")
+    gguf.save("probe.gguf", "w", ones(2, 2), "f32")
+    gguf.set_meta("probe.gguf", "general.architecture", "mora-probe")
+    assert_eq(gguf.meta("probe.gguf", "general.architecture"), "mora-probe")
+    print("gguf_meta_ok")
 }
 "#,
-        expect: Expect::Unsupported("unknown gguf.set_meta()"),
+        expect: Expect::Pass("gguf_meta_ok"),
     },
     Probe {
-        name: "crypto_keccak256",
+        name: "gguf_quant_roundtrip",
         source: r#"fn main() {
-    print(crypto.keccak256(bytes.from_str("abc")))
+    let t = json.parse("[0.5, 1.0, -1.5, 2.0]", f32[4])
+    gguf.save("probe_q.gguf", "half", t, "f16")
+    let h: f32[4] = gguf.load("probe_q.gguf", "half")
+    assert_eq(h, t)
+    let q = zeros(2, 16) + 0.25
+    gguf.save("probe_q.gguf", "q8", q, "q8_0")
+    let ql: f32[2, 16] = gguf.load("probe_q.gguf", "q8")
+    let s = sum(ql)
+    assert(s > 7.9 && s < 8.1)
+    print("gguf_quant_ok")
 }
 "#,
-        expect: Expect::Unsupported("unknown crypto.keccak256()"),
+        expect: Expect::Pass("gguf_quant_ok"),
     },
-    Probe {
-        name: "bytes_concat_method",
-        source: r#"fn main() {
-    let a = bytes.from_str("a")
-    print(a.concat(bytes.from_str("b")).len())
-}
-"#,
-        expect: Expect::Unsupported("unknown method .concat() on Bytes"),
-    },
-    Probe {
-        name: "bytes_to_base64_method",
-        source: r#"fn main() {
-    print(bytes.from_str("hi").to_base64())
-}
-"#,
-        expect: Expect::Unsupported("unknown method .to_base64() on Bytes"),
-    },
-    Probe {
-        name: "bytes_varint_roundtrip",
-        source: r#"fn main() {
-    let b = bytes.write_varint(-12345)
-    print(bytes.read_varint(b, 0))
-}
-"#,
-        expect: Expect::Unsupported("bytes"),
-    },
-    Probe {
-        name: "bytes_from_base64",
-        source: r#"fn main() {
-    print(bytes.from_base64("aGk=").to_str())
-}
-"#,
-        expect: Expect::Unsupported("bytes"),
-    },
+    // ---- Tier A baseline-unsupported (flip one by one as ports land) -----
     Probe {
         name: "f64_conversion",
         source: r#"fn main() {
