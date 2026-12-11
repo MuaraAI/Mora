@@ -1,0 +1,23 @@
+// corpus-run: tensors_ok
+fn main() {
+    let eye: f32[2, 2] = json.parse("[[1.0,0.0],[0.0,1.0]]", f32[2, 2])
+    let squared = eye @ eye
+    assert_eq(squared.shape, [2, 2])
+    assert_near(sum(squared), 2.0, 0.0001)
+
+    let a = ones(2, 3)
+    let b = ones(3, 2)
+    let c = a @ b
+    assert_near(sum(c), 12.0, 0.0001)
+
+    let normed = rmsnorm(ones(4), ones(4), 0.00001)
+    assert_near(sum(normed), 4.0, 0.001)
+
+    let mask = causal_attention(ones(2, 2), ones(2, 2), ones(2, 2))
+    assert_eq(mask.shape, [2, 2])
+
+    let probs = softmax(ones(4))
+    assert_near(sum(probs), 1.0, 0.001)
+
+    print("tensors_ok")
+}

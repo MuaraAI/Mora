@@ -191,6 +191,13 @@ Acceptance gates:
   and record pass / explicit-unsupported in `docs/native-aot-and-vm.md`.
   Rule: unsupported must stay an explicit compile error — never a silent
   miscompile or a stub that returns wrong results.
+- **Compatibility corpus (P0).** `compiler/corpus/` holds `pass/*.mr`
+  cases (checked, or built and run when marked `// corpus-run:`) and
+  `unsupported/*.mr` cases whose `// corpus-error:` marker must match the
+  compiler's explicit rejection. `scripts/morac-corpus.sh <morac>` runs it;
+  `scripts/bootstrap-morac.sh` runs the same corpus and the raw-text
+  fixture with the Stage 3 compiler, so acceptance and rejection are both
+  gated on the self-built binary.
 - **Divergence register.** `read_f32_*`/`write_f32_*`/`read_leb128`/`patch`
   and the sha256 contract: document which side is canonical per item;
   aligning Rust to morac or vice versa is a separate decision per item, not

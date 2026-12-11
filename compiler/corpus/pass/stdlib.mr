@@ -1,0 +1,25 @@
+// corpus-run: stdlib_ok
+fn main() {
+    assert_eq(json.parse("42", i64), 42)
+    assert_eq(json.parse("\"hi\"", str), "hi")
+    assert_eq(json.stringify(7), "7")
+    assert_eq(json.stringify(1.5), "1.5")
+
+    let joined = bytes.from_str("ab").concat(bytes.from_str("c"))
+    assert_eq(joined.to_str(), "abc")
+    assert_eq(joined.len(), 3)
+
+    assert_eq(crypto.sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert(time.now_ms() > 0)
+
+    assert_eq(f64(3) / f64(2), 1.5)
+    assert_near(math.sqrt(9.0), 3.0, 0.0001)
+
+    let path = path.join(fs.temp_dir(), "morac_corpus_stdlib.txt")
+    fs.write(path, "corpus")
+    assert_eq(fs.read(path), "corpus")
+    assert_eq(fs.file_size(path), 6)
+    fs.remove(path)
+
+    print("stdlib_ok")
+}

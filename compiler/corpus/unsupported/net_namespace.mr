@@ -1,0 +1,5 @@
+// corpus-error: unknown namespace 'net'
+fn main() {
+    let listener = net.tcp_listen("127.0.0.1:0")
+    print("net")
+}

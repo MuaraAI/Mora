@@ -1,0 +1,6 @@
+// Compile-only case: the HTTP client must keep checking on the native path.
+fn main() {
+    let url = env.get_or("MORA_CORPUS_URL", "http://127.0.0.1:9/")
+    let body = http.post(url, "{\"probe\":true}")
+    print(body.len())
+}

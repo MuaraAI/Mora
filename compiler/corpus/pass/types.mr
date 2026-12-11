@@ -1,0 +1,67 @@
+// corpus-run: types_ok
+schema Booking {
+    id: i64
+    note: str
+}
+
+enum Event {
+    Join(str)
+    Leave
+    Tick(i64)
+}
+
+trait Render {
+    fn render(self) -> str
+}
+
+impl Render for Booking {
+    fn render(self) -> str {
+        return "Booking(" + self.note + ")"
+    }
+}
+
+fn describe(e: Event) -> str {
+    return match e {
+        Event::Join(who) => "join:" + who
+        Event::Leave => "leave"
+        Event::Tick(n) => "tick:" + str(n)
+    }
+}
+
+fn first_ok(xs: list[i64]) -> Result[i64, str] {
+    if xs.len() == 0 {
+        return Err("empty")
+    }
+    return Ok(xs[0])
+}
+
+fn maybe(n: i64) -> Option[i64] {
+    if n > 0 {
+        return Some(n)
+    }
+    return None
+}
+
+fn main() {
+    let b = Booking { id: 1, note: "a" }
+    assert_eq(b.render(), "Booking(a)")
+    assert_eq(describe(Event::Join("mora")), "join:mora")
+    assert_eq(describe(Event::Leave), "leave")
+    assert_eq(describe(Event::Tick(3)), "tick:3")
+
+    let xs: list[i64] = [4, 5]
+    assert_eq(first_ok(xs).unwrap_or(-1), 4)
+    let empty: list[i64] = []
+    assert(first_ok(empty).is_err())
+
+    var counts: map[str, i64] = {}
+    counts["a"] = 1
+    assert_eq(counts.get("a", 0), 1)
+    assert(maybe(0).is_none())
+    assert_eq(maybe(7).unwrap_or(0), 7)
+
+    var log: list[str] = []
+    defer log.push("deferred")
+    log.push("body")
+    print("types_ok")
+}
