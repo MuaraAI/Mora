@@ -331,6 +331,19 @@ impl fmt::Display for IrInstr {
                     .collect();
                 write!(f, "ASSERT_SHAPE {}, [{}]", src, parts.join(", "))
             }
+            IrInstr::Assert { cond, message } => match message {
+                Some(m) => write!(f, "ASSERT {} {}", cond, m),
+                None => write!(f, "ASSERT {}", cond),
+            },
+            IrInstr::AssertEq {
+                lhs,
+                rhs,
+                lhs_ty,
+                rhs_ty,
+            } => write!(f, "ASSERT_EQ {}, {} [{}, {}]", lhs, rhs, lhs_ty, rhs_ty),
+            IrInstr::AssertNear { lhs, rhs, tol } => {
+                write!(f, "ASSERT_NEAR {}, {}, {}", lhs, rhs, tol)
+            }
             IrInstr::CastInt { dst, src, .. } => write!(f, "{} = CAST_I64 {}", dst, src),
             IrInstr::CastFloat { dst, src, .. } => write!(f, "{} = CAST_F32 {}", dst, src),
             IrInstr::CastF64 { dst, src, .. } => write!(f, "{} = CAST_F64 {}", dst, src),

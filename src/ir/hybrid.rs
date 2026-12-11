@@ -95,6 +95,9 @@ fn instr_is_hybrid_pure(instr: &IrInstr) -> bool {
             | IrInstr::BytesOp { .. }
             | IrInstr::BytesSet { .. }
             | IrInstr::BytesMutOp { .. }
+            | IrInstr::Assert { .. }
+            | IrInstr::AssertEq { .. }
+            | IrInstr::AssertNear { .. }
     )
 }
 

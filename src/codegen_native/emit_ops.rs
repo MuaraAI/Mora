@@ -2080,6 +2080,45 @@ pub(super) fn emit_stdlib_and_server_op(
                     dst.0, args[0].0, args[1].0
                 );
                 }
+                crate::ir::BytesOpKind::ReadU8 => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_read_u8(r{}, r{});", dst.0, args[0].0, args[1].0);
+                }
+                crate::ir::BytesOpKind::ReadU16Le => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_read_u16_le(r{}, r{});", dst.0, args[0].0, args[1].0);
+                }
+                crate::ir::BytesOpKind::ReadU16Be => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_read_u16_be(r{}, r{});", dst.0, args[0].0, args[1].0);
+                }
+                crate::ir::BytesOpKind::ReadU32Le => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_read_u32_le(r{}, r{});", dst.0, args[0].0, args[1].0);
+                }
+                crate::ir::BytesOpKind::ReadU32Be => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_read_u32_be(r{}, r{});", dst.0, args[0].0, args[1].0);
+                }
+                crate::ir::BytesOpKind::ReadU64Le => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_read_u64_le(r{}, r{});", dst.0, args[0].0, args[1].0);
+                }
+                crate::ir::BytesOpKind::ReadU64Be => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_read_u64_be(r{}, r{});", dst.0, args[0].0, args[1].0);
+                }
+                crate::ir::BytesOpKind::WriteU16Le => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_write_u16_le(r{});", dst.0, args[0].0);
+                }
+                crate::ir::BytesOpKind::WriteU16Be => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_write_u16_be(r{});", dst.0, args[0].0);
+                }
+                crate::ir::BytesOpKind::WriteU32Le => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_write_u32_le(r{});", dst.0, args[0].0);
+                }
+                crate::ir::BytesOpKind::WriteU32Be => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_write_u32_be(r{});", dst.0, args[0].0);
+                }
+                crate::ir::BytesOpKind::WriteU64Le => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_write_u64_le(r{});", dst.0, args[0].0);
+                }
+                crate::ir::BytesOpKind::WriteU64Be => {
+                    let _ = writeln!(out, "    r{} = mora_bytes_write_u64_be(r{});", dst.0, args[0].0);
+                }
                 crate::ir::BytesOpKind::ToList => {
                     let _ = writeln!(out, "    r{} = mora_bytes_to_list(r{});", dst.0, args[0].0);
                 }

@@ -538,11 +538,17 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (dst, out_sem);
                         }
-                        ("bytes", m @ ("read_varint" | "read_varlong")) => {
-                            let op = if m == "read_varint" {
-                                BytesOpKind::ReadVarint
-                            } else {
-                                BytesOpKind::ReadVarlong
+                        ("bytes", m @ ("read_u8" | "read_u16_le" | "read_u16_be" | "read_u32_le" | "read_u32_be" | "read_u64_le" | "read_u64_be" | "read_varint" | "read_varlong")) => {
+                            let op = match m {
+                                "read_u8" => BytesOpKind::ReadU8,
+                                "read_u16_le" => BytesOpKind::ReadU16Le,
+                                "read_u16_be" => BytesOpKind::ReadU16Be,
+                                "read_u32_le" => BytesOpKind::ReadU32Le,
+                                "read_u32_be" => BytesOpKind::ReadU32Be,
+                                "read_u64_le" => BytesOpKind::ReadU64Le,
+                                "read_u64_be" => BytesOpKind::ReadU64Be,
+                                "read_varlong" => BytesOpKind::ReadVarlong,
+                                _ => BytesOpKind::ReadVarint,
                             };
                             let (b_r, _) = self.lower_expr_expected(&args[0], Some(&Type::Bytes));
                             let (off_r, _) = self.lower_expr_expected(&args[1], Some(&Type::I64));
@@ -567,6 +573,12 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 "from_base64url" => (BytesOpKind::FromBase64Url, Type::Str),
                                 "write_varint" => (BytesOpKind::WriteVarint, Type::I64),
                                 "write_varlong" => (BytesOpKind::WriteVarlong, Type::I64),
+                                "write_u16_le" => (BytesOpKind::WriteU16Le, Type::I64),
+                                "write_u16_be" => (BytesOpKind::WriteU16Be, Type::I64),
+                                "write_u32_le" => (BytesOpKind::WriteU32Le, Type::I64),
+                                "write_u32_be" => (BytesOpKind::WriteU32Be, Type::I64),
+                                "write_u64_le" => (BytesOpKind::WriteU64Le, Type::I64),
+                                "write_u64_be" => (BytesOpKind::WriteU64Be, Type::I64),
                                 _ => {
                                     self.parent.unsupported(span, &format!("bytes.{}()", member));
                                     return (self.alloc_reg(), Type::Void);
@@ -3920,8 +3932,48 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 self.instrs.push(IrInstr::ChanNew { dst, elem_ty, cap });
                 (dst, Type::Chan(elem_sem.clone()))
             }
-            "assert" | "assert_eq" | "assert_near" => {
-                self.parent.unsupported(span, &format!("{}()", fn_name));
+            "assert" => {
+                let (cond, _) = self.lower_expr_expected(&args[0], Some(&Type::Bool));
+                let message = if args.len() == 2 {
+                    Some(self.lower_expr_expected(&args[1], Some(&Type::Str)).0)
+                } else {
+                    None
+                };
+                self.instrs.push(IrInstr::Assert { cond, message });
+                (self.alloc_reg(), Type::Void)
+            }
+            "assert_eq" => {
+                let (lhs, lt) = self.lower_expr(&args[0]);
+                let (rhs, rt) = self.lower_expr_expected(&args[1], Some(&lt));
+                let lhs_ty = self.parent.type_to_ir(&lt, span);
+                let rhs_ty = self.parent.type_to_ir(&rt, span);
+                if !matches!(
+                    lhs_ty,
+                    IrType::I64
+                        | IrType::F32
+                        | IrType::F64
+                        | IrType::Bool
+                        | IrType::Str
+                        | IrType::Bytes
+                        | IrType::Tensor { .. }
+                ) {
+                    self.parent
+                        .unsupported(span, &format!("assert_eq() untuk tipe {}", lt));
+                    return (self.alloc_reg(), Type::Void);
+                }
+                self.instrs.push(IrInstr::AssertEq {
+                    lhs,
+                    rhs,
+                    lhs_ty,
+                    rhs_ty,
+                });
+                (self.alloc_reg(), Type::Void)
+            }
+            "assert_near" => {
+                let (lhs, _) = self.lower_expr_expected(&args[0], Some(&Type::F32));
+                let (rhs, _) = self.lower_expr_expected(&args[1], Some(&Type::F32));
+                let (tol, _) = self.lower_expr_expected(&args[2], Some(&Type::F32));
+                self.instrs.push(IrInstr::AssertNear { lhs, rhs, tol });
                 (self.alloc_reg(), Type::Void)
             }
             _ => {

@@ -362,6 +362,19 @@ pub enum VmOp {
         src: Reg,
         expected_dims: Vec<Option<usize>>,
     },
+    Assert {
+        cond: Reg,
+        message: Option<Reg>,
+    },
+    AssertEq {
+        lhs: Reg,
+        rhs: Reg,
+    },
+    AssertNear {
+        lhs: Reg,
+        rhs: Reg,
+        tol: Reg,
+    },
     CastInt {
         dst: Reg,
         src: Reg,
@@ -869,6 +882,25 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                     code.push(VmOp::AssertTensorShape {
                         src: *src,
                         expected_dims: expected_dims.clone(),
+                    });
+                }
+                IrInstr::Assert { cond, message } => {
+                    code.push(VmOp::Assert {
+                        cond: *cond,
+                        message: *message,
+                    });
+                }
+                IrInstr::AssertEq { lhs, rhs, .. } => {
+                    code.push(VmOp::AssertEq {
+                        lhs: *lhs,
+                        rhs: *rhs,
+                    });
+                }
+                IrInstr::AssertNear { lhs, rhs, tol } => {
+                    code.push(VmOp::AssertNear {
+                        lhs: *lhs,
+                        rhs: *rhs,
+                        tol: *tol,
                     });
                 }
                 IrInstr::CastInt { dst, src, .. } => {
@@ -2083,6 +2115,57 @@ fn execute_vm_op(
                             ));
                         }
                     }
+                }
+            }
+            VmOp::Assert { cond, message } => {
+                let VmVal::Bool(c) = frame.regs[cond.0] else {
+                    return Err(RuntimeError::new(
+                        "assertion",
+                        "argumen ke-1 'assert' harus bool",
+                    ));
+                };
+                if !c {
+                    let msg = match message {
+                        Some(m) => match &frame.regs[m.0] {
+                            VmVal::Str(s) => (**s).clone(),
+                            other => format!("assertion failed: {}", other),
+                        },
+                        None => "kondisi assertion bernilai false".to_string(),
+                    };
+                    return Err(RuntimeError::new("assertion", msg));
+                }
+            }
+            VmOp::AssertEq { lhs, rhs } => {
+                if frame.regs[lhs.0] != frame.regs[rhs.0] {
+                    return Err(RuntimeError::new(
+                        "assertion",
+                        format!(
+                            "assert_eq gagal: kiri = {}, kanan = {}",
+                            frame.regs[lhs.0], frame.regs[rhs.0]
+                        ),
+                    ));
+                }
+            }
+            VmOp::AssertNear { lhs, rhs, tol } => {
+                let (VmVal::Float(a, _), VmVal::Float(b, _), VmVal::Float(t, _)) = (
+                    &frame.regs[lhs.0],
+                    &frame.regs[rhs.0],
+                    &frame.regs[tol.0],
+                ) else {
+                    return Err(RuntimeError::new(
+                        "assertion",
+                        "argumen 'assert_near' harus f32",
+                    ));
+                };
+                let diff = (a - b).abs();
+                if !a.is_finite() || !b.is_finite() || !t.is_finite() || *t < 0.0 || diff > *t {
+                    return Err(RuntimeError::new(
+                        "assertion",
+                        format!(
+                            "assert_near gagal: |{} - {}| = {} (toleransi {})",
+                            a, b, diff, t
+                        ),
+                    ));
                 }
             }
             VmOp::CastInt { dst, src } => {

@@ -375,6 +375,57 @@ pub(super) fn emit_fn(
                     expected_dims.len()
                 );
             }
+            IrInstr::Assert { cond, message } => {
+                let msg_expr = match message {
+                    Some(m) => format!("r{}", m.0),
+                    None => escape_c_str("kondisi assertion bernilai false"),
+                };
+                let _ = writeln!(
+                    out,
+                    "    if (!r{}) {{ fprintf(stderr, \"error[E0408]: %s\\n\", {}); exit(1); }}",
+                    cond.0, msg_expr
+                );
+            }
+            IrInstr::AssertEq {
+                lhs,
+                rhs,
+                lhs_ty,
+                ..
+            } => match lhs_ty {
+                IrType::I64 => {
+                    let _ = writeln!(out, "    if (r{} != r{}) {{ fprintf(stderr, \"error[E0408]: assert_eq gagal: kiri = %lld, kanan = %lld\\n\", (long long)r{}, (long long)r{}); exit(1); }}", lhs.0, rhs.0, lhs.0, rhs.0);
+                }
+                IrType::F32 => {
+                    let _ = writeln!(out, "    if ({} != {}) {{ fprintf(stderr, \"error[E0408]: assert_eq gagal: kiri = %f, kanan = %f\\n\", (double){}, (double){}); exit(1); }}", f_arg(*lhs), f_arg(*rhs), f_arg(*lhs), f_arg(*rhs));
+                }
+                IrType::F64 => {
+                    let _ = writeln!(out, "    if (r{} != r{}) {{ fprintf(stderr, \"error[E0408]: assert_eq gagal: kiri = %f, kanan = %f\\n\", (double)r{}, (double)r{}); exit(1); }}", lhs.0, rhs.0, lhs.0, rhs.0);
+                }
+                IrType::Bool => {
+                    let _ = writeln!(out, "    if (r{} != r{}) {{ fprintf(stderr, \"error[E0408]: assert_eq gagal: kiri = %d, kanan = %d\\n\", (int)r{}, (int)r{}); exit(1); }}", lhs.0, rhs.0, lhs.0, rhs.0);
+                }
+                IrType::Str => {
+                    let _ = writeln!(out, "    if (!r{} || !r{} || strcmp(r{}, r{}) != 0) {{ fprintf(stderr, \"error[E0408]: assert_eq gagal: kiri = %s, kanan = %s\\n\", r{} ? r{} : \"(null)\", r{} ? r{} : \"(null)\"); exit(1); }}", lhs.0, rhs.0, lhs.0, rhs.0, lhs.0, lhs.0, rhs.0, rhs.0);
+                }
+                IrType::Bytes => {
+                    let _ = writeln!(out, "    if (!mora_bytes_eq(r{}, r{})) {{ fprintf(stderr, \"error[E0408]: assert_eq gagal untuk Bytes: panjang kiri = %zu, kanan = %zu\\n\", r{}.len, r{}.len); exit(1); }}", lhs.0, rhs.0, lhs.0, rhs.0);
+                }
+                IrType::Tensor { .. } => {
+                    let _ = writeln!(out, "    {{ MoraTensor _ta = {}; MoraTensor _tb = {}; bool _eq = _ta.rank == _tb.rank && _ta.len == _tb.len; for (size_t _i = 0u; _eq && _i < _ta.rank; _i++) {{ if (_ta.dims[_i] != _tb.dims[_i]) _eq = false; }} for (size_t _i = 0u; _eq && _i < _ta.len; _i++) {{ if (_ta.data[_i] != _tb.data[_i]) _eq = false; }} if (!_eq) {{ fprintf(stderr, \"error[E0408]: assert_eq gagal untuk Tensor (rank kiri = %zu, kanan = %zu; len kiri = %zu, kanan = %zu)\\n\", _ta.rank, _tb.rank, _ta.len, _tb.len); exit(1); }} }}", t_arg(*lhs), t_arg(*rhs));
+                }
+                _ => {
+                    let _ = writeln!(out, "    {{ fprintf(stderr, \"error[E0501]: assert_eq() tidak didukung untuk tipe ini di backend native\\n\"); exit(1); }}");
+                }
+            },
+            IrInstr::AssertNear { lhs, rhs, tol } => {
+                let _ = writeln!(
+                    out,
+                    "    {{ float _a = {}; float _b = {}; float _t = {}; float _d = fabsf(_a - _b); if (!isfinite(_a) || !isfinite(_b) || !isfinite(_t) || _t < 0.0f || _d > _t) {{ fprintf(stderr, \"error[E0408]: assert_near gagal: |%f - %f| = %f (toleransi %f)\\n\", (double)_a, (double)_b, (double)_d, (double)_t); exit(1); }} }}",
+                    f_arg(*lhs),
+                    f_arg(*rhs),
+                    f_arg(*tol)
+                );
+            }
             IrInstr::CastInt { dst, src, src_ty } => match src_ty {
                 IrType::I64 => {
                     let _ = writeln!(out, "    r{} = r{};", dst.0, src.0);
