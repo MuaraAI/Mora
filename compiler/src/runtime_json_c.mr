@@ -95,6 +95,8 @@ fn emit_json_runtime_c() -> str {
     out.push("}")
     out.push("static void mc_json_write_i64(McStrBuf *sb, int64_t v) { char tmp[32]; snprintf(tmp, sizeof(tmp), \"%lld\", (long long)v); mc_sb_push_str(sb, tmp); }")
     out.push("static void mc_json_write_f32(McStrBuf *sb, float v) { if (!isfinite(v)) { mc_sb_push_str(sb, \"null\"); } else { char tmp[32]; snprintf(tmp, sizeof(tmp), \"%.7g\", (double)v); mc_sb_push_str(sb, tmp); } }")
+    out.push("static double mc_json_parse_f64(McJsonCur *c) { mc_json_ws(c); char *end = NULL; double v = strtod(c->p, &end); if (end == c->p) mc_json_fail(\"json: mengharapkan angka f64\"); c->p = end; return v; }")
+    out.push("static void mc_json_write_f64(McStrBuf *sb, double v) { char tmp[48]; snprintf(tmp, sizeof(tmp), \"%.16g\", v); mc_sb_push_str(sb, tmp); }")
     out.push("static void mc_json_write_bool(McStrBuf *sb, bool v) { mc_sb_push_str(sb, v ? \"true\" : \"false\"); }")
     return str.join(out, "\n") + "\n"
 }
