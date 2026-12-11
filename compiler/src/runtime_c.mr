@@ -17,6 +17,7 @@ fn emit_runtime_c() -> str {
     out.push("#include <sys/types.h>")
     out.push("#include <sys/stat.h>")
     out.push("#include <fcntl.h>")
+    out.push("#include <math.h>")
     out.push("#ifdef _WIN32")
     out.push("#include <windows.h>")
     out.push("#include <io.h>")

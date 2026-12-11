@@ -1444,6 +1444,49 @@ fn c_check_ns_call(ctx: CheckCtx, ns: str, method: str, args: list[Expr]) -> Res
         return Err("unknown json." + method + "()")
     }
 
+    if ns == "math" {
+        if method == "pi" || method == "e" {
+            if args.len() != 0 {
+                return Err("math." + method + " expects 0 arguments")
+            }
+            return Ok(MType::TF32)
+        }
+        if method == "sin" || method == "cos" || method == "tan" || method == "asin" || method == "acos" || method == "atan" || method == "sqrt" || method == "floor" || method == "ceil" || method == "round" || method == "abs" || method == "exp" || method == "ln" {
+            if args.len() != 1 {
+                return Err("math." + method + " expects 1 argument")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TF32))?
+            if a0 != MType::TF32 {
+                return Err("math." + method + " expects f32 argument")
+            }
+            return Ok(MType::TF32)
+        }
+        if method == "atan2" || method == "pow" || method == "min" || method == "max" {
+            if args.len() != 2 {
+                return Err("math." + method + " expects 2 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TF32))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TF32))?
+            if a0 != MType::TF32 || a1 != MType::TF32 {
+                return Err("math." + method + " expects (f32, f32) arguments")
+            }
+            return Ok(MType::TF32)
+        }
+        if method == "clamp" {
+            if args.len() != 3 {
+                return Err("math.clamp expects 3 arguments")
+            }
+            let a0 = c_check_expr(ctx, args[0], Some(MType::TF32))?
+            let a1 = c_check_expr(ctx, args[1], Some(MType::TF32))?
+            let a2 = c_check_expr(ctx, args[2], Some(MType::TF32))?
+            if a0 != MType::TF32 || a1 != MType::TF32 || a2 != MType::TF32 {
+                return Err("math.clamp expects (f32, f32, f32) arguments")
+            }
+            return Ok(MType::TF32)
+        }
+        return Err("unknown math." + method + "()")
+    }
+
     return Err("unknown namespace '" + ns + "'")
 }
 

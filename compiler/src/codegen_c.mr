@@ -1189,6 +1189,49 @@ fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, 
             return Ok(cg_expr_res(dst, rty, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
         }
     }
+    if ns == "math" {
+        if method == "pi" || method == "e" {
+            let dst = "_t" + str(cur_t)
+            var lit = "3.14159265358979f"
+            if method == "e" {
+                lit = "2.71828182845905f"
+            }
+            stmts.push("    float " + dst + " = " + lit + ";")
+            return Ok(cg_expr_res(dst, MType::TF32, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "sin" || method == "cos" || method == "tan" || method == "asin" || method == "acos" || method == "atan" || method == "sqrt" || method == "floor" || method == "ceil" || method == "round" || method == "abs" || method == "exp" || method == "ln" {
+            let dst = "_t" + str(cur_t)
+            var cf = method + "f"
+            if method == "ln" {
+                cf = "logf"
+            }
+            if method == "abs" {
+                cf = "fabsf"
+            }
+            stmts.push("    float " + dst + " = " + cf + "(" + c_args[0] + ");")
+            return Ok(cg_expr_res(dst, MType::TF32, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "atan2" || method == "pow" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    float " + dst + " = " + method + "f(" + c_args[0] + ", " + c_args[1] + ");")
+            return Ok(cg_expr_res(dst, MType::TF32, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "min" || method == "max" {
+            let dst = "_t" + str(cur_t)
+            var cf = "fminf"
+            if method == "max" {
+                cf = "fmaxf"
+            }
+            stmts.push("    float " + dst + " = " + cf + "(" + c_args[0] + ", " + c_args[1] + ");")
+            return Ok(cg_expr_res(dst, MType::TF32, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+        if method == "clamp" {
+            let dst = "_t" + str(cur_t)
+            stmts.push("    float " + dst + " = (" + c_args[0] + " < " + c_args[1] + " ? " + c_args[1] + " : (" + c_args[0] + " > " + c_args[2] + " ? " + c_args[2] + " : " + c_args[0] + "));")
+            return Ok(cg_expr_res(dst, MType::TF32, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
+        }
+    }
+
 
     return Err("codegen unsupported ns call " + ns + "." + method)
 }
