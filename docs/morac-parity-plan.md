@@ -1,0 +1,151 @@
+# morac Parity Plan (0.6.4)
+
+Status: scoped into 0.6.4 by the roadmap entry "Close the morac training-surface
+parity gap". Evidence below was measured 2026-12-11 with a Stage 1 `morac`
+built by the Stage 0 Rust binary (`mora build --native compiler/src/main.mr`,
+`MORA_OPT=-O0`, ~7m46s wall on the development machine) plus static registry
+inspection of `compiler/src/checker.mr`. Wider parity beyond the training
+surface stays with 0.6.9, which already owns "close remaining morac parity
+gaps" and the published backend-support matrix exit proof.
+
+## Why parity is a 0.6.4 gate, not a follow-up
+
+0.6.4's flagship proof is a Transformer trained end to end in Mora. Today that
+proof only runs on binaries built by the Rust `mora`. The self-hosting claim
+— `morac` rebuilds itself byte-identically (Stage 2/3 fixed point, green in
+CI) — is hollow for the release's headline workload if morac cannot compile
+the training programs. Tier A below closes exactly that hole: the surface the
+training programs (`cpu/main.mr`, `text/main.mr`, `packages/optim`) actually
+use. Everything else is Tier B/C.
+
+## Measured current state (morac_s1 probes)
+
+Passing today (build + run under morac):
+
+- `assert` / `assert_eq` / `assert_near`, `bytes.from_list`, fixed-width
+  `bytes.read_u*` / `write_u*` (the native-path repro program).
+- Tensor `ones`/`zeros` with `assert_eq`; `examples/impl_methods.mr` and
+  `examples/linear_relu.mr` run with expected output.
+- `str.contains` / `str.split` (namespace form), list
+  push/index/`len`, map literal/index/set.
+- `fs.write`, `fs.read`, `fs.rename` (registry + run); `crypto.sha256` over
+  `Bytes` returns the same hex as Rust `crypto.sha256` over `str`.
+- `json.parse` with a string-literal tensor annotation; `Bytes` `len`,
+  index, `slice`, `to_str`, and `+` concatenation pass the checker.
+
+Failing today (exact morac errors):
+
+| Surface | morac error | Needed by |
+|---|---|---|
+| `math.sqrt` (via `packages/optim`) | `unknown namespace 'math'` | Tier A gate blocker #1 |
+| `time.now_ms` | `unknown namespace 'time'` | spike timing/checkpoints |
+| `fs.mmap`, `fs.file_size` | `unknown fs.mmap()` / `unknown fs.file_size()` | dataset loading |
+| `json.parse(expr, i64)` | `error[E0501]: Stage 2a morac only supports string literal json.parse(..., f32[...])` | spike config (`SPIKE_BATCH`) |
+| `json.stringify` | `unknown json.stringify()` | text tokenizer metadata, prints |
+| `gguf.save`, `gguf.set_meta` | `unknown gguf.save()` (registry has only `meta`/`tensors`/`load`) | checkpoint export + resume metadata |
+| `crypto.keccak256` | `unknown crypto.keccak256()` | dataset fingerprint |
+| `crypto.sha256` contract | morac wants `Bytes`, Rust wants `str` | divergence to align |
+| `Bytes.concat`, `Bytes.to_base64` | `unknown method .concat()/.to_base64() on Bytes` | codec surface |
+| `bytes.read/write_varint`, `read/write_varlong`, `from_base64*` | absent from registry (fallthrough error) | codec surface |
+| `spawn worker(ch)` statement form | parser: `expected newline or '}' after statement` | concurrency (Tier C) |
+| `chan[i64]` annotation with `chan.new` | `unknown generic schema 'chan'` | concurrency (Tier C) |
+| `f64(x)` conversion | `undefined function 'f64'` | Tier A surface check |
+| `http.*` | `unknown namespace 'http'` | Tier C |
+
+Namespaces with no morac checker registry at all (static inspection of
+`compiler/src/checker.mr`): `math`, `time`, `http`, `regex`, `tok`, `net`,
+`db`, `term`, `pty`, `llm`/`ai`, `mcp`, `archive`, `ffi`. Registered:
+`bytes`, `str`, `fs`, `crypto`, `os`, `proc`, `env`, `gguf`, `json`, `path`.
+
+Reverse divergences to record in the matrix (present in morac, absent or
+different in Rust): `bytes.read_f32_le/be`, `bytes.write_f32_le/be`,
+`bytes.read_leb128`, `bytes.patch` (checker-registered in morac; no IR kind
+on the Rust side).
+
+## Tier A — 0.6.4 release gate: training-surface parity
+
+Work items, in landing order. Each item lands as checker registry
+(`compiler/src/checker.mr`) + codegen (`compiler/src/codegen_c.mr`) + runtime
+(`compiler/src/runtime_c.mr` / `runtime_tensor_c.mr`) in Mora, with its probe
+flipping from expected-fail to pass in the same change.
+
+1. **Probe scaffold first.** Add `tests/morac_parity.rs`: builds morac once
+   per run, then compiles+runs one tiny program per surface item below.
+   Baseline records today's failures as expected-unsupported; each port
+   moves its probe to must-pass. This suite is the gate, not prose.
+2. **`math` namespace (scalar subset).** Start with `sqrt` (the only member
+   `packages/optim` uses today); inventory `packages/train` usage when that
+   package lands and port what it actually calls. Unblocks the spike's
+   `optim` import, currently the first hard failure.
+3. **`fs.mmap` + `fs.file_size`.** API-compatible with Rust. Implementation
+   may read eagerly in morac's runtime; any bounded-memory claim remains
+   measured on the Rust native path and the matrix must say so.
+4. **`json.parse` generalisation.** Accept non-literal string expressions
+   and scalar annotations (`i64`, `f32`, `f64`, `bool`, `str`) in addition
+   to literal tensor annotations. **`json.stringify`** for the shapes the
+   spike uses (scalars, strings, tensors, tokenizer metadata).
+5. **`gguf.save` + `gguf.set_meta`.** Writer side next to the existing
+   reader (`load`/`meta`/`tensors`). Checkpoint+resume under morac is the
+   proof, not just compilation.
+6. **`crypto.keccak256`** (`Bytes` in, hex `str` out, matching the Rust
+   contract) and **sha256 alignment**: morac accepts `str` like Rust while
+   keeping `Bytes` accepted; the matrix records the widened contract.
+7. **`bytes` completion for the codec surface:** `read/write_varint`,
+   `read/write_varlong`, `from_base64`/`from_base64url`,
+   `to_base64`/`to_base64url`, `.concat()`, and verify `.to_list()`.
+8. **`time.now_ms`** (and only the `time` members the spike/train code
+   calls), plus the `f64()` conversion check from the probe table.
+
+Acceptance gates:
+
+- **G-A1.** Stage 2 `morac` builds the CPU and raw-text training programs;
+  a stepped smoke run matches the Rust-native losses within the spike plan
+  tolerances (`docs/ai-training-benchmark-spike.md`), and the full raw-text
+  gate (train → resume → export → fresh-process generate) produces
+  identical `prompt_ids`/`output_ids`/`completion` lines.
+- **G-A2.** `tests/morac_parity.rs` Tier A probes all pass in CI.
+- **G-A3.** Fixed-point bootstrap stays green after every item
+  (`stage2.c == stage3.c`; Stage 3 CI jobs on Ubuntu and macOS).
+
+## Tier B — 0.6.4 closeout (non-gating)
+
+- **Published backend-support matrix.** Extend the probe suite across the
+  remaining registered namespaces (`os`, `proc`, `path`, `env`, full `str`
+  member list, list/map methods, remaining `crypto`/`fs`/`gguf` members)
+  and record pass / explicit-unsupported in `docs/native-aot-and-vm.md`.
+  Rule: unsupported must stay an explicit compile error — never a silent
+  miscompile or a stub that returns wrong results.
+- **Divergence register.** `read_f32_*`/`write_f32_*`/`read_leb128`/`patch`
+  and the sha256 contract: document which side is canonical per item;
+  aligning Rust to morac or vice versa is a separate decision per item, not
+  part of Tier A.
+
+## Tier C — post-0.6.4 (feeds the 0.6.9 row)
+
+- Parser/concurrency parity: `spawn <call>` statement form, `chan(...)` /
+  `chan.new` constructor alignment, `select`, child-process surfaces.
+- Missing namespaces: `http` (client and server), `net`, `db`, `regex`,
+  `tok`, `term`, `pty`, `llm`/`ai`, `mcp`, `archive`, `ffi`.
+- Execution-model parity: interpreter, `--vm`, LSP, hybrid/GPU planning in
+  morac. 0.6.9 keeps the closing gate: the published matrix matches
+  observed behavior on every row.
+
+## Non-goals for 0.6.4
+
+- No new Rust-only contracts: anything the training surface needs lands in
+  both checkers in the same milestone (Tier A order above).
+- No `morac` performance claims beyond measured bootstrap/probe timings.
+- The bounded-memory dataset measurement stays a Rust-native result; morac
+  `fs.mmap` semantics are documented, not marketed as equivalent.
+
+## Risks
+
+- **Iteration cost.** A Stage 1 morac build measured ~7m46s wall (debug
+  Stage 0, `-O0`). The probe suite must build morac once and reuse it;
+  per-item full bootstraps are CI jobs, not inner-loop checks.
+- **Dual maintenance is the point and the cost.** Every Tier A item is
+  checker + codegen + runtime written in Mora and then self-compiled three
+  times. Underestimate by counting only the checker registry.
+- **Contract drift.** sha256 already diverged once. Tier A item 6 and the
+  Tier B register exist specifically to stop silent divergence; new
+  divergences found by probes block the gate.
