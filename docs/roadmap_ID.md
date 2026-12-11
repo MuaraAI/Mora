@@ -38,6 +38,18 @@ Target 0.6.4: pengguna bisa melatih dan melanjutkan training Transformer yang di
 
 Pekerjaan dimulai dari [spike benchmark training AI](ai-training-benchmark-spike.md).
 
+### Platform native self-hosted
+
+Mulai dari [preview native Linux x86_64](../packaging/README_ID.md#coba-preview-native-morac) setelah stack Tier A 0.6.4 masuk `main`. Selama preview, `mora build --native` tetap jadi jalur default. Urutan kerja di bawah ini tidak mengubah nomor rilis di atas dan tidak menunggu bukti GPU residency.
+
+| Gate | Kapan mulai dan apa buktinya |
+|---|---|
+| **P0: `morac` jadi jalur utama build native** | Mulai dari arsip opt-in. Sebelum mengganti default pada suatu target, verifikasi seed yang dipin dan fixed point, jalankan korpus kompatibilitas serta fixture training lewat compiler hasil self-build, lalu buktikan seed lama bisa membangun compiler yang dapat mengompilasi fitur baru khusus `.mr`. Publikasikan mode yang didukung dan cara rollback. Mode legacy tetap eksplisit, tanpa fallback diam-diam. Compiler C dan linker host tetap dipakai. |
+| **P1: Layanan AI native** | Mulai setelah preview masuk `main`, sambil menguji kompatibilitas P0. Bangun satu endpoint inferensi CPU yang mengalirkan hasil. Buktikan putusnya klien menghentikan inferensi dan membebaskan slot worker, antrean dan memori tetap terbatas, serta shutdown menuntaskan atau membatalkan pekerjaan aktif dalam batas waktu. Tambah SQLite atau router kedua saat ada pemakai yang membutuhkannya. |
+| **P2: Host Android (0.6.5)** | Mulai spike ABI secara paralel setelah ABI native minimum ditetapkan. Buktikan satu fitur `.mr` di APK debug pada emulator dan perangkat fisik, termasuk pembatalan dan tidak ada update UI setelah dispose. Uji batas SDK dengan pemakai `.mr` kedua yang independen sebelum menyebutnya stabil. |
+| **P3: Host iOS dan desktop (0.6.7–0.6.8)** | Pakai ulang kontrak host Android yang terbukti cocok lintas target. Uji app iOS pada simulator dan perangkat, serta satu app desktop yang sudah dipaketkan dengan input dan lifecycle nyata. Framework app tetap di luar compiler. |
+| **P4: SDK browser (0.6.6)** | Pakai adapter host khusus browser. Buktikan event form dan fetch dari `.mr`, dengan source map, di browser yang ditetapkan. Pekerjaan ini bisa berjalan tanpa menunggu iOS dan desktop. WASI dan backend web native punya kontrak terpisah. |
+
 ### Backlog AI setelah spike training
 
 Urutan di bawah ini untuk spike lanjutan di luar syarat rilis 0.6.4. Mulai dari satu model atau provider sungguhan per jalur. Catat runtime yang dipakai.

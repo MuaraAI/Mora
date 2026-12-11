@@ -38,6 +38,18 @@ The 0.6.4 adoption target is a supported Transformer that users can train and re
 
 Execution starts with the [AI training benchmark spike](ai-training-benchmark-spike.md).
 
+### Self-hosted native platform
+
+Start with the [Linux x86_64 native preview](../packaging/README.md#try-the-morac-native-preview) after the 0.6.4 Tier A stack lands. Keep `mora build --native` as the default during the preview. The gates below order the work without changing the release numbers above or adding a dependency on the GPU residency gate.
+
+| Gate | When to start and what proves it |
+|---|---|
+| **P0: `morac` owns native builds** | Start with the opt-in archive. Before switching the default on any target, verify its pinned seed and fixed point, run a compatibility corpus and the training fixture with the self-built compiler, and prove that an older seed builds a compiler that can compile a new `.mr`-only feature. Publish the supported modes and rollback path. Keep legacy modes explicit; no silent fallback. The host C compiler and linker remain in scope. |
+| **P1: Native AI service** | Start after the preview lands, alongside the P0 compatibility checks. Build one CPU inference endpoint that streams results. Prove that client disconnect stops inference and frees the worker slot, queues and memory stay bounded, and shutdown drains or cancels in-flight work within a deadline. Add SQLite or a second router when a real consumer needs it. |
+| **P2: Android host (0.6.5)** | Start the ABI spike in parallel once the minimal native ABI is defined. Prove a `.mr` feature in a debug APK on an emulator and physical device, including cancellation and no UI updates after dispose. Validate the SDK boundary with a second independent `.mr` consumer before calling it stable. |
+| **P3: iOS and desktop hosts (0.6.7–0.6.8)** | Reuse only the Android host contracts that hold across targets. Verify the iOS app on simulator and device, and one packaged desktop app with real input and lifecycle. Keep app frameworks outside the compiler. |
+| **P4: Browser SDK (0.6.6)** | Use a browser-specific host adapter. Prove form events and fetch from `.mr`, with source maps, in the named browsers. This can proceed independently of iOS and desktop. WASI and native web backends have separate contracts. |
+
 ### AI capability backlog after the training spike
 
 These are ordered follow-on spikes. They do not add 0.6.4 release gates. Keep the first pass to one real model or provider per lane and record which runtime ran it.
