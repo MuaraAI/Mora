@@ -9,7 +9,7 @@ use std::rc::Rc;
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::autograd::{AutogradTape, GradRef, TapeOp};
 use crate::diagnostic::RuntimeError;
-use crate::ir::{GpuActivation, IrInstr, IrProgram, IrType, LabelId, Reg, VarId};
+use crate::ir::{BytesOpKind, GpuActivation, IrInstr, IrProgram, IrType, LabelId, Reg, VarId};
 use crate::span::Span;
 use crate::tensor::{ElementwiseOp, MatmulOut, Tensor};
 
@@ -26,6 +26,7 @@ pub enum VmVal {
         name: String,
         fields: Rc<BTreeMap<String, VmVal>>,
     },
+    Bytes(Rc<Vec<u8>>),
     Void,
 }
 
@@ -38,6 +39,7 @@ impl PartialEq for VmVal {
             (VmVal::Bool(a), VmVal::Bool(b)) => a == b,
             (VmVal::Str(a), VmVal::Str(b)) => a == b,
             (VmVal::Tensor(a), VmVal::Tensor(b)) => a == b,
+            (VmVal::Bytes(a), VmVal::Bytes(b)) => a == b,
             (VmVal::ShapeList(a), VmVal::ShapeList(b)) => a == b,
             (
                 VmVal::Schema {
@@ -63,6 +65,7 @@ impl fmt::Display for VmVal {
             VmVal::F64(v) => write!(f, "{}", v),
             VmVal::Bool(v) => write!(f, "{}", v),
             VmVal::Str(s) => write!(f, "{}", s),
+            VmVal::Bytes(b) => write!(f, "Bytes(len={})", b.len()),
             VmVal::ShapeList(dims) => {
                 write!(f, "[")?;
                 for (i, d) in dims.iter().enumerate() {
@@ -374,6 +377,11 @@ pub enum VmOp {
         lhs: Reg,
         rhs: Reg,
         tol: Reg,
+    },
+    BytesOp {
+        dst: Reg,
+        op: BytesOpKind,
+        args: Vec<Reg>,
     },
     CastInt {
         dst: Reg,
@@ -903,6 +911,21 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                         tol: *tol,
                     });
                 }
+                IrInstr::BytesOp { dst, op, args, .. } => match op {
+                    BytesOpKind::FromList | BytesOpKind::ToList | BytesOpKind::Get => {
+                        return Err(RuntimeError::new(
+                            "native",
+                            "bytes.from_list/to_list/get membutuhkan list/Option dan belum didukung di --vm; gunakan interpreter atau --native",
+                        ));
+                    }
+                    _ => {
+                        code.push(VmOp::BytesOp {
+                            dst: *dst,
+                            op: *op,
+                            args: args.clone(),
+                        });
+                    }
+                },
                 IrInstr::CastInt { dst, src, .. } => {
                     code.push(VmOp::CastInt {
                         dst: *dst,
@@ -1177,7 +1200,6 @@ pub fn compile_bytecode(ir: &IrProgram) -> Result<BytecodeProgram, RuntimeError>
                 | IrInstr::UnixOp { .. }
                 | IrInstr::NetOp { .. }
                 | IrInstr::HttpClientRequest { .. }
-                | IrInstr::BytesOp { .. }
                 | IrInstr::BytesSet { .. }
                 | IrInstr::BytesMutOp { .. } => {
                     return Err(RuntimeError::new(
@@ -2168,6 +2190,10 @@ fn execute_vm_op(
                     ));
                 }
             }
+            VmOp::BytesOp { dst, op, args } => {
+                let v = vm_bytes_op(op, &args, &frame.regs)?;
+                frame.regs[dst.0] = v;
+            }
             VmOp::CastInt { dst, src } => {
                 let v = match &frame.regs[src.0] {
                     VmVal::Int(n) => *n,
@@ -2457,6 +2483,12 @@ fn vm_binary(
                 Ok(VmVal::Int(a >> b))
             }
         }
+        (BinaryOp::Add, VmVal::Bytes(a), VmVal::Bytes(b)) => {
+            let mut out = Vec::with_capacity(a.len() + b.len());
+            out.extend_from_slice(&a);
+            out.extend_from_slice(&b);
+            Ok(VmVal::Bytes(Rc::new(out)))
+        }
         (BinaryOp::Add, VmVal::Str(a), VmVal::Str(b)) => {
             Ok(VmVal::Str(Rc::new(format!("{}{}", a, b))))
         }
@@ -2593,6 +2625,367 @@ fn vm_binary(
         (BinaryOp::Gt, VmVal::Str(a), VmVal::Str(b)) => Ok(VmVal::Bool(a > b)),
         (BinaryOp::GtEq, VmVal::Str(a), VmVal::Str(b)) => Ok(VmVal::Bool(a >= b)),
         _ => Err(RuntimeError::new("runtime", "operasi biner VM tidak valid")),
+    }
+}
+
+fn vm_bytes_arg(regs: &[VmVal], r: Reg) -> Result<Rc<Vec<u8>>, RuntimeError> {
+    match &regs[r.0] {
+        VmVal::Bytes(b) => Ok(b.clone()),
+        _ => Err(RuntimeError::new("runtime", "argumen VM harus Bytes")),
+    }
+}
+
+fn vm_int_arg(regs: &[VmVal], r: Reg) -> Result<i64, RuntimeError> {
+    match &regs[r.0] {
+        VmVal::Int(n) => Ok(*n),
+        _ => Err(RuntimeError::new("runtime", "argumen VM harus i64")),
+    }
+}
+
+fn vm_str_arg(regs: &[VmVal], r: Reg) -> Result<String, RuntimeError> {
+    match &regs[r.0] {
+        VmVal::Str(s) => Ok((**s).clone()),
+        _ => Err(RuntimeError::new("runtime", "argumen VM harus str")),
+    }
+}
+
+fn vm_bytes_hex_decode(raw: &str) -> Result<Vec<u8>, RuntimeError> {
+    let b = raw.as_bytes();
+    if !b.len().is_multiple_of(2) {
+        return Err(RuntimeError::new("runtime", "panjang string hex harus genap"));
+    }
+    let mut out = Vec::with_capacity(b.len() / 2);
+    for chunk in b.as_chunks::<2>().0 {
+        let hi = (chunk[0] as char).to_digit(16);
+        let lo = (chunk[1] as char).to_digit(16);
+        match (hi, lo) {
+            (Some(h), Some(l)) => out.push(((h << 4) | l) as u8),
+            _ => {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!(
+                        "karakter hex tidak valid pada '{}'",
+                        std::str::from_utf8(chunk).unwrap_or("?")
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn vm_bytes_hex_encode(data: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(data.len() * 2);
+    for &b in data {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    s
+}
+
+fn vm_b64_val(b: u8, url_safe: bool) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' if !url_safe => Some(62),
+        b'/' if !url_safe => Some(63),
+        b'-' if url_safe => Some(62),
+        b'_' if url_safe => Some(63),
+        _ => None,
+    }
+}
+
+fn vm_bytes_b64_decode(raw: &str, url_safe: bool) -> Result<Vec<u8>, RuntimeError> {
+    let err = |m: &str| RuntimeError::new("runtime", m.to_string());
+    let clean: Vec<u8> = raw.bytes().filter(|&b| b != b'\r' && b != b'\n').collect();
+    if clean.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pad = clean.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad > 2 || (url_safe && pad > 0 && !clean.len().is_multiple_of(4)) {
+        return Err(err("padding base64 tidak valid"));
+    }
+    let data = &clean[..clean.len() - pad];
+    if data.contains(&b'=') {
+        return Err(err("karakter '=' base64 tidak pada posisi akhir"));
+    }
+    if !url_safe && !clean.len().is_multiple_of(4) {
+        return Err(err("panjang string base64 harus kelipatan 4"));
+    }
+    if data.len() % 4 == 1 {
+        return Err(err("panjang string base64 tidak valid"));
+    }
+    let mut vals = Vec::with_capacity(data.len());
+    for &b in data {
+        match vm_b64_val(b, url_safe) {
+            Some(v) => vals.push(v),
+            None => {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!("karakter base64 tidak valid: '{}'", b as char),
+                ));
+            }
+        }
+    }
+    let mut out = Vec::with_capacity((vals.len() * 3) / 4);
+    let mut i = 0;
+    while i + 4 <= vals.len() {
+        let n = ((vals[i] as u32) << 18)
+            | ((vals[i + 1] as u32) << 12)
+            | ((vals[i + 2] as u32) << 6)
+            | (vals[i + 3] as u32);
+        out.push(((n >> 16) & 0xff) as u8);
+        out.push(((n >> 8) & 0xff) as u8);
+        out.push((n & 0xff) as u8);
+        i += 4;
+    }
+    match vals.len() - i {
+        2 => {
+            let n = ((vals[i] as u32) << 18) | ((vals[i + 1] as u32) << 12);
+            out.push(((n >> 16) & 0xff) as u8);
+        }
+        3 => {
+            let n = ((vals[i] as u32) << 18)
+                | ((vals[i + 1] as u32) << 12)
+                | ((vals[i + 2] as u32) << 6);
+            out.push(((n >> 16) & 0xff) as u8);
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        _ => {}
+    }
+    Ok(out)
+}
+
+fn vm_bytes_b64_encode(data: &[u8], url_safe: bool) -> String {
+    const STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let alpha = if url_safe { URL } else { STD };
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8) | (data[i + 2] as u32);
+        out.push(alpha[((n >> 18) & 63) as usize] as char);
+        out.push(alpha[((n >> 12) & 63) as usize] as char);
+        out.push(alpha[((n >> 6) & 63) as usize] as char);
+        out.push(alpha[(n & 63) as usize] as char);
+        i += 3;
+    }
+    let rem = data.len() - i;
+    if rem == 1 {
+        let n = (data[i] as u32) << 16;
+        out.push(alpha[((n >> 18) & 63) as usize] as char);
+        out.push(alpha[((n >> 12) & 63) as usize] as char);
+        if !url_safe {
+            out.push('=');
+            out.push('=');
+        }
+    } else if rem == 2 {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8);
+        out.push(alpha[((n >> 18) & 63) as usize] as char);
+        out.push(alpha[((n >> 12) & 63) as usize] as char);
+        out.push(alpha[((n >> 6) & 63) as usize] as char);
+        if !url_safe {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn vm_bytes_read_var(b: &[u8], off: i64, max_bytes: usize, fname: &str) -> Result<i64, RuntimeError> {
+    if off < 0 || (off as usize) >= b.len() {
+        return Err(RuntimeError::new(
+            "runtime",
+            format!("{} offset {} di luar batas {}", fname, off, b.len()),
+        ));
+    }
+    let start = off as usize;
+    let mut result: u64 = 0;
+    let mut shift = 0u32;
+    let mut consumed = 0usize;
+    loop {
+        if start + consumed >= b.len() {
+            return Err(RuntimeError::new(
+                "runtime",
+                format!("{} terpotong pada offset {}", fname, off),
+            ));
+        }
+        if consumed >= max_bytes {
+            return Err(RuntimeError::new(
+                "runtime",
+                format!("{} melebihi {} byte pada offset {}", fname, max_bytes, off),
+            ));
+        }
+        let byte = b[start + consumed];
+        consumed += 1;
+        result |= ((byte & 0x7f) as u64) << shift;
+        shift += 7;
+        if byte & 0x80 == 0 {
+            break;
+        }
+        if consumed >= max_bytes {
+            return Err(RuntimeError::new(
+                "runtime",
+                format!("{} continuation melebihi {} byte pada offset {}", fname, max_bytes, off),
+            ));
+        }
+    }
+    Ok(((result >> 1) as i64) ^ -((result & 1) as i64))
+}
+
+fn vm_bytes_op(op: BytesOpKind, args: &[Reg], regs: &[VmVal]) -> Result<VmVal, RuntimeError> {
+    let to_bytes = |v: Vec<u8>| Ok(VmVal::Bytes(Rc::new(v)));
+    match op {
+        BytesOpKind::Alloc => {
+            let n = vm_int_arg(regs, args[0])?;
+            if n < 0 {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!("ukuran bytes.alloc tidak boleh negatif: {}", n),
+                ));
+            }
+            to_bytes(vec![0u8; n as usize])
+        }
+        BytesOpKind::FromStr => to_bytes(vm_str_arg(regs, args[0])?.into_bytes()),
+        BytesOpKind::FromList | BytesOpKind::ToList | BytesOpKind::Get => Err(RuntimeError::new(
+            "native",
+            "bytes.from_list/to_list/get belum didukung di --vm",
+        )),
+        BytesOpKind::FromHex => to_bytes(vm_bytes_hex_decode(&vm_str_arg(regs, args[0])?)?),
+        BytesOpKind::FromBase64 => to_bytes(vm_bytes_b64_decode(&vm_str_arg(regs, args[0])?, false)?),
+        BytesOpKind::FromBase64Url => to_bytes(vm_bytes_b64_decode(&vm_str_arg(regs, args[0])?, true)?),
+        BytesOpKind::Len => Ok(VmVal::Int(vm_bytes_arg(regs, args[0])?.len() as i64)),
+        BytesOpKind::Index => {
+            let b = vm_bytes_arg(regs, args[0])?;
+            let idx = vm_int_arg(regs, args[1])?;
+            if idx < 0 || (idx as usize) >= b.len() {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!("indeks Bytes {} di luar batas untuk panjang {}", idx, b.len()),
+                ));
+            }
+            Ok(VmVal::Int(b[idx as usize] as i64))
+        }
+        BytesOpKind::Slice => {
+            let b = vm_bytes_arg(regs, args[0])?;
+            let start = vm_int_arg(regs, args[1])?;
+            let end = vm_int_arg(regs, args[2])?;
+            if start < 0 || end < start || (end as usize) > b.len() {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!(
+                        "rentang slice {}..{} tidak valid untuk Bytes panjang {}",
+                        start,
+                        end,
+                        b.len()
+                    ),
+                ));
+            }
+            to_bytes(b[start as usize..end as usize].to_vec())
+        }
+        BytesOpKind::Concat => {
+            let a = vm_bytes_arg(regs, args[0])?;
+            let b = vm_bytes_arg(regs, args[1])?;
+            let mut out = Vec::with_capacity(a.len() + b.len());
+            out.extend_from_slice(&a);
+            out.extend_from_slice(&b);
+            to_bytes(out)
+        }
+        BytesOpKind::ToStr => Ok(VmVal::Str(Rc::new(
+            String::from_utf8_lossy(&vm_bytes_arg(regs, args[0])?).into_owned(),
+        ))),
+        BytesOpKind::ToHex => Ok(VmVal::Str(Rc::new(vm_bytes_hex_encode(
+            &vm_bytes_arg(regs, args[0])?,
+        )))),
+        BytesOpKind::ToBase64 => Ok(VmVal::Str(Rc::new(vm_bytes_b64_encode(
+            &vm_bytes_arg(regs, args[0])?,
+            false,
+        )))),
+        BytesOpKind::ToBase64Url => Ok(VmVal::Str(Rc::new(vm_bytes_b64_encode(
+            &vm_bytes_arg(regs, args[0])?,
+            true,
+        )))),
+        BytesOpKind::WriteVarint | BytesOpKind::WriteVarlong => {
+            let v = vm_int_arg(regs, args[0])?;
+            let mut u = ((v << 1) ^ (v >> 63)) as u64;
+            let mut out = Vec::new();
+            loop {
+                let mut byte = (u & 0x7f) as u8;
+                u >>= 7;
+                if u != 0 {
+                    byte |= 0x80;
+                }
+                out.push(byte);
+                if u == 0 {
+                    break;
+                }
+            }
+            to_bytes(out)
+        }
+        BytesOpKind::ReadVarint => {
+            let b = vm_bytes_arg(regs, args[0])?;
+            let off = vm_int_arg(regs, args[1])?;
+            Ok(VmVal::Int(vm_bytes_read_var(&b, off, 5, "bytes.read_varint")?))
+        }
+        BytesOpKind::ReadVarlong => {
+            let b = vm_bytes_arg(regs, args[0])?;
+            let off = vm_int_arg(regs, args[1])?;
+            Ok(VmVal::Int(vm_bytes_read_var(&b, off, 10, "bytes.read_varlong")?))
+        }
+        BytesOpKind::ReadU8
+        | BytesOpKind::ReadU16Le
+        | BytesOpKind::ReadU16Be
+        | BytesOpKind::ReadU32Le
+        | BytesOpKind::ReadU32Be
+        | BytesOpKind::ReadU64Le
+        | BytesOpKind::ReadU64Be => {
+            let (width, be, fname) = match op {
+                BytesOpKind::ReadU8 => (1usize, false, "bytes.read_u8"),
+                BytesOpKind::ReadU16Le => (2, false, "bytes.read_u16_le"),
+                BytesOpKind::ReadU16Be => (2, true, "bytes.read_u16_be"),
+                BytesOpKind::ReadU32Le => (4, false, "bytes.read_u32_le"),
+                BytesOpKind::ReadU32Be => (4, true, "bytes.read_u32_be"),
+                BytesOpKind::ReadU64Le => (8, false, "bytes.read_u64_le"),
+                _ => (8, true, "bytes.read_u64_be"),
+            };
+            let b = vm_bytes_arg(regs, args[0])?;
+            let off = vm_int_arg(regs, args[1])?;
+            if off < 0 || (off as usize).saturating_add(width) > b.len() {
+                return Err(RuntimeError::new(
+                    "runtime",
+                    format!("{} offset {} di luar batas {}", fname, off, b.len()),
+                ));
+            }
+            let s = &b[off as usize..off as usize + width];
+            let val: u64 = match (width, be) {
+                (1, _) => s[0] as u64,
+                (2, false) => u16::from_le_bytes([s[0], s[1]]) as u64,
+                (2, true) => u16::from_be_bytes([s[0], s[1]]) as u64,
+                (4, false) => u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as u64,
+                (4, true) => u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as u64,
+                (8, false) => u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]),
+                _ => u64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]),
+            };
+            Ok(VmVal::Int(val as i64))
+        }
+        BytesOpKind::WriteU16Le
+        | BytesOpKind::WriteU16Be
+        | BytesOpKind::WriteU32Le
+        | BytesOpKind::WriteU32Be
+        | BytesOpKind::WriteU64Le
+        | BytesOpKind::WriteU64Be => {
+            let v = vm_int_arg(regs, args[0])?;
+            let buf = match op {
+                BytesOpKind::WriteU16Le => (v as u16).to_le_bytes().to_vec(),
+                BytesOpKind::WriteU16Be => (v as u16).to_be_bytes().to_vec(),
+                BytesOpKind::WriteU32Le => (v as u32).to_le_bytes().to_vec(),
+                BytesOpKind::WriteU32Be => (v as u32).to_be_bytes().to_vec(),
+                BytesOpKind::WriteU64Le => (v as u64).to_le_bytes().to_vec(),
+                _ => (v as u64).to_be_bytes().to_vec(),
+            };
+            to_bytes(buf)
+        }
     }
 }
 
