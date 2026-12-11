@@ -2008,6 +2008,52 @@ fn c_check_call(ctx: CheckCtx, callee: Expr, args: list[Expr], expected: Option[
                     _ => Err("transpose() expects 2D tensor f32[M, N], found " + c_mtype_str(t))
                 }
             }
+            if fn_name == "concat" {
+                if args.len() != 3 {
+                    return Err("concat() expects 3 arguments (a, b, axis)")
+                }
+                let no_exp: Option[MType] = None
+                let ta = c_check_expr(ctx, args[0], no_exp)?
+                let tb = c_check_expr(ctx, args[1], no_exp)?
+                let tax = c_check_expr(ctx, args[2], Some(MType::TI64))?
+                if tax != MType::TI64 {
+                    return Err("concat() axis must be i64, found " + c_mtype_str(tax))
+                }
+                let da = match ta {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("concat() expects two tensor arguments, found " + c_mtype_str(ta))
+                    }
+                }
+                let db = match tb {
+                    MType::TTensor(d) => d
+                    _ => {
+                        return Err("concat() expects two tensor arguments, found " + c_mtype_str(tb))
+                    }
+                }
+                if da.len() != db.len() {
+                    return Err("error[E0302]: concat() requires equal rank: " + sh_format_shape(da) + " vs " + sh_format_shape(db))
+                }
+                let ax = match args[2] {
+                    Expr::IntLit(v) => v
+                    _ => {
+                        return Err("error[E0302]: concat() axis must be an integer literal for compile-time shape checking")
+                    }
+                }
+                if ax < 0 || ax >= da.len() {
+                    return Err("error[E0302]: concat() axis " + str(ax) + " out of rank " + str(da.len()))
+                }
+                var out: list[Dim] = []
+                for d in 0..da.len() {
+                    if d == ax {
+                        out.push(sh_simplify_add(da[d], db[d]))
+                    } else {
+                        let _ = c_check_dim_eq("concat", da[d], db[d])?
+                        out.push(da[d])
+                    }
+                }
+                return Ok(MType::TTensor(out))
+            }
             if fn_name == "softmax" {
                 if args.len() != 1 {
                     return Err("softmax() expects 1 tensor argument")

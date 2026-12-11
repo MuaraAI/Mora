@@ -60,6 +60,18 @@ const PROBES: &[Probe] = &[
         expect: Expect::Pass("tensor_ok"),
     },
     Probe {
+        name: "tensor_concat_builtin",
+        source: r#"fn main() {
+    assert_eq(concat(ones(1, 2), ones(1, 2), 0), ones(2, 2))
+    assert_eq(concat(zeros(2, 1), zeros(2, 1), 1), zeros(2, 2))
+    let c = concat(ones(2, 3), zeros(2, 3), 1)
+    assert_eq(c.shape, [2, 6])
+    print("concat_ok")
+}
+"#,
+        expect: Expect::Pass("concat_ok"),
+    },
+    Probe {
         name: "collections",
         source: r#"fn main() {
     assert(str.contains("hello mora world", "mora"))
@@ -140,17 +152,6 @@ const PROBES: &[Probe] = &[
         expect: Expect::Pass("fs_file_size_ok"),
     },
     // ---- Tier A baseline-unsupported (flip one by one as ports land) -----
-    Probe {
-        name: "tensor_concat_builtin",
-        // Discovered 2026-12-11 while verifying the math port: the spike
-        // fails next at the concat() tensor builtin, before fs/json/gguf.
-        source: r#"fn main() {
-    assert_eq(concat(ones(1, 2), ones(1, 2), 0), ones(2, 2))
-    print("concat_ok")
-}
-"#,
-        expect: Expect::Unsupported("undefined function 'concat'"),
-    },
     Probe {
         name: "time_now_ms",
         source: r#"fn main() {

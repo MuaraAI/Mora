@@ -24,7 +24,8 @@ Passing today (build + run under morac):
 
 - `assert` / `assert_eq` / `assert_near`, `bytes.from_list`, fixed-width
   `bytes.read_u*` / `write_u*` (the native-path repro program).
-- Tensor `ones`/`zeros` with `assert_eq`; `examples/impl_methods.mr` and
+- Tensor `ones`/`zeros` with `assert_eq`; `concat(a, b, axis)` including the
+  autograd backward split; `examples/impl_methods.mr` and
   `examples/linear_relu.mr` run with expected output.
 - `str.contains` / `str.split` (namespace form), list
   push/index/`len`, map literal/index/set.
@@ -93,6 +94,12 @@ flipping from expected-fail to pass in the same change.
    stands and the bounded-memory claim stays Rust-side). `mc_fs_file_size`
    via `stat`. Both probes flipped to must-pass; the spike still stops
    first at the `concat` tensor builtin.)_
+   _(Landed 2026-12-11 — discovered blocker ahead of item 4: `concat(a, b, axis)`
+   tensor builtin. Checker unions the axis dimension with a literal-axis
+   requirement; `runtime_tensor_c.mr` gains `mc_tensor_concat` and
+   `mc_ag_concat` with the `MC_AG_CONCAT` backward split. Probe flipped to
+   must-pass. `Bytes.concat` stays in item 7; the spike's next blocker is
+   item 4.)_
 4. **`json.parse` generalisation.** Accept non-literal string expressions
    and scalar annotations (`i64`, `f32`, `f64`, `bool`, `str`) in addition
    to literal tensor annotations. **`json.stringify`** for the shapes the

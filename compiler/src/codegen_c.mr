@@ -121,7 +121,7 @@ fn cg_scan_expr(e: Expr, st: CgFeatures) -> CgFeatures {
                     }
                 }
                 Expr::Ident(fn_name) => {
-                    if fn_name == "zeros" || fn_name == "ones" || fn_name == "rand" || fn_name == "relu" || fn_name == "exp" || fn_name == "log" || fn_name == "sigmoid" || fn_name == "silu" || fn_name == "tanh" || fn_name == "transpose" || fn_name == "softmax" || fn_name == "rmsnorm" || fn_name == "embed" || fn_name == "rope" || fn_name == "cache_write" || fn_name == "kv_attention" || fn_name == "causal_attention" || fn_name == "argmax" || fn_name == "sum" || fn_name == "mean" || fn_name == "mse_loss" || fn_name == "cross_entropy" || fn_name == "l2_norm" || fn_name == "cosine_sim" || fn_name == "topk" {
+                    if fn_name == "zeros" || fn_name == "ones" || fn_name == "rand" || fn_name == "relu" || fn_name == "exp" || fn_name == "log" || fn_name == "sigmoid" || fn_name == "silu" || fn_name == "tanh" || fn_name == "transpose" || fn_name == "softmax" || fn_name == "rmsnorm" || fn_name == "embed" || fn_name == "rope" || fn_name == "cache_write" || fn_name == "kv_attention" || fn_name == "causal_attention" || fn_name == "argmax" || fn_name == "sum" || fn_name == "mean" || fn_name == "mse_loss" || fn_name == "cross_entropy" || fn_name == "l2_norm" || fn_name == "cosine_sim" || fn_name == "concat" || fn_name == "topk" {
                         cur.uses_tensor = true
                     }
                 }
@@ -2053,6 +2053,66 @@ fn cg_emit_call(ctx: CgCtx, callee: Expr, args: list[Expr], expected: Option[MTy
                 }
                 stmts.push("    " + cg_c_type(rty, ctx.use_autograd) + " " + dst + " = " + fn_pfx + fn_name + "(&g_mc_arena, " + ar.c_expr + ");")
                 return Ok(cg_expr_res(dst, rty, ar.next_tmp + 1, ar.next_var, ar.next_lbl, ar.next_loop, stmts, types))
+            }
+            if fn_name == "concat" {
+                let r0 = cg_emit_expr(ctx, args[0], no_exp, nt, nv, nl, nlp)?
+                for s in r0.stmts {
+                    stmts.push(s)
+                }
+                for t in r0.types {
+                    types.push(t)
+                }
+                let r1 = cg_emit_expr(ctx, args[1], no_exp, r0.next_tmp, r0.next_var, r0.next_lbl, r0.next_loop)?
+                for s in r1.stmts {
+                    stmts.push(s)
+                }
+                for t in r1.types {
+                    types.push(t)
+                }
+                let r2 = cg_emit_expr(ctx, args[2], Some(MType::TI64), r1.next_tmp, r1.next_var, r1.next_lbl, r1.next_loop)?
+                for s in r2.stmts {
+                    stmts.push(s)
+                }
+                for t in r2.types {
+                    types.push(t)
+                }
+                var ld: list[Dim] = []
+                var rd: list[Dim] = []
+                match r0.ty {
+                    MType::TTensor(d) => {
+                        ld = d
+                    }
+                    _ => {}
+                }
+                match r1.ty {
+                    MType::TTensor(d) => {
+                        rd = d
+                    }
+                    _ => {}
+                }
+                var ax = 0
+                match args[2] {
+                    Expr::IntLit(v) => {
+                        ax = v
+                    }
+                    _ => {}
+                }
+                var od: list[Dim] = []
+                for d in 0..ld.len() {
+                    if d == ax {
+                        od.push(sh_simplify_add(ld[d], rd[d]))
+                    } else {
+                        od.push(ld[d])
+                    }
+                }
+                let rty = MType::TTensor(od)
+                let dst = "_t" + str(r2.next_tmp)
+                var fn_nm = "mc_tensor_concat"
+                if ctx.use_autograd {
+                    fn_nm = "mc_ag_concat"
+                }
+                stmts.push("    " + cg_c_type(rty, ctx.use_autograd) + " " + dst + " = " + fn_nm + "(&g_mc_arena, " + r0.c_expr + ", " + r1.c_expr + ", " + r2.c_expr + ");")
+                return Ok(cg_expr_res(dst, rty, r2.next_tmp + 1, r2.next_var, r2.next_lbl, r2.next_loop, stmts, types))
             }
             if fn_name == "rmsnorm" {
                 let r0 = cg_emit_expr(ctx, args[0], no_exp, nt, nv, nl, nlp)?
