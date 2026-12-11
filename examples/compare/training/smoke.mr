@@ -1,0 +1,485 @@
+// 0.6.4 training spike (draft, not a package API).
+// Deterministic tiny decoder: V=32, C=8, D=32, FFN=64, 2 pre-norm blocks,
+// SwiGLU, tied token embeddings, learned absolute positions, one attention head.
+// Generated fixture helpers keep every byte in .mr: weights come from a
+// deterministic formula parsed through json.parse, so all backends start equal.
+import "../../../packages/optim/src/optim.mr"
+schema P1 {
+    w: f32[32], m: f32[32], v: f32[32]
+}
+
+schema P2 {
+    w: f32[32, 32], m: f32[32, 32], v: f32[32, 32]
+}
+
+schema PP {
+    w: f32[8, 32], m: f32[8, 32], v: f32[8, 32]
+}
+
+schema P64 {
+    w: f32[32, 64], m: f32[32, 64], v: f32[32, 64]
+}
+
+schema PD {
+    w: f32[64, 32], m: f32[64, 32], v: f32[64, 32]
+}
+
+schema Model {
+    tok_emb: P2
+    pos_emb: PP
+    lnf: P1
+    b1_ln1: P1
+    b1_q: P2
+    b1_k: P2
+    b1_v: P2
+    b1_o: P2
+    b1_ln2: P1
+    b1_g: P64
+    b1_u: P64
+    b1_d: PD
+    b2_ln1: P1
+    b2_q: P2
+    b2_k: P2
+    b2_v: P2
+    b2_o: P2
+    b2_ln2: P1
+    b2_g: P64
+    b2_u: P64
+    b2_d: PD
+}
+
+schema StepRes {
+    model: Model, loss: f32
+}
+
+fn mat_json(rows: i64, cols: i64, seed: i64) -> str {
+    var b = bytes.alloc(0)
+    b.push(91)
+    for i in 0..rows {
+        if i > 0 {
+            b.push(44)
+        }
+        b.push(91)
+        for j in 0..cols {
+            if j > 0 {
+                b.push(44)
+            }
+            let h = (i * 37 + j * 101 + seed * 13) % 23
+            let s = str(float(h - 11) * 0.01)
+            for k in 0..s.len() {
+                b.push(str.byte_at(s, k))
+            }
+        }
+        b.push(93)
+    }
+    b.push(93)
+    return b.to_str()
+}
+
+fn onehot_json(ids: list[i64], vocab: i64) -> str {
+    var b = bytes.alloc(0)
+    b.push(91)
+    for i in 0..ids.len() {
+        if i > 0 {
+            b.push(44)
+        }
+        b.push(91)
+        for j in 0..vocab {
+            if j > 0 {
+                b.push(44)
+            }
+            if ids[i] == j {
+                b.push(49)
+            } else {
+                b.push(48)
+            }
+        }
+        b.push(93)
+    }
+    b.push(93)
+    return b.to_str()
+}
+
+fn tr1(w: f32[32]) -> f32[32] {
+    return autograd.track(w)
+}
+
+fn tr2(w: f32[32, 32]) -> f32[32, 32] {
+    return autograd.track(w)
+}
+
+fn trp(w: f32[8, 32]) -> f32[8, 32] {
+    return autograd.track(w)
+}
+
+fn tr64(w: f32[32, 64]) -> f32[32, 64] {
+    return autograd.track(w)
+}
+
+fn trd(w: f32[64, 32]) -> f32[64, 32] {
+    return autograd.track(w)
+}
+
+fn u1(p: P1, step: i64, cfg: AdamWConfig) -> P1 {
+    // 1D AdamW: packages/optim exposes the update for 2D parameters only.
+    let g = autograd.grad(p.w)
+    let mn = cfg.beta1 * p.m + (1.0 - cfg.beta1) * g
+    let vn = cfg.beta2 * p.v + (1.0 - cfg.beta2) * (g * g)
+    let b1p = pow_f32(cfg.beta1, step)
+    let b2p = pow_f32(cfg.beta2, step)
+    let mh = mn / (1.0 - b1p)
+    let vh = vn / (1.0 - b2p)
+    let sq = exp(log(vh + 1e-30) * 0.5)
+    let w = autograd.detach(p.w) * (1.0 - cfg.lr * cfg.weight_decay) - cfg.lr * (mh / (sq + cfg.eps))
+    return P1 { w: w, m: mn, v: vn }
+}
+
+fn u2(p: P2, step: i64, cfg: AdamWConfig) -> P2 {
+    let g = autograd.grad(p.w)
+    let mn = adamw_next_m(p.m, g, cfg.beta1)
+    let vn = adamw_next_v(p.v, g, cfg.beta2)
+    return P2 { w: adamw_update_weight(autograd.detach(p.w), mn, vn, cfg, step), m: mn, v: vn }
+}
+
+fn upd_p(p: PP, step: i64, cfg: AdamWConfig) -> PP {
+    let g = autograd.grad(p.w)
+    let mn = adamw_next_m(p.m, g, cfg.beta1)
+    let vn = adamw_next_v(p.v, g, cfg.beta2)
+    return PP { w: adamw_update_weight(autograd.detach(p.w), mn, vn, cfg, step), m: mn, v: vn }
+}
+
+fn u64(p: P64, step: i64, cfg: AdamWConfig) -> P64 {
+    let g = autograd.grad(p.w)
+    let mn = adamw_next_m(p.m, g, cfg.beta1)
+    let vn = adamw_next_v(p.v, g, cfg.beta2)
+    return P64 { w: adamw_update_weight(autograd.detach(p.w), mn, vn, cfg, step), m: mn, v: vn }
+}
+
+fn ud(p: PD, step: i64, cfg: AdamWConfig) -> PD {
+    let g = autograd.grad(p.w)
+    let mn = adamw_next_m(p.m, g, cfg.beta1)
+    let vn = adamw_next_v(p.v, g, cfg.beta2)
+    return PD { w: adamw_update_weight(autograd.detach(p.w), mn, vn, cfg, step), m: mn, v: vn }
+}
+
+fn init_model() -> Model {
+    return Model {
+        tok_emb: P2 { w: json.parse(mat_json(32, 32, 1), f32[32, 32]), m: zeros(32, 32), v: zeros(32, 32) },
+        pos_emb: PP { w: json.parse(mat_json(8, 32, 2), f32[8, 32]), m: zeros(8, 32), v: zeros(8, 32) },
+        lnf: P1 { w: ones(32) * 1.0, m: zeros(32), v: zeros(32) },
+        b1_ln1: P1 { w: ones(32) * 1.0, m: zeros(32), v: zeros(32) },
+        b1_q: P2 { w: json.parse(mat_json(32, 32, 5), f32[32, 32]), m: zeros(32, 32), v: zeros(32, 32) },
+        b1_k: P2 { w: json.parse(mat_json(32, 32, 6), f32[32, 32]), m: zeros(32, 32), v: zeros(32, 32) },
+        b1_v: P2 { w: json.parse(mat_json(32, 32, 7), f32[32, 32]), m: zeros(32, 32), v: zeros(32, 32) },
+        b1_o: P2 { w: json.parse(mat_json(32, 32, 8), f32[32, 32]), m: zeros(32, 32), v: zeros(32, 32) },
+        b1_ln2: P1 { w: ones(32) * 1.0, m: zeros(32), v: zeros(32) },
+        b1_g: P64 { w: json.parse(mat_json(32, 64, 10), f32[32, 64]), m: zeros(32, 64), v: zeros(32, 64) },
+        b1_u: P64 { w: json.parse(mat_json(32, 64, 11), f32[32, 64]), m: zeros(32, 64), v: zeros(32, 64) },
+        b1_d: PD { w: json.parse(mat_json(64, 32, 12), f32[64, 32]), m: zeros(64, 32), v: zeros(64, 32) },
+        b2_ln1: P1 { w: ones(32) * 1.0, m: zeros(32), v: zeros(32) },
+        b2_q: P2 { w: json.parse(mat_json(32, 32, 14), f32[32, 32]), m: zeros(32, 32), v: zeros(32, 32) },
+        b2_k: P2 { w: json.parse(mat_json(32, 32, 15), f32[32, 32]), m: zeros(32, 32), v: zeros(32, 32) },
+        b2_v: P2 { w: json.parse(mat_json(32, 32, 16), f32[32, 32]), m: zeros(32, 32), v: zeros(32, 32) },
+        b2_o: P2 { w: json.parse(mat_json(32, 32, 17), f32[32, 32]), m: zeros(32, 32), v: zeros(32, 32) },
+        b2_ln2: P1 { w: ones(32) * 1.0, m: zeros(32), v: zeros(32) },
+        b2_g: P64 { w: json.parse(mat_json(32, 64, 19), f32[32, 64]), m: zeros(32, 64), v: zeros(32, 64) },
+        b2_u: P64 { w: json.parse(mat_json(32, 64, 20), f32[32, 64]), m: zeros(32, 64), v: zeros(32, 64) },
+        b2_d: PD { w: json.parse(mat_json(64, 32, 21), f32[64, 32]), m: zeros(64, 32), v: zeros(64, 32) },
+    }
+}
+
+fn block(x: f32[8, 32], ln1: f32[32], q: f32[32, 32], k: f32[32, 32], v: f32[32, 32], o: f32[32, 32], ln2: f32[32], g: f32[32, 64], u: f32[32, 64], d: f32[64, 32]) -> f32[8, 32] {
+    let n1 = rmsnorm(x, ln1, 0.00001)
+    let att = causal_attention(n1 @ q, n1 @ k, n1 @ v)
+    let h1 = x + att @ o
+    let n2 = rmsnorm(h1, ln2, 0.00001)
+    let gu = silu(n2 @ g) * (n2 @ u)
+    return h1 + gu @ d
+}
+
+fn forward(m: Model, ids: list[i64], tgt: list[i64]) -> f32 {
+    let x0: f32[8, 32] = json.parse(onehot_json(ids, 32), f32[8, 32]) @ m.tok_emb.w + m.pos_emb.w
+    let x1 = block(x0, m.b1_ln1.w, m.b1_q.w, m.b1_k.w, m.b1_v.w, m.b1_o.w, m.b1_ln2.w, m.b1_g.w, m.b1_u.w, m.b1_d.w)
+    let x2 = block(x1, m.b2_ln1.w, m.b2_q.w, m.b2_k.w, m.b2_v.w, m.b2_o.w, m.b2_ln2.w, m.b2_g.w, m.b2_u.w, m.b2_d.w)
+    let nf = rmsnorm(x2, m.lnf.w, 0.00001)
+    let logits = nf @ transpose(m.tok_emb.w)
+    let targets: f32[8, 32] = json.parse(onehot_json(tgt, 32), f32[8, 32])
+    return cross_entropy(logits, targets)
+}
+
+fn train_step(m: Model, ids: list[i64], tgt: list[i64], cfg: AdamWConfig, step: i64) -> StepRes {
+    autograd.reset()
+    var mt = m
+    mt.tok_emb.w = tr2(mt.tok_emb.w)
+    mt.pos_emb.w = trp(mt.pos_emb.w)
+    mt.lnf.w = tr1(mt.lnf.w)
+    mt.b1_ln1.w = tr1(mt.b1_ln1.w)
+    mt.b1_q.w = tr2(mt.b1_q.w)
+    mt.b1_k.w = tr2(mt.b1_k.w)
+    mt.b1_v.w = tr2(mt.b1_v.w)
+    mt.b1_o.w = tr2(mt.b1_o.w)
+    mt.b1_ln2.w = tr1(mt.b1_ln2.w)
+    mt.b1_g.w = tr64(mt.b1_g.w)
+    mt.b1_u.w = tr64(mt.b1_u.w)
+    mt.b1_d.w = trd(mt.b1_d.w)
+    mt.b2_ln1.w = tr1(mt.b2_ln1.w)
+    mt.b2_q.w = tr2(mt.b2_q.w)
+    mt.b2_k.w = tr2(mt.b2_k.w)
+    mt.b2_v.w = tr2(mt.b2_v.w)
+    mt.b2_o.w = tr2(mt.b2_o.w)
+    mt.b2_ln2.w = tr1(mt.b2_ln2.w)
+    mt.b2_g.w = tr64(mt.b2_g.w)
+    mt.b2_u.w = tr64(mt.b2_u.w)
+    mt.b2_d.w = trd(mt.b2_d.w)
+    let loss = forward(mt, ids, tgt)
+    autograd.backward(loss)
+    mt.tok_emb = u2(mt.tok_emb, step, cfg)
+    mt.pos_emb = upd_p(mt.pos_emb, step, cfg)
+    mt.lnf = u1(mt.lnf, step, cfg)
+    mt.b1_ln1 = u1(mt.b1_ln1, step, cfg)
+    mt.b1_q = u2(mt.b1_q, step, cfg)
+    mt.b1_k = u2(mt.b1_k, step, cfg)
+    mt.b1_v = u2(mt.b1_v, step, cfg)
+    mt.b1_o = u2(mt.b1_o, step, cfg)
+    mt.b1_ln2 = u1(mt.b1_ln2, step, cfg)
+    mt.b1_g = u64(mt.b1_g, step, cfg)
+    mt.b1_u = u64(mt.b1_u, step, cfg)
+    mt.b1_d = ud(mt.b1_d, step, cfg)
+    mt.b2_ln1 = u1(mt.b2_ln1, step, cfg)
+    mt.b2_q = u2(mt.b2_q, step, cfg)
+    mt.b2_k = u2(mt.b2_k, step, cfg)
+    mt.b2_v = u2(mt.b2_v, step, cfg)
+    mt.b2_o = u2(mt.b2_o, step, cfg)
+    mt.b2_ln2 = u1(mt.b2_ln2, step, cfg)
+    mt.b2_g = u64(mt.b2_g, step, cfg)
+    mt.b2_u = u64(mt.b2_u, step, cfg)
+    mt.b2_d = ud(mt.b2_d, step, cfg)
+    return StepRes { model: mt, loss: loss }
+}
+
+fn save_model(path: str, m: Model, step: i64) {
+    gguf.save(path, "tok_emb.w", m.tok_emb.w, "f32")
+    gguf.save(path, "tok_emb.m", m.tok_emb.m, "f32")
+    gguf.save(path, "tok_emb.v", m.tok_emb.v, "f32")
+    gguf.save(path, "pos_emb.w", m.pos_emb.w, "f32")
+    gguf.save(path, "pos_emb.m", m.pos_emb.m, "f32")
+    gguf.save(path, "pos_emb.v", m.pos_emb.v, "f32")
+    gguf.save(path, "lnf.w", m.lnf.w, "f32")
+    gguf.save(path, "lnf.m", m.lnf.m, "f32")
+    gguf.save(path, "lnf.v", m.lnf.v, "f32")
+    gguf.save(path, "b1_ln1.w", m.b1_ln1.w, "f32")
+    gguf.save(path, "b1_ln1.m", m.b1_ln1.m, "f32")
+    gguf.save(path, "b1_ln1.v", m.b1_ln1.v, "f32")
+    gguf.save(path, "b1_q.w", m.b1_q.w, "f32")
+    gguf.save(path, "b1_q.m", m.b1_q.m, "f32")
+    gguf.save(path, "b1_q.v", m.b1_q.v, "f32")
+    gguf.save(path, "b1_k.w", m.b1_k.w, "f32")
+    gguf.save(path, "b1_k.m", m.b1_k.m, "f32")
+    gguf.save(path, "b1_k.v", m.b1_k.v, "f32")
+    gguf.save(path, "b1_v.w", m.b1_v.w, "f32")
+    gguf.save(path, "b1_v.m", m.b1_v.m, "f32")
+    gguf.save(path, "b1_v.v", m.b1_v.v, "f32")
+    gguf.save(path, "b1_o.w", m.b1_o.w, "f32")
+    gguf.save(path, "b1_o.m", m.b1_o.m, "f32")
+    gguf.save(path, "b1_o.v", m.b1_o.v, "f32")
+    gguf.save(path, "b1_ln2.w", m.b1_ln2.w, "f32")
+    gguf.save(path, "b1_ln2.m", m.b1_ln2.m, "f32")
+    gguf.save(path, "b1_ln2.v", m.b1_ln2.v, "f32")
+    gguf.save(path, "b1_g.w", m.b1_g.w, "f32")
+    gguf.save(path, "b1_g.m", m.b1_g.m, "f32")
+    gguf.save(path, "b1_g.v", m.b1_g.v, "f32")
+    gguf.save(path, "b1_u.w", m.b1_u.w, "f32")
+    gguf.save(path, "b1_u.m", m.b1_u.m, "f32")
+    gguf.save(path, "b1_u.v", m.b1_u.v, "f32")
+    gguf.save(path, "b1_d.w", m.b1_d.w, "f32")
+    gguf.save(path, "b1_d.m", m.b1_d.m, "f32")
+    gguf.save(path, "b1_d.v", m.b1_d.v, "f32")
+    gguf.save(path, "b2_ln1.w", m.b2_ln1.w, "f32")
+    gguf.save(path, "b2_ln1.m", m.b2_ln1.m, "f32")
+    gguf.save(path, "b2_ln1.v", m.b2_ln1.v, "f32")
+    gguf.save(path, "b2_q.w", m.b2_q.w, "f32")
+    gguf.save(path, "b2_q.m", m.b2_q.m, "f32")
+    gguf.save(path, "b2_q.v", m.b2_q.v, "f32")
+    gguf.save(path, "b2_k.w", m.b2_k.w, "f32")
+    gguf.save(path, "b2_k.m", m.b2_k.m, "f32")
+    gguf.save(path, "b2_k.v", m.b2_k.v, "f32")
+    gguf.save(path, "b2_v.w", m.b2_v.w, "f32")
+    gguf.save(path, "b2_v.m", m.b2_v.m, "f32")
+    gguf.save(path, "b2_v.v", m.b2_v.v, "f32")
+    gguf.save(path, "b2_o.w", m.b2_o.w, "f32")
+    gguf.save(path, "b2_o.m", m.b2_o.m, "f32")
+    gguf.save(path, "b2_o.v", m.b2_o.v, "f32")
+    gguf.save(path, "b2_ln2.w", m.b2_ln2.w, "f32")
+    gguf.save(path, "b2_ln2.m", m.b2_ln2.m, "f32")
+    gguf.save(path, "b2_ln2.v", m.b2_ln2.v, "f32")
+    gguf.save(path, "b2_g.w", m.b2_g.w, "f32")
+    gguf.save(path, "b2_g.m", m.b2_g.m, "f32")
+    gguf.save(path, "b2_g.v", m.b2_g.v, "f32")
+    gguf.save(path, "b2_u.w", m.b2_u.w, "f32")
+    gguf.save(path, "b2_u.m", m.b2_u.m, "f32")
+    gguf.save(path, "b2_u.v", m.b2_u.v, "f32")
+    gguf.save(path, "b2_d.w", m.b2_d.w, "f32")
+    gguf.save(path, "b2_d.m", m.b2_d.m, "f32")
+    gguf.save(path, "b2_d.v", m.b2_d.v, "f32")
+    gguf.set_meta(path, "mora.spike.arch", "smoke-v1")
+    gguf.set_meta(path, "mora.spike.step", str(step))
+}
+
+fn load_model(path: str) -> Model {
+    var m = init_model()
+    let tok_emb_w: f32[32, 32] = gguf.load(path, "tok_emb.w")
+    m.tok_emb.w = tok_emb_w
+    let tok_emb_m: f32[32, 32] = gguf.load(path, "tok_emb.m")
+    m.tok_emb.m = tok_emb_m
+    let tok_emb_v: f32[32, 32] = gguf.load(path, "tok_emb.v")
+    m.tok_emb.v = tok_emb_v
+    let pos_emb_w: f32[8, 32] = gguf.load(path, "pos_emb.w")
+    m.pos_emb.w = pos_emb_w
+    let pos_emb_m: f32[8, 32] = gguf.load(path, "pos_emb.m")
+    m.pos_emb.m = pos_emb_m
+    let pos_emb_v: f32[8, 32] = gguf.load(path, "pos_emb.v")
+    m.pos_emb.v = pos_emb_v
+    let lnf_w: f32[32] = gguf.load(path, "lnf.w")
+    m.lnf.w = lnf_w
+    let lnf_m: f32[32] = gguf.load(path, "lnf.m")
+    m.lnf.m = lnf_m
+    let lnf_v: f32[32] = gguf.load(path, "lnf.v")
+    m.lnf.v = lnf_v
+    let b1_ln1_w: f32[32] = gguf.load(path, "b1_ln1.w")
+    m.b1_ln1.w = b1_ln1_w
+    let b1_ln1_m: f32[32] = gguf.load(path, "b1_ln1.m")
+    m.b1_ln1.m = b1_ln1_m
+    let b1_ln1_v: f32[32] = gguf.load(path, "b1_ln1.v")
+    m.b1_ln1.v = b1_ln1_v
+    let b1_q_w: f32[32, 32] = gguf.load(path, "b1_q.w")
+    m.b1_q.w = b1_q_w
+    let b1_q_m: f32[32, 32] = gguf.load(path, "b1_q.m")
+    m.b1_q.m = b1_q_m
+    let b1_q_v: f32[32, 32] = gguf.load(path, "b1_q.v")
+    m.b1_q.v = b1_q_v
+    let b1_k_w: f32[32, 32] = gguf.load(path, "b1_k.w")
+    m.b1_k.w = b1_k_w
+    let b1_k_m: f32[32, 32] = gguf.load(path, "b1_k.m")
+    m.b1_k.m = b1_k_m
+    let b1_k_v: f32[32, 32] = gguf.load(path, "b1_k.v")
+    m.b1_k.v = b1_k_v
+    let b1_v_w: f32[32, 32] = gguf.load(path, "b1_v.w")
+    m.b1_v.w = b1_v_w
+    let b1_v_m: f32[32, 32] = gguf.load(path, "b1_v.m")
+    m.b1_v.m = b1_v_m
+    let b1_v_v: f32[32, 32] = gguf.load(path, "b1_v.v")
+    m.b1_v.v = b1_v_v
+    let b1_o_w: f32[32, 32] = gguf.load(path, "b1_o.w")
+    m.b1_o.w = b1_o_w
+    let b1_o_m: f32[32, 32] = gguf.load(path, "b1_o.m")
+    m.b1_o.m = b1_o_m
+    let b1_o_v: f32[32, 32] = gguf.load(path, "b1_o.v")
+    m.b1_o.v = b1_o_v
+    let b1_ln2_w: f32[32] = gguf.load(path, "b1_ln2.w")
+    m.b1_ln2.w = b1_ln2_w
+    let b1_ln2_m: f32[32] = gguf.load(path, "b1_ln2.m")
+    m.b1_ln2.m = b1_ln2_m
+    let b1_ln2_v: f32[32] = gguf.load(path, "b1_ln2.v")
+    m.b1_ln2.v = b1_ln2_v
+    let b1_g_w: f32[32, 64] = gguf.load(path, "b1_g.w")
+    m.b1_g.w = b1_g_w
+    let b1_g_m: f32[32, 64] = gguf.load(path, "b1_g.m")
+    m.b1_g.m = b1_g_m
+    let b1_g_v: f32[32, 64] = gguf.load(path, "b1_g.v")
+    m.b1_g.v = b1_g_v
+    let b1_u_w: f32[32, 64] = gguf.load(path, "b1_u.w")
+    m.b1_u.w = b1_u_w
+    let b1_u_m: f32[32, 64] = gguf.load(path, "b1_u.m")
+    m.b1_u.m = b1_u_m
+    let b1_u_v: f32[32, 64] = gguf.load(path, "b1_u.v")
+    m.b1_u.v = b1_u_v
+    let b1_d_w: f32[64, 32] = gguf.load(path, "b1_d.w")
+    m.b1_d.w = b1_d_w
+    let b1_d_m: f32[64, 32] = gguf.load(path, "b1_d.m")
+    m.b1_d.m = b1_d_m
+    let b1_d_v: f32[64, 32] = gguf.load(path, "b1_d.v")
+    m.b1_d.v = b1_d_v
+    let b2_ln1_w: f32[32] = gguf.load(path, "b2_ln1.w")
+    m.b2_ln1.w = b2_ln1_w
+    let b2_ln1_m: f32[32] = gguf.load(path, "b2_ln1.m")
+    m.b2_ln1.m = b2_ln1_m
+    let b2_ln1_v: f32[32] = gguf.load(path, "b2_ln1.v")
+    m.b2_ln1.v = b2_ln1_v
+    let b2_q_w: f32[32, 32] = gguf.load(path, "b2_q.w")
+    m.b2_q.w = b2_q_w
+    let b2_q_m: f32[32, 32] = gguf.load(path, "b2_q.m")
+    m.b2_q.m = b2_q_m
+    let b2_q_v: f32[32, 32] = gguf.load(path, "b2_q.v")
+    m.b2_q.v = b2_q_v
+    let b2_k_w: f32[32, 32] = gguf.load(path, "b2_k.w")
+    m.b2_k.w = b2_k_w
+    let b2_k_m: f32[32, 32] = gguf.load(path, "b2_k.m")
+    m.b2_k.m = b2_k_m
+    let b2_k_v: f32[32, 32] = gguf.load(path, "b2_k.v")
+    m.b2_k.v = b2_k_v
+    let b2_v_w: f32[32, 32] = gguf.load(path, "b2_v.w")
+    m.b2_v.w = b2_v_w
+    let b2_v_m: f32[32, 32] = gguf.load(path, "b2_v.m")
+    m.b2_v.m = b2_v_m
+    let b2_v_v: f32[32, 32] = gguf.load(path, "b2_v.v")
+    m.b2_v.v = b2_v_v
+    let b2_o_w: f32[32, 32] = gguf.load(path, "b2_o.w")
+    m.b2_o.w = b2_o_w
+    let b2_o_m: f32[32, 32] = gguf.load(path, "b2_o.m")
+    m.b2_o.m = b2_o_m
+    let b2_o_v: f32[32, 32] = gguf.load(path, "b2_o.v")
+    m.b2_o.v = b2_o_v
+    let b2_ln2_w: f32[32] = gguf.load(path, "b2_ln2.w")
+    m.b2_ln2.w = b2_ln2_w
+    let b2_ln2_m: f32[32] = gguf.load(path, "b2_ln2.m")
+    m.b2_ln2.m = b2_ln2_m
+    let b2_ln2_v: f32[32] = gguf.load(path, "b2_ln2.v")
+    m.b2_ln2.v = b2_ln2_v
+    let b2_g_w: f32[32, 64] = gguf.load(path, "b2_g.w")
+    m.b2_g.w = b2_g_w
+    let b2_g_m: f32[32, 64] = gguf.load(path, "b2_g.m")
+    m.b2_g.m = b2_g_m
+    let b2_g_v: f32[32, 64] = gguf.load(path, "b2_g.v")
+    m.b2_g.v = b2_g_v
+    let b2_u_w: f32[32, 64] = gguf.load(path, "b2_u.w")
+    m.b2_u.w = b2_u_w
+    let b2_u_m: f32[32, 64] = gguf.load(path, "b2_u.m")
+    m.b2_u.m = b2_u_m
+    let b2_u_v: f32[32, 64] = gguf.load(path, "b2_u.v")
+    m.b2_u.v = b2_u_v
+    let b2_d_w: f32[64, 32] = gguf.load(path, "b2_d.w")
+    m.b2_d.w = b2_d_w
+    let b2_d_m: f32[64, 32] = gguf.load(path, "b2_d.m")
+    m.b2_d.m = b2_d_m
+    let b2_d_v: f32[64, 32] = gguf.load(path, "b2_d.v")
+    m.b2_d.v = b2_d_v
+    return m
+}
+
+fn main() {
+    let mode = env.get_or("MORA_SPIKE_MODE", "full")
+    let path = env.get_or("MORA_SPIKE_CKPT", "spike-smoke.gguf")
+    let cfg = default_adamw_config(0.01)
+    let ids: list[i64] = [1, 2, 3, 4, 5, 6, 7, 8]
+    let tgt: list[i64] = [2, 3, 4, 5, 6, 7, 8, 9]
+    var m = init_model()
+    var step = 0
+    if mode == "resume" {
+        m = load_model(path)
+        step = 3
+    }
+    while step < 6 {
+        let r = train_step(m, ids, tgt, cfg, step + 1)
+        m = r.model
+        print("step=" + str(step + 1) + " loss=" + str(r.loss))
+        step = step + 1
+        if step == 3 && mode == "split3" {
+            save_model(path, m, 3)
+            print("saved_at=3")
+            return
+        }
+    }
+    save_model(path, m, 6)
+    print("done step=" + str(step))
+    print("checksum=" + str(sum(m.tok_emb.w) + sum(m.b1_q.w) + sum(m.b2_g.w)))
+}
