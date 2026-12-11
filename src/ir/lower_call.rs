@@ -371,6 +371,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 "is_dir" => (FsOpKind::IsDir, Type::Bool),
                                 "file_size" => (FsOpKind::FileSize, Type::I64),
                                 "rename" => (FsOpKind::Rename, Type::Void),
+                                "atomic_write" => (FsOpKind::AtomicWrite, Type::Void),
                                 "watch" => (FsOpKind::Watch, watch_chan_ty),
                                 "walk_parallel" => (FsOpKind::WalkParallel, str_list_ty),
                                 "mmap" => (FsOpKind::Mmap, Type::Bytes),

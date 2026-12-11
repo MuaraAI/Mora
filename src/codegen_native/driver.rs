@@ -515,6 +515,9 @@ pub(crate) fn configure_c_compiler_args(
             linker_flags.push("/SUBSYSTEM:WINDOWS".to_string());
             linker_flags.push("/ENTRY:mainCRTStartup".to_string());
         }
+        if !shared {
+            linker_flags.push("/STACK:16777216".to_string());
+        }
         for link in links {
             if let Some(rest) = link.strip_prefix("/I").or_else(|| link.strip_prefix("-I")) {
                 cmd.arg(format!("/I{}", rest));

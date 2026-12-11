@@ -4,6 +4,8 @@
 #include <sys/stat.h>
 #if defined(_WIN32)
 #include <direct.h>
+#include <fcntl.h>
+#include <io.h>
 #ifndef S_ISDIR
 #define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
 #endif
@@ -456,6 +458,77 @@ static void mora_fs_rename(const char *src, const char *dst) {
         exit(1);
     }
 #endif
+}
+
+static void mora_fs_atomic_write(const char *path, const char *content) {
+#if defined(_WIN32)
+    const char *sep = mora_os_last_sep(path);
+#else
+    const char *sep = strrchr(path, '/');
+#endif
+    const char *base = sep ? sep + 1 : path;
+#if defined(_WIN32)
+    if (!sep && path[0] && path[1] == ':') base = path + 2;
+    size_t base_len = strlen(base);
+    if (base_len && (base[base_len - 1] == '.' || base[base_len - 1] == ' ')) {
+        fprintf(stderr, "error[E0401]: fs.atomic_write rejects ambiguous Windows destination '%s'\n", path);
+        exit(1);
+    }
+#endif
+    size_t prefix = (size_t)(base - path);
+    size_t cap = prefix + 64u;
+    char *tmp = malloc(cap);
+    FILE *fp = NULL;
+    if (!tmp) {
+        fprintf(stderr, "error[E0401]: fs.atomic_write allocation failed\n");
+        exit(1);
+    }
+#if defined(_WIN32)
+    unsigned long pid = GetCurrentProcessId();
+#else
+    unsigned long pid = (unsigned long)getpid();
+#endif
+    for (unsigned attempt = 0; attempt < 128; ++attempt) {
+        memcpy(tmp, path, prefix);
+        snprintf(tmp + prefix, cap - prefix, ".mora-checkpoint-%lu-%u", pid, attempt);
+#if defined(_WIN32)
+        if (_stricmp(tmp + prefix, base) == 0) continue;
+#else
+        if (strcmp(tmp + prefix, base) == 0) continue;
+#endif
+#if defined(_WIN32)
+        int fd = _open(tmp, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
+                       _S_IREAD | _S_IWRITE);
+        if (fd >= 0) {
+            fp = _fdopen(fd, "wb");
+            if (!fp) { _close(fd); remove(tmp); break; }
+        }
+#else
+        int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (fd >= 0) {
+            fp = fdopen(fd, "wb");
+            if (!fp) { close(fd); remove(tmp); break; }
+        }
+#endif
+        if (fp || errno != EEXIST) break;
+    }
+    const char *stage = "create temporary file";
+    if (fp) {
+        size_t len = strlen(content);
+        bool ok = fwrite(content, 1, len, fp) == len;
+        if (fclose(fp) != 0) ok = false;
+        stage = ok ? "replace destination" : "write temporary file";
+#if defined(_WIN32)
+        if (ok) ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+        if (ok) ok = rename(tmp, path) == 0;
+#endif
+        if (ok) { free(tmp); return; }
+        remove(tmp);
+    }
+    free(tmp);
+    fprintf(stderr, "error[E0401]: fs.atomic_write failed to %s for '%s'\n", stage, path);
+    exit(1);
 }
 
 static void mora_fs_mkdir(const char *path) {

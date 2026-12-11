@@ -10,6 +10,67 @@ fn exe_file(dir: &TempDirGuard, name: &str) -> PathBuf {
 }
 
 #[test]
+fn native_atomic_checkpoint_replaces_existing_file_and_cleans_failed_write() {
+    let dir = TempDirGuard::new("native_checkpoint");
+    let source = dir.file("checkpoint.mr");
+    let executable = exe_file(&dir, "checkpoint");
+    fs::write(
+        &source,
+        r#"fn main() {
+    let args = os.args()
+    let occupied = "nested" + args[1] + ".mora-checkpoint-" + str(os.pid()) + "-0"
+    fs.write(occupied, "untouched")
+    fs.atomic_write(args[0], "updated")
+}
+"#,
+    )
+    .unwrap();
+    let build = Command::new(mora_bin())
+        .arg("build")
+        .arg(&source)
+        .args(["--native", "-o"])
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+
+    for (name, blocked) in [("replace", false), ("blocked", true)] {
+        let workspace = dir.file(name);
+        fs::create_dir(&workspace).unwrap();
+        let nested = workspace.join("nested");
+        fs::create_dir(&nested).unwrap();
+        let checkpoint = nested.join("state.json");
+        if blocked {
+            fs::create_dir(&checkpoint).unwrap();
+        } else {
+            fs::write(&checkpoint, "old").unwrap();
+        }
+        let output = Command::new(&executable)
+            .arg(PathBuf::from("nested").join("state.json"))
+            .arg(std::path::MAIN_SEPARATOR.to_string())
+            .current_dir(&workspace)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if blocked {
+            assert!(!output.status.success() && stderr.contains("failed to replace destination"), "{stderr}");
+            assert!(checkpoint.is_dir());
+        } else {
+            assert!(output.status.success(), "{stderr}");
+            assert_eq!(fs::read_to_string(checkpoint).unwrap(), "updated");
+        }
+        let temporaries: Vec<_> = fs::read_dir(nested)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with(".mora-checkpoint-"))
+            .collect();
+        assert_eq!(temporaries.len(), 1, "{temporaries:?}");
+        assert_eq!(fs::read_to_string(&temporaries[0]).unwrap(), "untouched");
+        assert_eq!(fs::read_dir(workspace).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn p2_ir_arena_and_native_aot_compile_and_run() {
     let dir = TempDirGuard::new("p2_native");
     let lin_file = repo_path("examples/linear_relu.mr");

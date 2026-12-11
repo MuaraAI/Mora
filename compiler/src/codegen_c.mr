@@ -982,7 +982,7 @@ fn cg_emit_ns_call(ctx: CgCtx, ns: str, method: str, args: list[Expr], nt: i64, 
             stmts.push("    McMap " + dst + " = mc_fs_" + method + "(" + c_args[0] + ");")
             return Ok(cg_expr_res(dst, rty, cur_t + 1, cur_v, cur_l, cur_lp, stmts, types))
         }
-        if method == "copy" || method == "atomic_write" || method == "atomic_write_bytes" {
+        if method == "copy" || method == "atomic_write" || method == "atomic_write_bytes" || method == "rename" {
             stmts.push("    mc_fs_" + method + "(" + c_args[0] + ", " + c_args[1] + ");")
             return Ok(cg_expr_res("", MType::TVoid, cur_t, cur_v, cur_l, cur_lp, stmts, types))
         }

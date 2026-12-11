@@ -1,0 +1,58 @@
+import "../src/dispatch.mr"
+fn exercise_interval_dispatch() -> Result[bool, str] {
+    let store = ".mora_interval_test_" + str(os.pid()) + ".json"
+    defer fs.remove(store)
+    var eng = workflow_open(store)?
+    let ordinary = eng.enqueue("ordinary", "", 1, 0, 9000, "interval:1000:cleanup", [])
+    let fail_job = | j: WorkflowJob | -> Result[str, str] {
+        return Err(j.payload)
+    }
+    let finish_job = | j: WorkflowJob | -> Result[str, str] {
+        return Ok(j.payload)
+    }
+    let before = eng.schedule_interval("cleanup", "cleanup", "fixture", 1000, 500, 2, 25, 999)?
+    let absent: Option[str] = None
+    assert_eq(before, absent)
+    let first = eng.schedule_interval("cleanup", "cleanup", "fixture", 1000, 500, 2, 25, 1000)?
+    assert(first != absent)
+    assert(first != Some(ordinary))
+    assert(eng.dispatch_next(1000, fail_job)?)
+
+    var reopened = workflow_open(store)?
+    let repeated = reopened.schedule_interval("cleanup", "cleanup", "fixture", 1000, 500, 2, 25, 1010)?
+    assert_eq(repeated, first)
+    assert_eq(reopened.stats().get("total", 0), 2)
+    assert(!reopened.dispatch_next(1024, finish_job)?)
+    assert(reopened.dispatch_next(1025, finish_job)?)
+    assert_eq(reopened.stats().get("done", 0), 1)
+
+    let next = reopened.schedule_interval("cleanup", "cleanup", "fixture", 1000, 500, 2, 25, 1500)?
+    assert(next != first)
+    assert(reopened.dispatch_next(1500, finish_job)?)
+    assert_eq(reopened.stats().get("done", 0), 2)
+    let extreme = reopened.schedule_interval("overflow", "cleanup", "fixture", 1500, 500, 2, 9223372036854775807, 1500)?
+    assert(extreme != absent)
+    assert(reopened.dispatch_next(1500, fail_job)?)
+    assert_eq(reopened.stats().get("dead", 0), 1)
+    assert_eq(reopened.stats().get("running", 0), 0)
+
+    var retry = workflow_open("")?
+    let _slot = retry.schedule_interval("double", "cleanup", "fixture", 0, 500, 3, 4611686018427387904, 0)?
+    assert(retry.dispatch_next(0, fail_job)?)
+    assert_eq(retry.stats().get("pending", 0), 1)
+    assert(retry.dispatch_next(4611686018427387904, fail_job)?)
+    assert_eq(retry.stats().get("dead", 0), 1)
+    assert_eq(retry.stats().get("running", 0), 0)
+    return Ok(true)
+}
+
+test "interval dispatch deduplicates after restart and retries failed slots" {
+    match exercise_interval_dispatch() {
+        Ok(done) => {
+            assert(done)
+        }
+        Err(err) => {
+            assert_eq(err, "")
+        }
+    }
+}

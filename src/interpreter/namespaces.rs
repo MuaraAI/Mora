@@ -1,5 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
+fn atomic_write(path: &str, content: &[u8]) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Write};
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let pid = std::process::id();
+    let destination = std::path::Path::new(path);
+    let parent = destination.parent().unwrap_or_else(|| std::path::Path::new(""));
+    for attempt in 0..128 {
+        let candidate = format!(".mora-checkpoint-{pid}-{attempt}");
+        if destination.file_name().is_some_and(|name| name.eq_ignore_ascii_case(candidate.as_str())) {
+            continue;
+        }
+        let temporary = parent.join(candidate);
+        let mut file = match options.open(&temporary) {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        };
+        let written = file.write_all(content);
+        drop(file);
+        let result = written.and_then(|()| std::fs::rename(&temporary, path));
+        if result.is_err() {
+            std::fs::remove_file(&temporary)?;
+        }
+        return result;
+    }
+    Err(Error::new(ErrorKind::AlreadyExists, "checkpoint temporary paths exhausted"))
+}
+
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -41,6 +75,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "is_dir"
                     | "file_size"
                     | "rename"
+                    | "atomic_write"
                     | "walk_parallel"
                     | "mmap"
             )
@@ -1033,6 +1068,14 @@ pub(super) fn call_namespace_sync(
                 ));
             }
             Some(Ok(Value::Int(meta.len() as i64)))
+        }
+        ("fs", "atomic_write") => {
+            let (Value::Str(path), Value::Str(content)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("runtime", "fs.atomic_write expects two strings").with_span(span)));
+            };
+            Some(atomic_write(path.as_str(), content.as_bytes())
+                .map(|()| Value::Void)
+                .map_err(|err| RuntimeError::new("runtime", format!("fs.atomic_write '{path}': {err}")).with_span(span)))
         }
         ("fs", "rename") => {
             let (Value::Str(src), Value::Str(dst)) = (&args[0], &args[1]) else {

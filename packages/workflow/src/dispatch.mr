@@ -1,0 +1,21 @@
+import "./workflow.mr"
+impl WorkflowEngine {
+    fn dispatch_next(var self, now_ms: i64, handler: fn(WorkflowJob) -> Result[str, str]) -> Result[bool, str] {
+        match self.claim_next(now_ms) {
+            Some(job) => {
+                match handler(job) {
+                    Ok(result) => {
+                        let _completed = self.complete(job.id, result)?
+                    }
+                    Err(err) => {
+                        let _failed = self.fail(job.id, err, now_ms)?
+                    }
+                }
+                return Ok(true)
+            }
+            None => {
+                return Ok(false)
+            }
+        }
+    }
+}

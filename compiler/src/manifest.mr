@@ -62,12 +62,29 @@ fn mf_path_dirname(path: str) -> str {
     return joined
 }
 
+fn mf_path_is_absolute(path: str) -> bool {
+    return str.starts_with(path, "/") || (path.len() >= 3 && str.slice(path, 1, 3) == ":/")
+}
+
 fn mf_path_join_norm(base_dir: str, rel: str) -> str {
-    var combined = rel
-    if !str.starts_with(rel, "/") && base_dir != "." {
-        combined = base_dir + "/" + rel
+    let relative = str.replace(rel, "\\", "/")
+    var combined = relative
+    if !mf_path_is_absolute(relative) && base_dir != "." {
+        combined = str.replace(base_dir, "\\", "/") + "/" + relative
     }
-    let is_abs = str.starts_with(combined, "/")
+    let is_abs = mf_path_is_absolute(combined)
+    var prefix = ""
+    if str.starts_with(combined, "//") {
+        prefix = "//"
+    } else if str.starts_with(combined, "/") {
+        prefix = "/"
+    }
+    var protected = 0
+    if prefix == "//" {
+        protected = 2
+    } else if is_abs && prefix == "" {
+        protected = 1
+    }
     let raw = str.split(combined, "/")
     var segs: list[str] = []
     for seg in raw {
@@ -75,7 +92,7 @@ fn mf_path_join_norm(base_dir: str, rel: str) -> str {
             continue
         }
         if seg == ".." {
-            if segs.len() > 0 && segs[segs.len() - 1] != ".." {
+            if segs.len() > protected && segs[segs.len() - 1] != ".." {
                 var trimmed: list[str] = []
                 for j in 0..(segs.len() - 1) {
                     trimmed.push(segs[j])
@@ -89,8 +106,11 @@ fn mf_path_join_norm(base_dir: str, rel: str) -> str {
         }
     }
     let joined = str.join(segs, "/")
-    if is_abs {
-        return "/" + joined
+    if prefix != "" {
+        return prefix + joined
+    }
+    if is_abs && segs.len() == 1 {
+        return joined + "/"
     }
     if joined == "" {
         return "."
@@ -99,7 +119,13 @@ fn mf_path_join_norm(base_dir: str, rel: str) -> str {
 }
 
 fn mf_cwd() -> str {
-    let pr = proc.run("pwd", [])
+    var command = "pwd"
+    var args: list[str] = []
+    if env.get_or("OS", "") == "Windows_NT" {
+        command = "cmd.exe"
+        args = ["/d", "/c", "cd"]
+    }
+    let pr = proc.run(command, args)
     if pr.status == 0 {
         let trimmed = str.trim(pr.stdout)
         if trimmed != "" {
@@ -110,10 +136,11 @@ fn mf_cwd() -> str {
 }
 
 fn mf_abs_norm(path: str) -> str {
-    if str.starts_with(path, "/") {
-        return mf_path_join_norm("/", path)
+    let normalized = str.replace(path, "\\", "/")
+    if mf_path_is_absolute(normalized) {
+        return mf_path_join_norm(".", normalized)
     }
-    return mf_path_join_norm(mf_cwd(), path)
+    return mf_path_join_norm(mf_cwd(), normalized)
 }
 
 fn mf_is_path_import(raw_spec: str) -> bool {
