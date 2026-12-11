@@ -80,6 +80,11 @@ flipping from expected-fail to pass in the same change.
    `packages/optim` uses today); inventory `packages/train` usage when that
    package lands and port what it actually calls. Unblocks the spike's
    `optim` import, currently the first hard failure.
+   _(Landed 2026-12-11: full scalar contract — `pi`/`e`, the 13 unary
+   members, `atan2`/`pow`/`min`/`max`, `clamp` — in checker + codegen, with
+   `<math.h>` added to the runtime include block (`-lm` was already linked).
+   Probe flipped to must-pass. The spike now fails next at the `concat`
+   tensor builtin, recorded as a new baseline probe for the next slice.)_
 3. **`fs.mmap` + `fs.file_size`.** API-compatible with Rust. Implementation
    may read eagerly in morac's runtime; any bounded-memory claim remains
    measured on the Rust native path and the matrix must say so.
@@ -98,6 +103,11 @@ flipping from expected-fail to pass in the same change.
    `to_base64`/`to_base64url`, `.concat()`, and verify `.to_list()`.
 8. **`time.now_ms`** (and only the `time` members the spike/train code
    calls), plus the `f64()` conversion check from the probe table.
+9. **`http` client namespace (promoted to Tier A 2026-12-11).** `http.get` /
+   `http.post` matching the Rust contracts, so morac-built agents can reach
+   providers and gateways. HTTP server and websocket stay in Tier C.
+   Rationale: provider/gateway access is core surface for agent programs,
+   not an edge namespace.
 
 Acceptance gates:
 
@@ -127,8 +137,9 @@ Acceptance gates:
 
 - Parser/concurrency parity: `spawn <call>` statement form, `chan(...)` /
   `chan.new` constructor alignment, `select`, child-process surfaces.
-- Missing namespaces: `http` (client and server), `net`, `db`, `regex`,
-  `tok`, `term`, `pty`, `llm`/`ai`, `mcp`, `archive`, `ffi`.
+- Missing namespaces: `net`, `db`, `regex`, `tok`, `term`, `pty`,
+  `llm`/`ai`, `mcp`, `archive`, `ffi`. (HTTP client moved to Tier A item 9;
+  HTTP server and websocket remain here.)
 - Execution-model parity: interpreter, `--vm`, LSP, hybrid/GPU planning in
   morac. 0.6.9 keeps the closing gate: the published matrix matches
   observed behavior on every row.
