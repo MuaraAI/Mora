@@ -52,6 +52,22 @@ These are ordered follow-on spikes. They do not add 0.6.4 release gates. Keep th
 | 3 | Classical ML and Linux IoT | Train a small sensor classifier in Mora, export it, and run it offline on ARM64 Linux. Fit preprocessing on training data only. Report held-out macro-F1, p95 inference latency, and RAM on the device. |
 | 4 | TinyML / microcontrollers | After the bare-metal platform proof, run one quantized model on a named board. Record supported operations, fixed arena size, total RAM/flash, and latency; compiling a freestanding object alone does not pass. |
 
+### Language primitives for image/OCR-class workloads
+
+Ordered follow-on work from the 2026-12-11 OpenCV/ddddocr gap analysis, measured against this repo. It does not add 0.6.4 release gates. The assessed consolidation target is one small binary — image decode, preprocess, ONNX inference, CTC decode — not an OpenCV port: the reference OCR stack touches only ~22 `cv2` symbols, and its default text path needs resize, grayscale, normalize, plus one inference runtime.
+
+| Order | Primitive or package | First proof |
+|---|---|---|
+| P0 | `ffi.callptr` — calling a function pointer returned by `ffi.dlsym` from checker + codegen | A pure-`.mr` binding calls an ORT vtable entry and returns a value (today: `E0307`) |
+| P0 | Integer tensors (`i64`/`i8`/`u8` element types) | ONNX `Shape`/`Gather`/`Reshape` index tensors hold exact values without `list[i64]` simulation |
+| P1 | `math.*` f64 variants (the type exists; the builtins are f32-only) | A geometry kernel matches its f64 reference within tolerance |
+| P1 | Raw `inflate`/`deflate` (today only the gzip container) | A PNG IDAT stream inflates to the reference bytes |
+| P1 | Extend `packages/protobuf` to parse ONNX graphs, attributes, and initializers | A `common.onnx`-class model loads with named nodes in observed order |
+| P2 | `packages/media` grows PNG/JPEG decode plus the measured OpenCV subset (resize, grayscale, threshold, morphology, Canny, contours, template match) | Golden test: Mora preprocess tensor matches the Python reference on 20 captcha images |
+| P2 | Real ONNX inference for a bounded operator set (~20 ops), replacing the `packages/onnxruntime` scaffold | End-to-end OCR text matches the reference stack on the same images; footprint measured, not estimated |
+
+Until P2 lands, `packages/onnxruntime` is a schema-only scaffold with no `extern fn` bindings; treat it as unimplemented and use a small C shim through `--link` for any production inference need.
+
 ### Category backlog
 
 | Category | Status at 0.6.3 | Target | Proof still required |
