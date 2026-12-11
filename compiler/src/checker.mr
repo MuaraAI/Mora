@@ -2786,8 +2786,13 @@ fn c_check_expr_raw(ctx: CheckCtx, expr: Expr, expected: Option[MType]) -> Resul
     return match expr {
         Expr::IntLit(_) => Ok(MType::TI64)
         Expr::FloatLit(_) => {
-            if expected == Some(MType::TF64) {
-                return Ok(MType::TF64)
+            match expected {
+                Some(exp_ty) => {
+                    if exp_ty == MType::TF64 {
+                        return Ok(MType::TF64)
+                    }
+                }
+                _ => {}
             }
             return Ok(MType::TF32)
         }

@@ -2983,8 +2983,13 @@ fn cg_emit_expr(ctx: CgCtx, expr: Expr, expected: Option[MType], nt: i64, nv: i6
     return match expr {
         Expr::IntLit(v) => Ok(cg_expr_res(str(v) + "LL", MType::TI64, nt, nv, nl, nlp, stmts, types))
         Expr::FloatLit(fs) => {
-            if expected == Some(MType::TF64) {
-                return Ok(cg_expr_res(fs, MType::TF64, nt, nv, nl, nlp, stmts, types))
+            match expected {
+                Some(exp_ty) => {
+                    if exp_ty == MType::TF64 {
+                        return Ok(cg_expr_res(fs, MType::TF64, nt, nv, nl, nlp, stmts, types))
+                    }
+                }
+                _ => {}
             }
             return Ok(cg_expr_res(cg_wrap_f(fs + "f", ctx.use_autograd), MType::TF32, nt, nv, nl, nlp, stmts, types))
         }
