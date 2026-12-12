@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Second independent consumer: a Mora program that links the exported C ABI
+// library directly. It exercises the same symbols the Android host uses,
+// without JNI or a Java shell.
+extern fn mora_abi_add(a: i64, b: i64) -> i64
+extern fn mora_abi_checksum_chunk(start: i64, end: i64) -> i64
+extern fn mora_abi_work_slice(start: i64, count: i64, deadline_ms: i64) -> i64
+
+fn main() {
+    let add = mora_abi_add(19, 23)
+    assert_eq(add, 42)
+    let sum = mora_abi_checksum_chunk(0, 1000000)
+    assert_eq(sum, 503995607)
+    let timeout = mora_abi_work_slice(0, 1000000, -1)
+    assert_eq(timeout, -2)
+    let slice = mora_abi_work_slice(0, 1000000, 9223372036854775807)
+    assert_eq(slice, 503995607)
+    print("consumer_ok add=" + str(add) + " sum=" + str(sum) + " timeout=" + str(timeout))
+}

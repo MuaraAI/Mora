@@ -674,4 +674,21 @@ int main(void) {
         String::from_utf8_lossy(&run.stdout).trim(),
         "add=42 greeting=halo-morac scaled=2.0"
     );
+
+    let consumer = Command::new(repo_path("examples/abi-consumer/run.sh"))
+        .env("MORA_BIN", &morac)
+        .output()
+        .unwrap();
+    assert!(
+        consumer.status.success(),
+        "second consumer failed: {}{}",
+        String::from_utf8_lossy(&consumer.stdout),
+        String::from_utf8_lossy(&consumer.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&consumer.stdout)
+            .contains("consumer_ok add=42 sum=503995607 timeout=-2"),
+        "second consumer output: {}",
+        String::from_utf8_lossy(&consumer.stdout)
+    );
 }
