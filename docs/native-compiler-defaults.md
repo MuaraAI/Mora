@@ -1,17 +1,22 @@
 # Native compiler defaults and rollback (P0)
 
 `MORA_NATIVE_COMPILER` chooses the compiler behind `mora build --native`.
-The default stays Rust until a target passes the promotion gate below.
-This file records the per-target state, the switch procedure, and the
-rollback path. Support status lives in `docs/morac-support-matrix.md`.
+Release packages opt a target into the morac default by shipping a
+`mora-native-default` marker next to the `mora` binary; source builds and
+targets without the marker keep the Rust C99 backend. This file records the
+per-target state, the switch procedure, and the rollback path. Support
+status lives in `docs/morac-support-matrix.md`.
 
 ## Selection
 
-| Value | Behavior |
+| Input | Behavior |
 |---|---|
-| unset, empty, `rust` | Rust C99 backend (current default everywhere) |
-| `morac` | Delegate to the self-hosted compiler binary named by `MORAC`, or `morac` on `PATH` |
-| anything else | Exit 2 with `unknown MORA_NATIVE_COMPILER value …` |
+| `MORA_NATIVE_COMPILER=rust` | Rust C99 backend (also the rollback) |
+| `MORA_NATIVE_COMPILER=morac` | Delegate to `MORAC`, a sibling `morac`, or `morac` on `PATH` |
+| unset/empty, marker `morac` next to `mora` | morac (release default; Linux x86_64 packages ship it) |
+| unset/empty, no marker | Rust C99 backend |
+| unknown env value | Exit 2 with `unknown MORA_NATIVE_COMPILER value …` |
+| marker with an unknown value | Exit 2 naming the marker file |
 
 Dispatch covers `mora build --native`, `--emit-c`, `--shared`,
 `--staticlib`, and `--link`. In `morac` mode these flags are rejected with
@@ -24,18 +29,26 @@ There is no silent fallback. A missing binary or a rejected flag fails the
 build:
 
 ```sh
-MORA_NATIVE_COMPILER=morac MORAC=./morac-preview/morac \
-  mora build --native app.mr -o app
+# packaged default
+mora build --native app.mr -o app
+
+# explicit selection or rollback
+MORA_NATIVE_COMPILER=morac MORAC=./morac-preview/morac mora build --native app.mr -o app
+MORA_NATIVE_COMPILER=rust mora build --native app.mr -o app
 ```
 
 ## Per-target state
 
 | Target | Default compiler | morac route | Evidence |
 |---|---|---|---|
-| Linux x86_64 (GNU) | `rust` | Opt-in preview archive | Preview packaging + bootstrap + corpus + fixture, see the support matrix |
+| Linux x86_64 (GNU) | `morac` in packaged releases | Archive, `.deb`, and pacman ship `morac` + `mora-native-default`; source builds stay `rust` | Bootstrap + corpus + fixture on the release lane, see the support matrix |
 | Linux aarch64 | `rust` | Not offered | No artifact |
 | macOS arm64 | `rust` | Not offered (CI bootstrap only) | Bootstrap CI passes; nothing packaged |
 | Windows x64 | `rust` | Not offered | No morac pipeline |
+
+The release job stages `morac` only when the pinned-seed preview build
+succeeds. If that build fails, the package is published **without** the
+marker and stays on the Rust default; the warning is visible in the job log.
 
 ## Promotion gate (per target)
 
@@ -47,24 +60,30 @@ recorded against that exact target:
    `.mr`-only feature whose Rust rejection is tested.
 3. The training fixture passes (train, resume, export, fresh generate).
 4. The support matrix lists every accepted and rejected mode for the target.
-5. Rollback rehearsed: unsetting `MORA_NATIVE_COMPILER` restores the Rust
-   backend, and the previous release artifact still builds the workload.
+5. Rollback rehearsed: `MORA_NATIVE_COMPILER=rust` restores the Rust
+   backend on the packaged binary, and the release lane builds one program
+   both ways.
 6. Release notes name the default, the flag gaps, and the rollback command.
+
+Linux x86_64 met items 1–5 in the `assert_ne`/corpus/switch PRs; the release
+lane now exercises both the promoted build and the rollback build.
 
 ## Rollback
 
-- **Per invocation, immediate:** unset `MORA_NATIVE_COMPILER` (or set
-  `rust`). No artifact change is needed.
-- **For a release:** revert the target row above and the release job's
-  exported default to `rust`; keep the preview archive published so users
-  who opted in can still choose it.
-- **After a bad release:** re-publish with the previous defaults; the Rust
-  backend is untouched by morac changes, so no code rollback is required
-  for the legacy path.
+- **Per invocation, immediate:** `MORA_NATIVE_COMPILER=rust`. No artifact
+  change is needed.
+- **For a release:** remove `morac` and `mora-native-default` from the
+  Linux x86_64 staging step, or revert the target row above. Keep the
+  preview archive published so users who opted in can still choose it.
+- **After a bad release:** re-publish with the previous staging rules; the
+  Rust backend is untouched by morac changes, so no code rollback is
+  required for the legacy path.
 
 ## Evidence
-- `compiler/corpus/` is the promotion corpus; `scripts/morac-corpus.sh <morac>`
-  runs it against any candidate compiler.
+
+- `src/native_switch.rs` (env/marker precedence, sibling resolution, no
+  silent fallback).
 - `tests/native_switch.rs` (delegation, `--link` forwarding, missing binary,
-  unsupported flag, unknown value).
+  unsupported flag, unknown value, release marker, env rollback).
+- `compiler/corpus/` and `scripts/morac-corpus.sh` (promotion corpus).
 - `docs/morac-support-matrix.md` (per-target capability status).

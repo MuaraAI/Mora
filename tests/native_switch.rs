@@ -133,3 +133,55 @@ fn unknown_selection_fails_loudly() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("expected 'rust' or 'morac'"), "{stderr}");
 }
+
+#[test]
+fn release_marker_selects_morac_and_env_rolls_back() {
+    let dir = TempDirGuard::new("native_switch_marker");
+    let (src, args, fake) = harness(&dir);
+    fs::copy(&fake, dir.file("morac")).unwrap();
+    fs::set_permissions(dir.file("morac"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(dir.file("mora-native-default"), "morac\n").unwrap();
+    let installed = dir.file("mora");
+    fs::copy(mora_bin(), &installed).unwrap();
+    fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = dir.file("marker.out");
+    let promoted = Command::new(&installed)
+        .args(["build", "--native"])
+        .arg(&src)
+        .args(["-o"])
+        .arg(&out)
+        .env_remove("MORA_NATIVE_COMPILER")
+        .env_remove("MORAC")
+        .env("FAKE_MORAC_ARGS", &args)
+        .output()
+        .unwrap();
+    assert!(
+        promoted.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&promoted.stderr)
+    );
+    assert!(out.is_file());
+    let recorded = fs::read_to_string(&args).unwrap();
+    assert!(recorded.lines().next() == Some("build"), "{recorded}");
+
+    let rollback = Command::new(&installed)
+        .args(["build", "--native"])
+        .arg(&src)
+        .args(["-o"])
+        .arg(dir.file("rollback.out"))
+        .env("MORA_NATIVE_COMPILER", "rust")
+        .env_remove("MORAC")
+        .env("FAKE_MORAC_ARGS", dir.file("unused-args.txt"))
+        .output()
+        .unwrap();
+    assert!(
+        rollback.status.success(),
+        "rollback stderr: {}",
+        String::from_utf8_lossy(&rollback.stderr)
+    );
+    assert!(
+        !dir.file("unused-args.txt").exists(),
+        "MORA_NATIVE_COMPILER=rust must not invoke morac"
+    );
+}

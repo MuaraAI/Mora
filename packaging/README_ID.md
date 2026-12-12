@@ -26,6 +26,12 @@ Untuk tag `vX.Y.Z` (versi `X.Y.Z`):
 | **Ekstensi Editor (`.vsix`)** | `mora-lang-X.Y.Z.vsix` | Paket VSIX untuk VS Code / Cursor / Windsurf / Antigravity / FluxCode |
 | **Checksum** | `SHA256SUMS.txt` | Hash SHA-256 yang diverifikasi otomatis oleh `install.sh` / `install.ps1` |
 
+Arsip rilis Linux `x86_64`, `.deb`, dan paket pacman juga menyertakan
+`morac` serta penanda `mora-native-default`, jadi `mora build --native`
+default ke compiler self-hosted pada target itu. Build dari sumber dan
+target lain tetap memakai backend Rust; `MORA_NATIVE_COMPILER=rust`
+mengembalikannya. Lihat [`docs/native-compiler-defaults.md`](../docs/native-compiler-defaults.md).
+
 ### Coba preview native morac
 
 Kalau rilis menyertakan arsip preview, unduh arsip dan `SHA256SUMS.txt` dari

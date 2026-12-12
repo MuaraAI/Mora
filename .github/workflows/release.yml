@@ -174,6 +174,34 @@ jobs:
           cp LICENSE NOTICE stage/
           tar -C stage -czf "artifacts/mora-${{ steps.tag.outputs.ver }}-${{ matrix.target }}.tar.gz" mora mora-rt mora-rt-slim LICENSE NOTICE
 
+      - name: Promote the morac default for Linux x86_64
+        if: matrix.target == 'x86_64-unknown-linux-gnu' && hashFiles('packaging/build-morac-preview.sh') != ''
+        shell: bash
+        run: |
+          preview=$(ls artifacts/morac-preview-*.tar.gz 2>/dev/null | head -1 || true)
+          if [ -z "$preview" ]; then
+            echo "::warning::No morac preview archive; the Linux x86_64 package stays on the Rust default."
+            exit 0
+          fi
+          tar -xzf "$preview" -C stage morac
+          chmod 755 stage/morac
+          printf 'morac\n' > stage/mora-native-default
+          chmod 644 stage/mora-native-default
+          tar -C stage -czf "artifacts/mora-${{ steps.tag.outputs.ver }}-${{ matrix.target }}.tar.gz" mora mora-rt mora-rt-slim morac mora-native-default LICENSE NOTICE
+
+      - name: Smoke-test the promoted default and rollback
+        if: matrix.target == 'x86_64-unknown-linux-gnu' && hashFiles('packaging/build-morac-preview.sh') != ''
+        shell: bash
+        run: |
+          if [ ! -x stage/morac ] || [ ! -f stage/mora-native-default ]; then
+            echo "::warning::morac default not staged; skipping the promoted smoke test."
+            exit 0
+          fi
+          ./stage/mora build --native examples/linear_relu.mr -o /tmp/morac-default-smoke
+          /tmp/morac-default-smoke
+          MORA_NATIVE_COMPILER=rust ./stage/mora build --native examples/linear_relu.mr -o /tmp/rust-rollback-smoke
+          /tmp/rust-rollback-smoke
+
       - name: Package Debian (.deb) and Arch pacman (.pkg.tar.zst)
         if: matrix.deb_arch != ''
         shell: bash
@@ -183,8 +211,12 @@ jobs:
             sudo apt-get install -y -qq dpkg-dev zstd libarchive-tools
           fi
           chmod +x packaging/build-deb.sh packaging/build-pacman-pkg.sh
-          ./packaging/build-deb.sh "target/${{ matrix.target }}/release/mora" "${{ steps.tag.outputs.pkg_ver }}" "${{ matrix.deb_arch }}" artifacts
-          ./packaging/build-pacman-pkg.sh "target/${{ matrix.target }}/release/mora" "${{ steps.tag.outputs.pkg_ver }}" "${{ matrix.pkg_arch }}" artifacts
+          morac_arg=""
+          if [ -f stage/morac ]; then
+            morac_arg="stage/morac"
+          fi
+          ./packaging/build-deb.sh "target/${{ matrix.target }}/release/mora" "${{ steps.tag.outputs.pkg_ver }}" "${{ matrix.deb_arch }}" artifacts $morac_arg
+          ./packaging/build-pacman-pkg.sh "target/${{ matrix.target }}/release/mora" "${{ steps.tag.outputs.pkg_ver }}" "${{ matrix.pkg_arch }}" artifacts $morac_arg
 
       - name: Package Windows archive (.zip)
         if: matrix.target == 'x86_64-pc-windows-msvc'

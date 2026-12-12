@@ -3,8 +3,8 @@
 # Copyright 2026 MuaraAI
 set -euo pipefail
 
-if [ "$#" -ne 4 ]; then
-  echo "Usage: $0 <binary_path> <version> <arch: x86_64|aarch64> <output_dir>" >&2
+if [ "$#" -ne 4 ] && [ "$#" -ne 5 ]; then
+  echo "Usage: $0 <binary_path> <version> <arch: x86_64|aarch64> <output_dir> [morac_path]" >&2
   exit 1
 fi
 
@@ -12,12 +12,17 @@ BIN_PATH="$1"
 VERSION="${2#v}"
 ARCH="$3"
 OUT_DIR="$4"
+MORAC_PATH="${5:-}"
 
 [ -f "$BIN_PATH" ] || { echo "error: binary not found at $BIN_PATH" >&2; exit 1; }
 case "$ARCH" in
   x86_64|aarch64) ;;
   *) echo "error: unsupported Arch architecture '$ARCH' (use x86_64 or aarch64)" >&2; exit 1 ;;
 esac
+
+if [ -n "$MORAC_PATH" ]; then
+  [ -f "$MORAC_PATH" ] || { echo "error: morac binary not found at $MORAC_PATH" >&2; exit 1; }
+fi
 
 command -v zstd >/dev/null 2>&1 || { echo "error: zstd is required to compress .pkg.tar.zst" >&2; exit 1; }
 
@@ -32,6 +37,11 @@ mkdir -p "${PKG_ROOT}/usr/bin" "${PKG_ROOT}/usr/share/licenses/mora" "$OUT_DIR"
 install -m 0755 "$BIN_PATH" "${PKG_ROOT}/usr/bin/mora"
 install -m 0644 "${REPO_ROOT}/LICENSE" "${PKG_ROOT}/usr/share/licenses/mora/LICENSE"
 install -m 0644 "${REPO_ROOT}/NOTICE" "${PKG_ROOT}/usr/share/licenses/mora/NOTICE"
+if [ -n "$MORAC_PATH" ]; then
+  install -m 0755 "$MORAC_PATH" "${PKG_ROOT}/usr/bin/morac"
+  printf 'morac\n' > "${PKG_ROOT}/usr/bin/mora-native-default"
+  chmod 0644 "${PKG_ROOT}/usr/bin/mora-native-default"
+fi
 
 BUILD_DATE="$(date -u +%s)"
 UNCOMPRESSED_SIZE="$(find "${PKG_ROOT}/usr" -type f -exec stat -c '%s' {} + | awk '{sum += $1} END {print sum}')"
