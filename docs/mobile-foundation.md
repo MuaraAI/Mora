@@ -19,8 +19,10 @@ Android OS
 
 - `android:hasCode="false"` and no `classes.dex`; the APK carries only the
   manifest, resources, and the native library.
-- The bridge owns Android plumbing: process entry, lifecycle commands,
-  future window/surface/input wiring, logging, assets, permissions.
+- [`packages/android/host/bridge.c`](../packages/android/host/bridge.c) owns
+  process entry, lifecycle commands, window/surface, input events, and logging.
+  The [shared APK builder](../packages/android/README.md) links it for `.mr`
+  apps outside this repo as well as the demo.
 - Frameworks sit above it as `.mr` packages: canvas, widgets, navigation,
   state. The compiler stays free of app-framework concepts.
 

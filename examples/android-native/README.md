@@ -6,9 +6,12 @@ Android's `NativeActivity` loads `libmora_native.so`, `native_app_glue`
 forwards the process entry and lifecycle commands, and the bridge calls the
 exported `.mr` functions.
 
+The example calls the [shared Android builder](../../packages/android/README.md).
+Its app-specific inputs are `app.mr` and `AndroidManifest.xml`.
+
 ```sh
 export ANDROID_SDK_ROOT=$HOME/.android-sdk
-SPIKE_ABI=arm64 ./build.sh   # needs NDK 27 and mora/morac --target
+ANDROID_ABI=arm64 ./build.sh   # needs NDK 27 and mora/morac --target
 ./run.sh
 ```
 
