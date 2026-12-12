@@ -3,6 +3,9 @@
 Goal: prove the smallest host contract that lets a `.mr` library run inside an
 Android app, with cancellation and lifecycle safety, before committing to an
 SDK. This is a spike: one Activity, one JNI shim, one versioned ABI rule set.
+The Java Activity is an ABI harness, not the app path; the mobile foundation
+uses NativeActivity with no app Java/Kotlin ([design](mobile-foundation.md),
+[example](../examples/android-native/)).
 
 ## ABI v0 rules
 

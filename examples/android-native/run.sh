@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 MuaraAI
+# Install and launch the no-Java NativeActivity; assert .mr entry logs.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/.android-sdk}}"
+pkg="ai.muara.nativeapp"
+activity="$pkg/android.app.NativeActivity"
+apk="$here/build/mora-native.apk"
+log="$here/build/logcat.txt"
+
+fail() { echo "error: $*" >&2; exit 1; }
+[ -f "$apk" ] || fail "APK missing; run build.sh first"
+
+adb="$sdk/platform-tools/adb"
+[ -x "$adb" ] || adb="$(command -v adb || true)"
+[ -x "$adb" ] || fail "adb not found"
+
+"$adb" shell svc power stayon true >/dev/null 2>&1 || true
+"$adb" shell wm dismiss-keyguard >/dev/null 2>&1 || true
+"$adb" install -r "$apk" >/dev/null
+
+"$adb" shell am force-stop "$pkg"
+"$adb" logcat -c
+"$adb" shell am start -W -n "$activity" >/dev/null
+for _ in $(seq 1 20); do
+  "$adb" logcat -d -s MoraNative:I > "$log"
+  grep -q "mora-android start" "$log" && break
+  sleep 0.5
+done
+cat "$log"
+grep -q "mora-android start" "$log" || fail "mr entry did not log"
+grep -q "mora-android cmd=" "$log" || fail "native_app_glue command was not forwarded"
+
+"$adb" shell am force-stop "$pkg"
+echo "PASS: no-Java NativeActivity entry reached .mr code"
