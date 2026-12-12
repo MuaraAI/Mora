@@ -18,6 +18,7 @@ use crate::checker::CheckedProgram;
 use crate::codegen_native::{
     compile_hybrid_worker, compile_native_with_report, NativeBuildOptions,
 };
+use crate::native_switch::{selected, MoracBuild, NativeCompiler};
 use crate::store::{self, StoreHit};
 use crate::diagnostic::{codes, Diagnostic, Severity};
 use crate::fmt::format_source;
@@ -893,6 +894,74 @@ fn execute_clap_cli() -> ExitCode {
                     || !link.is_empty()
                     || gpu.is_some()
                     || emit_gpu.is_some());
+            let selected_native = match selected() {
+                Ok(v) => v,
+                Err(msg) => {
+                    eprintln!("error: {msg}");
+                    return ExitCode::from(2);
+                }
+            };
+            if use_native && !wasm && selected_native == NativeCompiler::Morac {
+                let unsupported: [(&str, bool); 11] = [
+                    ("--freestanding", freestanding),
+                    ("--portable", portable),
+                    ("--fast", fast),
+                    ("--lto", lto),
+                    ("--pure", pure),
+                    ("--no-cache", no_cache),
+                    ("--x64", direct_x64),
+                    ("--gui", gui),
+                    ("--timings", timings),
+                    ("--emit-header", emit_header.is_some()),
+                    ("--gpu", gpu.is_some() || emit_gpu.is_some()),
+                ];
+                if let Some((flag, _)) = unsupported.iter().find(|(_, on)| *on) {
+                    eprintln!(
+                        "error: MORA_NATIVE_COMPILER=morac does not support {flag}; use MORA_NATIVE_COMPILER=rust"
+                    );
+                    return ExitCode::from(2);
+                }
+                let search_dir = file
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                if let Some(mpath) = find_manifest(search_dir) {
+                    match load_manifest(&mpath) {
+                        Ok(m) => {
+                            let mdir = mpath.parent().unwrap_or_else(|| Path::new("."));
+                            if !m
+                                .native
+                                .resolved_flags_for_target(mdir, std::env::consts::OS)
+                                .is_empty()
+                            {
+                                eprintln!(
+                                    "error: MORA_NATIVE_COMPILER=morac does not read [native] links from mora.toml; pass --link explicitly or use MORA_NATIVE_COMPILER=rust"
+                                );
+                                return ExitCode::from(2);
+                            }
+                        }
+                        Err(msg) => {
+                            eprintln!("error: {msg}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
+                let spec = MoracBuild {
+                    file: &file,
+                    output: &output,
+                    emit_c,
+                    shared,
+                    staticlib,
+                    links: &link,
+                };
+                return match crate::native_switch::run_morac(&spec) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(msg) => {
+                        eprintln!("error: {msg}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             let mut store_hit: Option<StoreHit> = None;
             let res: Result<usize, BuildError> = if wasm {
                 let mut wasm_opts = NativeBuildOptions {
