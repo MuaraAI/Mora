@@ -8,6 +8,9 @@ test "clamp and drag bounds" {
     assert_eq(scroll_drag(100, 40, 1000, 400), 60)
     assert_eq(scroll_drag(100, -40, 1000, 400), 140)
     assert_eq(scroll_drag(590, -40, 1000, 400), 600)
+    assert_eq(scroll_fling(100, -40, 1000, 400), 260)
+    assert_eq(scroll_fling(100, 40, 1000, 400), 0)
+    assert_eq(scroll_fling(580, -40, 1000, 400), 600)
 }
 
 test "item positions, visibility, and clipping" {

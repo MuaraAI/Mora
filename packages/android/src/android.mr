@@ -6,10 +6,19 @@ import "./types.mr"
 
 extern fn mora_host_log(message: str) -> i64
 extern fn mora_host_window_size(window: i64) -> i64
+extern fn mora_host_content_size() -> i64
 
 fn android_window(handle: i64) -> AndroidWindow {
     let size = mora_host_window_size(handle)
     return AndroidWindow { handle: handle, width: size >> 32, height: size & 4294967295 }
+}
+
+fn android_content(fallback: AndroidWindow) -> AndroidWindow {
+    let size = mora_host_content_size()
+    if size == 0 {
+        return fallback
+    }
+    return AndroidWindow { handle: fallback.handle, width: size >> 32, height: size & 4294967295 }
 }
 
 fn android_log(message: str) {

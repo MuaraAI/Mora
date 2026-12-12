@@ -21,6 +21,10 @@ fn scroll_drag(offset: i64, delta: i64, content: i64, viewport: i64) -> i64 {
     return scroll_clamp(offset - delta, content, viewport)
 }
 
+fn scroll_fling(offset: i64, impulse: i64, content: i64, viewport: i64) -> i64 {
+    return scroll_clamp(offset - impulse * 4, content, viewport)
+}
+
 fn scroll_item_rect(viewport: AndroidRect, index: i64, row_height: i64, offset: i64) -> AndroidRect {
     return AndroidRect { x: viewport.x, y: viewport.y + index * row_height - offset, w: viewport.w, h: row_height }
 }

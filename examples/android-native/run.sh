@@ -33,6 +33,7 @@ done
 grep -q "mora-android start" "$log" || fail "mr entry did not log"
 grep -q "mora-android cmd=" "$log" || fail "native_app_glue command was not forwarded"
 grep -q "window=[0-9]*x[0-9]* canvas=true" "$log" || fail "surface was not acquired/drawn"
+grep -q "content=[0-9]*x[0-9]*" "$log" || fail "content rect was not reported"
 
 "$adb" shell input tap 360 288
 for _ in $(seq 1 20); do
@@ -41,6 +42,7 @@ for _ in $(seq 1 20); do
   sleep 0.5
 done
 grep -q "route=1" "$log" || fail "tap did not open the list route"
+grep -q "button_pressed" "$log" || fail "button press feedback did not fire"
 
 "$adb" shell input swipe 360 1200 360 700 300
 for _ in $(seq 1 20); do
@@ -49,6 +51,7 @@ for _ in $(seq 1 20); do
   sleep 0.5
 done
 grep -Eq "scroll=[1-9][0-9]*" "$log" || fail "swipe did not scroll the list"
+grep -q "fling=" "$log" || fail "fling impulse did not apply"
 
 "$adb" shell input tap 114 56
 for _ in $(seq 1 20); do
