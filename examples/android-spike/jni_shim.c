@@ -3,6 +3,7 @@
 // JNI boundary for the Android host spike.
 // ABI rules exercised: i64 in/out, no pointers escaping, bounded calls,
 // caller-owned buffers only (none here), and release by the host thread.
+#include <android/log.h>
 #include <jni.h>
 #include <stdint.h>
 
@@ -29,4 +30,16 @@ Java_ai_muara_spike_MainActivity_nativeWorkSlice(JNIEnv *env, jobject self, jlon
     (void)env;
     (void)self;
     return (jlong)mora_abi_work_slice((int64_t)start, (int64_t)count, (int64_t)deadline_ms);
+}
+
+JNIEXPORT jint JNICALL
+Java_ai_muara_spike_MainActivity_nativeLog(JNIEnv *env, jobject self, jstring message) {
+    (void)self;
+    const char *text = (*env)->GetStringUTFChars(env, message, NULL);
+    if (text == NULL) {
+        return 0;
+    }
+    __android_log_write(ANDROID_LOG_INFO, "MoraSpikeNative", text);
+    (*env)->ReleaseStringUTFChars(env, message, text);
+    return 1;
 }

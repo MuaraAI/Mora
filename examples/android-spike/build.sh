@@ -47,7 +47,7 @@ echo "==> building libmora_spike.so"
 "$toolchain/$triple-clang" -shared -fPIC -O2 \
   -I"$java_home/include" -I"$java_home/include/linux" \
   "$here/jni_shim.c" \
-  -L"$work/apk/lib/$pkg" -lmora_abi -Wl,-rpath,'$ORIGIN' \
+  -L"$work/apk/lib/$pkg" -lmora_abi -llog -Wl,-rpath,'$ORIGIN' \
   -o "$work/apk/lib/$pkg/libmora_spike.so"
 
 echo "==> compiling Java"
@@ -60,7 +60,7 @@ cp "$work/dex/classes.dex" "$work/apk/classes.dex"
 
 echo "==> linking APK"
 "$build_tools/aapt2" link -o "$work/apk/app.apk" -I "$platform" \
-  --manifest "$here/AndroidManifest.xml" \
+  --manifest "$here/AndroidManifest.xml" -A "$here/assets" \
   --min-sdk-version 26 --target-sdk-version "$api" --version-code 1
 python3 - "$work/apk" <<'PY'
 import os

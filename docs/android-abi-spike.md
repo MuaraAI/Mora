@@ -46,10 +46,13 @@ timeout is terminal for that call and must not update the UI.
 
 - `examples/android-spike/lib.mr` — exported `.mr` library
   (`mora_abi_add`, `mora_abi_checksum_chunk`, `mora_abi_work_slice`).
-- `jni_shim.c` — JNI methods matching the Activity declarations.
+- `jni_shim.c` — JNI methods matching the Activity declarations, plus a
+  native Logcat call.
 - `MainActivity.java` — lifecycle, worker, cancellation, deadline status,
   post-dispose drop.
-- `AndroidManifest.xml` — launcher Activity, native libs extracted.
+- `AndroidManifest.xml` — launcher Activity, native libs extracted,
+  `INTERNET` permission.
+- `assets/spike.txt` — packaged asset read by the Activity.
 - `build.sh` — Gradle-free APK build (`--shared --target <android-triple>`,
   NDK clang for the JNI shim, javac, d8, aapt2, zipalign, apksigner).
 - `run.sh` — uses an attached device or boots an x86_64 emulator, runs three
@@ -100,6 +103,9 @@ examples/android-spike/run.sh
     `status=-2 chunk=0`, no `ui_updated`.
   - `run.sh` prints
     `PASS: ABI calls, dispose cancellation, normal completion, and deadline verified`.
+- Host basics on the physical device: `asset=spike-asset-42`,
+  `permission_INTERNET=GRANTED`, `native_log=ok`, and the native tag
+  `MoraSpikeNative: spike native log` in Logcat.
 - Second consumer: `examples/abi-consumer/run.sh` builds the same shared
   library with morac, links a separate Mora program against it, and prints
   `consumer_ok add=42 sum=503995607 timeout=-2`.

@@ -2,13 +2,19 @@
 // Copyright 2026 MuaraAI
 package ai.muara.spike;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.widget.TextView;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -29,6 +35,7 @@ public final class MainActivity extends Activity {
 
     private static native long nativeChecksumChunk(long start, long end);
     private static native long nativeWorkSlice(long start, long count, long deadlineMs);
+    private static native int nativeLog(String message);
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile boolean disposed;
@@ -45,6 +52,11 @@ public final class MainActivity extends Activity {
         int chunks = getIntent().getIntExtra("chunks", CHUNKS);
         Log.i(TAG, "create chunks=" + chunks + " cancel_after_ms=" + cancelAfter
                 + " slice_deadline_ms=" + sliceDeadline);
+        Log.i(TAG, "asset=" + readAsset());
+        int internet = checkSelfPermission(Manifest.permission.INTERNET);
+        Log.i(TAG, "permission_INTERNET="
+                + (internet == PackageManager.PERMISSION_GRANTED ? "GRANTED" : "DENIED"));
+        Log.i(TAG, "native_log=" + (nativeLog("spike native log") == 1 ? "ok" : "bad"));
         if (sliceDeadline != 0L) {
             long deadline = System.currentTimeMillis() + sliceDeadline;
             worker.execute(() -> runSlice(deadline));
@@ -53,6 +65,15 @@ public final class MainActivity extends Activity {
         }
         if (cancelAfter > 0L) {
             new Handler(Looper.getMainLooper()).postDelayed(this::finish, cancelAfter);
+        }
+    }
+
+    private String readAsset() {
+        try (InputStream in = getAssets().open("spike.txt");
+                BufferedReader reader = new BufferedReader(new InputStreamReader(in))) {
+            return reader.readLine();
+        } catch (IOException err) {
+            return "error:" + err.getMessage();
         }
     }
 
