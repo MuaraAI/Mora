@@ -1,0 +1,9 @@
+// corpus-run: assert_ne_ok
+fn main() {
+    assert_ne(1, 2)
+    assert_ne(1.5, 2.5)
+    assert_ne(true, false)
+    assert_ne("a", "b")
+    assert_ne(bytes.from_str("a"), bytes.from_str("b"))
+    print("assert_ne_ok")
+}

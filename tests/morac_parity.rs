@@ -482,3 +482,26 @@ fn morac_probe_suite_matches_baseline() {
         run_probe(name, &repo_path(rel), Expect::Pass(marker));
     }
 }
+
+#[test]
+fn rust_reference_rejects_morac_only_assert_ne() {
+    // P0 ownership check: assert_ne exists only in compiler/src (morac).
+    // The Rust reference must fail closed instead of silently compiling it.
+    let dir = TempDirGuard::new("morac_only_assert_ne");
+    let src = dir.file("assert_ne.mr");
+    fs::write(&src, "fn main() {\n    assert_ne(1, 2)\n}\n").unwrap();
+    let out = Command::new(mora_bin())
+        .arg("check")
+        .arg(&src)
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "Rust reference unexpectedly accepted the morac-only assert_ne builtin"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("assert_ne"),
+        "rejection should name assert_ne, got: {stderr}"
+    );
+}

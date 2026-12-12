@@ -2154,6 +2154,25 @@ fn cg_emit_call(ctx: CgCtx, callee: Expr, args: list[Expr], expected: Option[MTy
                 stmts.push("    if (!mc_eq_" + cg_fn_suffix(lr.ty, ctx.use_autograd) + "(" + lr.c_expr + ", " + rr.c_expr + ")) { fprintf(stderr, \"assertion failed (assert_eq)\\n\"); exit(1); }")
                 return Ok(cg_expr_res("", MType::TVoid, rr.next_tmp, rr.next_var, rr.next_lbl, rr.next_loop, stmts, types))
             }
+            if fn_name == "assert_ne" {
+                let lr = cg_emit_expr(ctx, args[0], no_exp, nt, nv, nl, nlp)?
+                for s in lr.stmts {
+                    stmts.push(s)
+                }
+                for t in lr.types {
+                    types.push(t)
+                }
+                let rr = cg_emit_expr(ctx, args[1], Some(lr.ty), lr.next_tmp, lr.next_var, lr.next_lbl, lr.next_loop)?
+                for s in rr.stmts {
+                    stmts.push(s)
+                }
+                for t in rr.types {
+                    types.push(t)
+                }
+                types.push(lr.ty)
+                stmts.push("    if (mc_eq_" + cg_fn_suffix(lr.ty, ctx.use_autograd) + "(" + lr.c_expr + ", " + rr.c_expr + ")) { fprintf(stderr, \"assertion failed (assert_ne)\\n\"); exit(1); }")
+                return Ok(cg_expr_res("", MType::TVoid, rr.next_tmp, rr.next_var, rr.next_lbl, rr.next_loop, stmts, types))
+            }
             if fn_name == "assert_near" {
                 let r0 = cg_emit_expr(ctx, args[0], Some(MType::TF32), nt, nv, nl, nlp)?
                 for s in r0.stmts {
