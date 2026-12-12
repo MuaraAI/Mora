@@ -1,0 +1,74 @@
+# Android ABI spike (P2)
+
+Goal: prove the smallest host contract that lets a `.mr` library run inside an
+Android app, with cancellation and lifecycle safety, before committing to an
+SDK. This is a spike: one Activity, one JNI shim, one versioned ABI rule set.
+
+## ABI v0 rules
+
+1. **Scalars only at the boundary.** `i64`/`f64`/`bool` pass by value; strings
+   are `const char *` owned by the callee for the call and freed by
+   `mora_free_str` when returned. No raw pointers escape to Java.
+2. **Bounded calls.** Long work is split into chunks the host calls in a loop,
+   so the host thread can stop between calls. The spike uses
+   `abi_checksum_chunk(start, end)`; a production SDK adds a deadline.
+3. **No UI after dispose.** The Activity sets a disposed flag, shuts the
+   executor down, and drops any result that arrives afterwards. Log markers
+   prove both the cancellation and the dropped update.
+4. **Errors are values.** Runtime failures must map to a structured code at the
+   JNI boundary; no native `abort`/`exit` may cross into Java. The spike has no
+   failing path yet; the rule is recorded for the SDK adapter.
+5. **One owner per buffer.** Caller-owned buffers use `(ptr, len)` pairs with
+   explicit release; the callee never keeps a reference past the call.
+
+## Artifacts
+
+- `examples/android-spike/lib.mr` — exported `.mr` library
+  (`mora_abi_add`, `mora_abi_checksum_chunk`).
+- `jni_shim.c` — JNI methods matching the Activity declarations.
+- `MainActivity.java` — lifecycle, worker, cancellation, post-dispose drop.
+- `AndroidManifest.xml` — launcher Activity, native libs extracted.
+- `build.sh` — Gradle-free APK build (`mora --shared`, NDK clang, javac, d8,
+  aapt2, zipalign, apksigner).
+- `run.sh` — boots an x86_64 emulator, runs two scenarios, asserts logcat.
+
+## Commands
+
+```sh
+# Toolchain (pinned): SDK platform 34, build-tools 34.0.0,
+# NDK 27.0.12077973, JDK 17+, host mora with --shared.
+export ANDROID_SDK_ROOT=$HOME/.android-sdk
+examples/android-spike/build.sh
+examples/android-spike/run.sh
+```
+
+`run.sh` asserts:
+
+- scenario 1 (Back during work): `create`, `destroy`, and
+  `cancelled_after_dispose`/`dropped_update_after_dispose`.
+- scenario 2 (no interruption): `result=... add=42` and `ui_updated`.
+
+## Current status
+
+- Host export check: `mora build --shared` exports `mora_abi_add` and
+  `mora_abi_checksum_chunk` (verified with `nm -D`).
+- Emulator run (API 34, google_apis x86_64, NDK 27.0.12077973, build-tools
+  34.0.0, emulator 37.3.10): **PASS**.
+  - Scenario 1 (Back during work): `create` -> `resume` -> `pause` ->
+    `destroy` -> `cancelled_after_dispose chunk=393`; no UI update after
+    dispose.
+  - Scenario 2 (uninterrupted): `create` -> `resume` ->
+    `result=201599995772 add=42` -> `ui_updated`.
+  - `run.sh` prints
+    `PASS: ABI calls, dispose cancellation, and normal completion verified`.
+- **Known gap:** `morac` emits functions as `static`, so it cannot yet produce
+  C-ABI exports. The spike builds the library with the Rust `mora --shared`
+  path and records morac export support as a follow-up; app logic stays in
+  `.mr` either way.
+
+## Lifecycle contract for the future SDK
+
+The adapter, not the compiler, owns: Activity lifecycle callbacks, the worker
+thread, cancellation tokens, and the decision to drop late results. The core
+compiler only exposes typed functions; it never knows about Activity,
+recreate, or UI threads.
