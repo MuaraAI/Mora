@@ -2,6 +2,7 @@
 // Copyright 2026 MuaraAI
 
 pub(crate) mod driver;
+mod android;
 mod emit_fn;
 mod emit_ops;
 #[cfg(not(feature = "pure_std"))]
@@ -55,6 +56,7 @@ const C99_CONC_RUNTIME: &str = include_str!("runtime/conc.c");
 pub struct NativeBuildOptions {
     pub emit_c_only: bool,
     pub shared: bool,
+    pub target: Option<String>,
     pub staticlib: bool,
     pub portable: bool,
     pub fast: bool,

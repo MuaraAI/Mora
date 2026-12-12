@@ -3,7 +3,7 @@
 # Copyright 2026 MuaraAI
 # Build the Android ABI spike APK without Gradle.
 # Requires: Android SDK platform 34, build-tools 34.0.0, NDK 27.0.12077973,
-# a host `mora` binary with --shared support, and JDK 17+.
+# a host `mora`/`morac` with `--target` support, and JDK 17+.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -26,8 +26,8 @@ command -v javac >/dev/null || fail "javac is required"
 java_home="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
 
 case "$abi" in
-  x86_64) triple="x86_64-linux-android$api"; pkg="x86_64" ;;
-  arm64) triple="aarch64-linux-android$api"; pkg="arm64-v8a" ;;
+  x86_64) triple="x86_64-linux-android$api"; android_target="x86_64-linux-android"; pkg="x86_64" ;;
+  arm64) triple="aarch64-linux-android$api"; android_target="aarch64-linux-android"; pkg="arm64-v8a" ;;
   *) fail "unsupported SPIKE_ABI '$abi' (use x86_64 or arm64)" ;;
 esac
 
@@ -37,19 +37,10 @@ mkdir -p "$work/apk/lib/$pkg" "$work/classes" "$work/dex" "$work/gen"
 toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 [ -x "$toolchain/$triple-clang" ] || fail "NDK compiler missing: $toolchain/$triple-clang"
 
-cat > "$work/ndk-cc.sh" <<EOF
-#!/bin/sh
-exec "$toolchain/$triple-clang" "\$@"
-EOF
-chmod +x "$work/ndk-cc.sh"
-
 echo "==> building libmora_abi.so ($pkg)"
-lib_flags=(build --shared --emit-header "$work/libmora_abi.h")
-if [[ "$(basename "$mora")" != morac* ]]; then
-  lib_flags+=(--portable)
-fi
-MORA_CC="$work/ndk-cc.sh" MORA_OPT=-O2 \
-  "$mora" "${lib_flags[@]}" "$here/lib.mr" \
+ANDROID_NDK_HOME="$ndk" ANDROID_API="$api" MORA_OPT=-O2 \
+  "$mora" build --shared --emit-header "$work/libmora_abi.h" \
+  --target "$android_target" "$here/lib.mr" \
   -o "$work/apk/lib/$pkg/libmora_abi.so"
 
 echo "==> building libmora_spike.so"

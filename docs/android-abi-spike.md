@@ -47,9 +47,10 @@ timeout is terminal for that call and must not update the UI.
 - `MainActivity.java` — lifecycle, worker, cancellation, deadline status,
   post-dispose drop.
 - `AndroidManifest.xml` — launcher Activity, native libs extracted.
-- `build.sh` — Gradle-free APK build (`mora --shared`, NDK clang, javac, d8,
-  aapt2, zipalign, apksigner).
-- `run.sh` — boots an x86_64 emulator, runs three scenarios, asserts logcat.
+- `build.sh` — Gradle-free APK build (`--shared --target <android-triple>`,
+  NDK clang for the JNI shim, javac, d8, aapt2, zipalign, apksigner).
+- `run.sh` — uses an attached device or boots an x86_64 emulator, runs three
+  scenarios, asserts logcat.
 - `examples/abi-consumer/` — second independent consumer: a Mora program that
   links the same `.so` through `extern fn` (no JNI, no Java).
 
@@ -57,7 +58,7 @@ timeout is terminal for that call and must not update the UI.
 
 ```sh
 # Toolchain (pinned): SDK platform 34, build-tools 34.0.0,
-# NDK 27.0.12077973, JDK 17+, host mora with --shared.
+# NDK 27.0.12077973, JDK 17+, host mora/morac with --shared --target.
 export ANDROID_SDK_ROOT=$HOME/.android-sdk
 examples/android-spike/build.sh
 examples/android-spike/run.sh
@@ -81,7 +82,8 @@ examples/android-spike/run.sh
   writes the matching prototypes plus `MoraTensor`/`mora_free_*` helpers.
   Autograd-enabled programs are included: `f32`/tensor boundaries convert
   through `mc_ag_float`/`mc_ag_wrap` and the tape is freed after each call.
-- arm64 APK (`SPIKE_ABI=arm64`) runs on a physical RMX2195 (Android 11,
+- arm64 APK (`SPIKE_ABI=arm64`, built through `--target aarch64-linux-android`
+  with both `mora` and `morac`) runs on a physical RMX2195 (Android 11,
   arm64-v8a): all three scenarios pass.
 - Device/emulator runs (API 30 physical arm64, API 34 google_apis x86_64
   emulator, NDK 27.0.12077973, build-tools 34.0.0), **morac-built library**:

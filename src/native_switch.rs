@@ -86,6 +86,7 @@ pub struct MoracBuild<'a> {
     pub output: &'a Path,
     pub emit_c: bool,
     pub shared: bool,
+    pub target: &'a Option<String>,
     pub staticlib: bool,
     pub links: &'a [String],
 }
@@ -97,6 +98,9 @@ pub fn run_morac(spec: &MoracBuild<'_>) -> Result<(), String> {
     cmd.arg(action).arg(spec.file).arg("-o").arg(spec.output);
     if spec.shared {
         cmd.arg("--shared");
+    }
+    if let Some(target) = spec.target {
+        cmd.arg("--target").arg(target);
     }
     if spec.staticlib {
         cmd.arg("--staticlib");

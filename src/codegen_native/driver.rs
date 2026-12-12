@@ -44,9 +44,17 @@ pub fn compile_native_with_report(
         load_source_with_files(source_path, opts.pure_imports).map_err(BuildError::Diagnostics)?;
     let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-    let is_windows = cfg!(target_os = "windows");
+    let android = match opts.target.as_deref() {
+        Some(target) => Some(super::android::resolve_target(target).map_err(BuildError::Io)?),
+        None => None,
+    };
+    let is_android = android.is_some();
+    let is_windows = cfg!(target_os = "windows") && !is_android;
     let env_cc = std::env::var("MORA_CC").ok();
-    let (cc_bin, is_msvc) = select_c_compiler(env_cc.as_deref(), is_windows);
+    let (cc_bin, is_msvc) = match android {
+        Some(toolchain) => (toolchain.clang, false),
+        None => select_c_compiler(env_cc.as_deref(), is_windows),
+    };
 
     let use_store = !opts.no_cache
         && !store::cache_disabled_by_env()
@@ -342,7 +350,7 @@ pub fn compile_native_with_report(
             );
             effective_links.push(inc_flag);
             let sqlite_obj =
-                ensure_cached_sqlite_obj(&cc_bin, is_msvc, is_windows, opts.shared, opts.portable, &sqlite_dir)?;
+                ensure_cached_sqlite_obj(&cc_bin, is_msvc, is_windows, opts.shared, opts.portable || is_android, &sqlite_dir)?;
             effective_links.push(sqlite_obj.to_string_lossy().into_owned());
         } else if !has_link_named(&effective_links, "sqlite3") {
             effective_links.push("-lsqlite3".to_string());
@@ -357,7 +365,7 @@ pub fn compile_native_with_report(
             is_msvc,
             is_windows,
             opts.shared,
-            opts.portable,
+            opts.portable || is_android,
             opts.fast,
             &effective_links,
         );
@@ -365,7 +373,7 @@ pub fn compile_native_with_report(
 
     if !opts.gpu.is_enabled() && !opts.staticlib && !opts.lto {
         let rt_obj =
-            ensure_cached_runtime_obj(&cc_bin, is_msvc, is_windows, opts.shared, opts.portable)?;
+            ensure_cached_runtime_obj(&cc_bin, is_msvc, is_windows, opts.shared, opts.portable || is_android)?;
         let t_emit = std::time::Instant::now();
         let c_code = emit_c99_split_user(&ir, opts.shared, opts.gpu);
         let emit_ms = t_emit.elapsed().as_secs_f64() * 1000.0;
@@ -380,7 +388,7 @@ pub fn compile_native_with_report(
             &c_code,
             output_path,
             opts.shared,
-            opts.portable,
+            opts.portable || is_android,
             opts.fast,
             opts.lto,
             opts.gui,
@@ -421,7 +429,7 @@ pub fn compile_native_with_report(
             &c_code,
             output_path,
             opts.shared,
-            opts.portable,
+            opts.portable || is_android,
             opts.fast,
             opts.lto,
             opts.gui,
