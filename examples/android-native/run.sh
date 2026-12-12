@@ -32,7 +32,7 @@ for _ in $(seq 1 20); do
 done
 grep -q "mora-android start" "$log" || fail "mr entry did not log"
 grep -q "mora-android cmd=" "$log" || fail "native_app_glue command was not forwarded"
-grep -q "window=[0-9]*x[0-9]* filled=1" "$log" || fail "surface was not acquired/filled"
+grep -q "window=[0-9]*x[0-9]* canvas=true" "$log" || fail "surface was not acquired/drawn"
 
 "$adb" shell input tap 300 600
 for _ in $(seq 1 20); do

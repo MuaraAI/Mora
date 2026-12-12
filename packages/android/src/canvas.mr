@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Minimal canvas over the Android window surface. Framework packages build on
+// these primitives; the host bridge only provides clipped rectangles.
+import "./android.mr"
+
+extern fn mora_host_frame_begin(window: i64) -> i64
+extern fn mora_host_frame_rect(window: i64, x: i64, y: i64, w: i64, h: i64, r: i64, g: i64, b: i64) -> i64
+extern fn mora_host_frame_end(window: i64) -> i64
+
+schema AndroidColor {
+    r: i64
+    g: i64
+    b: i64
+}
+
+schema AndroidRect {
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+}
+
+fn canvas_color(r: i64, g: i64, b: i64) -> AndroidColor {
+    return AndroidColor { r: r, g: g, b: b }
+}
+
+fn canvas_rect(x: i64, y: i64, w: i64, h: i64) -> AndroidRect {
+    return AndroidRect { x: x, y: y, w: w, h: h }
+}
+
+fn canvas_begin(window: AndroidWindow) -> bool {
+    return mora_host_frame_begin(window.handle) == 1
+}
+
+fn canvas_present(window: AndroidWindow) -> bool {
+    return mora_host_frame_end(window.handle) == 1
+}
+
+fn canvas_clear(window: AndroidWindow, color: AndroidColor) -> bool {
+    return mora_host_frame_rect(window.handle, 0, 0, window.width, window.height, color.r, color.g, color.b) == 1
+}
+
+fn canvas_fill(window: AndroidWindow, rect: AndroidRect, color: AndroidColor) -> bool {
+    return mora_host_frame_rect(window.handle, rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b) == 1
+}
+
+fn canvas_frame(window: AndroidWindow, rect: AndroidRect, thickness: i64, color: AndroidColor) -> bool {
+    var ok = canvas_fill(window, canvas_rect(rect.x, rect.y, rect.w, thickness), color)
+    ok = canvas_fill(window, canvas_rect(rect.x, rect.y + rect.h - thickness, rect.w, thickness), color) && ok
+    ok = canvas_fill(window, canvas_rect(rect.x, rect.y, thickness, rect.h), color) && ok
+    ok = canvas_fill(window, canvas_rect(rect.x + rect.w - thickness, rect.y, thickness, rect.h), color) && ok
+    return ok
+}
+
+fn canvas_button_color(pressed: bool) -> AndroidColor {
+    if pressed {
+        return canvas_color(200, 96, 64)
+    }
+    return canvas_color(64, 120, 200)
+}
+
+// Demo layout: background, header bar, centered button, footer bars.
+fn canvas_demo(window: AndroidWindow, pressed: bool) -> bool {
+    let background = canvas_color(16, 20, 28)
+    let header = canvas_color(32, 48, 96)
+    let border = canvas_color(240, 240, 240)
+    let muted = canvas_color(96, 104, 120)
+    var ok = canvas_begin(window)
+    ok = canvas_clear(window, background) && ok
+    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 72), header) && ok
+
+    let button_w = 320
+    let button_h = 96
+    let button_x = (window.width - button_w) / 2
+    let button_y = 240
+    let button = canvas_rect(button_x, button_y, button_w, button_h)
+    ok = canvas_fill(window, button, canvas_button_color(pressed)) && ok
+    ok = canvas_frame(window, button, 4, border) && ok
+
+    var bar = 0
+    while bar < 6 {
+        let bar_y = button_y + button_h + 120 + bar * 28
+        ok = canvas_fill(window, canvas_rect(48, bar_y, window.width - 96, 12), muted) && ok
+        bar = bar + 1
+    }
+    ok = canvas_present(window) && ok
+    return ok
+}

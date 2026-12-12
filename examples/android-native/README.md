@@ -17,14 +17,15 @@ Expected log:
 ```text
 MoraNative: mora-android start
 MoraNative: mora-android cmd=1 name=init_window
-MoraNative: mora-android window=720x1600 filled=1
+MoraNative: mora-android window=720x1600 canvas=true
 MoraNative: mora-android input kind=2 action=0 x=300 y=600 code=0
 ...
 PASS: no-Java NativeActivity reached .mr with window and input
 ```
 
-The app imports `packages/android/src/android.mr` and uses the typed
-`AndroidCommand` / `AndroidWindow` / `AndroidInput` API instead of raw codes.
+The app imports `packages/android/src/canvas.mr`: typed `AndroidCommand` /
+`AndroidWindow` / `AndroidInput` plus a small canvas (`canvas_demo` draws a
+header, button, and bars).
 
 Surface fill and touch forwarding require the screen to be on and unlocked
 (the run script taps the visible activity).
