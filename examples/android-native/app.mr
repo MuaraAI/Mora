@@ -2,6 +2,7 @@
 // Copyright 2026 MuaraAI
 // Android entry point written in .mr. Uses the typed foundation + canvas
 // packages; no Java or Kotlin app code.
+import "../../packages/android/src/gesture.mr"
 import "../../packages/android/src/widget.mr"
 
 fn android_start() {
@@ -21,9 +22,15 @@ fn android_command(cmd: i64, window: i64) {
 fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64) {
     match android_input_from_raw(kind, action, x, y, code) {
         AndroidInput::Touch(touch_action, px, py) => {
-            if touch_action == 0 && window != 0 {
+            if window != 0 {
                 let win = android_window(window)
-                let _drawn = widget_demo(win, true)
+                let button = widget_button_rect(win)
+                if gesture_press(button, touch_action, px, py) {
+                    android_log("mora-android button_pressed")
+                    let _drawn = widget_demo(win, true)
+                } else if gesture_is_up(touch_action) {
+                    let _drawn = widget_demo(win, false)
+                }
             }
             android_log("mora-android input kind=2 action=" + str(touch_action) + " x=" + str(px) + " y=" + str(py) + " code=0")
         }

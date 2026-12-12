@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Pure gesture helpers: hit testing and touch action classification.
+import "./types.mr"
+
+fn gesture_hit(rect: AndroidRect, x: i64, y: i64) -> bool {
+    return x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h
+}
+
+fn gesture_is_down(action: i64) -> bool {
+    return action == 0
+}
+
+fn gesture_is_up(action: i64) -> bool {
+    return action == 1
+}
+
+fn gesture_is_move(action: i64) -> bool {
+    return action == 2
+}
+
+fn gesture_press(rect: AndroidRect, action: i64, x: i64, y: i64) -> bool {
+    return gesture_is_down(action) && gesture_hit(rect, x, y)
+}
+
+fn gesture_release(rect: AndroidRect, action: i64, x: i64, y: i64) -> bool {
+    return gesture_is_up(action) && gesture_hit(rect, x, y)
+}
+
+fn gesture_tap(rect: AndroidRect, action: i64, x: i64, y: i64) -> bool {
+    return gesture_release(rect, action, x, y)
+}

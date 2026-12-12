@@ -22,6 +22,19 @@ enum AndroidCommand {
     Unknown(i64)
 }
 
+schema AndroidColor {
+    r: i64
+    g: i64
+    b: i64
+}
+
+schema AndroidRect {
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+}
+
 schema AndroidWindow {
     handle: i64
     width: i64
