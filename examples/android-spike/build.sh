@@ -44,8 +44,12 @@ EOF
 chmod +x "$work/ndk-cc.sh"
 
 echo "==> building libmora_abi.so ($pkg)"
+lib_flags=(build --shared --emit-header "$work/libmora_abi.h")
+if [[ "$(basename "$mora")" != morac* ]]; then
+  lib_flags+=(--portable)
+fi
 MORA_CC="$work/ndk-cc.sh" MORA_OPT=-O2 \
-  "$mora" build --shared --portable "$here/lib.mr" \
+  "$mora" "${lib_flags[@]}" "$here/lib.mr" \
   -o "$work/apk/lib/$pkg/libmora_abi.so"
 
 echo "==> building libmora_spike.so"

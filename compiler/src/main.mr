@@ -8,11 +8,18 @@ schema DiscoveredTestFile {
     explicit: bool
 }
 
-fn compile_to_c(entry_path: str) -> Result[str, str] {
+fn compile_to_c(entry_path: str, shared: bool) -> Result[str, str] {
     let raw_prog = load_program(entry_path)?
     let prog = monomorphize_program(raw_prog)?
     let checked = check_program(prog)?
-    return emit_c99(checked)
+    return emit_c99(checked, shared)
+}
+
+fn compile_to_header(entry_path: str) -> Result[str, str] {
+    let raw_prog = load_program(entry_path)?
+    let prog = monomorphize_program(raw_prog)?
+    let checked = check_program(prog)?
+    return Ok(emit_c_header(checked))
 }
 
 fn is_windows_host() -> bool {
@@ -447,7 +454,7 @@ fn cmd_run(args: list[str]) -> i64 {
             return 1
         }
     }
-    let c_src = match compile_to_c(entry_path) {
+    let c_src = match compile_to_c(entry_path, false) {
         Ok(s) => s
         Err(msg) => {
             io.eprint("error: " + msg)
@@ -522,7 +529,7 @@ fn print_usage() {
     print("  morac test [paths...] [--filter substr]")
     print("  morac fmt <file.mr...> [--check] [--stdout]")
     print("  morac emit-c [file.mr] -o <out.c>")
-    print("  morac build [file.mr] -o <out_bin> [--link item] [--shared] [--staticlib]")
+    print("  morac build [file.mr] -o <out_bin> [--link item] [--shared] [--staticlib] [--emit-header <out.h>]")
     print("  morac doctor")
     print("  morac version")
 }
@@ -611,7 +618,7 @@ fn run_cli(args: list[str]) -> i64 {
                 return 1
             }
         }
-        let c_src = match compile_to_c(in_path) {
+        let c_src = match compile_to_c(in_path, false) {
             Ok(s) => s
             Err(msg) => {
                 io.eprint("error: " + msg)
@@ -627,6 +634,7 @@ fn run_cli(args: list[str]) -> i64 {
         var out_bin = ""
         var shared = false
         var staticlib = false
+        var header_out = ""
         var links: list[str] = []
         var i = 1
         while i < args.len() {
@@ -651,6 +659,13 @@ fn run_cli(args: list[str]) -> i64 {
             } else if a == "--staticlib" {
                 staticlib = true
                 i = i + 1
+            } else if a == "--emit-header" {
+                if i + 1 >= args.len() {
+                    io.eprint("error: morac build expects path after --emit-header")
+                    return 1
+                }
+                header_out = args[i + 1]
+                i = i + 2
             } else if str.starts_with(a, "-") {
                 io.eprint("error: unknown flag for morac build: " + a)
                 return 1
@@ -663,6 +678,10 @@ fn run_cli(args: list[str]) -> i64 {
             io.eprint("error: morac build expects [file.mr] -o <out_bin>")
             return 1
         }
+        if header_out != "" && !shared && !staticlib {
+            io.eprint("error: morac build --emit-header requires --shared or --staticlib")
+            return 1
+        }
         let in_path = match mf_resolve_entry_file(maybe_f) {
             Ok(p) => p
             Err(msg) => {
@@ -670,12 +689,23 @@ fn run_cli(args: list[str]) -> i64 {
                 return 1
             }
         }
-        let c_src = match compile_to_c(in_path) {
+        let lib_mode = shared || staticlib
+        let c_src = match compile_to_c(in_path, lib_mode) {
             Ok(s) => s
             Err(msg) => {
                 io.eprint("error: " + msg)
                 return 1
             }
+        }
+        if header_out != "" {
+            let header = match compile_to_header(in_path) {
+                Ok(h) => h
+                Err(msg) => {
+                    io.eprint("error: " + msg)
+                    return 1
+                }
+            }
+            fs.write(header_out, header)
         }
         match invoke_cc_binary_ext(c_src, out_bin, "-O2", links, shared, staticlib) {
             Err(msg) => {

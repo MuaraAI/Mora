@@ -44,27 +44,27 @@ examples/android-spike/run.sh
 
 `run.sh` asserts:
 
-- scenario 1 (Back during work): `create`, `destroy`, and
-  `cancelled_after_dispose`/`dropped_update_after_dispose`.
+- scenario 1 (timed `finish()` during work via `cancel_after_ms`): `create`,
+  `destroy`, and `cancelled_after_dispose`/`dropped_update_after_dispose`.
 - scenario 2 (no interruption): `result=... add=42` and `ui_updated`.
 
 ## Current status
 
-- Host export check: `mora build --shared` exports `mora_abi_add` and
+- Export check: both `mora build --shared` (Rust) and
+  `morac build --shared --emit-header` export `mora_abi_add` and
   `mora_abi_checksum_chunk` (verified with `nm -D`).
+- `morac` now emits the same C ABI as the Rust path: exported wrappers are
+  named `mora_<fn>`, non-ABI functions stay skipped, and `--emit-header`
+  writes the matching prototypes plus `MoraTensor`/`mora_free_*` helpers.
 - Emulator run (API 34, google_apis x86_64, NDK 27.0.12077973, build-tools
-  34.0.0, emulator 37.3.10): **PASS**.
-  - Scenario 1 (Back during work): `create` -> `resume` -> `pause` ->
-    `destroy` -> `cancelled_after_dispose chunk=393`; no UI update after
-    dispose.
-  - Scenario 2 (uninterrupted): `create` -> `resume` ->
+  34.0.0, emulator 37.3.10), **morac-built library**: **PASS**.
+  - Scenario 1: `create chunks=4000 cancel_after_ms=1000` -> `resume` ->
+    `pause` -> `destroy` -> `cancelled_after_dispose chunk=343`; no UI
+    update after dispose.
+  - Scenario 2 (uninterrupted): `create chunks=400` -> `resume` ->
     `result=201599995772 add=42` -> `ui_updated`.
   - `run.sh` prints
     `PASS: ABI calls, dispose cancellation, and normal completion verified`.
-- **Known gap:** `morac` emits functions as `static`, so it cannot yet produce
-  C-ABI exports. The spike builds the library with the Rust `mora --shared`
-  path and records morac export support as a follow-up; app logic stays in
-  `.mr` either way.
 
 ## Lifecycle contract for the future SDK
 

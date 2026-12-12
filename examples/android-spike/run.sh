@@ -63,12 +63,10 @@ reset_app() {
 
 echo "==> scenario 1: dispose during work"
 reset_app
-"$adb" shell am start -W -n "$activity" >/dev/null
-sleep 2
-"$adb" shell input keyevent 4 >/dev/null
-for _ in $(seq 1 20); do
+"$adb" shell am start -W -n "$activity" --el cancel_after_ms 1000 --ei chunks 4000 >/dev/null
+for _ in $(seq 1 60); do
   "$adb" logcat -d -s MoraSpike:I > "$log"
-  grep -q "destroy" "$log" && break
+  grep -q "destroy" "$log" && grep -Eq "cancelled_after_dispose|dropped_update_after_dispose" "$log" && break
   sleep 0.5
 done
 cat "$log"
