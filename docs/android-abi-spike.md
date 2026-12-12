@@ -50,6 +50,8 @@ timeout is terminal for that call and must not update the UI.
 - `build.sh` — Gradle-free APK build (`mora --shared`, NDK clang, javac, d8,
   aapt2, zipalign, apksigner).
 - `run.sh` — boots an x86_64 emulator, runs three scenarios, asserts logcat.
+- `examples/abi-consumer/` — second independent consumer: a Mora program that
+  links the same `.so` through `extern fn` (no JNI, no Java).
 
 ## Commands
 
@@ -79,12 +81,13 @@ examples/android-spike/run.sh
   writes the matching prototypes plus `MoraTensor`/`mora_free_*` helpers.
   Autograd-enabled programs are included: `f32`/tensor boundaries convert
   through `mc_ag_float`/`mc_ag_wrap` and the tape is freed after each call.
-- arm64 APK build (`SPIKE_ABI=arm64`) is signed and ships `arm64-v8a` with
-  the same exports; running it needs an arm64 device or host.
-- Emulator run (API 34, google_apis x86_64, NDK 27.0.12077973, build-tools
-  34.0.0, emulator 37.3.10), **morac-built library**: **PASS**.
+- arm64 APK (`SPIKE_ABI=arm64`) runs on a physical RMX2195 (Android 11,
+  arm64-v8a): all three scenarios pass.
+- Device/emulator runs (API 30 physical arm64, API 34 google_apis x86_64
+  emulator, NDK 27.0.12077973, build-tools 34.0.0), **morac-built library**:
+  **PASS**.
   - Scenario 1: `create chunks=4000 cancel_after_ms=1000` -> `resume` ->
-    `pause` -> `destroy` -> `cancelled_after_dispose chunk=858`; no UI
+    `pause` -> `destroy` -> `cancelled_after_dispose chunk=396`; no UI
     update after dispose.
   - Scenario 2 (uninterrupted): `create chunks=400` -> `resume` ->
     `result=201599995772 add=42` -> `ui_updated`.
@@ -92,6 +95,9 @@ examples/android-spike/run.sh
     `status=-2 chunk=0`, no `ui_updated`.
   - `run.sh` prints
     `PASS: ABI calls, dispose cancellation, normal completion, and deadline verified`.
+- Second consumer: `examples/abi-consumer/run.sh` builds the same shared
+  library with morac, links a separate Mora program against it, and prints
+  `consumer_ok add=42 sum=503995607 timeout=-2`.
 - Exported calls now end with `mc_free_all()` (plus `mc_ag_free()` for
   autograd) after copying results to heap, so every call starts from a clean
   arena. 50k tensor+autograd calls grew RSS by 268 KB, versus 1820 KB before
