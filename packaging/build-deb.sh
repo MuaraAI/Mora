@@ -3,8 +3,8 @@
 # Copyright 2026 MuaraAI
 set -euo pipefail
 
-if [ "$#" -ne 4 ]; then
-  echo "Usage: $0 <binary_path> <version> <deb_arch: amd64|arm64> <output_dir>" >&2
+if [ "$#" -ne 4 ] && [ "$#" -ne 5 ]; then
+  echo "Usage: $0 <binary_path> <version> <deb_arch: amd64|arm64> <output_dir> [morac_path]" >&2
   exit 1
 fi
 
@@ -12,12 +12,17 @@ BIN_PATH="$1"
 VERSION="${2#v}"
 DEB_ARCH="$3"
 OUT_DIR="$4"
+MORAC_PATH="${5:-}"
 
 [ -f "$BIN_PATH" ] || { echo "error: binary not found at $BIN_PATH" >&2; exit 1; }
 case "$DEB_ARCH" in
   amd64|arm64) ;;
   *) echo "error: unsupported Debian architecture '$DEB_ARCH' (use amd64 or arm64)" >&2; exit 1 ;;
 esac
+
+if [ -n "$MORAC_PATH" ]; then
+  [ -f "$MORAC_PATH" ] || { echo "error: morac binary not found at $MORAC_PATH" >&2; exit 1; }
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -30,6 +35,11 @@ mkdir -p "${PKG_ROOT}/DEBIAN" "${PKG_ROOT}/usr/bin" "${PKG_ROOT}/usr/share/doc/m
 install -m 0755 "$BIN_PATH" "${PKG_ROOT}/usr/bin/mora"
 install -m 0644 "${REPO_ROOT}/LICENSE" "${PKG_ROOT}/usr/share/doc/mora/LICENSE"
 install -m 0644 "${REPO_ROOT}/NOTICE" "${PKG_ROOT}/usr/share/doc/mora/NOTICE"
+if [ -n "$MORAC_PATH" ]; then
+  install -m 0755 "$MORAC_PATH" "${PKG_ROOT}/usr/bin/morac"
+  printf 'morac\n' > "${PKG_ROOT}/usr/bin/mora-native-default"
+  chmod 0644 "${PKG_ROOT}/usr/bin/mora-native-default"
+fi
 
 INSTALLED_SIZE="$(du -sk "${PKG_ROOT}/usr" | awk '{print $1}')"
 

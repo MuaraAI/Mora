@@ -75,7 +75,7 @@ TARGET_BIN="${INSTALL_DIR}/mora"
 
 if [ "$UNINSTALL" -eq 1 ]; then
   REMOVED_ANY=0
-  for bin_name in mora mora-rt mora-rt-slim; do
+  for bin_name in mora mora-rt mora-rt-slim morac mora-native-default; do
     BIN_PATH="${INSTALL_DIR}/${bin_name}"
     if [ -f "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; then
       rm -f "$BIN_PATH"
@@ -225,6 +225,20 @@ for rt_name in mora-rt mora-rt-slim; do
     chmod 755 "$RT_STAGE"
     mv -f "$RT_STAGE" "${INSTALL_DIR}/${rt_name}"
     log "Installed runtime: ${INSTALL_DIR}/${rt_name}"
+  fi
+done
+
+for extra_name in morac mora-native-default; do
+  if [ -f "${TMP_DIR}/unpack/${extra_name}" ]; then
+    EXTRA_STAGE="${TMP_DIR}/${extra_name}.stage"
+    cp "${TMP_DIR}/unpack/${extra_name}" "$EXTRA_STAGE"
+    if [ "$extra_name" = "mora-native-default" ]; then
+      chmod 644 "$EXTRA_STAGE"
+    else
+      chmod 755 "$EXTRA_STAGE"
+    fi
+    mv -f "$EXTRA_STAGE" "${INSTALL_DIR}/${extra_name}"
+    log "Installed: ${INSTALL_DIR}/${extra_name}"
   fi
 done
 

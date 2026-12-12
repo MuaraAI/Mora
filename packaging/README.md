@@ -26,6 +26,12 @@ For tag `vX.Y.Z` (version `X.Y.Z`):
 | **Editor Extension (`.vsix`)** | `mora-lang-X.Y.Z.vsix` | VS Code / Cursor / Windsurf / Antigravity / FluxCode VSIX package |
 | **Checksums** | `SHA256SUMS.txt` | SHA-256 digests verified automatically by `install.sh` / `install.ps1` |
 
+Linux `x86_64` release archives, `.deb`, and pacman packages also ship
+`morac` plus a `mora-native-default` marker, so `mora build --native`
+defaults to the self-hosted compiler on that target. Source builds and the
+other targets keep the Rust backend; `MORA_NATIVE_COMPILER=rust` rolls back.
+See [`docs/native-compiler-defaults.md`](../docs/native-compiler-defaults.md).
+
 ### Try the morac native preview
 
 When your release includes the preview archive, download it and `SHA256SUMS.txt`

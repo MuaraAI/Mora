@@ -19,9 +19,13 @@ every `compiler/**` change.
 
 | Target | Artifact | State |
 |---|---|---|
-| Linux x86_64 (GNU) | `morac-preview-<ver>-x86_64-unknown-linux-gnu.tar.gz` | Preview archive, opt-in |
+| Linux x86_64 (GNU) | `morac` + `mora-native-default` inside the release archive, `.deb`, and pacman package (preview archive also published) | **Default** for packaged releases since the P0 promotion; source builds stay `rust` |
 | macOS arm64 | Built inside CI only | Bootstrap evidence, not packaged |
 | Windows x64 | None | No morac pipeline |
+
+The packaged default applies only when the release job's pinned-seed preview
+build succeeds; otherwise the package ships without the marker and stays on
+the Rust default. `MORA_NATIVE_COMPILER=rust` is the immediate rollback.
 
 ## Capabilities
 
