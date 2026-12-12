@@ -41,8 +41,11 @@ touch events, and logs `.mr` output plus lifecycle commands.
    (`widget.mr`: label, hit-tested button, checkbox, scroll list, text field)
    plus route state (`navigation.mr`), scroll math (`scroll.mr`), key/text
    input (`input.mr`), and foundation slots (`store.mr`) are in
-   `packages/android`. A richer framework (animations, gestures, layout
-   constraints) remains to be built.
+   `packages/android`. Press feedback, fling impulses, and content-rect-aware
+   layout (window 1600 vs content 1529 including system bars) are wired. A
+   richer framework (timed animation, layout constraints) remains to be
+   built, and a NativeActivity soft keyboard still needs an input connection
+   before IME resize can be claimed.
 3. **Platform services** — logging, assets, permission check/request,
    clipboard, storage paths; all through host externs, never Java in the app.
 4. **Framework example** — a small `.mr` UI package (canvas + text + buttons)

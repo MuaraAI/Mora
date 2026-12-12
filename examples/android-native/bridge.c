@@ -102,6 +102,18 @@ static int32_t key_to_codepoint(int32_t keycode, int32_t meta) {
     return 0;
 }
 
+int64_t mora_host_content_size(void) {
+    if (g_app == NULL) {
+        return 0;
+    }
+    int32_t w = g_app->contentRect.right - g_app->contentRect.left;
+    int32_t h = g_app->contentRect.bottom - g_app->contentRect.top;
+    if (w <= 0 || h <= 0) {
+        return 0;
+    }
+    return ((int64_t)w << 32) | (int64_t)h;
+}
+
 int64_t mora_host_show_keyboard(int64_t window) {
     (void)window;
     if (g_app != NULL && g_app->activity != NULL) {

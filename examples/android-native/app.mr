@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
-// Android entry point written in .mr: routes, text input, and a scrollable
-// list over the foundation packages. No Java or Kotlin app code.
+// Android entry point written in .mr: press feedback, routes, fling scroll,
+// text input, and keyboard-aware layout. No Java or Kotlin app code.
 import "../../packages/android/src/gesture.mr"
 import "../../packages/android/src/input.mr"
 import "../../packages/android/src/navigation.mr"
@@ -9,14 +9,31 @@ import "../../packages/android/src/scroll.mr"
 import "../../packages/android/src/store.mr"
 import "../../packages/android/src/widget.mr"
 
-fn draw_home(window: AndroidWindow) -> bool {
+fn list_items() -> i64 {
+    return 40
+}
+
+fn list_row() -> i64 {
+    return 56
+}
+
+fn list_viewport(window: AndroidWindow) -> AndroidRect {
+    let content = android_content(window)
+    var height = content.height - 194
+    if height < 100 {
+        height = 100
+    }
+    return canvas_rect(48, 170, window.width - 96, height)
+}
+
+fn draw_home(window: AndroidWindow, pressed: bool) -> bool {
     let header = canvas_color(32, 48, 96)
     let title_color = canvas_color(245, 245, 245)
     var ok = canvas_begin(window)
     ok = canvas_clear(window, canvas_color(16, 20, 28)) && ok
     ok = canvas_fill(window, canvas_rect(0, 0, window.width, 72), header) && ok
     ok = widget_label(window, layout_pad(canvas_rect(0, 0, window.width, 72), 20, 20, 20, 24), "MORA NATIVE", 3, title_color) && ok
-    ok = widget_button(window, widget_button_rect(window), "OPEN LIST", false, 3) && ok
+    ok = widget_button(window, widget_button_rect(window), "OPEN LIST", pressed, 3) && ok
     ok = widget_text_field(window, widget_field_rect(window), input_text()) && ok
     ok = canvas_present(window) && ok
     return ok
@@ -25,14 +42,14 @@ fn draw_home(window: AndroidWindow) -> bool {
 fn draw_list(window: AndroidWindow) -> bool {
     let header = canvas_color(32, 48, 96)
     let title_color = canvas_color(245, 245, 245)
-    let viewport = widget_list_rect(window)
+    let viewport = list_viewport(window)
     let offset = store_get(2)
     var ok = canvas_begin(window)
     ok = canvas_clear(window, canvas_color(16, 20, 28)) && ok
     ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), header) && ok
     ok = widget_label(window, layout_pad(canvas_rect(0, 0, window.width, 120), 20, 20, 20, 24), "ITEMS", 3, title_color) && ok
     ok = widget_button(window, widget_back_rect(window), "BACK", false, 2) && ok
-    ok = widget_list(window, viewport, offset, 24, 56) && ok
+    ok = widget_list(window, viewport, offset, list_items(), list_row()) && ok
     ok = canvas_present(window) && ok
     return ok
 }
@@ -41,7 +58,7 @@ fn draw_route(window: AndroidWindow) -> bool {
     if nav_route() == 1 {
         return draw_list(window)
     }
-    return draw_home(window)
+    return draw_home(window, false)
 }
 
 fn android_start() {
@@ -50,7 +67,8 @@ fn android_start() {
 
 fn android_command(cmd: i64, window: i64) {
     let kind = android_command_from_raw(cmd)
-    android_log("mora-android cmd=" + str(cmd) + " name=" + android_command_name(kind))
+    let content = android_content(android_window(window))
+    android_log("mora-android cmd=" + str(cmd) + " name=" + android_command_name(kind) + " content=" + str(content.width) + "x" + str(content.height))
     if window != 0 {
         let win = android_window(window)
         let drawn = draw_route(win)
@@ -67,32 +85,53 @@ fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64)
                     if gesture_is_down(touch_action) && gesture_hit(widget_field_rect(win), px, py) {
                         let _shown = input_show_keyboard(win)
                     }
-                    if gesture_tap(widget_button_rect(win), touch_action, px, py) {
-                        let _route = nav_go(1)
-                        let _drawn = draw_route(win)
-                        android_log("mora-android route=1")
+                    if gesture_press(widget_button_rect(win), touch_action, px, py) {
+                        let _drawn = draw_home(win, true)
+                        android_log("mora-android button_pressed")
+                    }
+                    if gesture_is_up(touch_action) {
+                        if gesture_release(widget_button_rect(win), touch_action, px, py) {
+                            let _route = nav_go(1)
+                            let _drawn = draw_route(win)
+                            android_log("mora-android route=1")
+                        } else {
+                            let _drawn = draw_home(win, false)
+                        }
                     }
                 } else {
                     if gesture_is_down(touch_action) {
                         let _ = store_set(1, py)
+                        let _ = store_set(3, 0)
                     }
                     if gesture_is_move(touch_action) {
                         let last = store_get(1)
                         if last != 0 {
-                            let viewport = widget_list_rect(win)
-                            let offset = scroll_drag(store_get(2), py - last, 24 * 56, viewport.h)
+                            let impulse = py - last
+                            let viewport = list_viewport(win)
+                            let offset = scroll_drag(store_get(2), impulse, list_items() * list_row(), viewport.h)
                             let _ = store_set(2, offset)
+                            let _ = store_set(3, impulse)
                             let _ = store_set(1, py)
                             let _drawn = draw_list(win)
-                            android_log("mora-android scroll=" + str(offset))
+                            android_log("mora-android scroll=" + str(offset) + " impulse=" + str(impulse))
                         }
                     }
                     if gesture_is_up(touch_action) {
+                        let impulse = store_get(3)
+                        if impulse != 0 {
+                            let viewport = list_viewport(win)
+                            let offset = scroll_fling(store_get(2), impulse, list_items() * list_row(), viewport.h)
+                            let _ = store_set(2, offset)
+                            android_log("mora-android fling=" + str(offset))
+                        }
                         let _ = store_set(1, 0)
+                        let _ = store_set(3, 0)
                         if gesture_release(widget_back_rect(win), touch_action, px, py) {
                             let _ = nav_home()
                             let _drawn = draw_route(win)
                             android_log("mora-android route=0")
+                        } else {
+                            let _drawn = draw_list(win)
                         }
                     }
                 }
@@ -116,7 +155,7 @@ fn android_text(codepoint: i64, window: i64) {
     }
     if window != 0 && nav_route() == 0 {
         let win = android_window(window)
-        let _drawn = draw_home(win)
+        let _drawn = draw_home(win, false)
     }
     android_log("mora-android text cp=" + str(codepoint) + " value=" + input_text())
 }
