@@ -1,20 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
-// Typed Android foundation for .mr apps. The host bridge provides the three
-// externs; apps and frameworks use the typed values from types.mr.
+// Typed Android foundation for .mr apps. The host bridge provides the logging and
+// window externs; apps and frameworks use the typed values from types.mr.
 import "./types.mr"
 
 extern fn mora_host_log(message: str) -> i64
 extern fn mora_host_window_size(window: i64) -> i64
-extern fn mora_host_fill(window: i64, r: i64, g: i64, b: i64) -> i64
 
 fn android_window(handle: i64) -> AndroidWindow {
     let size = mora_host_window_size(handle)
     return AndroidWindow { handle: handle, width: size >> 32, height: size & 4294967295 }
-}
-
-fn android_fill(window: AndroidWindow, r: i64, g: i64, b: i64) -> bool {
-    return mora_host_fill(window.handle, r, g, b) == 1
 }
 
 fn android_log(message: str) {
