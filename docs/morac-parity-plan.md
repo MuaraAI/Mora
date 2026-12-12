@@ -202,6 +202,9 @@ Acceptance gates:
   under Stage 3, while
   `tests/morac_parity.rs::rust_reference_rejects_morac_only_assert_ne`
   keeps the Rust reference failing closed.
+  The published status per target is `docs/morac-support-matrix.md`;
+  compiler selection and rollback are `docs/native-compiler-defaults.md`
+  (`MORA_NATIVE_COMPILER`, no silent fallback).
 - **Divergence register.** `read_f32_*`/`write_f32_*`/`read_leb128`/`patch`
   and the sha256 contract: document which side is canonical per item;
   aligning Rust to morac or vice versa is a separate decision per item, not

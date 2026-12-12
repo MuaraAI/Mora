@@ -16,6 +16,7 @@ pub mod cli;
 pub mod codegen_native;
 #[cfg(feature = "cli")]
 pub mod codegen_x64;
+pub mod native_switch;
 pub mod db;
 pub mod diagnostic;
 pub mod fast_hash;
