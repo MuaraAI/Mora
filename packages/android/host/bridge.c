@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
-// Android foundation level 2: NativeActivity + native_app_glue forward the
-// process entry, lifecycle commands, window surface, and input events into
-// the .mr library. No app Java/Kotlin.
+// Shared NativeActivity host. The .mr application implements the callbacks below.
 #include <android/input.h>
 #include <android/keycodes.h>
 #include <android/log.h>

@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 MuaraAI
+# Build a debug NativeActivity APK from a Mora entry point and an Android manifest.
+set -euo pipefail
+unset CDPATH
+
+fail() { echo "error: $*" >&2; exit 1; }
+[ "$#" -eq 3 ] || fail "usage: $0 <app.mr> <AndroidManifest.xml> <output.apk>"
+
+host="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source=$1
+manifest=$2
+case "$source" in /*) ;; *) source="$PWD/$source" ;; esac
+case "$manifest" in /*) ;; *) manifest="$PWD/$manifest" ;; esac
+[ -f "$source" ] || fail "Mora entry not found: $source"
+[ -f "$manifest" ] || fail "Android manifest not found: $manifest"
+[[ "$3" == *.apk && ! -d "$3" ]] || fail "output must be an APK file: $3"
+
+sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/.android-sdk}}"
+api="${ANDROID_API:-34}"
+min_api=26
+ndk="${ANDROID_NDK_HOME:-$sdk/ndk/27.0.12077973}"
+build_tools="${ANDROID_BUILD_TOOLS:-$sdk/build-tools/34.0.0}"
+platform="$sdk/platforms/android-$api/android.jar"
+glue="$ndk/sources/android/native_app_glue"
+keystore="${ANDROID_DEBUG_KEYSTORE:-$HOME/.android/debug.keystore}"
+mora="$(command -v "${MORA_BIN:-mora}")" || fail "mora/morac not found (set MORA_BIN)"
+
+[ -f "$glue/android_native_app_glue.c" ] || fail "native_app_glue not found: $glue"
+[ -f "$platform" ] || fail "SDK platform not found: $platform"
+[ -f "$keystore" ] || fail "debug keystore not found: $keystore"
+for tool in aapt2 zipalign apksigner; do
+    [ -x "$build_tools/$tool" ] || fail "build tool not found: $build_tools/$tool"
+done
+command -v python3 >/dev/null || fail 'python3 not found'
+
+abi="${ANDROID_ABI:-arm64}"
+case "$abi" in
+    arm64) target="aarch64-linux-android"; apk_abi="arm64-v8a" ;;
+    x86_64) target="x86_64-linux-android"; apk_abi="x86_64" ;;
+    *) fail "unsupported ANDROID_ABI '$abi' (use arm64 or x86_64)" ;;
+esac
+
+output_dir="$(dirname -- "$3")"
+mkdir -p -- "$output_dir"
+output_dir="$(cd -- "$output_dir" && pwd)"
+output="$output_dir/$(basename -- "$3")"
+work="$(mktemp -d "$output_dir/.mora-android.XXXXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+export TMPDIR="$work"
+library="$work/libmora_native.so"
+
+ANDROID_NDK_HOME="$ndk" ANDROID_API="$min_api" MORA_OPT="${MORA_OPT:--O2}" \
+    "$mora" build --shared --target "$target" "$source" -o "$library" \
+    --link "$host/host/bridge.c" --link "$glue/android_native_app_glue.c" \
+    --link="-I$glue" --link=-landroid --link=-llog --link=-lm \
+    --link=-Wl,--no-undefined --link=-Wl,-z,max-page-size=16384 \
+    --link=-Wl,-z,common-page-size=16384
+
+"$build_tools/aapt2" link -o "$work/app.apk" -I "$platform" \
+    --manifest "$manifest" --min-sdk-version "$min_api" --target-sdk-version "$api"
+python3 - "$work/app.apk" "$library" "$apk_abi" <<'PY'
+import sys
+from zipfile import ZIP_DEFLATED, ZipFile
+
+apk, library, abi = sys.argv[1:]
+with ZipFile(apk, 'a', ZIP_DEFLATED) as archive:
+    archive.write(library, f'lib/{abi}/libmora_native.so')
+PY
+
+"$build_tools/zipalign" -f 4 "$work/app.apk" "$work/aligned.apk"
+MORA_ANDROID_DEBUG_PASSWORD=android "$build_tools/apksigner" sign \
+    --ks "$keystore" --ks-pass env:MORA_ANDROID_DEBUG_PASSWORD \
+    --key-pass env:MORA_ANDROID_DEBUG_PASSWORD \
+    --out "$work/signed.apk" "$work/aligned.apk"
+"$build_tools/apksigner" verify "$work/signed.apk"
+python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$work/signed.apk" "$output"
+printf 'APK: %s\n' "$output"
