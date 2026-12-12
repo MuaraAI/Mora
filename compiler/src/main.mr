@@ -162,7 +162,9 @@ fn invoke_cc_binary_ext(c_src: str, out_bin: str, default_opt: str, extra_links:
     cc_args.push("-o")
     cc_args.push(out_bin)
     for item in extra_links {
-        if !str.contains(item, "/") && !str.contains(item, "\\") && !str.ends_with(item, ".o") && !str.ends_with(item, ".a") && !str.ends_with(item, ".so") && !str.ends_with(item, ".dylib") && !str.ends_with(item, ".c") {
+        if str.starts_with(item, "-") {
+            cc_args.push(item)
+        } else if !str.contains(item, "/") && !str.contains(item, "\\") && !str.ends_with(item, ".o") && !str.ends_with(item, ".a") && !str.ends_with(item, ".so") && !str.ends_with(item, ".dylib") && !str.ends_with(item, ".c") {
             cc_args.push("-l" + item)
         } else {
             cc_args.push(item)
@@ -688,6 +690,9 @@ fn run_cli(args: list[str]) -> i64 {
                 }
                 out_bin = args[i + 1]
                 i = i + 2
+            } else if str.starts_with(a, "--link=") {
+                links.push(str.slice(a, 7, len(a)))
+                i = i + 1
             } else if a == "--link" {
                 if i + 1 >= args.len() {
                     io.eprint("error: morac build expects item after --link")

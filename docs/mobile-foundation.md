@@ -32,11 +32,11 @@ touch events, and logs `.mr` output plus lifecycle commands.
 
 1. **Entry + lifecycle** — proven: `mora_android_start`, command forwarding,
    `hasCode=false` APK.
-2. **Window, surface, input** — proven basics: the bridge exposes
-   `ANativeWindow` size/fill and forwards touch/key events to `.mr`
+2. **Window, surface, input** — proven: the bridge exposes `ANativeWindow`
+   size/fill and forwards touch/key events, and `packages/android` wraps the
+   raw codes as `AndroidCommand`, `AndroidWindow`, and `AndroidInput`
    (`window=720x1600 filled=1`, `input kind=2 action=0 x=300 y=600` on a
-   physical RMX2195). A typed `.mr` wrapper and a canvas/framework package
-   remain to be built.
+   physical RMX2195). A canvas/widget framework package remains to be built.
 3. **Platform services** — logging, assets, permission check/request,
    clipboard, storage paths; all through host externs, never Java in the app.
 4. **Framework example** — a small `.mr` UI package (canvas + text + buttons)
