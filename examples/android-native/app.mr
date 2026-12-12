@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Android entry point written in .mr: no Java or Kotlin app code.
+extern fn mora_host_log(message: str) -> i64
+
+fn android_start() {
+    mora_host_log("mora-android start")
+}
+
+fn android_command(cmd: i64) {
+    mora_host_log("mora-android cmd=" + str(cmd))
+}
