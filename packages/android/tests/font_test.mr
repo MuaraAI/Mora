@@ -1,0 +1,11 @@
+import "../src/font.mr"
+
+test "glyph rows and metrics" {
+    let a = text_glyph("A")
+    assert_eq(a.len(), 7)
+    assert_eq(a[0], 14)
+    assert_eq(a[3], 31)
+    assert_eq(text_glyph("?").len(), 7)
+    assert_eq(text_width("AB", 2), 24)
+    assert_eq(text_height(3), 21)
+}

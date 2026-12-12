@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Text drawing over the canvas using the 5x7 bitmap font.
+import "./canvas.mr"
+import "./font.mr"
+
+fn canvas_text(window: AndroidWindow, color: AndroidColor, x: i64, y: i64, text: str, scale: i64) -> bool {
+    if scale <= 0 {
+        return false
+    }
+    let upper = str.upper(text)
+    var cursor = x
+    var i = 0
+    while i < len(upper) {
+        let ch = str.slice(upper, i, i + 1)
+        let rows = text_glyph(ch)
+        var row = 0
+        while row < 7 {
+            let bits = rows[row]
+            var col = 0
+            while col < 5 {
+                if ((bits >> (4 - col)) & 1) == 1 {
+                    let _ = canvas_fill(window, canvas_rect(cursor + col * scale, y + row * scale, scale, scale), color)
+                }
+                col = col + 1
+            }
+            row = row + 1
+        }
+        cursor = cursor + 6 * scale
+        i = i + 1
+    }
+    return true
+}

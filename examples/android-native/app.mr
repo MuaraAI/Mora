@@ -2,7 +2,7 @@
 // Copyright 2026 MuaraAI
 // Android entry point written in .mr. Uses the typed foundation + canvas
 // packages; no Java or Kotlin app code.
-import "../../packages/android/src/canvas.mr"
+import "../../packages/android/src/widget.mr"
 
 fn android_start() {
     android_log("mora-android start")
@@ -13,7 +13,7 @@ fn android_command(cmd: i64, window: i64) {
     android_log("mora-android cmd=" + str(cmd) + " name=" + android_command_name(kind))
     if window != 0 {
         let win = android_window(window)
-        let drawn = canvas_demo(win, false)
+        let drawn = widget_demo(win, false)
         android_log("mora-android window=" + str(win.width) + "x" + str(win.height) + " canvas=" + str(drawn))
     }
 }
@@ -23,7 +23,7 @@ fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64)
         AndroidInput::Touch(touch_action, px, py) => {
             if touch_action == 0 && window != 0 {
                 let win = android_window(window)
-                let _drawn = canvas_demo(win, true)
+                let _drawn = widget_demo(win, true)
             }
             android_log("mora-android input kind=2 action=" + str(touch_action) + " x=" + str(px) + " y=" + str(py) + " code=0")
         }

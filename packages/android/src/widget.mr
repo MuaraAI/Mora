@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Minimal widget layer: a labeled button and a demo screen. Framework authors
+// build on these primitives instead of touching the host bridge.
+import "./canvas.mr"
+import "./font.mr"
+import "./text.mr"
+
+fn widget_button(window: AndroidWindow, rect: AndroidRect, label: str, pressed: bool, scale: i64) -> bool {
+    let border = canvas_color(240, 240, 240)
+    let label_color = canvas_color(245, 245, 245)
+    var ok = canvas_fill(window, rect, canvas_button_color(pressed))
+    ok = canvas_frame(window, rect, 4, border) && ok
+    let label_w = text_width(label, scale)
+    let label_h = text_height(scale)
+    let label_x = rect.x + (rect.w - label_w) / 2
+    let label_y = rect.y + (rect.h - label_h) / 2
+    ok = canvas_text(window, label_color, label_x, label_y, label, scale) && ok
+    return ok
+}
+
+fn widget_demo(window: AndroidWindow, pressed: bool) -> bool {
+    let background = canvas_color(16, 20, 28)
+    let header = canvas_color(32, 48, 96)
+    let title_color = canvas_color(245, 245, 245)
+    let muted = canvas_color(96, 104, 120)
+
+    var ok = canvas_begin(window)
+    ok = canvas_clear(window, background) && ok
+    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 72), header) && ok
+    ok = canvas_text(window, title_color, 24, 24, "MORA NATIVE", 3) && ok
+
+    let button_w = 320
+    let button_h = 96
+    let button_x = (window.width - button_w) / 2
+    let button = canvas_rect(button_x, 240, button_w, button_h)
+    ok = widget_button(window, button, "PRESS ME", pressed, 3) && ok
+
+    var bar = 0
+    while bar < 6 {
+        let bar_y = 240 + button_h + 120 + bar * 28
+        ok = canvas_fill(window, canvas_rect(48, bar_y, window.width - 96, 12), muted) && ok
+        bar = bar + 1
+    }
+    ok = canvas_present(window) && ok
+    return ok
+}

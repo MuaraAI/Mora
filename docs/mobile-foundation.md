@@ -36,9 +36,10 @@ touch events, and logs `.mr` output plus lifecycle commands.
    size/fill and forwards touch/key events, and `packages/android` wraps the
    raw codes as `AndroidCommand`, `AndroidWindow`, and `AndroidInput`
    (`window=720x1600 filled=1`, `input kind=2 action=0 x=300 y=600` on a
-   physical RMX2195). `packages/android/src/canvas.mr` adds a batched frame
-   surface (`canvas_begin`/`canvas_fill`/`canvas_present`) and a demo layout;
-   a widget/framework package remains to be built.
+   physical RMX2195). Canvas (`canvas_begin`/`fill`/`present`), a 5x7 bitmap
+   font (`font.mr`/`text.mr`), and a minimal widget layer (`widget.mr`:
+   labeled button + demo screen) are in `packages/android`. A richer
+   framework (layout, more widgets, gestures) remains to be built.
 3. **Platform services** — logging, assets, permission check/request,
    clipboard, storage paths; all through host externs, never Java in the app.
 4. **Framework example** — a small `.mr` UI package (canvas + text + buttons)
