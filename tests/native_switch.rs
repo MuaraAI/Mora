@@ -2,6 +2,7 @@
 // Copyright 2026 MuaraAI
 
 //! `MORA_NATIVE_COMPILER` dispatch tests (P0 default-switch mechanism).
+#![cfg(unix)]
 
 mod common;
 
