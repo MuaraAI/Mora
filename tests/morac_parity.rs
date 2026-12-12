@@ -535,6 +535,14 @@ fn greeting() -> str {
     return "halo-morac"
 }
 
+fn tracked_scale(x: f32[3]) -> f32[3] {
+    return autograd.track(x) * 2.0
+}
+
+fn make_vec() -> f32[3] {
+    return ones(3)
+}
+
 fn make_list() -> list[i64] {
     return [1, 2, 3]
 }
@@ -569,6 +577,10 @@ fn make_list() -> list[i64] {
         "header must declare the string export: {header_text}"
     );
     assert!(
+        header_text.contains("MoraTensor mora_tracked_scale(MoraTensor p_0);"),
+        "header must declare the autograd tensor export: {header_text}"
+    );
+    assert!(
         !header_text.contains("mora_make_list"),
         "list returns are not C ABI and must be skipped: {header_text}"
     );
@@ -582,9 +594,18 @@ fn make_list() -> list[i64] {
 
 int main(void) {
     char *s = mora_greeting();
-    int ok = mora_add(19, 23) == 42 && strcmp(s, "halo-morac") == 0;
+    MoraTensor v = mora_make_vec();
+    MoraTensor y = mora_tracked_scale(v);
+    int ok = mora_add(19, 23) == 42
+        && strcmp(s, "halo-morac") == 0
+        && y.rank == 1 && y.len == 3
+        && y.data[0] == 2.0f && y.data[1] == 2.0f && y.data[2] == 2.0f;
+    double scaled = (double)y.data[0];
     mora_free_str(s);
-    printf("add=%lld greeting=%s\n", (long long)mora_add(19, 23), ok ? "halo-morac" : "bad");
+    mora_free_tensor(v);
+    mora_free_tensor(y);
+    printf("add=%lld greeting=%s scaled=%.1f\n", (long long)mora_add(19, 23),
+           ok ? "halo-morac" : "bad", scaled);
     return ok ? 0 : 1;
 }
 "#,
@@ -617,6 +638,6 @@ int main(void) {
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout).trim(),
-        "add=42 greeting=halo-morac"
+        "add=42 greeting=halo-morac scaled=2.0"
     );
 }

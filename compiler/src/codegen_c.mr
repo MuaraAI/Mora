@@ -513,36 +513,56 @@ fn cg_c_fn_ident(ir_name: str) -> str {
     return "mc_fn_" + ir_name
 }
 
-fn cg_is_export_abi_type(t: MType, allow_void: bool, use_ag: bool) -> bool {
+fn cg_is_export_abi_type(t: MType, allow_void: bool) -> bool {
     return match t {
         MType::TI64 => true
+        MType::TF32 => true
         MType::TF64 => true
         MType::TBool => true
         MType::TStr => true
         MType::TPtr => true
-        MType::TF32 => !use_ag
-        MType::TTensor(_) => !use_ag
-        MType::TUncheckedTensor(_, _) => !use_ag
+        MType::TTensor(_) => true
+        MType::TUncheckedTensor(_, _) => true
         MType::TVoid => allow_void
         _ => false
     }
 }
 
-fn cg_export_sig_ok(sig: FnSigInfo, use_ag: bool) -> bool {
+fn cg_export_sig_ok(sig: FnSigInfo) -> bool {
     for pt in sig.param_types {
-        if !cg_is_export_abi_type(pt, false, use_ag) {
+        if !cg_is_export_abi_type(pt, false) {
             return false
         }
     }
-    return cg_is_export_abi_type(sig.ret_ty, true, use_ag)
+    return cg_is_export_abi_type(sig.ret_ty, true)
 }
 
-fn cg_export_ret_c(t: MType, use_ag: bool) -> str {
+fn cg_export_ret_c(t: MType) -> str {
     return match t {
         MType::TStr => "char *"
         MType::TTensor(_) => "MoraTensor"
         MType::TUncheckedTensor(_, _) => "MoraTensor"
-        _ => cg_c_type(t, use_ag)
+        _ => cg_c_type(t, false)
+    }
+}
+
+fn cg_export_header_param_c(t: MType) -> str {
+    return match t {
+        MType::TTensor(_) => "MoraTensor"
+        MType::TUncheckedTensor(_, _) => "MoraTensor"
+        _ => cg_c_type(t, false)
+    }
+}
+
+fn cg_export_arg_expr(t: MType, name: str, use_ag: bool) -> str {
+    if !use_ag {
+        return name
+    }
+    return match t {
+        MType::TF32 => "mc_ag_float(" + name + ")"
+        MType::TTensor(_) => "mc_ag_wrap(" + name + ")"
+        MType::TUncheckedTensor(_, _) => "mc_ag_wrap(" + name + ")"
+        _ => name
     }
 }
 
@@ -591,23 +611,29 @@ fn cg_emit_export_wrappers(checked: CheckedProgram, use_ag: bool) -> list[str] {
             continue
         }
         let sig = checked.fns.get(fkey, FnSigInfo { name: fkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_pt, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
-        if !cg_export_sig_ok(sig, use_ag) {
+        if !cg_export_sig_ok(sig) {
             continue
         }
         var ps: list[str] = []
         var args: list[str] = []
         for i in 0..sig.param_names.len() {
-            ps.push(cg_c_type(sig.param_types[i], use_ag) + " p_" + str(i))
-            args.push("p_" + str(i))
+            let pname = "p_" + str(i)
+            ps.push(cg_c_type(sig.param_types[i], false) + " " + pname)
+            args.push(cg_export_arg_expr(sig.param_types[i], pname, use_ag))
         }
         var p_list = "void"
         if ps.len() > 0 {
             p_list = str.join(ps, ", ")
         }
         let call = cg_c_fn_ident(fkey) + "(" + str.join(args, ", ") + ")"
-        out.push("MORA_EXPORT " + cg_export_ret_c(sig.ret_ty, use_ag) + " mora_" + fkey + "(" + p_list + ") {")
+        out.push("MORA_EXPORT " + cg_export_ret_c(sig.ret_ty) + " mora_" + fkey + "(" + p_list + ") {")
         match sig.ret_ty {
-            MType::TVoid => out.push("    " + call + ";")
+            MType::TVoid => {
+                out.push("    " + call + ";")
+                if use_ag {
+                    out.push("    mc_ag_free();")
+                }
+            }
             MType::TStr => {
                 out.push("    const char *_tmp = " + call + ";")
                 out.push("    if (!_tmp) return NULL;")
@@ -615,27 +641,64 @@ fn cg_emit_export_wrappers(checked: CheckedProgram, use_ag: bool) -> list[str] {
                 out.push("    char *_out = (char *)malloc(_n);")
                 out.push("    if (!_out) return NULL;")
                 out.push("    memcpy(_out, _tmp, _n);")
+                if use_ag {
+                    out.push("    mc_ag_free();")
+                }
                 out.push("    return _out;")
             }
+            MType::TF32 => {
+                if use_ag {
+                    out.push("    McAgFloat _ag = " + call + ";")
+                    out.push("    float _res = _ag.val;")
+                    out.push("    mc_ag_free();")
+                    out.push("    return _res;")
+                } else {
+                    out.push("    return " + call + ";")
+                }
+            }
             MType::TTensor(_) => {
-                out.push("    McTensor _t = " + call + ";")
+                if use_ag {
+                    out.push("    McAgTensor _ag = " + call + ";")
+                    out.push("    McTensor _t = _ag.t;")
+                } else {
+                    out.push("    McTensor _t = " + call + ";")
+                }
                 out.push("    MoraTensor _r = {0};")
                 out.push("    _r.rank = _t.rank;")
                 out.push("    _r.len = _t.len;")
                 out.push("    for (size_t _i = 0; _i < 8u; _i++) _r.dims[_i] = _t.dims[_i];")
                 out.push("    if (_t.len > 0) { _r.data = (float *)malloc(_t.len * sizeof(float)); if (!_r.data) return _r; memcpy(_r.data, _t.data, _t.len * sizeof(float)); }")
+                if use_ag {
+                    out.push("    mc_ag_free();")
+                }
                 out.push("    return _r;")
             }
             MType::TUncheckedTensor(_, _) => {
-                out.push("    McTensor _t = " + call + ";")
+                if use_ag {
+                    out.push("    McAgTensor _ag = " + call + ";")
+                    out.push("    McTensor _t = _ag.t;")
+                } else {
+                    out.push("    McTensor _t = " + call + ";")
+                }
                 out.push("    MoraTensor _r = {0};")
                 out.push("    _r.rank = _t.rank;")
                 out.push("    _r.len = _t.len;")
                 out.push("    for (size_t _i = 0; _i < 8u; _i++) _r.dims[_i] = _t.dims[_i];")
                 out.push("    if (_t.len > 0) { _r.data = (float *)malloc(_t.len * sizeof(float)); if (!_r.data) return _r; memcpy(_r.data, _t.data, _t.len * sizeof(float)); }")
+                if use_ag {
+                    out.push("    mc_ag_free();")
+                }
                 out.push("    return _r;")
             }
-            _ => out.push("    return " + call + ";")
+            _ => {
+                if use_ag {
+                    out.push("    " + cg_export_ret_c(sig.ret_ty) + " _res = " + call + ";")
+                    out.push("    mc_ag_free();")
+                    out.push("    return _res;")
+                } else {
+                    out.push("    return " + call + ";")
+                }
+            }
         }
         out.push("}")
         out.push("")
@@ -5083,9 +5146,6 @@ fn emit_c99_tests(checked: CheckedProgram, test_indices: list[i64]) -> Result[st
 }
 
 fn emit_c_header(checked: CheckedProgram) -> str {
-    let empty_t: list[i64] = []
-    let feat = cg_scan_features(checked.prog, empty_t)
-    let use_ag = feat.uses_autograd
     let empty_p: list[str] = []
     let empty_pt: list[MType] = []
     let empty_s: map[str, bool] = {}
@@ -5124,18 +5184,18 @@ fn emit_c_header(checked: CheckedProgram) -> str {
             continue
         }
         let sig = checked.fns.get(fkey, FnSigInfo { name: fkey, has_self: false, mut_self: false, param_names: empty_p, param_types: empty_pt, ret_ty: MType::TVoid, sig_syms: empty_s, is_extern: false })
-        if !cg_export_sig_ok(sig, use_ag) {
+        if !cg_export_sig_ok(sig) {
             continue
         }
         var ps: list[str] = []
         for i in 0..sig.param_names.len() {
-            ps.push(cg_c_type(sig.param_types[i], use_ag) + " p_" + str(i))
+            ps.push(cg_export_header_param_c(sig.param_types[i]) + " p_" + str(i))
         }
         var p_list = "void"
         if ps.len() > 0 {
             p_list = str.join(ps, ", ")
         }
-        out.push(cg_export_ret_c(sig.ret_ty, use_ag) + " mora_" + fkey + "(" + p_list + ");")
+        out.push(cg_export_ret_c(sig.ret_ty) + " mora_" + fkey + "(" + p_list + ");")
     }
     out.push("")
     out.push("#ifdef __cplusplus")
