@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Minimal C-ABI surface used by the Android host spike.
+// Exported symbol names are mora_<fn> under `mora build --shared`.
+
+fn abi_add(a: i64, b: i64) -> i64 {
+    return a + b
+}
+
+// Cooperative cancellation unit: the host calls small chunks and can stop
+// between them. Keeping the call bounded is part of the ABI contract.
+fn abi_checksum_chunk(start: i64, end: i64) -> i64 {
+    var sum = 0
+    var i = start
+    while i < end {
+        sum = sum + (i * 31 + 7) % 1009
+        i = i + 1
+    }
+    return sum
+}

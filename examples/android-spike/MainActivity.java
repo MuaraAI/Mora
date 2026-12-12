@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+package ai.muara.spike;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.util.Log;
+import android.widget.TextView;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Host-lifecycle spike: the ABI is called in bounded chunks on a worker
+ * thread, and results are dropped after dispose.
+ */
+public final class MainActivity extends Activity {
+    private static final String TAG = "MoraSpike";
+    private static final int CHUNKS = 400;
+    private static final long CHUNK_SIZE = 1_000_000L;
+
+    static {
+        System.loadLibrary("mora_spike");
+    }
+
+    private static native long nativeAdd(long a, long b);
+
+    private static native long nativeChecksumChunk(long start, long end);
+
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private volatile boolean disposed;
+    private TextView label;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        label = new TextView(this);
+        label.setText("Mora spike ready");
+        setContentView(label);
+        Log.i(TAG, "create");
+        worker.execute(this::runWork);
+    }
+
+    private void runWork() {
+        long total = 0;
+        for (int chunk = 0; chunk < CHUNKS; chunk++) {
+            if (disposed) {
+                Log.i(TAG, "cancelled_after_dispose chunk=" + chunk);
+                return;
+            }
+            long start = chunk * CHUNK_SIZE;
+            total += nativeChecksumChunk(start, start + CHUNK_SIZE);
+        }
+        long added = nativeAdd(19, 23);
+        Log.i(TAG, "result=" + total + " add=" + added);
+        if (disposed) {
+            Log.i(TAG, "dropped_update_after_dispose");
+            return;
+        }
+        final long finalTotal = total;
+        final long finalAdded = added;
+        runOnUiThread(() -> {
+            if (disposed) {
+                Log.i(TAG, "dropped_update_after_dispose");
+                return;
+            }
+            label.setText("add=" + finalAdded + " sum=" + finalTotal);
+            Log.i(TAG, "ui_updated");
+        });
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        Log.i(TAG, "pause");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Log.i(TAG, "resume");
+    }
+
+    @Override
+    protected void onDestroy() {
+        disposed = true;
+        worker.shutdownNow();
+        super.onDestroy();
+        Log.i(TAG, "destroy");
+    }
+}
