@@ -1,0 +1,24 @@
+import "../src/scroll.mr"
+
+test "clamp and drag bounds" {
+    assert_eq(scroll_clamp(-10, 1000, 400), 0)
+    assert_eq(scroll_clamp(700, 1000, 400), 600)
+    assert_eq(scroll_clamp(120, 1000, 400), 120)
+    assert_eq(scroll_clamp(50, 300, 400), 0)
+    assert_eq(scroll_drag(100, 40, 1000, 400), 60)
+    assert_eq(scroll_drag(100, -40, 1000, 400), 140)
+    assert_eq(scroll_drag(590, -40, 1000, 400), 600)
+}
+
+test "item positions, visibility, and clipping" {
+    let viewport = AndroidRect { x: 10, y: 20, w: 100, h: 200 }
+    let first = scroll_item_rect(viewport, 0, 50, 0)
+    let third = scroll_item_rect(viewport, 2, 50, 0)
+    assert_eq(first.y, 20)
+    assert_eq(third.y, 120)
+    assert(scroll_item_visible(viewport, first))
+    assert(!scroll_item_visible(viewport, scroll_item_rect(viewport, 4, 50, 0)))
+    let clipped = scroll_clip(AndroidRect { x: 0, y: 10, w: 200, h: 30 }, viewport)
+    assert_eq(clipped.y, 20)
+    assert_eq(clipped.h, 20)
+}

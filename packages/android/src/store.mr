@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Foundation state slots. Frameworks keep route/scroll/focus state here; the
+// host bridge owns the storage.
+extern fn mora_host_slot_get(slot: i64) -> i64
+extern fn mora_host_slot_set(slot: i64, value: i64) -> i64
+
+fn store_get(slot: i64) -> i64 {
+    return mora_host_slot_get(slot)
+}
+
+fn store_set(slot: i64, value: i64) -> bool {
+    return mora_host_slot_set(slot, value) == 1
+}
