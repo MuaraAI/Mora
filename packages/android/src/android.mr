@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Typed Android foundation for .mr apps. The host bridge provides the three
+// externs; apps and frameworks use the typed values below.
+extern fn mora_host_log(message: str) -> i64
+extern fn mora_host_window_size(window: i64) -> i64
+extern fn mora_host_fill(window: i64, r: i64, g: i64, b: i64) -> i64
+
+enum AndroidCommand {
+    InputChanged
+    InitWindow
+    TermWindow
+    WindowResized
+    RedrawNeeded
+    ContentRectChanged
+    GainedFocus
+    LostFocus
+    ConfigChanged
+    LowMemory
+    Start
+    Resume
+    SaveState
+    Pause
+    Stop
+    Destroy
+    Unknown(i64)
+}
+
+schema AndroidWindow {
+    handle: i64
+    width: i64
+    height: i64
+}
+
+enum AndroidInput {
+    Touch(i64, i64, i64)
+    Key(i64, i64)
+    Other(i64)
+}
+
+fn android_command_from_raw(raw: i64) -> AndroidCommand {
+    return match raw {
+        0 => AndroidCommand::InputChanged
+        1 => AndroidCommand::InitWindow
+        2 => AndroidCommand::TermWindow
+        3 => AndroidCommand::WindowResized
+        4 => AndroidCommand::RedrawNeeded
+        5 => AndroidCommand::ContentRectChanged
+        6 => AndroidCommand::GainedFocus
+        7 => AndroidCommand::LostFocus
+        8 => AndroidCommand::ConfigChanged
+        9 => AndroidCommand::LowMemory
+        10 => AndroidCommand::Start
+        11 => AndroidCommand::Resume
+        12 => AndroidCommand::SaveState
+        13 => AndroidCommand::Pause
+        14 => AndroidCommand::Stop
+        15 => AndroidCommand::Destroy
+        _ => AndroidCommand::Unknown(raw)
+    }
+}
+
+fn android_command_name(cmd: AndroidCommand) -> str {
+    return match cmd {
+        AndroidCommand::InputChanged => "input_changed"
+        AndroidCommand::InitWindow => "init_window"
+        AndroidCommand::TermWindow => "term_window"
+        AndroidCommand::WindowResized => "window_resized"
+        AndroidCommand::RedrawNeeded => "redraw"
+        AndroidCommand::ContentRectChanged => "content_rect"
+        AndroidCommand::GainedFocus => "focus_gained"
+        AndroidCommand::LostFocus => "focus_lost"
+        AndroidCommand::ConfigChanged => "config_changed"
+        AndroidCommand::LowMemory => "low_memory"
+        AndroidCommand::Start => "start"
+        AndroidCommand::Resume => "resume"
+        AndroidCommand::SaveState => "save_state"
+        AndroidCommand::Pause => "pause"
+        AndroidCommand::Stop => "stop"
+        AndroidCommand::Destroy => "destroy"
+        AndroidCommand::Unknown(raw) => "unknown:" + str(raw)
+    }
+}
+
+fn android_window(handle: i64) -> AndroidWindow {
+    let size = mora_host_window_size(handle)
+    return AndroidWindow { handle: handle, width: size >> 32, height: size & 4294967295 }
+}
+
+fn android_fill(window: AndroidWindow, r: i64, g: i64, b: i64) -> bool {
+    return mora_host_fill(window.handle, r, g, b) == 1
+}
+
+fn android_log(message: str) {
+    let _ = mora_host_log(message)
+}
+
+// kind: 1 = key, 2 = touch (android/input.h). `x`/`y` are window pixels.
+fn android_input_from_raw(kind: i64, action: i64, x: i64, y: i64, code: i64) -> AndroidInput {
+    if kind == 2 {
+        return AndroidInput::Touch(action, x, y)
+    }
+    if kind == 1 {
+        return AndroidInput::Key(action, code)
+    }
+    return AndroidInput::Other(kind)
+}

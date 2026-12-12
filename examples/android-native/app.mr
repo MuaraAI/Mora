@@ -1,26 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
-// Android entry point written in .mr: no Java or Kotlin app code.
-extern fn mora_host_log(message: str) -> i64
-extern fn mora_host_window_size(window: i64) -> i64
-extern fn mora_host_fill(window: i64, r: i64, g: i64, b: i64) -> i64
+// Android entry point written in .mr. Uses the typed foundation package; no
+// Java or Kotlin app code.
+import "../../packages/android/src/android.mr"
 
 fn android_start() {
-    mora_host_log("mora-android start")
+    android_log("mora-android start")
 }
 
-// cmd 10 = APP_CMD_INIT_WINDOW; a non-zero window is a valid surface.
 fn android_command(cmd: i64, window: i64) {
-    mora_host_log("mora-android cmd=" + str(cmd))
+    let kind = android_command_from_raw(cmd)
+    android_log("mora-android cmd=" + str(cmd) + " name=" + android_command_name(kind))
     if window != 0 {
-        let size = mora_host_window_size(window)
-        let width = size >> 32
-        let height = size & 4294967295
-        let filled = mora_host_fill(window, 16, 64, 160)
-        mora_host_log("mora-android window=" + str(width) + "x" + str(height) + " filled=" + str(filled))
+        let win = android_window(window)
+        if android_fill(win, 16, 64, 160) {
+            android_log("mora-android window=" + str(win.width) + "x" + str(win.height) + " filled=1")
+        }
     }
 }
 
 fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64) {
-    mora_host_log("mora-android input kind=" + str(kind) + " action=" + str(action) + " x=" + str(x) + " y=" + str(y) + " code=" + str(code))
+    match android_input_from_raw(kind, action, x, y, code) {
+        AndroidInput::Touch(touch_action, px, py) => {
+            android_log("mora-android input kind=2 action=" + str(touch_action) + " x=" + str(px) + " y=" + str(py) + " code=0")
+        }
+        AndroidInput::Key(key_action, key_code) => {
+            android_log("mora-android input kind=1 action=" + str(key_action) + " x=0 y=0 code=" + str(key_code))
+        }
+        AndroidInput::Other(other_kind) => {
+            android_log("mora-android input kind=" + str(other_kind))
+        }
+    }
 }

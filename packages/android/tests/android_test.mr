@@ -1,0 +1,38 @@
+import "../src/android.mr"
+
+test "command mapping covers lifecycle and unknown values" {
+    assert_eq(android_command_name(android_command_from_raw(1)), "init_window")
+    assert_eq(android_command_name(android_command_from_raw(10)), "start")
+    assert_eq(android_command_name(android_command_from_raw(13)), "pause")
+    assert_eq(android_command_name(android_command_from_raw(99)), "unknown:99")
+}
+
+test "input mapping keeps touch and key payloads" {
+    match android_input_from_raw(2, 0, 300, 600, 0) {
+        AndroidInput::Touch(action, x, y) => {
+            assert_eq(action, 0)
+            assert_eq(x, 300)
+            assert_eq(y, 600)
+        }
+        _ => {
+            assert(false)
+        }
+    }
+    match android_input_from_raw(1, 1, 0, 0, 4) {
+        AndroidInput::Key(action, code) => {
+            assert_eq(action, 1)
+            assert_eq(code, 4)
+        }
+        _ => {
+            assert(false)
+        }
+    }
+    match android_input_from_raw(3, 0, 0, 0, 0) {
+        AndroidInput::Other(kind) => {
+            assert_eq(kind, 3)
+        }
+        _ => {
+            assert(false)
+        }
+    }
+}
