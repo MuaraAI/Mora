@@ -56,6 +56,10 @@ examples/android-spike/run.sh
 - `morac` now emits the same C ABI as the Rust path: exported wrappers are
   named `mora_<fn>`, non-ABI functions stay skipped, and `--emit-header`
   writes the matching prototypes plus `MoraTensor`/`mora_free_*` helpers.
+  Autograd-enabled programs are included: `f32`/tensor boundaries convert
+  through `mc_ag_float`/`mc_ag_wrap` and the tape is freed after each call.
+- arm64 APK build (`SPIKE_ABI=arm64`) is signed and ships `arm64-v8a` with
+  the same exports; running it needs an arm64 device or host.
 - Emulator run (API 34, google_apis x86_64, NDK 27.0.12077973, build-tools
   34.0.0, emulator 37.3.10), **morac-built library**: **PASS**.
   - Scenario 1: `create chunks=4000 cancel_after_ms=1000` -> `resume` ->
@@ -65,6 +69,9 @@ examples/android-spike/run.sh
     `result=201599995772 add=42` -> `ui_updated`.
   - `run.sh` prints
     `PASS: ABI calls, dispose cancellation, and normal completion verified`.
+- Follow-up: exported calls still allocate from morac's global `g_mc_arena`
+  without a per-call reset (the Rust path uses a per-call arena pool). A
+  long-lived app needs that reset before the memory claim is final.
 
 ## Lifecycle contract for the future SDK
 
