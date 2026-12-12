@@ -2,11 +2,25 @@
 // Copyright 2026 MuaraAI
 // Android entry point written in .mr: no Java or Kotlin app code.
 extern fn mora_host_log(message: str) -> i64
+extern fn mora_host_window_size(window: i64) -> i64
+extern fn mora_host_fill(window: i64, r: i64, g: i64, b: i64) -> i64
 
 fn android_start() {
     mora_host_log("mora-android start")
 }
 
-fn android_command(cmd: i64) {
+// cmd 10 = APP_CMD_INIT_WINDOW; a non-zero window is a valid surface.
+fn android_command(cmd: i64, window: i64) {
     mora_host_log("mora-android cmd=" + str(cmd))
+    if window != 0 {
+        let size = mora_host_window_size(window)
+        let width = size >> 32
+        let height = size & 4294967295
+        let filled = mora_host_fill(window, 16, 64, 160)
+        mora_host_log("mora-android window=" + str(width) + "x" + str(height) + " filled=" + str(filled))
+    }
+}
+
+fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64) {
+    mora_host_log("mora-android input kind=" + str(kind) + " action=" + str(action) + " x=" + str(x) + " y=" + str(y) + " code=" + str(code))
 }

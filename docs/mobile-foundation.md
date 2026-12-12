@@ -25,14 +25,18 @@ Android OS
   state. The compiler stays free of app-framework concepts.
 
 Current proof: `examples/android-native/` runs on a physical RMX2195
-(Android 11, arm64) and logs `.mr` output plus lifecycle commands.
+(Android 11, arm64), fills the NativeActivity surface from `.mr`, forwards
+touch events, and logs `.mr` output plus lifecycle commands.
 
 ### Foundation surface (phases)
 
 1. **Entry + lifecycle** — proven: `mora_android_start`, command forwarding,
    `hasCode=false` APK.
-2. **Window, surface, input** — C bridge exposes `ANativeWindow`, buffer
-   geometry, touch/key events; `.mr` package wraps them with typed values.
+2. **Window, surface, input** — proven basics: the bridge exposes
+   `ANativeWindow` size/fill and forwards touch/key events to `.mr`
+   (`window=720x1600 filled=1`, `input kind=2 action=0 x=300 y=600` on a
+   physical RMX2195). A typed `.mr` wrapper and a canvas/framework package
+   remain to be built.
 3. **Platform services** — logging, assets, permission check/request,
    clipboard, storage paths; all through host externs, never Java in the app.
 4. **Framework example** — a small `.mr` UI package (canvas + text + buttons)

@@ -17,9 +17,14 @@ Expected log:
 ```text
 MoraNative: mora-android start
 MoraNative: mora-android cmd=10
+MoraNative: mora-android window=720x1600 filled=1
+MoraNative: mora-android input kind=2 action=0 x=300 y=600 code=0
 ...
-PASS: no-Java NativeActivity entry reached .mr code
+PASS: no-Java NativeActivity reached .mr with window and input
 ```
+
+Surface fill and touch forwarding require the screen to be on and unlocked
+(the run script taps the visible activity).
 
 This is the mobile foundation direction: Android owns `NativeActivity`, the
 bridge owns platform plumbing, and frameworks (UI, input, canvas) belong in

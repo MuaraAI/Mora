@@ -27,12 +27,21 @@ adb="$sdk/platform-tools/adb"
 "$adb" shell am start -W -n "$activity" >/dev/null
 for _ in $(seq 1 20); do
   "$adb" logcat -d -s MoraNative:I > "$log"
-  grep -q "mora-android start" "$log" && break
+  grep -q "window=" "$log" && break
+  sleep 0.5
+done
+grep -q "mora-android start" "$log" || fail "mr entry did not log"
+grep -q "mora-android cmd=" "$log" || fail "native_app_glue command was not forwarded"
+grep -q "window=[0-9]*x[0-9]* filled=1" "$log" || fail "surface was not acquired/filled"
+
+"$adb" shell input tap 300 600
+for _ in $(seq 1 20); do
+  "$adb" logcat -d -s MoraNative:I > "$log"
+  grep -q "input kind=2" "$log" && break
   sleep 0.5
 done
 cat "$log"
-grep -q "mora-android start" "$log" || fail "mr entry did not log"
-grep -q "mora-android cmd=" "$log" || fail "native_app_glue command was not forwarded"
+grep -q "input kind=2" "$log" || fail "touch input was not forwarded"
 
 "$adb" shell am force-stop "$pkg"
-echo "PASS: no-Java NativeActivity entry reached .mr code"
+echo "PASS: no-Java NativeActivity reached .mr with window and input"
