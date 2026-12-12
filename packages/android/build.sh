@@ -35,6 +35,32 @@ for tool in aapt2 zipalign apksigner; do
 done
 command -v python3 >/dev/null || fail 'python3 not found'
 
+ime="$(python3 - "$manifest" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+android = '{http://schemas.android.com/apk/res/android}'
+root = ET.parse(sys.argv[1]).getroot()
+activity = 'ai.muara.mora.android.MoraImeActivity'
+package = root.get('package', '')
+
+def activity_name(node):
+    name = node.get(android + 'name', '')
+    if name.startswith('.'):
+        return package + name
+    return name if '.' in name else f'{package}.{name}'
+
+for app in root.findall('application'):
+    if any(activity_name(node) == activity for node in app.findall('activity')):
+        if app.get(android + 'hasCode') == 'false':
+            sys.exit(f'error: {activity} requires android:hasCode="true"')
+        print('yes')
+        break
+else:
+    print('no')
+PY
+)"
+
 abi="${ANDROID_ABI:-arm64}"
 case "$abi" in
     arm64) target="aarch64-linux-android"; apk_abi="arm64-v8a" ;;
@@ -53,20 +79,34 @@ library="$work/libmora_native.so"
 
 ANDROID_NDK_HOME="$ndk" ANDROID_API="$min_api" MORA_OPT="${MORA_OPT:--O2}" \
     "$mora" build --shared --target "$target" "$source" -o "$library" \
-    --link "$host/host/bridge.c" --link "$glue/android_native_app_glue.c" \
+    --link "$host/host/bridge.c" --link "$host/host/ime.c" \
+    --link "$glue/android_native_app_glue.c" \
     --link="-I$glue" --link=-landroid --link=-llog --link=-lm \
     --link=-Wl,--no-undefined --link=-Wl,-z,max-page-size=16384 \
     --link=-Wl,-z,common-page-size=16384
 
 "$build_tools/aapt2" link -o "$work/app.apk" -I "$platform" \
     --manifest "$manifest" --min-sdk-version "$min_api" --target-sdk-version "$api"
-python3 - "$work/app.apk" "$library" "$apk_abi" <<'PY'
+if [ "$ime" = yes ]; then
+    command -v javac >/dev/null || fail 'javac is needed for the IME host'
+    [ -x "$build_tools/d8" ] || fail "build tool not found: $build_tools/d8"
+    mkdir "$work/classes"
+    javac --release 11 -classpath "$platform" -d "$work/classes" \
+        "$host/host/java/ai/muara/mora/android/MoraImeActivity.java"
+    "$build_tools/d8" --min-api "$min_api" --lib "$platform" --output "$work" \
+        "$work/classes/ai/muara/mora/android/"*.class
+fi
+python3 - "$work" "$apk_abi" <<'PY'
 import sys
+from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-apk, library, abi = sys.argv[1:]
-with ZipFile(apk, 'a', ZIP_DEFLATED) as archive:
-    archive.write(library, f'lib/{abi}/libmora_native.so')
+work, abi = Path(sys.argv[1]), sys.argv[2]
+with ZipFile(work / 'app.apk', 'a', ZIP_DEFLATED) as archive:
+    archive.write(work / 'libmora_native.so', f'lib/{abi}/libmora_native.so')
+    dex = work / 'classes.dex'
+    if dex.is_file():
+        archive.write(dex, 'classes.dex')
 PY
 
 "$build_tools/zipalign" -f 4 "$work/app.apk" "$work/aligned.apk"

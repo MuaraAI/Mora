@@ -41,6 +41,26 @@ and `android:extractNativeLibs="true"` on the application, and set the launcher
 activity to `android.app.NativeActivity` with `android.app.lib_name` set to
 `mora_native`. See the [example manifest](../../examples/android-native/AndroidManifest.xml).
 
-`tests/host_smoke.sh` builds a separate app from outside the repo. Add
-`--device` with an unlocked Android device attached to launch it and check
-that `.mr` posts a frame.
+### Opt into the Android soft keyboard
+
+Set `android:hasCode="true"` on the application and use the fully qualified
+`ai.muara.mora.android.MoraImeActivity` in place of `android.app.NativeActivity`.
+Keep the same `mora_native` library metadata. The builder packages the shared
+host Activity with `javac` and D8; the application still supplies only `.mr`
+callbacks. Leave the stock manifest unchanged if the app needs a no-DEX APK.
+
+Call `input_show_keyboard(window)` when a field gains focus and
+`input_hide_keyboard(window)` when it loses focus. These queue UI requests;
+their return values do not confirm visibility. Read `input_text()` on
+`AndroidCommand::TextChanged` for the latest UTF-8 snapshot, including live
+composition. Snapshots can coalesce. Use `android_content(window)` on
+`ContentRectChanged` for layout above the keyboard. `android_text` remains
+the raw-key callback outside the IME editor.
+
+The host editor is single-line and accepts up to 255 UTF-8 bytes. Manual
+buffer mutations return `false` while the IME has focus, a show/hide request
+is in flight, or an edit is pending. The latest editor snapshot takes precedence.
+
+`tests/host_smoke.sh` builds both host modes from outside the repo. Add
+`--device` with an unlocked device to run the no-DEX fixture. The IME
+[demo runner](../../examples/android-native/README.md) tests the Gboard path.

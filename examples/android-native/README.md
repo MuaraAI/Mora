@@ -1,10 +1,9 @@
-# No-Java Android app
+# Mora Android IME demo
 
-`app.mr` is the whole app side of this spike. The APK has
-`android:hasCode="false"`, no `classes.dex`, and no Java/Kotlin source.
-Android's `NativeActivity` loads `libmora_native.so`, `native_app_glue`
-forwards the process entry and lifecycle commands, and the bridge calls the
-exported `.mr` functions.
+The app code is `.mr`. The shared `MoraImeActivity` supplies Android's
+`InputConnection` and is the only Java host code in the APK. It still uses
+`NativeActivity` and `native_app_glue` to load `libmora_native.so` and invoke
+the `.mr` callbacks.
 
 The example calls the [shared Android builder](../../packages/android/README.md).
 Its app-specific inputs are `app.mr` and `AndroidManifest.xml`.
@@ -15,28 +14,14 @@ ANDROID_ABI=arm64 ./build.sh   # needs NDK 27 and mora/morac --target
 ./run.sh
 ```
 
-Expected log:
+`run.sh` uses a 720×1600 device with the standard Gboard QWERTY layout and an
+unlocked screen. It checks navigation and fling, opens the keyboard, taps
+two Gboard keys, deletes one, and presses Done. It requires the content
+area to shrink when the keyboard opens and recover when it closes.
 
-```text
-MoraNative: mora-android start
-MoraNative: mora-android cmd=1 name=init_window
-MoraNative: mora-android window=720x1600 canvas=true
-MoraNative: mora-android button_pressed
-MoraNative: mora-android route=1
-MoraNative: mora-android scroll=736 impulse=-88
-MoraNative: mora-android fling=905
-MoraNative: mora-android text cp=72 value=H
-...
-PASS: no-Java app exercised routes, scroll, and text input
-```
-
-The app imports `packages/android/src/widget.mr`: typed lifecycle/window/input,
-a 5x7 bitmap text layer, layout/gesture helpers, label/button/checkbox
-widgets, route navigation, a scrollable list with fling, text input, press
-feedback, and content-rect-aware layout.
-
-Surface fill and touch forwarding require the screen to be on and unlocked
-(the run script taps the visible activity).
+On the RMX2195, the content height changed from 1529 px to 989 px and back.
+IME text reaches the app as UTF-8; the example's 5×7 font only draws its
+limited set of glyphs.
 
 This is the mobile foundation direction: Android owns `NativeActivity`, the
 bridge owns platform plumbing, and frameworks (UI, input, canvas) belong in

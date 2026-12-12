@@ -17,8 +17,9 @@ Android OS
         .mr library (app.mr)
 ```
 
-- `android:hasCode="false"` and no `classes.dex`; the APK carries only the
-  manifest, resources, and the native library.
+- The stock `NativeActivity` mode has `android:hasCode="false"` and no DEX.
+  Apps that opt into the shared `MoraImeActivity` get just the host editor
+  in `classes.dex`. Their own source is still `.mr`.
 - [`packages/android/host/bridge.c`](../packages/android/host/bridge.c) owns
   process entry, lifecycle commands, window/surface, input events, and logging.
   The [shared APK builder](../packages/android/README.md) links it for `.mr`
@@ -44,10 +45,9 @@ touch events, and logs `.mr` output plus lifecycle commands.
    plus route state (`navigation.mr`), scroll math (`scroll.mr`), key/text
    input (`input.mr`), and foundation slots (`store.mr`) are in
    `packages/android`. Press feedback, fling impulses, and content-rect-aware
-   layout (window 1600 vs content 1529 including system bars) are wired. A
-   richer framework (timed animation, layout constraints) remains to be
-   built, and a NativeActivity soft keyboard still needs an input connection
-   before IME resize can be claimed.
+   layout are wired. The IME host delivers UTF-8 snapshots as `TextChanged`.
+   On the RMX2195, Gboard reduced the reported content height from 1529 to 989
+   pixels; Done restored it to 1529.
 3. **Platform services** — logging, assets, permission check/request,
    clipboard, storage paths; all through host externs, never Java in the app.
 4. **Framework example** — a small `.mr` UI package (canvas + text + buttons)
@@ -57,8 +57,8 @@ touch events, and logs `.mr` output plus lifecycle commands.
 
 - `--target aarch64-linux-android` / `x86_64-linux-android` selects the NDK
   clang wrapper; the library is a normal C ABI `.so`.
-- `NativeActivity` is the only Android entry that avoids app Java/Kotlin. It
-  is an OS-provided class, not app code.
+- Both the stock and IME hosts keep Android code out of the `.mr` application.
+  The IME Activity supplies Android's `InputConnection` on the UI thread.
 - `native_app_glue` is compiled into the same `.so`; no Gradle, no AndroidX.
 
 ## Web foundation (later)
