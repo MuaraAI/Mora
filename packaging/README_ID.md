@@ -62,7 +62,7 @@ Untuk mode atau flag di luar preview, pakai perintah `mora` yang sudah ada:
 - [`build-pacman-pkg.sh`](build-pacman-pkg.sh): Membangun `mora-<ver>-1-<x86_64|aarch64>.pkg.tar.zst` berisi `.PKGINFO`, `usr/bin/mora`, dan lisensi Apache-2.0 terkompresi `zstd`.
 - [`arch/PKGBUILD`](arch/PKGBUILD) & [`arch/.SRCINFO`](arch/.SRCINFO): Paket AUR `mora-bin` (`PKGBUILD` & `.SRCINFO` terverifikasi `makepkg`; `updpkgsums` memperbarui hash dari GitHub Releases).
 - [`windows/mora.iss`](windows/mora.iss): Skrip Inno Setup 6 yang menghasilkan `mora-<ver>-setup-x86_64.exe` (`PrivilegesRequired=lowest`, tambah/hapus bersih di `HKCU\Environment\Path`).
-- [`homebrew/mora.rb`](homebrew/mora.rb): Formula Homebrew resmi yang sudah terbit di [`MuaraAI/homebrew-tap`](https://github.com/MuaraAI/homebrew-tap) (`brew install muaraai/tap/mora`).
+- [`homebrew/mora.rb`](homebrew/mora.rb): Formula Homebrew resmi yang sudah terbit di [`MuaraAI/homebrew-tap`](https://github.com/MuaraAI/homebrew-tap) (`brew install muaraai/tap/mora`). Di Linux x86_64 formula memasang `morac` dan penanda `mora-native-default` kalau rilis menyertakannya, jadi Homebrew ikut default yang dipromosikan.
 
 ---
 
