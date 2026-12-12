@@ -132,6 +132,9 @@ pub enum Command {
         /// Compile to WebAssembly (via emcc / clang wasm32-wasi / MORA_WASM_CC, or C99 with --emit-c)
         #[arg(long)]
         wasm: bool,
+        /// Cross-compile a shared library for an Android ABI (aarch64-linux-android or x86_64-linux-android) via the NDK
+        #[arg(long, conflicts_with_all = ["wasm", "emit_c", "staticlib", "hybrid"])]
+        target: Option<String>,
         /// Build a Windows GUI subsystem executable (-mwindows / /SUBSYSTEM:WINDOWS, no console window)
         #[arg(long)]
         gui: bool,
@@ -865,6 +868,7 @@ fn execute_clap_cli() -> ExitCode {
             no_cache,
             direct_x64,
             wasm,
+            target,
             gui,
             timings,
             emit_header,
@@ -878,6 +882,10 @@ fn execute_clap_cli() -> ExitCode {
                 Err(code) => return code,
             };
             let filename = file.to_string_lossy().into_owned();
+            if target.is_some() && !shared {
+                eprintln!("error: --target requires --shared (Android builds are JNI libraries)");
+                return ExitCode::from(2);
+            }
             let resolved_gpu = match (gpu, &emit_gpu) {
                 (Some(g), _) => g,
                 (None, Some(path)) => GpuTarget::from_output_path(path),
@@ -951,6 +959,7 @@ fn execute_clap_cli() -> ExitCode {
                     output: &output,
                     emit_c,
                     shared,
+                    target: &target,
                     staticlib,
                     links: &link,
                 };
@@ -1059,6 +1068,7 @@ fn execute_clap_cli() -> ExitCode {
                         let opts = NativeBuildOptions {
                             emit_c_only: emit_c,
                             shared,
+                            target: target.clone(),
                             staticlib,
                             portable,
                             fast,

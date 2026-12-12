@@ -19,11 +19,11 @@ status lives in `docs/morac-support-matrix.md`.
 | marker with an unknown value | Exit 2 naming the marker file |
 
 Dispatch covers `mora build --native`, `--emit-c`, `--shared`,
-`--staticlib`, and `--link`. In `morac` mode these flags are rejected with
-exit 2 instead of being ignored: `--freestanding`, `--portable`, `--fast`,
-`--lto`, `--pure`, `--no-cache`, `--x64`, `--gui`, `--timings`,
-`--emit-header`, `--gpu`. A `mora.toml` with `[native]` links is also
-rejected, because morac does not read it; pass `--link` explicitly.
+`--staticlib`, `--link`, and `--target`. In `morac` mode the following flags
+are rejected with exit 2 instead of being ignored: `--freestanding`,
+`--portable`, `--fast`, `--lto`, `--pure`, `--no-cache`, `--x64`, `--gui`,
+`--timings`, `--emit-header`, `--gpu`.
+A `mora.toml` with `[native]` links is also rejected, because morac does not read it; pass `--link` explicitly.
 
 There is no silent fallback. A missing binary or a rejected flag fails the
 build:

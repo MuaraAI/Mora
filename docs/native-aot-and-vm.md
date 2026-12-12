@@ -150,6 +150,20 @@ Compile [`examples/native_kernel.mr`](../examples/native_kernel.mr) into a C sha
 mora build examples/native_kernel.mr -o ./libkernel.so --shared --emit-header ./kernel.h
 ```
 
+Cross-compile for Android through the NDK without a `MORA_CC` wrapper:
+
+```bash
+ANDROID_NDK_HOME=$HOME/.android-sdk/ndk/27.0.12077973 ANDROID_API=34 \
+  mora build examples/native_kernel.mr -o ./libmora_abi.so --shared \
+  --target aarch64-linux-android
+```
+
+Supported targets are `aarch64-linux-android` and `x86_64-linux-android`;
+`--target` requires `--shared`. The NDK is resolved from `ANDROID_NDK_HOME` /
+`ANDROID_NDK_ROOT`, then `$ANDROID_SDK_ROOT/ndk`, then
+`$HOME/.android-sdk/ndk`; `ANDROID_API` selects the clang wrapper (default
+`34`). `morac build` accepts the same `--target` flag.
+
 Generated shared libraries export:
 - User non-`main` functions prefixed as `mora_<fn_name>(...)`
 - C runtime tensor helpers `mora_tensor_view(float *data, size_t rank, const int64_t *dims)` and `mora_free_tensor(MoraTensor t)`

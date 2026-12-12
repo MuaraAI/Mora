@@ -38,10 +38,51 @@ fn resolve_c_compiler() -> str {
     return env.get_or("MORA_CC", env.get_or("CC", def_cc))
 }
 
-fn invoke_cc_binary_ext(c_src: str, out_bin: str, default_opt: str, extra_links: list[str], shared: bool, staticlib: bool) -> Result[str, str] {
+fn resolve_android_cc(target: str) -> Result[str, str] {
+    var arch = ""
+    if target == "aarch64-linux-android" {
+        arch = "aarch64"
+    } else if target == "x86_64-linux-android" {
+        arch = "x86_64"
+    } else {
+        return Err("unsupported --target '" + target + "' (supported: aarch64-linux-android, x86_64-linux-android)")
+    }
+    let api = env.get_or("ANDROID_API", "34")
+    let ndk = env.get_or("ANDROID_NDK_HOME", env.get_or("ANDROID_NDK_ROOT", ""))
+    if ndk == "" {
+        return Err("--target needs ANDROID_NDK_HOME or ANDROID_NDK_ROOT")
+    }
+    let prebuilt = mf_path_join_norm(ndk, "toolchains/llvm/prebuilt")
+    var host = ""
+    for h in ["linux-x86_64", "darwin-x86_64", "darwin-arm64", "windows-x86_64"] {
+        if fs.exists(mf_path_join_norm(prebuilt, h + "/bin")) {
+            host = h
+        }
+    }
+    if host == "" {
+        return Err("Android NDK prebuilt toolchain not found under " + prebuilt)
+    }
+    let clang = mf_path_join_norm(prebuilt, host + "/bin/" + arch + "-linux-android" + api + "-clang")
+    if !fs.exists(clang) {
+        return Err("Android clang not found at " + clang + " (check ANDROID_NDK_HOME and ANDROID_API)")
+    }
+    return Ok(clang)
+}
+
+fn invoke_cc_binary_ext(c_src: str, out_bin: str, default_opt: str, extra_links: list[str], shared: bool, staticlib: bool, target: str) -> Result[str, str] {
     let c_tmp = out_bin + ".morac.c"
     fs.write(c_tmp, c_src)
-    let cc = resolve_c_compiler()
+    var cc = resolve_c_compiler()
+    if target != "" {
+        match resolve_android_cc(target) {
+            Ok(c) => {
+                cc = c
+            }
+            Err(msg) => {
+                return Err(msg)
+            }
+        }
+    }
     let opt = env.get_or("MORA_OPT", default_opt)
     if is_msvc_cc(cc) {
         var msvc_opt = "/O2"
@@ -140,7 +181,7 @@ fn invoke_cc_binary_ext(c_src: str, out_bin: str, default_opt: str, extra_links:
 
 fn invoke_cc_binary_opt(c_src: str, out_bin: str, default_opt: str) -> Result[str, str] {
     let empty_links: list[str] = []
-    return invoke_cc_binary_ext(c_src, out_bin, default_opt, empty_links, false, false)
+    return invoke_cc_binary_ext(c_src, out_bin, default_opt, empty_links, false, false, "")
 }
 
 fn invoke_cc_binary(c_src: str, out_bin: str) -> Result[str, str] {
@@ -529,7 +570,7 @@ fn print_usage() {
     print("  morac test [paths...] [--filter substr]")
     print("  morac fmt <file.mr...> [--check] [--stdout]")
     print("  morac emit-c [file.mr] -o <out.c>")
-    print("  morac build [file.mr] -o <out_bin> [--link item] [--shared] [--staticlib] [--emit-header <out.h>]")
+    print("  morac build [file.mr] -o <out_bin> [--link item] [--shared] [--staticlib] [--emit-header <out.h>] [--target <android-triple>]")
     print("  morac doctor")
     print("  morac version")
 }
@@ -635,6 +676,7 @@ fn run_cli(args: list[str]) -> i64 {
         var shared = false
         var staticlib = false
         var header_out = ""
+        var target = ""
         var links: list[str] = []
         var i = 1
         while i < args.len() {
@@ -666,6 +708,13 @@ fn run_cli(args: list[str]) -> i64 {
                 }
                 header_out = args[i + 1]
                 i = i + 2
+            } else if a == "--target" {
+                if i + 1 >= args.len() {
+                    io.eprint("error: morac build expects target after --target")
+                    return 1
+                }
+                target = args[i + 1]
+                i = i + 2
             } else if str.starts_with(a, "-") {
                 io.eprint("error: unknown flag for morac build: " + a)
                 return 1
@@ -680,6 +729,10 @@ fn run_cli(args: list[str]) -> i64 {
         }
         if header_out != "" && !shared && !staticlib {
             io.eprint("error: morac build --emit-header requires --shared or --staticlib")
+            return 1
+        }
+        if target != "" && !shared {
+            io.eprint("error: morac build --target requires --shared")
             return 1
         }
         let in_path = match mf_resolve_entry_file(maybe_f) {
@@ -707,7 +760,7 @@ fn run_cli(args: list[str]) -> i64 {
             }
             fs.write(header_out, header)
         }
-        match invoke_cc_binary_ext(c_src, out_bin, "-O2", links, shared, staticlib) {
+        match invoke_cc_binary_ext(c_src, out_bin, "-O2", links, shared, staticlib, target) {
             Err(msg) => {
                 io.eprint("error: " + msg)
                 return 1
