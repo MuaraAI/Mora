@@ -18,3 +18,25 @@ fn abi_checksum_chunk(start: i64, end: i64) -> i64 {
     }
     return sum
 }
+
+// ABI v1: status-coded bounded work. Non-negative results are data; negative
+// results are status codes (-2 timeout, -3 invalid argument). The deadline is
+// an absolute millisecond timestamp on the same clock the host uses.
+fn abi_work_slice(start: i64, count: i64, deadline_ms: i64) -> i64 {
+    if count < 0 {
+        return -3
+    }
+    var sum = 0
+    var i = 0
+    while i < count {
+        if i % 4096 == 0 {
+            if time.now_ms() > deadline_ms {
+                return -2
+            }
+        }
+        let value = start + i
+        sum = sum + (value * 31 + 7) % 1009
+        i = i + 1
+    }
+    return sum
+}

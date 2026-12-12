@@ -543,6 +543,25 @@ fn make_vec() -> f32[3] {
     return ones(3)
 }
 
+fn work_slice(start: i64, count: i64, deadline_ms: i64) -> i64 {
+    if count < 0 {
+        return -3
+    }
+    var sum = 0
+    var i = 0
+    while i < count {
+        if i % 4096 == 0 {
+            if time.now_ms() > deadline_ms {
+                return -2
+            }
+        }
+        let value = start + i
+        sum = sum + (value * 31 + 7) % 1009
+        i = i + 1
+    }
+    return sum
+}
+
 fn make_list() -> list[i64] {
     return [1, 2, 3]
 }
@@ -581,6 +600,10 @@ fn make_list() -> list[i64] {
         "header must declare the autograd tensor export: {header_text}"
     );
     assert!(
+        header_text.contains("int64_t mora_work_slice(int64_t p_0, int64_t p_1, int64_t p_2);"),
+        "header must declare the deadline export: {header_text}"
+    );
+    assert!(
         !header_text.contains("mora_make_list"),
         "list returns are not C ABI and must be skipped: {header_text}"
     );
@@ -600,6 +623,10 @@ int main(void) {
         && strcmp(s, "halo-morac") == 0
         && y.rank == 1 && y.len == 3
         && y.data[0] == 2.0f && y.data[1] == 2.0f && y.data[2] == 2.0f;
+    int deadline_ok = mora_work_slice(0, 1000000, -1) == -2
+        && mora_work_slice(0, -1, 9223372036854775807LL) == -3
+        && mora_work_slice(0, 1000000, 9223372036854775807LL) == 503995607;
+    ok = ok && deadline_ok;
     double scaled = (double)y.data[0];
     mora_free_str(s);
     mora_free_tensor(v);

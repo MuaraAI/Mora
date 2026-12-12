@@ -8,6 +8,7 @@
 
 extern int64_t mora_abi_add(int64_t a, int64_t b);
 extern int64_t mora_abi_checksum_chunk(int64_t start, int64_t end);
+extern int64_t mora_abi_work_slice(int64_t start, int64_t count, int64_t deadline_ms);
 
 JNIEXPORT jlong JNICALL
 Java_ai_muara_spike_MainActivity_nativeAdd(JNIEnv *env, jobject self, jlong a, jlong b) {
@@ -21,4 +22,11 @@ Java_ai_muara_spike_MainActivity_nativeChecksumChunk(JNIEnv *env, jobject self, 
     (void)env;
     (void)self;
     return (jlong)mora_abi_checksum_chunk((int64_t)start, (int64_t)end);
+}
+
+JNIEXPORT jlong JNICALL
+Java_ai_muara_spike_MainActivity_nativeWorkSlice(JNIEnv *env, jobject self, jlong start, jlong count, jlong deadline_ms) {
+    (void)env;
+    (void)self;
+    return (jlong)mora_abi_work_slice((int64_t)start, (int64_t)count, (int64_t)deadline_ms);
 }

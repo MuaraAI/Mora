@@ -28,6 +28,7 @@ public final class MainActivity extends Activity {
     private static native long nativeAdd(long a, long b);
 
     private static native long nativeChecksumChunk(long start, long end);
+    private static native long nativeWorkSlice(long start, long count, long deadlineMs);
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile boolean disposed;
@@ -40,12 +41,35 @@ public final class MainActivity extends Activity {
         label.setText("Mora spike ready");
         setContentView(label);
         long cancelAfter = getIntent().getLongExtra("cancel_after_ms", 0L);
+        long sliceDeadline = getIntent().getLongExtra("slice_deadline_ms", 0L);
         int chunks = getIntent().getIntExtra("chunks", CHUNKS);
-        Log.i(TAG, "create chunks=" + chunks + " cancel_after_ms=" + cancelAfter);
-        worker.execute(() -> runWork(chunks));
+        Log.i(TAG, "create chunks=" + chunks + " cancel_after_ms=" + cancelAfter
+                + " slice_deadline_ms=" + sliceDeadline);
+        if (sliceDeadline != 0L) {
+            long deadline = System.currentTimeMillis() + sliceDeadline;
+            worker.execute(() -> runSlice(deadline));
+        } else {
+            worker.execute(() -> runWork(chunks));
+        }
         if (cancelAfter > 0L) {
             new Handler(Looper.getMainLooper()).postDelayed(this::finish, cancelAfter);
         }
+    }
+
+    private void runSlice(long deadline) {
+        for (int chunk = 0; chunk < 4000; chunk++) {
+            if (disposed) {
+                Log.i(TAG, "cancelled_after_dispose chunk=" + chunk);
+                return;
+            }
+            long start = chunk * CHUNK_SIZE;
+            long status = nativeWorkSlice(start, CHUNK_SIZE, deadline);
+            if (status < 0) {
+                Log.i(TAG, "status=" + status + " chunk=" + chunk);
+                return;
+            }
+        }
+        Log.i(TAG, "status=0 chunks=4000");
     }
 
     private void runWork(int chunks) {
