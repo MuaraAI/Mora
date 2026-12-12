@@ -163,6 +163,7 @@ jobs:
           & "$stage/s3.exe" test compiler/tests/win_proc_runtime.mr
           & "$stage/s3.exe" test packages/workflow/tests/workflow_test.mr
           & "$stage/s3.exe" test packages/android/tests/android_test.mr
+          & "$stage/s3.exe" test packages/android/tests/font_test.mr
 
       - name: Build slim and full release binaries
         if: github.event_name == 'push'
