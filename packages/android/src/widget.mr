@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
-// Minimal widget layer: a labeled button and a demo screen. Framework authors
-// build on these primitives instead of touching the host bridge.
+// Minimal widget layer over the canvas: label, button, checkbox, demo screen.
 import "./canvas.mr"
 import "./font.mr"
+import "./layout.mr"
 import "./text.mr"
+
+fn widget_button_rect(window: AndroidWindow) -> AndroidRect {
+    return canvas_rect((window.width - 320) / 2, 240, 320, 96)
+}
+
+fn widget_label(window: AndroidWindow, rect: AndroidRect, text: str, scale: i64, color: AndroidColor) -> bool {
+    let y = rect.y + (rect.h - text_height(scale)) / 2
+    return canvas_text(window, color, rect.x, y, text, scale)
+}
 
 fn widget_button(window: AndroidWindow, rect: AndroidRect, label: str, pressed: bool, scale: i64) -> bool {
     let border = canvas_color(240, 240, 240)
@@ -19,6 +28,23 @@ fn widget_button(window: AndroidWindow, rect: AndroidRect, label: str, pressed: 
     return ok
 }
 
+fn widget_checkbox(window: AndroidWindow, rect: AndroidRect, label: str, checked: bool, scale: i64) -> bool {
+    let border = canvas_color(240, 240, 240)
+    let accent = canvas_color(64, 200, 120)
+    let label_color = canvas_color(220, 224, 232)
+    let box_size = 24
+    let box = canvas_rect(rect.x, rect.y + (rect.h - box_size) / 2, box_size, box_size)
+    var ok = canvas_frame(window, box, 3, border)
+    if checked {
+        ok = canvas_fill(window, canvas_rect(box.x + 7, box.y + 7, box_size - 14, box_size - 14), accent) && ok
+    }
+    let label_x = box.x + box_size + 12
+    let label_w = text_width(label, scale)
+    let label_rect = canvas_rect(label_x, rect.y, label_w, rect.h)
+    ok = widget_label(window, label_rect, label, scale, label_color) && ok
+    return ok
+}
+
 fn widget_demo(window: AndroidWindow, pressed: bool) -> bool {
     let background = canvas_color(16, 20, 28)
     let header = canvas_color(32, 48, 96)
@@ -27,19 +53,23 @@ fn widget_demo(window: AndroidWindow, pressed: bool) -> bool {
 
     var ok = canvas_begin(window)
     ok = canvas_clear(window, background) && ok
-    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 72), header) && ok
-    ok = canvas_text(window, title_color, 24, 24, "MORA NATIVE", 3) && ok
 
-    let button_w = 320
-    let button_h = 96
-    let button_x = (window.width - button_w) / 2
-    let button = canvas_rect(button_x, 240, button_w, button_h)
+    let header_rect = canvas_rect(0, 0, window.width, 72)
+    ok = canvas_fill(window, header_rect, header) && ok
+    let title_rect = layout_pad(header_rect, 20, 20, 20, 24)
+    ok = widget_label(window, title_rect, "MORA NATIVE", 3, title_color) && ok
+
+    let button = widget_button_rect(window)
     ok = widget_button(window, button, "PRESS ME", pressed, 3) && ok
 
+    let checkbox_rect = canvas_rect(button.x, button.y + button.h + 36, button.w, 40)
+    ok = widget_checkbox(window, checkbox_rect, "SHOW HINTS", true, 2) && ok
+
+    let bars = canvas_rect(48, button.y + button.h + 120, window.width - 96, 180)
     var bar = 0
     while bar < 6 {
-        let bar_y = 240 + button_h + 120 + bar * 28
-        ok = canvas_fill(window, canvas_rect(48, bar_y, window.width - 96, 12), muted) && ok
+        let row = layout_column(bars, bar, 6, 16)
+        ok = canvas_fill(window, row, muted) && ok
         bar = bar + 1
     }
     ok = canvas_present(window) && ok
