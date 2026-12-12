@@ -1,4 +1,4 @@
-import "../src/android.mr"
+import "../src/types.mr"
 
 test "command mapping covers lifecycle and unknown values" {
     assert_eq(android_command_name(android_command_from_raw(1)), "init_window")

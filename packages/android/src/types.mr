@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Pure Android command/input types shared by the host module and tests.
+
+enum AndroidCommand {
+    InputChanged
+    InitWindow
+    TermWindow
+    WindowResized
+    RedrawNeeded
+    ContentRectChanged
+    GainedFocus
+    LostFocus
+    ConfigChanged
+    LowMemory
+    Start
+    Resume
+    SaveState
+    Pause
+    Stop
+    Destroy
+    Unknown(i64)
+}
+
+schema AndroidWindow {
+    handle: i64
+    width: i64
+    height: i64
+}
+
+enum AndroidInput {
+    Touch(i64, i64, i64)
+    Key(i64, i64)
+    Other(i64)
+}
+
+fn android_command_from_raw(raw: i64) -> AndroidCommand {
+    return match raw {
+        0 => AndroidCommand::InputChanged
+        1 => AndroidCommand::InitWindow
+        2 => AndroidCommand::TermWindow
+        3 => AndroidCommand::WindowResized
+        4 => AndroidCommand::RedrawNeeded
+        5 => AndroidCommand::ContentRectChanged
+        6 => AndroidCommand::GainedFocus
+        7 => AndroidCommand::LostFocus
+        8 => AndroidCommand::ConfigChanged
+        9 => AndroidCommand::LowMemory
+        10 => AndroidCommand::Start
+        11 => AndroidCommand::Resume
+        12 => AndroidCommand::SaveState
+        13 => AndroidCommand::Pause
+        14 => AndroidCommand::Stop
+        15 => AndroidCommand::Destroy
+        _ => AndroidCommand::Unknown(raw)
+    }
+}
+
+fn android_command_name(cmd: AndroidCommand) -> str {
+    return match cmd {
+        AndroidCommand::InputChanged => "input_changed"
+        AndroidCommand::InitWindow => "init_window"
+        AndroidCommand::TermWindow => "term_window"
+        AndroidCommand::WindowResized => "window_resized"
+        AndroidCommand::RedrawNeeded => "redraw"
+        AndroidCommand::ContentRectChanged => "content_rect"
+        AndroidCommand::GainedFocus => "focus_gained"
+        AndroidCommand::LostFocus => "focus_lost"
+        AndroidCommand::ConfigChanged => "config_changed"
+        AndroidCommand::LowMemory => "low_memory"
+        AndroidCommand::Start => "start"
+        AndroidCommand::Resume => "resume"
+        AndroidCommand::SaveState => "save_state"
+        AndroidCommand::Pause => "pause"
+        AndroidCommand::Stop => "stop"
+        AndroidCommand::Destroy => "destroy"
+        AndroidCommand::Unknown(raw) => "unknown:" + str(raw)
+    }
+}
+
+// kind: 1 = key, 2 = touch (android/input.h). `x`/`y` are window pixels.
+fn android_input_from_raw(kind: i64, action: i64, x: i64, y: i64, code: i64) -> AndroidInput {
+    if kind == 2 {
+        return AndroidInput::Touch(action, x, y)
+    }
+    if kind == 1 {
+        return AndroidInput::Key(action, code)
+    }
+    return AndroidInput::Other(kind)
+}
