@@ -1,74 +1,94 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 MuaraAI
-# Install and launch the no-Java NativeActivity; assert .mr entry logs.
+# Drive the demo on a 720x1600 Android device with the standard Gboard QWERTY layout.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/.android-sdk}}"
-pkg="ai.muara.nativeapp"
-activity="$pkg/android.app.NativeActivity"
-apk="$here/build/mora-native.apk"
+pkg="${2:-ai.muara.nativeapp}"
+activity="$pkg/ai.muara.mora.android.MoraImeActivity"
+apk="${1:-$here/build/mora-native.apk}"
 log="$here/build/logcat.txt"
 
 fail() { echo "error: $*" >&2; exit 1; }
+[[ $# -eq 0 || $# -eq 2 ]] || fail "usage: $0 [APK PACKAGE]"
+[[ "$pkg" =~ ^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$ ]] || fail "invalid Android package"
 [ -f "$apk" ] || fail "APK missing; run build.sh first"
 
 adb="$sdk/platform-tools/adb"
 [ -x "$adb" ] || adb="$(command -v adb || true)"
 [ -x "$adb" ] || fail "adb not found"
+mkdir -p "$here/build"
 
-"$adb" shell svc power stayon true >/dev/null 2>&1 || true
-"$adb" shell wm dismiss-keyguard >/dev/null 2>&1 || true
-"$adb" install -r "$apk" >/dev/null
+"$adb" install --no-incremental -r "$apk" >/dev/null
+"$adb" shell am start -S -W -n "$activity"
+trap '"$adb" shell am force-stop "$pkg"' EXIT
+pid="$("$adb" shell pidof "$pkg" | tr -d '\r')"
+[[ "$pid" =~ ^[0-9]+$ ]] || fail "no unique demo process"
 
-"$adb" shell am force-stop "$pkg"
-"$adb" logcat -c
-"$adb" shell am start -W -n "$activity" >/dev/null
-for _ in $(seq 1 20); do
-  "$adb" logcat -d -s MoraNative:I > "$log"
-  grep -q "window=" "$log" && break
-  sleep 0.5
-done
-grep -q "mora-android start" "$log" || fail "mr entry did not log"
-grep -q "mora-android cmd=" "$log" || fail "native_app_glue command was not forwarded"
-grep -q "window=[0-9]*x[0-9]* canvas=true" "$log" || fail "surface was not acquired/drawn"
-grep -q "content=[0-9]*x[0-9]*" "$log" || fail "content rect was not reported"
+refresh_log() { "$adb" logcat --pid "$pid" -d -s MoraNative:I > "$log"; }
 
+wait_log() {
+  for _ in {1..20}; do
+    refresh_log
+    grep -Eq "$1" "$log" && return
+    sleep 0.25
+  done
+  fail "missing demo event: $1"
+}
+
+content_height() {
+  sed -n 's/.*name=content_rect content=[0-9]*x\([0-9]*\)$/\1/p' "$log" | tail -1
+}
+
+wait_keyboard() {
+  for _ in {1..20}; do
+    refresh_log
+    height="$(content_height)"
+    ime_state="$("$adb" shell dumpsys input_method)"
+    if [[ "$height" =~ ^[0-9]+$ && "$ime_state" == *"mInputShown=$1"* ]]; then
+      if [[ "$1" == true && "$height" -lt "$full_height" ]] ||
+         [[ "$1" == false && "$height" -eq "$full_height" ]]; then
+        return
+      fi
+    fi
+    sleep 0.25
+  done
+  fail "keyboard visibility or content height did not change as expected (shown=$1, height=$height)"
+}
+
+wait_text_size() {
+  for _ in {1..20}; do
+    refresh_log
+    size="$(sed -n 's/.*mora-android ime length=\([0-9]*\)$/\1/p' "$log" | tail -1)"
+    [[ "$size" == "$1" ]] && return
+    sleep 0.25
+  done
+  fail "expected IME text size $1, got ${size:-no event}"
+}
+
+wait_log 'name=content_rect content=[0-9]+x[0-9]+$'
+wait_log 'name=focus_gained'
+wait_log 'window=[0-9]+x[0-9]+ canvas=true'
+full_height="$(content_height)"
 "$adb" shell input tap 360 288
-for _ in $(seq 1 20); do
-  "$adb" logcat -d -s MoraNative:I > "$log"
-  grep -q "route=1" "$log" && break
-  sleep 0.5
-done
-grep -q "route=1" "$log" || fail "tap did not open the list route"
-grep -q "button_pressed" "$log" || fail "button press feedback did not fire"
-
+wait_log 'mora-android route=1$'
 "$adb" shell input swipe 360 1200 360 700 300
-for _ in $(seq 1 20); do
-  "$adb" logcat -d -s MoraNative:I > "$log"
-  grep -q "scroll=" "$log" && break
-  sleep 0.5
-done
-grep -Eq "scroll=[1-9][0-9]*" "$log" || fail "swipe did not scroll the list"
-grep -q "fling=" "$log" || fail "fling impulse did not apply"
+wait_log 'mora-android fling=[1-9][0-9]*$'
+"$adb" shell input tap 114 80
+wait_log 'mora-android route=0$'
 
-"$adb" shell input tap 114 56
-for _ in $(seq 1 20); do
-  "$adb" logcat -d -s MoraNative:I > "$log"
-  grep -q "route=0" "$log" && break
-  sleep 0.5
-done
-grep -q "route=0" "$log" || fail "back button did not return home"
-
-"$adb" shell input text "HI"
-for _ in $(seq 1 20); do
-  "$adb" logcat -d -s MoraNative:I > "$log"
-  grep -q "value=HI" "$log" && break
-  sleep 0.5
-done
-cat "$log"
-grep -q "value=HI" "$log" || fail "typed text did not reach the buffer"
-
-"$adb" shell am force-stop "$pkg"
-echo "PASS: no-Java app exercised routes, scroll, and text input"
+"$adb" shell input tap 360 410
+wait_keyboard true
+keyboard_height="$height"
+"$adb" shell input tap 75 1307
+wait_text_size 1
+"$adb" shell input tap 427 1307
+wait_text_size 2
+"$adb" shell input tap 659 1406
+wait_text_size 1
+"$adb" shell input tap 661 1510
+wait_keyboard false
+printf 'PASS: Gboard edit, delete and Done; content height %s -> %s -> %s\n' \
+  "$full_height" "$keyboard_height" "$height"

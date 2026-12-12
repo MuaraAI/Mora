@@ -105,6 +105,21 @@ grep -Fq 'mora_android_text' rejected.log
 test "$(cksum < "$apk")" = "$before"
 echo "PASS: external no-DEX APK ($apk_abi), manifest metadata, and failed-build output preservation"
 
+sed -e 's/android:hasCode="false"/android:hasCode="true"/' \
+    -e 's/android\.app\.NativeActivity/ai.muara.mora.android.MoraImeActivity/' \
+    AndroidManifest.xml > ImeManifest.xml
+ime_apk='out/Mora IME.apk'
+"$builder" 'external app.mr' ImeManifest.xml "$ime_apk"
+python3 - "$ime_apk" <<'PY'
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[1]) as archive:
+    dex = archive.read('classes.dex')
+    assert b'Lai/muara/mora/android/MoraImeActivity;' in dex
+PY
+echo 'PASS: IME manifest packages the shared host Activity'
+
 if [ "${1:-}" = --device ]; then
     adb=("$ANDROID_SDK_ROOT/platform-tools/adb")
     serial="$("${adb[@]}" get-serialno | tr -d '\r')"

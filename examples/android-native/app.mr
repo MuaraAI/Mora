@@ -69,6 +69,9 @@ fn android_command(cmd: i64, window: i64) {
     let kind = android_command_from_raw(cmd)
     let content = android_content(android_window(window))
     android_log("mora-android cmd=" + str(cmd) + " name=" + android_command_name(kind) + " content=" + str(content.width) + "x" + str(content.height))
+    if kind == AndroidCommand::TextChanged {
+        android_log("mora-android ime length=" + str(len(input_text())))
+    }
     if window != 0 {
         let win = android_window(window)
         let drawn = draw_route(win)
@@ -91,6 +94,7 @@ fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64)
                     }
                     if gesture_is_up(touch_action) {
                         if gesture_release(widget_button_rect(win), touch_action, px, py) {
+                            let _hidden = input_hide_keyboard(win)
                             let _route = nav_go(1)
                             let _drawn = draw_route(win)
                             android_log("mora-android route=1")
@@ -138,12 +142,7 @@ fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64)
             }
             android_log("mora-android input kind=2 action=" + str(touch_action) + " x=" + str(px) + " y=" + str(py) + " code=0")
         }
-        AndroidInput::Key(key_action, key_code) => {
-            android_log("mora-android input kind=1 action=" + str(key_action) + " x=0 y=0 code=" + str(key_code))
-        }
-        AndroidInput::Other(other_kind) => {
-            android_log("mora-android input kind=" + str(other_kind))
-        }
+        _ => {}
     }
 }
 
@@ -157,5 +156,4 @@ fn android_text(codepoint: i64, window: i64) {
         let win = android_window(window)
         let _drawn = draw_home(win, false)
     }
-    android_log("mora-android text cp=" + str(codepoint) + " value=" + input_text())
 }

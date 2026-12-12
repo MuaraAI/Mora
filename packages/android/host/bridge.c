@@ -7,6 +7,7 @@
 #include <android/native_window.h>
 #include <android_native_app_glue.h>
 #include <stdint.h>
+#include "ime.h"
 
 extern void mora_android_start(void);
 extern void mora_android_command(int64_t cmd, int64_t window);
@@ -14,10 +15,10 @@ extern void mora_android_input(int64_t kind, int64_t action, int64_t x,
                                int64_t y, int64_t code, int64_t window);
 extern void mora_android_text(int64_t codepoint, int64_t window);
 
-static struct android_app *g_app = NULL;
-static int64_t g_slots[16];
-static char g_text[256];
-static size_t g_text_len = 0;
+static _Thread_local struct android_app *g_app;
+static _Thread_local int64_t g_slots[16];
+static _Thread_local char g_text[MORA_TEXT_CAPACITY];
+static _Thread_local size_t g_text_len;
 
 int64_t mora_host_slot_get(int64_t slot) {
     if (slot < 0 || slot >= 16) {
@@ -34,26 +35,26 @@ int64_t mora_host_slot_set(int64_t slot, int64_t value) {
     return 1;
 }
 
-static void append_utf8(int64_t codepoint) {
-    uint32_t cp = (uint32_t)codepoint;
-    if (g_text_len + 4 >= sizeof(g_text)) {
-        return;
+int64_t mora_host_text_append(int64_t codepoint) {
+    if (mora_ime_is_editing() || codepoint <= 0 || codepoint > 0x10FFFF ||
+        (codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
+        return 0;
     }
-    if (cp < 0x80) {
+    uint32_t cp = (uint32_t)codepoint;
+    size_t width = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    if (width >= sizeof(g_text) - g_text_len) {
+        return 0;
+    }
+    if (width == 1) {
         g_text[g_text_len++] = (char)cp;
-    } else if (cp < 0x800) {
-        g_text[g_text_len++] = (char)(0xC0 | (cp >> 6));
-        g_text[g_text_len++] = (char)(0x80 | (cp & 0x3F));
     } else {
-        g_text[g_text_len++] = (char)(0xE0 | (cp >> 12));
-        g_text[g_text_len++] = (char)(0x80 | ((cp >> 6) & 0x3F));
-        g_text[g_text_len++] = (char)(0x80 | (cp & 0x3F));
+        static const uint8_t lead[] = {0, 0, 0xC0, 0xE0, 0xF0};
+        g_text[g_text_len++] = (char)(lead[width] | (cp >> ((width - 1) * 6)));
+        for (size_t i = width - 1; i > 0; i--) {
+            g_text[g_text_len++] = (char)(0x80 | ((cp >> ((i - 1) * 6)) & 0x3F));
+        }
     }
     g_text[g_text_len] = '\0';
-}
-
-int64_t mora_host_text_append(int64_t codepoint) {
-    append_utf8(codepoint);
     return 1;
 }
 
@@ -62,12 +63,18 @@ const char *mora_host_text_get(void) {
 }
 
 int64_t mora_host_text_clear(void) {
+    if (mora_ime_is_editing()) {
+        return 0;
+    }
     g_text_len = 0;
     g_text[0] = '\0';
     return 1;
 }
 
 int64_t mora_host_text_backspace(void) {
+    if (mora_ime_is_editing()) {
+        return 0;
+    }
     if (g_text_len == 0) {
         return 1;
     }
@@ -113,12 +120,13 @@ int64_t mora_host_content_size(void) {
 }
 
 int64_t mora_host_show_keyboard(int64_t window) {
-    (void)window;
-    if (g_app != NULL && g_app->activity != NULL) {
-        ANativeActivity_showSoftInput(g_app->activity, ANATIVEACTIVITY_SHOW_SOFT_INPUT_IMPLICIT);
-        return 1;
-    }
-    return 0;
+    return g_app != NULL && window != 0 && window == (int64_t)(intptr_t)g_app->window &&
+           mora_ime_request(g_app->activity, g_text, g_text_len);
+}
+
+int64_t mora_host_hide_keyboard(int64_t window) {
+    return g_app != NULL && window != 0 && window == (int64_t)(intptr_t)g_app->window &&
+           mora_ime_request(g_app->activity, NULL, 0);
 }
 
 int64_t mora_host_log(const char *message) {
@@ -136,8 +144,8 @@ int64_t mora_host_window_size(int64_t window) {
            (int64_t)ANativeWindow_getHeight(native);
 }
 
-static ANativeWindow *g_frame_window = NULL;
-static ANativeWindow_Buffer g_frame_buffer;
+static _Thread_local ANativeWindow *g_frame_window;
+static _Thread_local ANativeWindow_Buffer g_frame_buffer;
 
 int64_t mora_host_frame_begin(int64_t window) {
     ANativeWindow *native = (ANativeWindow *)(intptr_t)window;
@@ -201,7 +209,8 @@ static int32_t on_input(struct android_app *app, AInputEvent *event) {
     }
     if (type == AINPUT_EVENT_TYPE_KEY) {
         int32_t key_action = AKeyEvent_getAction(event);
-        if (key_action == AKEY_EVENT_ACTION_DOWN) {
+        bool editing = mora_ime_is_editing();
+        if (!editing && key_action == AKEY_EVENT_ACTION_DOWN) {
             int32_t cp = key_to_codepoint(AKeyEvent_getKeyCode(event),
                                           AKeyEvent_getMetaState(event));
             if (cp > 0) {
@@ -210,7 +219,7 @@ static int32_t on_input(struct android_app *app, AInputEvent *event) {
         }
         mora_android_input(type, key_action, 0, 0,
                            AKeyEvent_getKeyCode(event), window);
-        return 1;
+        return !editing;
     }
     return 0;
 }
@@ -218,20 +227,25 @@ static int32_t on_input(struct android_app *app, AInputEvent *event) {
 void android_main(struct android_app *app) {
     app_dummy();
     g_app = app;
+    mora_ime_bind(app);
     app->onAppCmd = on_app_cmd;
     app->onInputEvent = on_input;
     mora_android_start();
 
     while (!app->destroyRequested) {
-        int events = 0;
         struct android_poll_source *source = NULL;
-        while (ALooper_pollOnce(0, NULL, &events, (void **)&source) >= 0) {
-            if (source != NULL) {
-                source->process(app, source);
-            }
-            if (app->destroyRequested) {
-                break;
-            }
+        int ready = ALooper_pollOnce(-1, NULL, NULL, (void **)&source);
+        if (ready == ALOOPER_POLL_ERROR) {
+            __android_log_write(ANDROID_LOG_ERROR, "MoraNative", "Android looper failed");
+            break;
+        }
+        if (mora_ime_take_text(g_text, &g_text_len)) {
+            mora_android_command(MORA_APP_CMD_TEXT_CHANGED, (int64_t)(intptr_t)app->window);
+        }
+        if (ready >= 0 && source != NULL) {
+            source->process(app, source);
         }
     }
+    mora_ime_unbind(app);
+    g_app = NULL;
 }
