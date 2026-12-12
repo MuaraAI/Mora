@@ -88,6 +88,9 @@ cat "$log"
 grep -q "result=" "$log"
 grep -q "ui_updated" "$log"
 grep -q "add=42" "$log"
+grep -q "asset=spike-asset-42" "$log"
+grep -q "permission_INTERNET=GRANTED" "$log"
+grep -q "native_log=ok" "$log"
 
 echo "==> scenario 3: ABI v1 deadline"
 reset_app
