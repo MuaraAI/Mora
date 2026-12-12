@@ -24,8 +24,8 @@ PASS: no-Java NativeActivity reached .mr with window and input
 ```
 
 The app imports `packages/android/src/widget.mr`: typed lifecycle/window/input,
-a 5x7 bitmap text layer, and a button widget (`widget_demo` draws a title,
-button label, and bars).
+a 5x7 bitmap text layer, layout/gesture helpers, and label/button/checkbox
+widgets (`widget_demo` draws a title, a hit-tested button, a checkbox, and bars).
 
 Surface fill and touch forwarding require the screen to be on and unlocked
 (the run script taps the visible activity).

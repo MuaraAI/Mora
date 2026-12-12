@@ -8,19 +8,6 @@ extern fn mora_host_frame_begin(window: i64) -> i64
 extern fn mora_host_frame_rect(window: i64, x: i64, y: i64, w: i64, h: i64, r: i64, g: i64, b: i64) -> i64
 extern fn mora_host_frame_end(window: i64) -> i64
 
-schema AndroidColor {
-    r: i64
-    g: i64
-    b: i64
-}
-
-schema AndroidRect {
-    x: i64
-    y: i64
-    w: i64
-    h: i64
-}
-
 fn canvas_color(r: i64, g: i64, b: i64) -> AndroidColor {
     return AndroidColor { r: r, g: g, b: b }
 }

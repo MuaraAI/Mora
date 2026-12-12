@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Pure layout arithmetic over AndroidRect; usable by app frameworks and tests.
+import "./types.mr"
+
+fn layout_inset(rect: AndroidRect, dx: i64, dy: i64) -> AndroidRect {
+    return AndroidRect { x: rect.x + dx, y: rect.y + dy, w: rect.w - dx * 2, h: rect.h - dy * 2 }
+}
+
+fn layout_pad(rect: AndroidRect, top: i64, right: i64, bottom: i64, left: i64) -> AndroidRect {
+    return AndroidRect { x: rect.x + left, y: rect.y + top, w: rect.w - left - right, h: rect.h - top - bottom }
+}
+
+fn layout_center(outer: AndroidRect, w: i64, h: i64) -> AndroidRect {
+    return AndroidRect { x: outer.x + (outer.w - w) / 2, y: outer.y + (outer.h - h) / 2, w: w, h: h }
+}
+
+fn layout_row(rect: AndroidRect, index: i64, count: i64, gap: i64) -> AndroidRect {
+    if count <= 0 || index < 0 || index >= count {
+        return AndroidRect { x: rect.x, y: rect.y, w: 0, h: 0 }
+    }
+    let cell = (rect.w - gap * (count - 1)) / count
+    return AndroidRect { x: rect.x + index * (cell + gap), y: rect.y, w: cell, h: rect.h }
+}
+
+fn layout_column(rect: AndroidRect, index: i64, count: i64, gap: i64) -> AndroidRect {
+    if count <= 0 || index < 0 || index >= count {
+        return AndroidRect { x: rect.x, y: rect.y, w: 0, h: 0 }
+    }
+    let cell = (rect.h - gap * (count - 1)) / count
+    return AndroidRect { x: rect.x, y: rect.y + index * (cell + gap), w: rect.w, h: cell }
+}
