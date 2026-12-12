@@ -604,6 +604,13 @@ int main(void) {
     mora_free_str(s);
     mora_free_tensor(v);
     mora_free_tensor(y);
+    for (int i = 0; i < 1000; i++) {
+        MoraTensor vv = mora_make_vec();
+        MoraTensor yy = mora_tracked_scale(vv);
+        if (!(yy.rank == 1 && yy.len == 3 && yy.data[0] == 2.0f)) ok = 0;
+        mora_free_tensor(vv);
+        mora_free_tensor(yy);
+    }
     printf("add=%lld greeting=%s scaled=%.1f\n", (long long)mora_add(19, 23),
            ok ? "halo-morac" : "bad", scaled);
     return ok ? 0 : 1;

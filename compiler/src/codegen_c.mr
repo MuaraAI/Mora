@@ -566,6 +566,15 @@ fn cg_export_arg_expr(t: MType, name: str, use_ag: bool) -> str {
     }
 }
 
+fn cg_export_cleanup_lines(use_ag: bool) -> list[str] {
+    var out: list[str] = []
+    if use_ag {
+        out.push("    mc_ag_free();")
+    }
+    out.push("    mc_free_all();")
+    return out
+}
+
 fn cg_emit_shared_prelude() -> str {
     var out: list[str] = []
     out.push("")
@@ -630,8 +639,8 @@ fn cg_emit_export_wrappers(checked: CheckedProgram, use_ag: bool) -> list[str] {
         match sig.ret_ty {
             MType::TVoid => {
                 out.push("    " + call + ";")
-                if use_ag {
-                    out.push("    mc_ag_free();")
+                for line in cg_export_cleanup_lines(use_ag) {
+                    out.push(line)
                 }
             }
             MType::TStr => {
@@ -641,8 +650,8 @@ fn cg_emit_export_wrappers(checked: CheckedProgram, use_ag: bool) -> list[str] {
                 out.push("    char *_out = (char *)malloc(_n);")
                 out.push("    if (!_out) return NULL;")
                 out.push("    memcpy(_out, _tmp, _n);")
-                if use_ag {
-                    out.push("    mc_ag_free();")
+                for line in cg_export_cleanup_lines(use_ag) {
+                    out.push(line)
                 }
                 out.push("    return _out;")
             }
@@ -650,11 +659,13 @@ fn cg_emit_export_wrappers(checked: CheckedProgram, use_ag: bool) -> list[str] {
                 if use_ag {
                     out.push("    McAgFloat _ag = " + call + ";")
                     out.push("    float _res = _ag.val;")
-                    out.push("    mc_ag_free();")
-                    out.push("    return _res;")
                 } else {
-                    out.push("    return " + call + ";")
+                    out.push("    float _res = " + call + ";")
                 }
+                for line in cg_export_cleanup_lines(use_ag) {
+                    out.push(line)
+                }
+                out.push("    return _res;")
             }
             MType::TTensor(_) => {
                 if use_ag {
@@ -668,8 +679,8 @@ fn cg_emit_export_wrappers(checked: CheckedProgram, use_ag: bool) -> list[str] {
                 out.push("    _r.len = _t.len;")
                 out.push("    for (size_t _i = 0; _i < 8u; _i++) _r.dims[_i] = _t.dims[_i];")
                 out.push("    if (_t.len > 0) { _r.data = (float *)malloc(_t.len * sizeof(float)); if (!_r.data) return _r; memcpy(_r.data, _t.data, _t.len * sizeof(float)); }")
-                if use_ag {
-                    out.push("    mc_ag_free();")
+                for line in cg_export_cleanup_lines(use_ag) {
+                    out.push(line)
                 }
                 out.push("    return _r;")
             }
@@ -685,19 +696,17 @@ fn cg_emit_export_wrappers(checked: CheckedProgram, use_ag: bool) -> list[str] {
                 out.push("    _r.len = _t.len;")
                 out.push("    for (size_t _i = 0; _i < 8u; _i++) _r.dims[_i] = _t.dims[_i];")
                 out.push("    if (_t.len > 0) { _r.data = (float *)malloc(_t.len * sizeof(float)); if (!_r.data) return _r; memcpy(_r.data, _t.data, _t.len * sizeof(float)); }")
-                if use_ag {
-                    out.push("    mc_ag_free();")
+                for line in cg_export_cleanup_lines(use_ag) {
+                    out.push(line)
                 }
                 out.push("    return _r;")
             }
             _ => {
-                if use_ag {
-                    out.push("    " + cg_export_ret_c(sig.ret_ty) + " _res = " + call + ";")
-                    out.push("    mc_ag_free();")
-                    out.push("    return _res;")
-                } else {
-                    out.push("    return " + call + ";")
+                out.push("    " + cg_export_ret_c(sig.ret_ty) + " _res = " + call + ";")
+                for line in cg_export_cleanup_lines(use_ag) {
+                    out.push(line)
                 }
+                out.push("    return _res;")
             }
         }
         out.push("}")

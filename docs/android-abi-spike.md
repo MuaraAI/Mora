@@ -69,9 +69,10 @@ examples/android-spike/run.sh
     `result=201599995772 add=42` -> `ui_updated`.
   - `run.sh` prints
     `PASS: ABI calls, dispose cancellation, and normal completion verified`.
-- Follow-up: exported calls still allocate from morac's global `g_mc_arena`
-  without a per-call reset (the Rust path uses a per-call arena pool). A
-  long-lived app needs that reset before the memory claim is final.
+- Exported calls now end with `mc_free_all()` (plus `mc_ag_free()` for
+  autograd) after copying results to heap, so every call starts from a clean
+  arena. 50k tensor+autograd calls grew RSS by 268 KB, versus 1820 KB before
+  the reset.
 
 ## Lifecycle contract for the future SDK
 
