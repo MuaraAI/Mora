@@ -88,4 +88,18 @@ cat "$log"
 grep -q "result=" "$log"
 grep -q "ui_updated" "$log"
 grep -q "add=42" "$log"
-echo "PASS: ABI calls, dispose cancellation, and normal completion verified"
+
+echo "==> scenario 3: ABI v1 deadline"
+reset_app
+"$adb" shell am start -W -n "$activity" --el slice_deadline_ms -1000 >/dev/null
+for _ in $(seq 1 20); do
+  "$adb" logcat -d -s MoraSpike:I > "$log"
+  grep -q "status=" "$log" && break
+  sleep 0.5
+done
+cat "$log"
+grep -q "status=-2" "$log" || fail "expired deadline must return status=-2"
+if grep -q "ui_updated" "$log"; then
+  fail "timed-out call must not update the UI"
+fi
+echo "PASS: ABI calls, dispose cancellation, normal completion, and deadline verified"
