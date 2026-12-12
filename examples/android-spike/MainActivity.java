@@ -4,6 +4,8 @@ package ai.muara.spike;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.widget.TextView;
 
@@ -37,13 +39,18 @@ public final class MainActivity extends Activity {
         label = new TextView(this);
         label.setText("Mora spike ready");
         setContentView(label);
-        Log.i(TAG, "create");
-        worker.execute(this::runWork);
+        long cancelAfter = getIntent().getLongExtra("cancel_after_ms", 0L);
+        int chunks = getIntent().getIntExtra("chunks", CHUNKS);
+        Log.i(TAG, "create chunks=" + chunks + " cancel_after_ms=" + cancelAfter);
+        worker.execute(() -> runWork(chunks));
+        if (cancelAfter > 0L) {
+            new Handler(Looper.getMainLooper()).postDelayed(this::finish, cancelAfter);
+        }
     }
 
-    private void runWork() {
+    private void runWork(int chunks) {
         long total = 0;
-        for (int chunk = 0; chunk < CHUNKS; chunk++) {
+        for (int chunk = 0; chunk < chunks; chunk++) {
             if (disposed) {
                 Log.i(TAG, "cancelled_after_dispose chunk=" + chunk);
                 return;

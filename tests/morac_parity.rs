@@ -505,3 +505,118 @@ fn rust_reference_rejects_morac_only_assert_ne() {
         "rejection should name assert_ne, got: {stderr}"
     );
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn morac_shared_build_exports_c_abi() {
+    let dir = TempDirGuard::new("morac_shared_abi");
+    let morac = exe_file(&dir, "morac_s1");
+    let build = Command::new(mora_bin())
+        .args(["build", "--native", "-o"])
+        .arg(&morac)
+        .arg(repo_path("compiler/src/main.mr"))
+        .env("MORA_OPT", "-O0")
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "stage1 morac build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let src = dir.file("lib.mr");
+    fs::write(
+        &src,
+        r#"fn add(a: i64, b: i64) -> i64 {
+    return a + b
+}
+
+fn greeting() -> str {
+    return "halo-morac"
+}
+
+fn make_list() -> list[i64] {
+    return [1, 2, 3]
+}
+"#,
+    )
+    .unwrap();
+    let lib = dir.file("libmora_shared.so");
+    let header = dir.file("libmora_shared.h");
+    let out = Command::new(&morac)
+        .arg("build")
+        .arg("--shared")
+        .arg(&src)
+        .args(["-o"])
+        .arg(&lib)
+        .args(["--emit-header"])
+        .arg(&header)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "morac shared build failed: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let header_text = fs::read_to_string(&header).unwrap();
+    assert!(
+        header_text.contains("int64_t mora_add(int64_t p_0, int64_t p_1);"),
+        "header must declare the scalar export: {header_text}"
+    );
+    assert!(
+        header_text.contains("char * mora_greeting(void);"),
+        "header must declare the string export: {header_text}"
+    );
+    assert!(
+        !header_text.contains("mora_make_list"),
+        "list returns are not C ABI and must be skipped: {header_text}"
+    );
+
+    let har = dir.file("harness.c");
+    fs::write(
+        &har,
+        r#"#include <stdio.h>
+#include <string.h>
+#include "libmora_shared.h"
+
+int main(void) {
+    char *s = mora_greeting();
+    int ok = mora_add(19, 23) == 42 && strcmp(s, "halo-morac") == 0;
+    mora_free_str(s);
+    printf("add=%lld greeting=%s\n", (long long)mora_add(19, 23), ok ? "halo-morac" : "bad");
+    return ok ? 0 : 1;
+}
+"#,
+    )
+    .unwrap();
+    let har_bin = dir.file("harness");
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    let link = Command::new(cc)
+        .arg("-O2")
+        .arg("-I")
+        .arg(&dir.path)
+        .arg(&har)
+        .arg(&lib)
+        .arg("-Wl,-rpath")
+        .arg(&dir.path)
+        .args(["-lm", "-o"])
+        .arg(&har_bin)
+        .output()
+        .unwrap();
+    assert!(
+        link.status.success(),
+        "C harness link failed: {}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&har_bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "C harness failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "add=42 greeting=halo-morac"
+    );
+}
