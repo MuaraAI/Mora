@@ -4,6 +4,7 @@
 import "./canvas.mr"
 import "./font.mr"
 import "./layout.mr"
+import "./scroll.mr"
 import "./text.mr"
 
 fn widget_button_rect(window: AndroidWindow) -> AndroidRect {
@@ -73,5 +74,54 @@ fn widget_demo(window: AndroidWindow, pressed: bool) -> bool {
         bar = bar + 1
     }
     ok = canvas_present(window) && ok
+    return ok
+}
+
+fn widget_field_rect(window: AndroidWindow) -> AndroidRect {
+    let width = window.width - 160
+    return canvas_rect((window.width - width) / 2, 380, width, 64)
+}
+
+fn widget_list_rect(window: AndroidWindow) -> AndroidRect {
+    return canvas_rect(48, 170, window.width - 96, window.height - 360)
+}
+
+fn widget_back_rect(window: AndroidWindow) -> AndroidRect {
+    return canvas_rect(24, 24, 180, 64)
+}
+
+fn widget_text_field(window: AndroidWindow, rect: AndroidRect, text: str) -> bool {
+    let background = canvas_color(28, 34, 44)
+    let border = canvas_color(96, 104, 120)
+    var ok = canvas_fill(window, rect, background)
+    ok = canvas_frame(window, rect, 2, border) && ok
+    let inner = layout_pad(rect, 8, 12, 8, 12)
+    if len(text) == 0 {
+        ok = widget_label(window, inner, "TYPE HERE", 2, canvas_color(120, 128, 144)) && ok
+    } else {
+        ok = widget_label(window, inner, text, 2, canvas_color(230, 234, 240)) && ok
+    }
+    return ok
+}
+
+fn widget_list(window: AndroidWindow, viewport: AndroidRect, offset: i64, count: i64, row_height: i64) -> bool {
+    let background = canvas_color(22, 26, 34)
+    let row_color = canvas_color(40, 48, 62)
+    let text_color = canvas_color(220, 224, 232)
+    var ok = canvas_fill(window, viewport, background)
+    var i = 0
+    while i < count {
+        let item = scroll_item_rect(viewport, i, row_height, offset)
+        if scroll_item_visible(viewport, item) {
+            let clipped = scroll_clip(item, viewport)
+            ok = canvas_fill(window, clipped, row_color) && ok
+            let label_rect = canvas_rect(item.x + 16, item.y + 16, item.w - 32, row_height - 24)
+            if scroll_item_visible(viewport, label_rect) {
+                ok = widget_label(window, label_rect, "ITEM " + str(i + 1), 2, text_color) && ok
+            }
+        }
+        i = i + 1
+    }
+    ok = canvas_frame(window, viewport, 2, canvas_color(70, 80, 100)) && ok
     return ok
 }

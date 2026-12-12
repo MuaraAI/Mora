@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Pure scroll arithmetic over a fixed viewport.
+import "./types.mr"
+
+fn scroll_clamp(offset: i64, content: i64, viewport: i64) -> i64 {
+    let max_offset = content - viewport
+    if max_offset <= 0 {
+        return 0
+    }
+    if offset < 0 {
+        return 0
+    }
+    if offset > max_offset {
+        return max_offset
+    }
+    return offset
+}
+
+fn scroll_drag(offset: i64, delta: i64, content: i64, viewport: i64) -> i64 {
+    return scroll_clamp(offset - delta, content, viewport)
+}
+
+fn scroll_item_rect(viewport: AndroidRect, index: i64, row_height: i64, offset: i64) -> AndroidRect {
+    return AndroidRect { x: viewport.x, y: viewport.y + index * row_height - offset, w: viewport.w, h: row_height }
+}
+
+fn scroll_item_visible(viewport: AndroidRect, item: AndroidRect) -> bool {
+    return item.y + item.h > viewport.y && item.y < viewport.y + viewport.h
+}
+
+fn scroll_clip(rect: AndroidRect, viewport: AndroidRect) -> AndroidRect {
+    var x0 = rect.x
+    if viewport.x > x0 {
+        x0 = viewport.x
+    }
+    var y0 = rect.y
+    if viewport.y > y0 {
+        y0 = viewport.y
+    }
+    var x1 = rect.x + rect.w
+    if viewport.x + viewport.w < x1 {
+        x1 = viewport.x + viewport.w
+    }
+    var y1 = rect.y + rect.h
+    if viewport.y + viewport.h < y1 {
+        y1 = viewport.y + viewport.h
+    }
+    if x1 < x0 {
+        x1 = x0
+    }
+    if y1 < y0 {
+        y1 = y0
+    }
+    return AndroidRect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}

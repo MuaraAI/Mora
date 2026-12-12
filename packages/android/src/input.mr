@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Text input buffer and soft-keyboard helpers from the host bridge.
+import "./types.mr"
+
+extern fn mora_host_text_append(codepoint: i64) -> i64
+extern fn mora_host_text_get() -> str
+extern fn mora_host_text_clear() -> i64
+extern fn mora_host_text_backspace() -> i64
+extern fn mora_host_show_keyboard(window: i64) -> i64
+
+fn input_text() -> str {
+    return mora_host_text_get()
+}
+
+fn input_append_codepoint(codepoint: i64) -> bool {
+    return mora_host_text_append(codepoint) == 1
+}
+
+fn input_clear_text() -> bool {
+    return mora_host_text_clear() == 1
+}
+
+fn input_backspace() -> bool {
+    return mora_host_text_backspace() == 1
+}
+
+fn input_show_keyboard(window: AndroidWindow) -> bool {
+    return mora_host_show_keyboard(window.handle) == 1
+}

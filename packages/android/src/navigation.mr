@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Tiny route store for single-window apps.
+import "./store.mr"
+
+fn nav_route() -> i64 {
+    return store_get(0)
+}
+
+fn nav_go(route: i64) -> bool {
+    return store_set(0, route)
+}
+
+fn nav_home() -> bool {
+    return store_set(0, 0)
+}

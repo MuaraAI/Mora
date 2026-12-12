@@ -38,9 +38,11 @@ touch events, and logs `.mr` output plus lifecycle commands.
    (`window=720x1600 filled=1`, `input kind=2 action=0 x=300 y=600` on a
    physical RMX2195). Canvas (`canvas_begin`/`fill`/`present`), a 5x7 bitmap
    font (`font.mr`/`text.mr`), layout/gesture helpers, and a widget layer
-   (`widget.mr`: label, hit-tested button, checkbox, demo screen) are in
-   `packages/android`. A richer framework (scroll, text input, navigation)
-   remains to be built.
+   (`widget.mr`: label, hit-tested button, checkbox, scroll list, text field)
+   plus route state (`navigation.mr`), scroll math (`scroll.mr`), key/text
+   input (`input.mr`), and foundation slots (`store.mr`) are in
+   `packages/android`. A richer framework (animations, gestures, layout
+   constraints) remains to be built.
 3. **Platform services** — logging, assets, permission check/request,
    clipboard, storage paths; all through host externs, never Java in the app.
 4. **Framework example** — a small `.mr` UI package (canvas + text + buttons)

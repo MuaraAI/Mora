@@ -37,12 +37,35 @@ grep -q "window=[0-9]*x[0-9]* canvas=true" "$log" || fail "surface was not acqui
 "$adb" shell input tap 360 288
 for _ in $(seq 1 20); do
   "$adb" logcat -d -s MoraNative:I > "$log"
-  grep -q "input kind=2" "$log" && break
+  grep -q "route=1" "$log" && break
+  sleep 0.5
+done
+grep -q "route=1" "$log" || fail "tap did not open the list route"
+
+"$adb" shell input swipe 360 1200 360 700 300
+for _ in $(seq 1 20); do
+  "$adb" logcat -d -s MoraNative:I > "$log"
+  grep -q "scroll=" "$log" && break
+  sleep 0.5
+done
+grep -Eq "scroll=[1-9][0-9]*" "$log" || fail "swipe did not scroll the list"
+
+"$adb" shell input tap 114 56
+for _ in $(seq 1 20); do
+  "$adb" logcat -d -s MoraNative:I > "$log"
+  grep -q "route=0" "$log" && break
+  sleep 0.5
+done
+grep -q "route=0" "$log" || fail "back button did not return home"
+
+"$adb" shell input text "HI"
+for _ in $(seq 1 20); do
+  "$adb" logcat -d -s MoraNative:I > "$log"
+  grep -q "value=HI" "$log" && break
   sleep 0.5
 done
 cat "$log"
-grep -q "input kind=2" "$log" || fail "touch input was not forwarded"
-grep -q "button_pressed" "$log" || fail "tap did not hit the widget"
+grep -q "value=HI" "$log" || fail "typed text did not reach the buffer"
 
 "$adb" shell am force-stop "$pkg"
-echo "PASS: no-Java NativeActivity reached .mr with window and input"
+echo "PASS: no-Java app exercised routes, scroll, and text input"

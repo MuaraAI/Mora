@@ -18,14 +18,16 @@ Expected log:
 MoraNative: mora-android start
 MoraNative: mora-android cmd=1 name=init_window
 MoraNative: mora-android window=720x1600 canvas=true
-MoraNative: mora-android input kind=2 action=0 x=300 y=600 code=0
+MoraNative: mora-android route=1
+MoraNative: mora-android scroll=104
+MoraNative: mora-android text cp=72 value=H
 ...
-PASS: no-Java NativeActivity reached .mr with window and input
+PASS: no-Java app exercised routes, scroll, and text input
 ```
 
 The app imports `packages/android/src/widget.mr`: typed lifecycle/window/input,
-a 5x7 bitmap text layer, layout/gesture helpers, and label/button/checkbox
-widgets (`widget_demo` draws a title, a hit-tested button, a checkbox, and bars).
+a 5x7 bitmap text layer, layout/gesture helpers, label/button/checkbox
+widgets, route navigation, a scrollable list, and text input.
 
 Surface fill and touch forwarding require the screen to be on and unlocked
 (the run script taps the visible activity).
