@@ -9,3 +9,10 @@ test "widget rects follow the window width" {
     assert_eq(field.x, 80)
     assert_eq(field.w, 560)
 }
+
+test "text area keeps the last lines visible" {
+    assert(widget_area_first_line(3, 40, 200) == 0)
+    assert(widget_area_first_line(5, 40, 200) == 0)
+    assert(widget_area_first_line(8, 40, 200) == 3)
+    assert(widget_area_first_line(8, 0, 200) == 0)
+}

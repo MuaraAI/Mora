@@ -59,6 +59,9 @@ public final class MoraImeActivity extends NativeActivity implements TextWatcher
         editor.setInputType(InputType.TYPE_CLASS_TEXT);
         editor.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         editor.setOnEditorActionListener((view, action, event) -> {
+            if (multilineMode) {
+                return false;
+            }
             boolean enter = event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
                     && event.hasNoModifiers();
             if (action != EditorInfo.IME_ACTION_DONE && !enter) {
@@ -84,6 +87,8 @@ public final class MoraImeActivity extends NativeActivity implements TextWatcher
         }
     }
 
+    private boolean multilineMode;
+
     private void closeEditor() {
         InputMethodManager ime = getSystemService(InputMethodManager.class);
         ime.hideSoftInputFromWindow(editor.getWindowToken(), 0);
@@ -91,17 +96,17 @@ public final class MoraImeActivity extends NativeActivity implements TextWatcher
     }
 
     // Called by the native event thread; a null seed is a hide request.
-    private void requestMoraIme(byte[] seed, int maxBytes) {
+    private void requestMoraIme(byte[] seed, int maxBytes, boolean multiline) {
         runOnUiThread(() -> {
             try {
-                applyImeRequest(seed, maxBytes);
+                applyImeRequest(seed, maxBytes, multiline);
             } finally {
                 nativeImeDone(editor != null && editor.hasFocus());
             }
         });
     }
 
-    private void applyImeRequest(byte[] seed, int maxBytes) {
+    private void applyImeRequest(byte[] seed, int maxBytes, boolean multiline) {
         if (isFinishing() || isDestroyed()) {
             return;
         }
@@ -110,6 +115,14 @@ public final class MoraImeActivity extends NativeActivity implements TextWatcher
             return;
         }
         if (!editor.hasFocus()) {
+            multilineMode = multiline;
+            editor.setSingleLine(!multiline);
+            editor.setInputType(multiline
+                    ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    : InputType.TYPE_CLASS_TEXT);
+            editor.setImeOptions(multiline
+                    ? EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    : EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
             editor.setFilters(new InputFilter[] {
                 (source, start, end, dest, dstart, dend) -> {
                     if (end - start <= maxBytes) {

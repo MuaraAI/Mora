@@ -239,7 +239,7 @@ int64_t mora_host_permission_result(void) {
     return session.permission_result;
 }
 
-bool mora_ime_request(ANativeActivity *activity, const char *text, size_t len) {
+bool mora_ime_request(ANativeActivity *activity, const char *text, size_t len, bool multiline) {
     JavaVM *vm = activity->vm;
     JNIEnv *env = NULL;
     jint status = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
@@ -252,7 +252,7 @@ bool mora_ime_request(ANativeActivity *activity, const char *text, size_t len) {
     }
 
     jclass type = (*env)->GetObjectClass(env, activity->clazz);
-    jmethodID request = (*env)->GetMethodID(env, type, "requestMoraIme", "([BI)V");
+    jmethodID request = (*env)->GetMethodID(env, type, "requestMoraIme", "([BIZ)V");
     (*env)->DeleteLocalRef(env, type);
     bool ok = true;
     if (request == NULL) {
@@ -277,7 +277,8 @@ bool mora_ime_request(ANativeActivity *activity, const char *text, size_t len) {
             (*env)->SetByteArrayRegion(env, seed, 0, (jsize)len, (const jbyte *)text);
         }
         if (!(*env)->ExceptionCheck(env)) {
-            (*env)->CallVoidMethod(env, activity->clazz, request, seed, MORA_TEXT_CAPACITY - 1);
+            (*env)->CallVoidMethod(env, activity->clazz, request, seed, MORA_TEXT_CAPACITY - 1,
+                                   (jboolean)multiline);
         }
         (*env)->DeleteLocalRef(env, seed);
         if ((*env)->ExceptionCheck(env)) {

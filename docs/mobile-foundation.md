@@ -48,6 +48,7 @@ touch events, and logs `.mr` output plus lifecycle commands.
    `/system/fonts/Roboto-Regular.ttf`, rasterized by the vendored
    `stb_truetype.h` in `host/font_ops.h`), PNG/JPEG decoding (`image.mr`: `image_decode`, `canvas_image_scaled`,
    `image_fit`, `image_free`; vendored `stb_image.h` in `host/image_ops.h`),
+   multiline input (`input_show_keyboard_multiline` plus `widget_text_area`),
    density (`density.mr`:
    `android_density`, `density_dp`, `density_sp`), layout/gesture helpers, and a widget layer
    (`packages/ui/android-widgets`: label, button, checkbox, scroll list, text

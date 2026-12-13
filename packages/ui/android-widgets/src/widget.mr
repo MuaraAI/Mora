@@ -6,6 +6,7 @@ import "../../../platform/android/src/font.mr"
 import "../../../platform/android/src/layout.mr"
 import "../../../platform/android/src/scroll.mr"
 import "../../../platform/android/src/text.mr"
+import "../../../platform/android/src/ttf.mr"
 fn widget_button_rect(window: AndroidWindow) -> AndroidRect {
     return canvas_rect((window.width - 320) / 2, 240, 320, 96)
 }
@@ -100,6 +101,44 @@ fn widget_text_field(window: AndroidWindow, rect: AndroidRect, text: str) -> boo
     } else {
         ok = widget_label(window, inner, text, 2, canvas_color(230, 234, 240)) && ok
     }
+    return ok
+}
+
+// Index of the first line to draw so the last lines stay visible (the caret sits at the end).
+fn widget_area_first_line(line_count: i64, line_height: i64, height: i64) -> i64 {
+    if line_height <= 0 {
+        return 0
+    }
+    let fit = height / line_height
+    if line_count > fit {
+        return line_count - fit
+    }
+    return 0
+}
+
+// Multiline field drawn with a TrueType font. Wraps to the width, scrolls to the end, and draws
+// the caret there; the text is edited through the keyboard (input_show_keyboard_multiline).
+fn widget_text_area(window: AndroidWindow, rect: AndroidRect, text: str, font: i64, px: i64) -> bool {
+    let inner = layout_pad(rect, 12, 16, 12, 16)
+    var ok = canvas_fill(window, rect, canvas_color(28, 34, 44))
+    ok = canvas_frame(window, rect, 2, canvas_color(96, 104, 120)) && ok
+    let line_h = ttf_line_height(font, px)
+    if len(text) == 0 {
+        ok = canvas_ttf(window, font, px, inner.x, inner.y, "Type here", canvas_color(120, 128, 144), 255) && ok
+        return ok
+    }
+    let lines = ttf_wrap(font, px, text, inner.w)
+    let first = widget_area_first_line(len(lines), line_h, inner.h)
+    ok = canvas_clip_push(window, inner) && ok
+    var i = first
+    while i < len(lines) {
+        ok = canvas_ttf(window, font, px, inner.x, inner.y + (i - first) * line_h, lines[i], canvas_color(230, 234, 240), 255) && ok
+        i = i + 1
+    }
+    let last = len(lines) - 1
+    let caret_x = inner.x + ttf_width(font, px, lines[last]) + 2
+    ok = canvas_fill(window, canvas_rect(caret_x, inner.y + (last - first) * line_h, 2, line_h), canvas_color(230, 234, 240)) && ok
+    ok = canvas_clip_pop(window) && ok
     return ok
 }
 

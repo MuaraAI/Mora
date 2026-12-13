@@ -269,12 +269,18 @@ int64_t mora_host_density(void) {
 
 int64_t mora_host_show_keyboard(int64_t window) {
     return g_app != NULL && window != 0 && window == (int64_t)(intptr_t)g_app->window &&
-           mora_ime_request(g_app->activity, g_text, g_text_len);
+           mora_ime_request(g_app->activity, g_text, g_text_len, false);
+}
+
+// Same as mora_host_show_keyboard, but Enter inserts a newline instead of closing the keyboard.
+int64_t mora_host_show_keyboard_multiline(int64_t window) {
+    return g_app != NULL && window != 0 && window == (int64_t)(intptr_t)g_app->window &&
+           mora_ime_request(g_app->activity, g_text, g_text_len, true);
 }
 
 int64_t mora_host_hide_keyboard(int64_t window) {
     return g_app != NULL && window != 0 && window == (int64_t)(intptr_t)g_app->window &&
-           mora_ime_request(g_app->activity, NULL, 0);
+           mora_ime_request(g_app->activity, NULL, 0, false);
 }
 
 int64_t mora_host_log(const char *message) {
