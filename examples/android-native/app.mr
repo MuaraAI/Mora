@@ -76,6 +76,25 @@ fn canvas_button_rect(window: AndroidWindow) -> AndroidRect {
     return canvas_rect((window.width - 320) / 2, 500, 320, 96)
 }
 
+fn notes_button_rect(window: AndroidWindow) -> AndroidRect {
+    return canvas_rect((window.width - 320) / 2, 780, 320, 96)
+}
+
+fn notes_rect(window: AndroidWindow) -> AndroidRect {
+    return canvas_rect(48, 160, window.width - 96, 560)
+}
+
+fn draw_notes_page(window: AndroidWindow) -> bool {
+    let font = ttf_load("/system/fonts/Roboto-Regular.ttf")
+    var ok = canvas_begin(window)
+    ok = canvas_clear(window, canvas_color(16, 20, 28)) && ok
+    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), canvas_color(32, 48, 96)) && ok
+    ok = widget_button(window, widget_back_rect(window), "BACK", false, 2) && ok
+    ok = widget_text_area(window, notes_rect(window), input_text(), font, density_sp(android_density(), 18)) && ok
+    ok = canvas_present(window) && ok
+    return ok
+}
+
 fn ai_button_rect(window: AndroidWindow) -> AndroidRect {
     return canvas_rect((window.width - 320) / 2, 640, 320, 96)
 }
@@ -194,6 +213,7 @@ fn draw_home(window: AndroidWindow, pressed: bool) -> bool {
     ok = widget_text_field(window, widget_field_rect(window), input_text()) && ok
     ok = widget_button(window, canvas_button_rect(window), "CANVAS TEST", false, 3) && ok
     ok = widget_button(window, ai_button_rect(window), "AI TEST", false, 3) && ok
+    ok = widget_button(window, notes_button_rect(window), "NOTES", false, 3) && ok
     ok = canvas_present(window) && ok
     return ok
 }
@@ -222,6 +242,9 @@ fn draw_route(window: AndroidWindow) -> bool {
     }
     if nav_route() == 3 {
         return draw_ai_page(window)
+    }
+    if nav_route() == 4 {
+        return draw_notes_page(window)
     }
     return draw_home(window, false)
 }
@@ -273,7 +296,13 @@ fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64)
                         android_log("mora-android button_pressed")
                     }
                     if gesture_is_up(touch_action) {
-                        if gesture_release(ai_button_rect(win), touch_action, px, py) {
+                        if gesture_release(notes_button_rect(win), touch_action, px, py) {
+                            let _ = input_clear_text()
+                            let _ = nav_go(4)
+                            let _ = input_show_keyboard_multiline(win)
+                            let _drawn = draw_route(win)
+                            android_log("mora-android route=4")
+                        } else if gesture_release(ai_button_rect(win), touch_action, px, py) {
                             let _hidden = input_hide_keyboard(win)
                             run_ai_bench()
                             let _route = nav_go(3)
@@ -296,6 +325,7 @@ fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64)
                     }
                 } else if nav_route() >= 2 {
                     if gesture_release(widget_back_rect(win), touch_action, px, py) {
+                        let _hidden = input_hide_keyboard(win)
                         let _ = nav_home()
                         let _drawn = draw_route(win)
                         android_log("mora-android route=0")

@@ -2,14 +2,13 @@
 // Copyright 2026 MuaraAI
 // Text input buffer and soft-keyboard helpers from the host bridge.
 import "./types.mr"
-
 extern fn mora_host_text_append(codepoint: i64) -> i64
 extern fn mora_host_text_get() -> str
 extern fn mora_host_text_clear() -> i64
 extern fn mora_host_text_backspace() -> i64
 extern fn mora_host_show_keyboard(window: i64) -> i64
+extern fn mora_host_show_keyboard_multiline(window: i64) -> i64
 extern fn mora_host_hide_keyboard(window: i64) -> i64
-
 fn input_text() -> str {
     return mora_host_text_get()
 }
@@ -32,4 +31,9 @@ fn input_show_keyboard(window: AndroidWindow) -> bool {
 
 fn input_hide_keyboard(window: AndroidWindow) -> bool {
     return mora_host_hide_keyboard(window.handle) == 1
+}
+
+// Enter inserts a newline instead of closing the keyboard.
+fn input_show_keyboard_multiline(window: AndroidWindow) -> bool {
+    return mora_host_show_keyboard_multiline(window.handle) == 1
 }
