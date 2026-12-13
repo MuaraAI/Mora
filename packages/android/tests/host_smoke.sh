@@ -108,7 +108,9 @@ fn android_command(cmd: i64, window: i64) {
     }
     if window != 0 && android_command_from_raw(cmd) == AndroidCommand::InitWindow {
         let win = android_window(window)
-        if canvas_begin(win) {
+        let began = canvas_begin(win)
+        android_log("external-init-window began=" + str(began))
+        if began {
             let drawn = canvas_clear(win, canvas_color(32, 70, 120))
             let posted = canvas_present(win)
             android_log("external-first-frame=" + str(drawn && posted))
@@ -117,6 +119,14 @@ fn android_command(cmd: i64, window: i64) {
 }
 
 fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64) {
+    if kind == 1 && action == 0 && code == 32 {
+        let sample = "Mora café 日本語 🚀"
+        assert(android_clipboard_write(sample))
+        assert_eq(android_clipboard_read().unwrap_or(""), sample)
+        assert(android_clipboard_write(""))
+        assert_eq(android_clipboard_read().unwrap_or("missing"), "")
+        android_log("external-clipboard-roundtrip")
+    }
     if kind == 2 && action == 1 &&
         android_permission_check("android.permission.CAMERA") == AndroidPermission::Denied {
         assert(android_permission_request("android.permission.CAMERA"))
@@ -238,9 +248,13 @@ if [ "${#release_args[@]}" -ne 0 ]; then
     echo 'PASS: release APKs match supplied signer; signing and asset safety failures preserve APK'
 fi
 
-if [[ "${1:-}" == --device || "${1:-}" == --release-device ]]; then
+if [[ "${1:-}" == --device || "${1:-}" == --emulator || "${1:-}" == --release-device ]]; then
     adb=("$ANDROID_SDK_ROOT/platform-tools/adb")
     serial="$("${adb[@]}" get-serialno | tr -d '\r')"
+    if [ "${1:-}" = --emulator ] && [[ "$serial" != emulator-* ]]; then
+        echo 'Clipboard smoke requires a disposable Android emulator' >&2
+        exit 1
+    fi
     adb+=(-s "$serial")
     user="$("${adb[@]}" shell am get-current-user | tr -d '\r')"
     for fixture in "$app" "$ime_app"; do
@@ -264,7 +278,7 @@ if [[ "${1:-}" == --device || "${1:-}" == --release-device ]]; then
     launch_and_check() {
         local fixture=$1 component=$2 expected=$3 pid
         "${adb[@]}" shell am start --user "$user" -W -n "$fixture/$component"
-        pid="$("${adb[@]}" shell pidof "$fixture" | tr -d '\r')"
+        pid="$("${adb[@]}" shell pidof -s "$fixture" | tr -d '\r')"
         for _ in {1..20}; do
             "${adb[@]}" logcat --pid "$pid" -d -s MoraNative:I > device.log
             if grep -Fq 'external-first-frame=true' device.log &&
@@ -299,20 +313,29 @@ if [[ "${1:-}" == --device || "${1:-}" == --release-device ]]; then
     fi
     verify_device "$ime_apk" "$ime_app" ai.muara.mora.android.MoraImeActivity
     permission_button() {
-        local id=$1 coordinates
+        local id=$1 coordinates=
         local dump="/data/local/tmp/$ime_app-permission.xml"
-        "${adb[@]}" shell uiautomator dump "$dump" >&2
-        coordinates="$("${adb[@]}" exec-out cat "$dump" | python3 -c '
+        for _ in {1..40}; do
+            "${adb[@]}" shell uiautomator dump "$dump" >&2 || true
+            coordinates="$("${adb[@]}" exec-out cat "$dump" | python3 -c '
 import re, sys
 from xml.etree import ElementTree as ET
-data = sys.stdin.read()
-tree = ET.fromstring(data)
+try:
+    tree = ET.fromstring(sys.stdin.read())
+except ET.ParseError:
+    sys.exit(1)
 wanted = "/" + sys.argv[1]
-node = next(node for node in tree.iter("node") if node.get("resource-id", "").endswith(wanted))
+node = next((n for n in tree.iter("node") if n.get("resource-id", "").endswith(wanted)), None)
+if node is None:
+    sys.exit(1)
 x0, y0, x1, y1 = map(int, re.findall(r"\d+", node.get("bounds")))
 print((x0 + x1) // 2, (y0 + y1) // 2)
-' "$id")"
+' "$id")" && break
+            coordinates=
+            sleep 0.5
+        done
         "${adb[@]}" shell rm -f "$dump"
+        [ -n "$coordinates" ] || { echo "Permission button $id never appeared" >&2; return 1; }
         local x y
         read -r x y <<< "$coordinates"
         "${adb[@]}" shell input tap "$x" "$y"
@@ -331,7 +354,17 @@ print((x0 + x1) // 2, (y0 + y1) // 2)
         return 1
     }
 
-    pid="$("${adb[@]}" shell pidof "$ime_app" | tr -d '\r')"
+    pid="$("${adb[@]}" shell pidof -s "$ime_app" | tr -d '\r')"
+    if [ "${1:-}" = --emulator ]; then
+        "${adb[@]}" shell input keyevent 32
+        for _ in {1..40}; do
+            "${adb[@]}" logcat --pid "$pid" -d -s MoraNative:I > clipboard.log
+            grep -Fq 'external-clipboard-roundtrip' clipboard.log && break
+            sleep 0.25
+        done
+        grep -F 'external-clipboard-roundtrip' clipboard.log
+        echo 'PASS: Unicode and empty clipboard text survived a round trip through Android'
+    fi
     "${adb[@]}" shell input tap 180 300
     permission_button permission_deny_button
     wait_for_result denied 1

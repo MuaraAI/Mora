@@ -225,7 +225,17 @@ int64_t mora_host_frame_begin(int64_t window) {
     if (native == NULL || g_frame_window != NULL) {
         return 0;
     }
+    if (ANativeWindow_getFormat(native) != WINDOW_FORMAT_RGBA_8888 &&
+        ANativeWindow_setBuffersGeometry(native, 0, 0,
+                                         WINDOW_FORMAT_RGBA_8888) != 0) {
+        return 0;
+    }
     if (ANativeWindow_lock(native, &g_frame_buffer, NULL) != 0) {
+        return 0;
+    }
+    if (g_frame_buffer.format != WINDOW_FORMAT_RGBA_8888 &&
+        g_frame_buffer.format != WINDOW_FORMAT_RGBX_8888) {
+        ANativeWindow_unlockAndPost(native);
         return 0;
     }
     g_frame_window = native;

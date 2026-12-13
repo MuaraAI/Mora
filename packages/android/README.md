@@ -88,6 +88,11 @@ Run `tests/host_smoke.sh --release` to verify both host modes with a disposable
 signer. Use `--release-device` to also install and update the stock APK on a
 connected test device, checking that Android preserves the private draft.
 
+`tests/host_smoke.sh --emulator` runs the same device checks plus a Unicode
+clipboard round trip. It refuses non-emulator serials so it never touches a
+personal phone's clipboard. CI runs it, and `--release-device`, on an API 34
+x86_64 emulator (`.github/workflows/android-ci.yml`).
+
 ### Clipboard and runtime permissions
 
 Use `storage.mr` for files and `services.mr` for Android clipboard and permission
