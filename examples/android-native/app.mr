@@ -66,16 +66,31 @@ fn draw_canvas_demo(window: AndroidWindow) -> bool {
     return ok
 }
 
+fn canvas_button_rect(window: AndroidWindow) -> AndroidRect {
+    return canvas_rect((window.width - 320) / 2, 500, 320, 96)
+}
+
+fn draw_canvas_page(window: AndroidWindow) -> bool {
+    let header = canvas_color(32, 48, 96)
+    var ok = canvas_begin(window)
+    ok = canvas_clear(window, canvas_color(16, 20, 28)) && ok
+    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), header) && ok
+    ok = widget_button(window, widget_back_rect(window), "BACK", false, 2) && ok
+    ok = draw_canvas_demo(window) && ok
+    ok = canvas_present(window) && ok
+    return ok
+}
+
 fn draw_home(window: AndroidWindow, pressed: bool) -> bool {
     let header = canvas_color(32, 48, 96)
     let title_color = canvas_color(245, 245, 245)
     var ok = canvas_begin(window)
     ok = canvas_clear(window, canvas_color(16, 20, 28)) && ok
-    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 72), header) && ok
-    ok = widget_label(window, layout_pad(canvas_rect(0, 0, window.width, 72), 20, 20, 20, 24), "MORA NATIVE", 3, title_color) && ok
+    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), header) && ok
+    ok = widget_label(window, layout_pad(canvas_rect(0, 0, window.width, 120), 20, 20, 20, 24), "MORA NATIVE", 3, title_color) && ok
     ok = widget_button(window, widget_button_rect(window), "OPEN LIST", pressed, 3) && ok
     ok = widget_text_field(window, widget_field_rect(window), input_text()) && ok
-    ok = draw_canvas_demo(window) && ok
+    ok = widget_button(window, canvas_button_rect(window), "CANVAS TEST", false, 3) && ok
     ok = canvas_present(window) && ok
     return ok
 }
@@ -99,6 +114,9 @@ fn draw_route(window: AndroidWindow) -> bool {
     if nav_route() == 1 {
         return draw_list(window)
     }
+    if nav_route() == 2 {
+        return draw_canvas_page(window)
+    }
     return draw_home(window, false)
 }
 
@@ -121,7 +139,7 @@ fn android_command(cmd: i64, window: i64) {
         let _ = store_set(6, now)
     }
     if kind == AndroidCommand::Resume || kind == AndroidCommand::InitWindow || kind == AndroidCommand::Frame {
-        if nav_route() == 0 && window != 0 {
+        if nav_route() == 2 && window != 0 {
             let _ = frame_request()
         }
     }
@@ -149,7 +167,13 @@ fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64)
                         android_log("mora-android button_pressed")
                     }
                     if gesture_is_up(touch_action) {
-                        if gesture_release(widget_button_rect(win), touch_action, px, py) {
+                        if gesture_release(canvas_button_rect(win), touch_action, px, py) {
+                            let _hidden = input_hide_keyboard(win)
+                            let _route = nav_go(2)
+                            let _ = frame_request()
+                            let _drawn = draw_route(win)
+                            android_log("mora-android route=2")
+                        } else if gesture_release(widget_button_rect(win), touch_action, px, py) {
                             let _hidden = input_hide_keyboard(win)
                             let _route = nav_go(1)
                             let _drawn = draw_route(win)
@@ -157,6 +181,12 @@ fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64)
                         } else {
                             let _drawn = draw_home(win, false)
                         }
+                    }
+                } else if nav_route() == 2 {
+                    if gesture_release(widget_back_rect(win), touch_action, px, py) {
+                        let _ = nav_home()
+                        let _drawn = draw_route(win)
+                        android_log("mora-android route=0")
                     }
                 } else {
                     if gesture_is_down(touch_action) {
