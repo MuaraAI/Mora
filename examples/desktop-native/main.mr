@@ -1,0 +1,16 @@
+import "../../packages/ui/src/ui.mr"
+fn activate() -> str {
+    print("Button clicked")
+    return "Clicked!"
+}
+
+fn main() {
+    let button = UiButton { x: 24, y: 24, width: 136, height: 40, label: "Click me" }
+    match ui_run_button("Mora Native Desktop", 360, 160, button, activate) {
+        Ok(_) => {}
+        Err(message) => {
+            print(message)
+            os.exit(1)
+        }
+    }
+}

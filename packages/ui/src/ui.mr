@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: Apache-2.0
+// Linux x86_64 Xlib backend. XEvent offsets below use the LP64 ABI.
+extern fn XOpenDisplay(name: Ptr) -> Ptr
+extern fn XCloseDisplay(display: Ptr) -> i64
+extern fn XDefaultScreen(display: Ptr) -> i64
+extern fn XRootWindow(display: Ptr, screen: i64) -> i64
+extern fn XBlackPixel(display: Ptr, screen: i64) -> i64
+extern fn XWhitePixel(display: Ptr, screen: i64) -> i64
+extern fn XDefaultGC(display: Ptr, screen: i64) -> Ptr
+extern fn XCreateSimpleWindow(display: Ptr, parent: i64, x: i64, y: i64, width: i64, height: i64, border: i64, border_pixel: i64, background: i64) -> i64
+extern fn XStoreName(display: Ptr, window: i64, title: str) -> i64
+extern fn XSelectInput(display: Ptr, window: i64, mask: i64) -> i64
+extern fn XInternAtom(display: Ptr, name: str, only_if_exists: i64) -> i64
+extern fn XSetWMProtocols(display: Ptr, window: i64, atoms: Ptr, count: i64) -> i64
+extern fn XMapWindow(display: Ptr, window: i64) -> i64
+extern fn XNextEvent(display: Ptr, event: Ptr) -> i64
+extern fn XClearWindow(display: Ptr, window: i64) -> i64
+extern fn XDrawRectangle(display: Ptr, window: i64, gc: Ptr, x: i64, y: i64, width: i64, height: i64) -> i64
+extern fn XDrawString(display: Ptr, window: i64, gc: Ptr, x: i64, y: i64, text: str, length: i64) -> i64
+schema UiButton {
+    x: i64
+    y: i64
+    width: i64
+    height: i64
+    label: str
+}
+
+fn ui_button_contains(button: UiButton, x: i64, y: i64) -> bool {
+    return x >= button.x && x < button.x + button.width && y >= button.y && y < button.y + button.height
+}
+
+fn ui_button_clicked(button: UiButton, press_x: i64, press_y: i64, release_x: i64, release_y: i64) -> bool {
+    return ui_button_contains(button, press_x, press_y) && ui_button_contains(button, release_x, release_y)
+}
+
+fn ui_draw_button(display: Ptr, window: i64, gc: Ptr, button: UiButton, label: str) {
+    XClearWindow(display, window)
+    XDrawRectangle(display, window, gc, button.x, button.y, button.width - 1, button.height - 1)
+    XDrawString(display, window, gc, button.x + 12, button.y + button.height / 2 + 4, label, len(label))
+}
+
+fn ui_run_button(title: str, width: i64, height: i64, button: UiButton, on_click: fn() -> str) -> Result[bool, str] {
+    if width < 1 || width > 65535 || height < 1 || height > 65535 {
+        return Err("X11 window dimensions must be in 1..65535")
+    }
+    let display = XOpenDisplay(ffi.null())
+    if ffi.is_null(display) {
+        return Err("Cannot open X11 display; check DISPLAY and XWayland")
+    }
+    defer XCloseDisplay(display)
+    let screen = XDefaultScreen(display)
+    let window = XCreateSimpleWindow(display, XRootWindow(display, screen), 0, 0, width, height, 0, XBlackPixel(display, screen), XWhitePixel(display, screen))
+    let gc = XDefaultGC(display, screen)
+    XStoreName(display, window, title)
+    // ExposureMask | ButtonPressMask | ButtonReleaseMask.
+    XSelectInput(display, window, (1 << 15) | (1 << 2) | (1 << 3))
+    let protocols = XInternAtom(display, "WM_PROTOCOLS", 0)
+    let delete_window = XInternAtom(display, "WM_DELETE_WINDOW", 0)
+    let event = ffi.alloc(192)
+    defer ffi.free(event)
+    ffi.write_i64(event, 0, delete_window)
+    // Xlib returns a 32-bit Status; Mora's extern integer is 64-bit.
+    if (XSetWMProtocols(display, window, event, 1) & 4294967295) == 0 {
+        return Err("Cannot register the X11 window close protocol")
+    }
+    XMapWindow(display, window)
+    var label = button.label
+    var pressed = false
+    var press_x = 0
+    var press_y = 0
+    while true {
+        XNextEvent(display, event)
+        let kind = ffi.read_u32(event, 0)
+        if kind == 33 && ffi.read_i64(event, 40) == protocols && ffi.read_u32(event, 48) == 32 && ffi.read_i64(event, 56) == delete_window {
+            return Ok(true)
+        }
+        if kind == 12 {
+            ui_draw_button(display, window, gc, button, label)
+        }
+        if (kind == 4 || kind == 5) && ffi.read_u32(event, 84) == 1 {
+            // XButtonEvent x, y and button offsets on LP64.
+            let x = (ffi.read_u32(event, 64) ^ 2147483648) - 2147483648
+            let y = (ffi.read_u32(event, 68) ^ 2147483648) - 2147483648
+            if kind == 4 {
+                press_x = x
+                press_y = y
+                pressed = true
+            } else {
+                if pressed && ui_button_clicked(button, press_x, press_y, x, y) {
+                    label = on_click()
+                    ui_draw_button(display, window, gc, button, label)
+                }
+                pressed = false
+            }
+        }
+    }
+    return Ok(true)
+}
