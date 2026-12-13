@@ -1,0 +1,93 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/android-ci.yml', 'packages/android/**', 'src/**', 'Cargo.*']
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/android-ci.yml', 'packages/android/**', 'src/**', 'Cargo.*']
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  emulator-smoke:
+    name: Android API 34 emulator smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ANDROID_ABI: x86_64
+      MORA_NATIVE_COMPILER: rust
+      ANDROID_IMAGE: 'system-images;android-34;google_apis;x86_64'
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-emulator
+
+      - name: Build Mora and test the Android package
+        run: |
+          cargo build --locked --bin mora
+          "$PWD/target/debug/mora" test packages/android/tests
+          echo "MORA_BIN=$PWD/target/debug/mora" >> "$GITHUB_ENV"
+
+      - name: Provision Android SDK and disposable debug keystore
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager 'platform-tools' 'emulator' 'platforms;android-34' \
+            'build-tools;34.0.0' 'ndk;27.0.12077973' "$ANDROID_IMAGE"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_DEBUG_KEYSTORE=$RUNNER_TEMP/android-debug.keystore" >> "$GITHUB_ENV"
+          DEBUG_STORE_PASSWORD=android keytool -genkeypair -keystore "$RUNNER_TEMP/android-debug.keystore" \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Android Debug' \
+            -storepass:env DEBUG_STORE_PASSWORD -keypass:env DEBUG_STORE_PASSWORD
+          sdkmanager --list_installed
+
+      - name: Run smoke tests on a disposable emulator
+        shell: bash
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/android-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager create avd -n mora-smoke -k "$ANDROID_IMAGE" -d pixel_2 <<< no
+          emulator="$ANDROID_SDK_ROOT/emulator/emulator"
+          adb="$ANDROID_SDK_ROOT/platform-tools/adb"
+          "$emulator" -accel-check
+          "$emulator" -avd mora-smoke -port 5554 -no-window -no-audio -no-snapshot \
+            -gpu swiftshader_indirect > "$RUNNER_TEMP/mora-emulator.log" 2>&1 &
+          emulator_pid=$!
+          cleanup() {
+            local status=$?
+            if [ "$status" -ne 0 ]; then
+              tail -n 100 "$RUNNER_TEMP/mora-emulator.log"
+              timeout 10 "$adb" logcat -d -t 300 -s MoraNative AndroidRuntime AndroidRuntime:E || true
+            fi
+            timeout 10 "$adb" emu kill >/dev/null 2>&1 || kill "$emulator_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          timeout 180 "$adb" wait-for-device
+          timeout 180 bash -c 'until [ "$("$1" shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done' _ "$adb"
+          for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+            "$adb" shell settings put global "$scale" 0
+          done
+          "$adb" shell input keyevent KEYCODE_WAKEUP
+          "$adb" shell wm dismiss-keyguard
+          timeout 120 bash -c 'until "$1" shell dumpsys window | grep -q "mCurrentFocus=.*Launcher"; do "$1" shell input keyevent KEYCODE_HOME; sleep 3; done' _ "$adb"
+          "$adb" shell getprop ro.build.version.sdk
+          "$adb" shell getprop ro.product.cpu.abi
+          packages/android/tests/host_smoke.sh --emulator
+          packages/android/tests/host_smoke.sh --release-device
