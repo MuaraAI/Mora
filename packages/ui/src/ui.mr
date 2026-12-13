@@ -15,6 +15,19 @@ extern fn XSetWMProtocols(display: Ptr, window: i64, atoms: Ptr, count: i64) -> 
 extern fn XMapWindow(display: Ptr, window: i64) -> i64
 extern fn XNextEvent(display: Ptr, event: Ptr) -> i64
 extern fn XLookupString(event: Ptr, buffer: Ptr, capacity: i64, keysym: Ptr, compose: Ptr) -> i64
+extern fn setlocale(category: i64, locale: str) -> Ptr
+extern fn XSupportsLocale() -> i64
+extern fn XSetLocaleModifiers(modifiers: str) -> Ptr
+extern fn XOpenIM(display: Ptr, db: Ptr, res_name: Ptr, res_class: Ptr) -> Ptr
+extern fn XCloseIM(im: Ptr) -> i64
+extern fn XCreateIC(im: Ptr, name1: str, value1: i64, name2: str, value2: i64, end: Ptr) -> Ptr
+extern fn XDestroyIC(ic: Ptr)
+extern fn XSetICFocus(ic: Ptr)
+extern fn XFilterEvent(event: Ptr, window: i64) -> i64
+extern fn Xutf8LookupString(ic: Ptr, event: Ptr, buffer: Ptr, capacity: i64, keysym: Ptr, status: Ptr) -> i64
+extern fn XCreateFontSet(display: Ptr, pattern: str, missing: Ptr, missing_count: Ptr, default_string: Ptr) -> Ptr
+extern fn XFreeFontSet(display: Ptr, fontset: Ptr)
+extern fn Xutf8DrawString(display: Ptr, window: i64, fontset: Ptr, gc: Ptr, x: i64, y: i64, text: str, length: i64)
 extern fn XClearWindow(display: Ptr, window: i64) -> i64
 extern fn XDrawRectangle(display: Ptr, window: i64, gc: Ptr, x: i64, y: i64, width: i64, height: i64) -> i64
 extern fn XDrawString(display: Ptr, window: i64, gc: Ptr, x: i64, y: i64, text: str, length: i64) -> i64
@@ -39,7 +52,8 @@ schema UiTextState {
     cursor: i64
 }
 
-fn ui_text_key(state: UiTextState, keysym: i64, byte: i64) -> UiTextState {
+// input is the UTF-8 text of one key press or IME commit ("" for none). len and str.slice count codepoints, so cursor is a codepoint index.
+fn ui_text_key(state: UiTextState, keysym: i64, input: str) -> UiTextState {
     let text = state.text
     let cursor = state.cursor
     let size = len(text)
@@ -61,35 +75,59 @@ fn ui_text_key(state: UiTextState, keysym: i64, byte: i64) -> UiTextState {
     if keysym == 65535 && cursor < size {
         return UiTextState { text: str.slice(text, 0, cursor) + str.slice(text, cursor + 1, size), cursor: cursor }
     }
-    if byte >= 32 && byte <= 126 && size < 32 {
-        return UiTextState { text: str.slice(text, 0, cursor) + str.from_byte(byte) + str.slice(text, cursor, size), cursor: cursor + 1 }
+    let added = len(input)
+    if added > 0 && str.byte_at(input, 0) >= 32 && str.byte_at(input, 0) != 127 && size + added <= 32 {
+        return UiTextState { text: str.slice(text, 0, cursor) + input + str.slice(text, cursor, size), cursor: cursor + added }
     }
     return state
 }
 
-fn ui_draw_control(display: Ptr, window: i64, gc: Ptr, control: UiButton, label: str, focused: bool) {
+fn ui_close_input(display: Ptr, fontset: Ptr, im: Ptr, ic: Ptr) {
+    if !ffi.is_null(ic) {
+        XDestroyIC(ic)
+    }
+    if !ffi.is_null(im) {
+        XCloseIM(im)
+    }
+    if !ffi.is_null(fontset) {
+        XFreeFontSet(display, fontset)
+    }
+}
+
+fn ui_draw_text(display: Ptr, window: i64, gc: Ptr, fontset: Ptr, x: i64, y: i64, text: str) {
+    if ffi.is_null(fontset) {
+        XDrawString(display, window, gc, x, y, text, len(text))
+    } else {
+        Xutf8DrawString(display, window, fontset, gc, x, y, text, len(text))
+    }
+}
+
+fn ui_draw_control(display: Ptr, window: i64, gc: Ptr, fontset: Ptr, control: UiButton, label: str, focused: bool) {
     XDrawRectangle(display, window, gc, control.x, control.y, control.width - 1, control.height - 1)
     if focused {
         XDrawRectangle(display, window, gc, control.x + 2, control.y + 2, control.width - 5, control.height - 5)
     }
-    XDrawString(display, window, gc, control.x + 12, control.y + control.height / 2 + 4, label, len(label))
+    ui_draw_text(display, window, gc, fontset, control.x + 12, control.y + control.height / 2 + 4, label)
 }
 
-fn ui_draw_form(display: Ptr, window: i64, gc: Ptr, button: UiButton, field: UiButton, state: UiTextState, label: str, focus_field: bool) {
+fn ui_draw_form(display: Ptr, window: i64, gc: Ptr, fontset: Ptr, button: UiButton, field: UiButton, state: UiTextState, label: str, focus_field: bool) {
     XClearWindow(display, window)
     var value = state.text
     if focus_field {
         value = str.slice(value, 0, state.cursor) + "|" + str.slice(value, state.cursor, len(value))
     }
-    XDrawString(display, window, gc, field.x, field.y - 6, field.label, len(field.label))
-    ui_draw_control(display, window, gc, field, value, focus_field)
-    ui_draw_control(display, window, gc, button, label, !focus_field)
+    ui_draw_text(display, window, gc, fontset, field.x, field.y - 6, field.label)
+    ui_draw_control(display, window, gc, fontset, field, value, focus_field)
+    ui_draw_control(display, window, gc, fontset, button, label, !focus_field)
 }
 
 fn ui_run_form(title: str, width: i64, height: i64, button: UiButton, field: UiButton, on_click: fn(str) -> str) -> Result[bool, str] {
     if width < 1 || width > 65535 || height < 1 || height > 65535 {
         return Err("X11 window dimensions must be in 1..65535")
     }
+    // LC_ALL is 6 on glibc; Xutf8 input and font sets need the user locale.
+    setlocale(6, "")
+    XSetLocaleModifiers("")
     let display = XOpenDisplay(ffi.null())
     if ffi.is_null(display) {
         return Err("Cannot open X11 display; check DISPLAY and XWayland")
@@ -111,11 +149,35 @@ fn ui_run_form(title: str, width: i64, height: i64, button: UiButton, field: UiB
         return Err("Cannot register the X11 window close protocol")
     }
     XMapWindow(display, window)
+    // Font set and input context are optional: without them text stays ASCII-only.
+    let missing = ffi.alloc(8)
+    defer ffi.free(missing)
+    let missing_count = ffi.alloc(8)
+    defer ffi.free(missing_count)
+    let default_string = ffi.alloc(8)
+    defer ffi.free(default_string)
+    var fontset = ffi.null()
+    var im = ffi.null()
+    var ic = ffi.null()
+    if (XSupportsLocale() & 4294967295) != 0 {
+        fontset = XCreateFontSet(display, "-*-*-medium-r-normal--14-*-*-*-*-*-*-*,*", missing, missing_count, default_string)
+        im = XOpenIM(display, ffi.null(), ffi.null(), ffi.null())
+        if !ffi.is_null(im) {
+            // XIMPreeditNothing | XIMStatusNothing.
+            ic = XCreateIC(im, "inputStyle", 1032, "clientWindow", window, ffi.null())
+            if !ffi.is_null(ic) {
+                XSetICFocus(ic)
+            }
+        }
+    }
+    defer ui_close_input(display, fontset, im, ic)
     var label = button.label
     let key = ffi.alloc(8)
     defer ffi.free(key)
-    let characters = ffi.alloc(8)
+    let characters = ffi.alloc(64)
     defer ffi.free(characters)
+    let status = ffi.alloc(8)
+    defer ffi.free(status)
     var state = UiTextState { text: "", cursor: 0 }
     var focus_field = true
     var pressed = false
@@ -123,28 +185,45 @@ fn ui_run_form(title: str, width: i64, height: i64, button: UiButton, field: UiB
     var press_y = 0
     while true {
         XNextEvent(display, event)
+        if (XFilterEvent(event, 0) & 4294967295) != 0 {
+            continue
+        }
         let kind = ffi.read_u32(event, 0)
         if kind == 33 && ffi.read_i64(event, 40) == protocols && ffi.read_u32(event, 48) == 32 && ffi.read_i64(event, 56) == delete_window {
             return Ok(true)
         }
         if kind == 12 {
-            ui_draw_form(display, window, gc, button, field, state, label, focus_field)
+            ui_draw_form(display, window, gc, fontset, button, field, state, label, focus_field)
         }
         if kind == 2 && (ffi.read_u32(event, 80) & 76) == 0 {
-            let count = XLookupString(event, characters, 8, key, ffi.null()) & 4294967295
-            let keysym = ffi.read_i64(key, 0)
+            var count = 0
+            var keysym = 0
+            if ffi.is_null(ic) {
+                count = XLookupString(event, characters, 63, key, ffi.null()) & 4294967295
+                keysym = ffi.read_i64(key, 0)
+            } else {
+                count = Xutf8LookupString(ic, event, characters, 63, key, status) & 4294967295
+                // XLookupChars = 2, XLookupKeySym = 3, XLookupBoth = 4.
+                let kind_status = ffi.read_u32(status, 0)
+                if kind_status == 3 || kind_status == 4 {
+                    keysym = ffi.read_i64(key, 0)
+                }
+                if kind_status != 2 && kind_status != 4 {
+                    count = 0
+                }
+            }
             if keysym == 65289 || keysym == 65056 {
                 focus_field = !focus_field
             } else if !focus_field && (keysym == 65293 || keysym == 65421 || keysym == 32) {
                 label = on_click(state.text)
             } else if focus_field {
-                var byte = 0
-                if count == 1 {
-                    byte = ffi.read_u8(characters, 0)
+                var input = ""
+                if count > 0 && count < 64 {
+                    input = ffi.bytes_from_ptr(characters, count).to_str()
                 }
-                state = ui_text_key(state, keysym, byte)
+                state = ui_text_key(state, keysym, input)
             }
-            ui_draw_form(display, window, gc, button, field, state, label, focus_field)
+            ui_draw_form(display, window, gc, fontset, button, field, state, label, focus_field)
         }
         if (kind == 4 || kind == 5) && ffi.read_u32(event, 84) == 1 {
             // XButtonEvent x, y and button offsets on LP64.
@@ -159,11 +238,11 @@ fn ui_run_form(title: str, width: i64, height: i64, button: UiButton, field: UiB
                 } else if pressed {
                     focus_field = false
                 }
-                ui_draw_form(display, window, gc, button, field, state, label, focus_field)
+                ui_draw_form(display, window, gc, fontset, button, field, state, label, focus_field)
             } else {
                 if pressed && !ui_button_contains(field, x, y) && ui_button_clicked(button, press_x, press_y, x, y) {
                     label = on_click(state.text)
-                    ui_draw_form(display, window, gc, button, field, state, label, focus_field)
+                    ui_draw_form(display, window, gc, fontset, button, field, state, label, focus_field)
                 }
                 pressed = false
             }
