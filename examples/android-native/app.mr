@@ -3,6 +3,7 @@
 // Android entry point written in .mr: press feedback, routes, fling scroll,
 // text input, and keyboard-aware layout. No Java or Kotlin app code.
 import "../../packages/platform/android/src/canvas.mr"
+import "./ai.mr"
 import "../../packages/platform/android/src/frame.mr"
 import "../../packages/platform/android/src/gesture.mr"
 import "../../packages/platform/android/src/input.mr"
@@ -70,6 +71,42 @@ fn canvas_button_rect(window: AndroidWindow) -> AndroidRect {
     return canvas_rect((window.width - 320) / 2, 500, 320, 96)
 }
 
+fn ai_button_rect(window: AndroidWindow) -> AndroidRect {
+    return canvas_rect((window.width - 320) / 2, 640, 320, 96)
+}
+
+// Slots 7 and 8 hold the last run: elapsed milliseconds and decoded tokens.
+fn run_ai_bench() {
+    let steps = 4
+    let runs = 250
+    let start = time.now_ms()
+    var n = 0
+    var last = 0
+    while n < runs {
+        last = tiny_decode(steps)
+        n = n + 1
+    }
+    let _ = store_set(7, time.now_ms() - start)
+    let _ = store_set(8, runs * steps)
+    android_log("mora-android ai tokens=" + str(runs * steps) + " ms=" + str(store_get(7)) + " last=" + str(last))
+}
+
+fn draw_ai_page(window: AndroidWindow) -> bool {
+    let white = canvas_color(245, 245, 245)
+    let ms = store_get(7)
+    var ok = canvas_begin(window)
+    ok = canvas_clear(window, canvas_color(16, 20, 28)) && ok
+    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), canvas_color(32, 48, 96)) && ok
+    ok = widget_button(window, widget_back_rect(window), "BACK", false, 2) && ok
+    ok = widget_label(window, canvas_rect(48, 200, window.width - 96, 40), "TOKENS " + str(store_get(8)), 3, white) && ok
+    ok = widget_label(window, canvas_rect(48, 270, window.width - 96, 40), "MS " + str(ms), 3, white) && ok
+    if ms > 0 {
+        ok = widget_label(window, canvas_rect(48, 340, window.width - 96, 40), "TOK PER S " + str(store_get(8) * 1000 / ms), 3, white) && ok
+    }
+    ok = canvas_present(window) && ok
+    return ok
+}
+
 fn draw_canvas_page(window: AndroidWindow) -> bool {
     let header = canvas_color(32, 48, 96)
     var ok = canvas_begin(window)
@@ -91,6 +128,7 @@ fn draw_home(window: AndroidWindow, pressed: bool) -> bool {
     ok = widget_button(window, widget_button_rect(window), "OPEN LIST", pressed, 3) && ok
     ok = widget_text_field(window, widget_field_rect(window), input_text()) && ok
     ok = widget_button(window, canvas_button_rect(window), "CANVAS TEST", false, 3) && ok
+    ok = widget_button(window, ai_button_rect(window), "AI TEST", false, 3) && ok
     ok = canvas_present(window) && ok
     return ok
 }
@@ -116,6 +154,9 @@ fn draw_route(window: AndroidWindow) -> bool {
     }
     if nav_route() == 2 {
         return draw_canvas_page(window)
+    }
+    if nav_route() == 3 {
+        return draw_ai_page(window)
     }
     return draw_home(window, false)
 }
@@ -167,7 +208,13 @@ fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64)
                         android_log("mora-android button_pressed")
                     }
                     if gesture_is_up(touch_action) {
-                        if gesture_release(canvas_button_rect(win), touch_action, px, py) {
+                        if gesture_release(ai_button_rect(win), touch_action, px, py) {
+                            let _hidden = input_hide_keyboard(win)
+                            run_ai_bench()
+                            let _route = nav_go(3)
+                            let _drawn = draw_route(win)
+                            android_log("mora-android route=3")
+                        } else if gesture_release(canvas_button_rect(win), touch_action, px, py) {
                             let _hidden = input_hide_keyboard(win)
                             let _route = nav_go(2)
                             let _ = frame_request()
@@ -182,7 +229,7 @@ fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64)
                             let _drawn = draw_home(win, false)
                         }
                     }
-                } else if nav_route() == 2 {
+                } else if nav_route() >= 2 {
                     if gesture_release(widget_back_rect(win), touch_action, px, py) {
                         let _ = nav_home()
                         let _drawn = draw_route(win)
