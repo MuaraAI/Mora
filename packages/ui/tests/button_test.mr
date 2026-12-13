@@ -1,0 +1,8 @@
+import "../src/ui.mr"
+test "button activates only when press and release are inside" {
+    let button = UiButton { x: 10, y: 20, width: 80, height: 36, label: "Click" }
+    assert(ui_button_clicked(button, 10, 20, 89, 55))
+    assert(!ui_button_clicked(button, 9, 20, 40, 30))
+    assert(!ui_button_clicked(button, 40, 30, 90, 30))
+    assert(!ui_button_clicked(button, 40, 30, 40, 56))
+}
