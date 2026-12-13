@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+import "../src/density.mr"
+test "unknown density falls back to one pixel per dp" {
+    let d = android_density_from_raw(0)
+    assert(density_dp(d, 48) == 48)
+    assert(density_sp(d, 16) == 16)
+}
+
+test "320 dpi doubles dp and the font scale grows sp only" {
+    let d = android_density_from_raw((320 << 16) | 100)
+    assert(density_dp(d, 48) == 96)
+    assert(density_sp(d, 18) == 36)
+    let big = android_density_from_raw((320 << 16) | 130)
+    assert(density_dp(big, 48) == 96)
+    assert(density_sp(big, 18) == 47)
+}
+
+test "rounds to the nearest pixel" {
+    let d = android_density_from_raw((420 << 16) | 100)
+    assert(density_dp(d, 1) == 3)
+    assert(density_dp(d, 10) == 26)
+}

@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+import "../src/image.mr"
+test "fit keeps the aspect ratio and centers" {
+    let wide = AndroidImage { handle: 1, width: 400, height: 200 }
+    let r = image_fit(wide, AndroidRect { x: 0, y: 0, w: 100, h: 100 })
+    assert(r.w == 100 && r.h == 50 && r.y == 25)
+    let tall = AndroidImage { handle: 1, width: 200, height: 400 }
+    let t = image_fit(tall, AndroidRect { x: 10, y: 0, w: 100, h: 100 })
+    assert(t.w == 50 && t.h == 100 && t.x == 35)
+}
+
+test "fit of an empty image is an empty rect" {
+    let r = image_fit(AndroidImage { handle: 1, width: 0, height: 0 }, AndroidRect { x: 5, y: 5, w: 100, h: 100 })
+    assert(r.w == 0 && r.h == 0)
+}

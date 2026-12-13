@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// PNG and JPEG decoding. Decoded pixels stay in the host; `.mr` holds a handle.
+import "./canvas.mr"
+extern fn mora_host_image_decode(data: Ptr, len: i64) -> i64
+extern fn mora_host_image_size(handle: i64) -> i64
+extern fn mora_host_image_free(handle: i64) -> i64
+extern fn mora_host_frame_image_scaled(window: i64, handle: i64, x: i64, y: i64, w: i64, h: i64) -> i64
+schema AndroidImage {
+    handle: i64
+    width: i64
+    height: i64
+}
+
+// At most 16 images stay decoded at once; release them with `image_free`.
+fn image_decode(data: Bytes) -> Result[AndroidImage, str] {
+    let handle = mora_host_image_decode(ffi.bytes_ptr(data), len(data))
+    if handle == 0 {
+        return Err("Not a PNG or JPEG image, or too many images are loaded")
+    }
+    let size = mora_host_image_size(handle)
+    return Ok(AndroidImage { handle: handle, width: size >> 32, height: size & 4294967295 })
+}
+
+fn image_free(image: AndroidImage) -> bool {
+    return mora_host_image_free(image.handle) == 1
+}
+
+// Stretches the image to fill `rect`; use image_fit for the aspect-preserving rect.
+fn canvas_image_scaled(window: AndroidWindow, image: AndroidImage, rect: AndroidRect) -> bool {
+    return mora_host_frame_image_scaled(window.handle, image.handle, rect.x, rect.y, rect.w, rect.h) == 1
+}
+
+// Largest rect with the image's aspect ratio that fits inside `outer`, centered.
+fn image_fit(image: AndroidImage, outer: AndroidRect) -> AndroidRect {
+    if image.width <= 0 || image.height <= 0 {
+        return AndroidRect { x: outer.x, y: outer.y, w: 0, h: 0 }
+    }
+    var w = outer.w
+    var h = w * image.height / image.width
+    if h > outer.h {
+        h = outer.h
+        w = h * image.width / image.height
+    }
+    return AndroidRect { x: outer.x + (outer.w - w) / 2, y: outer.y + (outer.h - h) / 2, w: w, h: h }
+}
