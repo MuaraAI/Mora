@@ -42,6 +42,9 @@ jobs:
           "$PWD/target/debug/mora" test packages/ui/android-widgets/tests
           cc -Wall -Wextra -Werror -std=c99 -I packages/platform/android/host packages/platform/android/tests/canvas_ops_test.c -lm -o "$RUNNER_TEMP/canvas_ops_test"
           "$RUNNER_TEMP/canvas_ops_test"
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+          cc -Wall -Wextra -Werror -std=c99 -I packages/platform/android/host packages/platform/android/tests/font_ops_test.c -lm -o "$RUNNER_TEMP/font_ops_test"
+          "$RUNNER_TEMP/font_ops_test"
           echo "MORA_BIN=$PWD/target/debug/mora" >> "$GITHUB_ENV"
 
       - name: Provision Android SDK and disposable debug keystore

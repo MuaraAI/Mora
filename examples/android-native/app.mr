@@ -10,6 +10,7 @@ import "../../packages/platform/android/src/input.mr"
 import "../../packages/ui/android-widgets/src/navigation.mr"
 import "../../packages/platform/android/src/scroll.mr"
 import "../../packages/platform/android/src/store.mr"
+import "../../packages/platform/android/src/ttf.mr"
 import "../../packages/ui/android-widgets/src/widget.mr"
 fn list_items() -> i64 {
     return 40
@@ -100,7 +101,32 @@ fn run_ai_bench() {
     let _ = store_set(8, len(ids))
     android_log("mora-android ai tokens=" + str(len(ids)) + " ms=" + str(store_get(7)))
     android_log("mora-android ai ids=" + str(ids))
-    android_log("mora-android ai text=" + llm_text(ids, vocab))
+    let text = llm_text(ids, vocab)
+    android_log("mora-android ai text=" + text)
+    match android_private_files_dir() {
+        Some(dir) => fs.write(dir + "/story.txt", text),
+        None => {},
+    }
+}
+
+fn draw_story(window: AndroidWindow, y: i64) -> bool {
+    let font = ttf_load("/system/fonts/Roboto-Regular.ttf")
+    let dir = match android_private_files_dir() {
+        Some(d) => d,
+        None => "",
+    }
+    if font == 0 || dir == "" || !fs.exists(dir + "/story.txt") {
+        return false
+    }
+    let px = 36
+    let line_h = ttf_line_height(font, px)
+    var ok = true
+    var row = 0
+    for line in ttf_wrap(font, px, fs.read(dir + "/story.txt"), window.width - 96) {
+        ok = canvas_ttf(window, font, px, 48, y + row * line_h, line, canvas_color(245, 245, 245), 255) && ok
+        row = row + 1
+    }
+    return ok
 }
 
 fn draw_ai_page(window: AndroidWindow) -> bool {
@@ -115,6 +141,7 @@ fn draw_ai_page(window: AndroidWindow) -> bool {
     if ms > 0 {
         ok = widget_label(window, canvas_rect(48, 340, window.width - 96, 40), "TOK PER S " + str(store_get(8) * 1000 / ms), 3, white) && ok
     }
+    ok = draw_story(window, 420) && ok
     ok = canvas_present(window) && ok
     return ok
 }

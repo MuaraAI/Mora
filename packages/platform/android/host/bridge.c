@@ -11,9 +11,11 @@
 #include <android_native_app_glue.h>
 #include <jni.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "canvas_ops.h"
+#include "font_ops.h"
 #include "ime.h"
 
 extern void mora_android_start(void);
@@ -501,4 +503,75 @@ void android_main(struct android_app *app) {
     }
     mora_ime_unbind(app);
     g_app = NULL;
+}
+
+#define MORA_FONT_SLOTS 4
+#define MORA_FONT_MAX_BYTES (32 * 1024 * 1024)
+static MoraFont g_fonts[MORA_FONT_SLOTS];
+static char *g_font_paths[MORA_FONT_SLOTS];
+static int g_font_count;
+
+static MoraFont *font_at(int64_t handle) {
+    return handle >= 1 && handle <= g_font_count ? &g_fonts[handle - 1] : NULL;
+}
+
+// Returns a font handle (1 or more) or 0. Loading the same path again returns the same handle.
+int64_t mora_host_font_load(const char *path) {
+    if (!path) {
+        return 0;
+    }
+    for (int i = 0; i < g_font_count; i++) {
+        if (strcmp(g_font_paths[i], path) == 0) {
+            return i + 1;
+        }
+    }
+    if (g_font_count >= MORA_FONT_SLOTS) {
+        return 0;
+    }
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        return 0;
+    }
+    fseek(file, 0, SEEK_END);
+    long len = ftell(file);
+    fseek(file, 0, SEEK_SET);
+    unsigned char *data = len > 0 && len <= MORA_FONT_MAX_BYTES ? malloc((size_t)len) : NULL;
+    if (data && fread(data, 1, (size_t)len, file) != (size_t)len) {
+        free(data);
+        data = NULL;
+    }
+    fclose(file);
+    if (!data) {
+        return 0;
+    }
+    char *copy = strdup(path);
+    if (!copy || !mora_font_init(&g_fonts[g_font_count], data)) {
+        free(copy);
+        free(data);
+        return 0;
+    }
+    g_font_paths[g_font_count] = copy;
+    return ++g_font_count;
+}
+
+int64_t mora_host_text_width(int64_t font, int64_t px, const char *text) {
+    MoraFont *f = font_at(font);
+    return f && text && px > 0 ? mora_font_width(f, px, text) : 0;
+}
+
+int64_t mora_host_text_line_height(int64_t font, int64_t px) {
+    MoraFont *f = font_at(font);
+    return f && px > 0 ? mora_font_line_height(f, px) : 0;
+}
+
+int64_t mora_host_frame_text(int64_t window, int64_t font, int64_t px, int64_t x, int64_t y,
+                             const char *text, int64_t r, int64_t g, int64_t b, int64_t a) {
+    MoraFont *f = font_at(font);
+    if (!f || !text || px <= 0 || !frame_ready(window)) {
+        return 0;
+    }
+    MoraCanvas canvas = frame_canvas();
+    mora_font_draw(&canvas, mora_clip_top(&g_frame_clips), f, px, x, y, text, mora_clamp255(r),
+                   mora_clamp255(g), mora_clamp255(b), mora_clamp255(a));
+    return 1;
 }

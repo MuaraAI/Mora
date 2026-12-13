@@ -43,7 +43,10 @@ touch events, and logs `.mr` output plus lifecycle commands.
    `canvas_fill_alpha`, `canvas_round_rect`, `canvas_clip_push`/`canvas_clip_pop`
    and `canvas_image`; the pixel code is in `host/canvas_ops.h`), vsync ticks
    (`frame_request()`, delivered as `AndroidCommand::Frame`), a 5x7 bitmap
-   font (`font.mr`/`text.mr`), layout/gesture helpers, and a widget layer
+   font (`font.mr`/`text.mr`), TrueType text (`ttf.mr`: `ttf_load`,
+   `canvas_ttf`, `ttf_width`, `ttf_wrap`; UTF-8 in, system fonts such as
+   `/system/fonts/Roboto-Regular.ttf`, rasterized by the vendored
+   `stb_truetype.h` in `host/font_ops.h`), layout/gesture helpers, and a widget layer
    (`packages/ui/android-widgets`: label, button, checkbox, scroll list, text
    field, route state) on top of it, scroll math (`scroll.mr`), key/text
    input (`input.mr`), and foundation slots (`store.mr`) are in

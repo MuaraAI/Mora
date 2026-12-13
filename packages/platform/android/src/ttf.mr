@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// TrueType text: UTF-8 drawing, measuring, and word wrapping. Sizes are pixels tall.
+import "./canvas.mr"
+extern fn mora_host_font_load(path: str) -> i64
+extern fn mora_host_text_width(font: i64, px: i64, text: str) -> i64
+extern fn mora_host_text_line_height(font: i64, px: i64) -> i64
+extern fn mora_host_frame_text(window: i64, font: i64, px: i64, x: i64, y: i64, text: str, r: i64, g: i64, b: i64, a: i64) -> i64
+// Handle is 0 when the file is missing or not a TrueType font. At most 4 distinct fonts load per process; the same path returns the same handle.
+fn ttf_load(path: str) -> i64 {
+    return mora_host_font_load(path)
+}
+
+fn ttf_width(font: i64, px: i64, text: str) -> i64 {
+    return mora_host_text_width(font, px, text)
+}
+
+fn ttf_line_height(font: i64, px: i64) -> i64 {
+    return mora_host_text_line_height(font, px)
+}
+
+// (x, y) is the top-left of the line box.
+fn canvas_ttf(window: AndroidWindow, font: i64, px: i64, x: i64, y: i64, text: str, color: AndroidColor, alpha: i64) -> bool {
+    return mora_host_frame_text(window.handle, font, px, x, y, text, color.r, color.g, color.b, alpha) == 1
+}
+
+// Greedy word wrap on spaces and newlines. A word wider than max_w gets its own line, unbroken.
+fn ttf_wrap(font: i64, px: i64, text: str, max_w: i64) -> list[str] {
+    var lines: list[str] = []
+    for para in str.split(text, "\n") {
+        var line = ""
+        for word in str.split(para, " ") {
+            var next = word
+            if line != "" {
+                next = line + " " + word
+            }
+            if line != "" && ttf_width(font, px, next) > max_w {
+                lines.push(line)
+                line = word
+            } else {
+                line = next
+            }
+        }
+        lines.push(line)
+    }
+    return lines
+}
