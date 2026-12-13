@@ -1,0 +1,11 @@
+import "../src/widget.mr"
+test "widget rects follow the window width" {
+    let window = AndroidWindow { handle: 0, width: 720, height: 1600 }
+    let button = widget_button_rect(window)
+    assert_eq(button.x, 200)
+    assert_eq(button.y, 240)
+    assert_eq(button.w, 320)
+    let field = widget_field_rect(window)
+    assert_eq(field.x, 80)
+    assert_eq(field.w, 560)
+}

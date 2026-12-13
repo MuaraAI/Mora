@@ -8,7 +8,7 @@
 #include <stddef.h>
 
 enum { MORA_TEXT_CAPACITY = 256, MORA_APP_CMD_TEXT_CHANGED = 1000,
-       MORA_APP_CMD_PERMISSION_RESULT = 1001 };
+       MORA_APP_CMD_PERMISSION_RESULT = 1001, MORA_APP_CMD_FRAME = 1002 };
 
 void mora_ime_bind(struct android_app *app);
 void mora_ime_unbind(struct android_app *app);

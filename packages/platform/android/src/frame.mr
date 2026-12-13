@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Vsync ticks arrive as AndroidCommand::Frame. Call frame_request() again from
+// each one to keep animating; ticks stop when paused or without a window.
+import "./types.mr"
+extern fn mora_host_request_frame() -> i64
+extern fn mora_host_frame_time() -> i64
+fn frame_request() -> bool {
+    return mora_host_request_frame() == 1
+}
+
+// Vsync timestamp of the latest tick, in nanoseconds.
+fn frame_time_ns() -> i64 {
+    return mora_host_frame_time()
+}
+
+// Whole milliseconds between two tick timestamps (never negative).
+fn frame_delta_ms(previous_ns: i64, now_ns: i64) -> i64 {
+    if now_ns <= previous_ns {
+        return 0
+    }
+    return (now_ns - previous_ns) / 1000000
+}

@@ -3,6 +3,7 @@
 // Shared NativeActivity host. The .mr application implements the callbacks below.
 #include <android/api-level.h>
 #include <android/asset_manager.h>
+#include <android/choreographer.h>
 #include <android/input.h>
 #include <android/keycodes.h>
 #include <android/log.h>
@@ -12,6 +13,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "canvas_ops.h"
 #include "ime.h"
 
 extern void mora_android_start(void);
@@ -309,6 +311,7 @@ int64_t mora_host_window_size(int64_t window) {
 
 static _Thread_local ANativeWindow *g_frame_window;
 static _Thread_local ANativeWindow_Buffer g_frame_buffer;
+static _Thread_local MoraClipStack g_frame_clips;
 
 int64_t mora_host_frame_begin(int64_t window) {
     ANativeWindow *native = (ANativeWindow *)(intptr_t)window;
@@ -329,33 +332,65 @@ int64_t mora_host_frame_begin(int64_t window) {
         return 0;
     }
     g_frame_window = native;
+    MoraCanvas canvas = {g_frame_buffer.bits, g_frame_buffer.stride, g_frame_buffer.width,
+                         g_frame_buffer.height};
+    mora_clip_reset(&g_frame_clips, &canvas);
+    return 1;
+}
+
+static int frame_ready(int64_t window) {
+    return g_frame_window != NULL && (int64_t)(intptr_t)g_frame_window == window;
+}
+
+static MoraCanvas frame_canvas(void) {
+    return (MoraCanvas){g_frame_buffer.bits, g_frame_buffer.stride, g_frame_buffer.width,
+                        g_frame_buffer.height};
+}
+
+int64_t mora_host_frame_rect_alpha(int64_t window, int64_t x, int64_t y, int64_t w,
+                                   int64_t h, int64_t r, int64_t g, int64_t b,
+                                   int64_t a) {
+    if (!frame_ready(window)) {
+        return 0;
+    }
+    MoraCanvas canvas = frame_canvas();
+    mora_canvas_fill(&canvas, mora_clip_top(&g_frame_clips), x, y, w, h, r, g, b, a);
     return 1;
 }
 
 int64_t mora_host_frame_rect(int64_t window, int64_t x, int64_t y, int64_t w,
                              int64_t h, int64_t r, int64_t g, int64_t b) {
-    if (g_frame_window == NULL || (int64_t)(intptr_t)g_frame_window != window) {
+    return mora_host_frame_rect_alpha(window, x, y, w, h, r, g, b, 255);
+}
+
+int64_t mora_host_frame_round_rect(int64_t window, int64_t x, int64_t y, int64_t w,
+                                   int64_t h, int64_t radius, int64_t r, int64_t g,
+                                   int64_t b, int64_t a) {
+    if (!frame_ready(window)) {
         return 0;
     }
-    int64_t x0 = x < 0 ? 0 : x;
-    int64_t y0 = y < 0 ? 0 : y;
-    int64_t x1 = x + w;
-    int64_t y1 = y + h;
-    if (x1 > g_frame_buffer.width) {
-        x1 = g_frame_buffer.width;
-    }
-    if (y1 > g_frame_buffer.height) {
-        y1 = g_frame_buffer.height;
-    }
-    uint32_t color = 0xFF000000u | ((uint32_t)b << 16) | ((uint32_t)g << 8) |
-                     (uint32_t)r;
-    uint32_t *pixels = (uint32_t *)g_frame_buffer.bits;
-    for (int64_t py = y0; py < y1; py++) {
-        for (int64_t px = x0; px < x1; px++) {
-            pixels[py * g_frame_buffer.stride + px] = color;
-        }
-    }
+    MoraCanvas canvas = frame_canvas();
+    mora_canvas_round(&canvas, mora_clip_top(&g_frame_clips), x, y, w, h, radius, r, g, b, a);
     return 1;
+}
+
+int64_t mora_host_frame_clip_push(int64_t window, int64_t x, int64_t y, int64_t w,
+                                  int64_t h) {
+    return frame_ready(window) && mora_clip_push(&g_frame_clips, x, y, w, h);
+}
+
+int64_t mora_host_frame_clip_pop(int64_t window) {
+    return frame_ready(window) && mora_clip_pop(&g_frame_clips);
+}
+
+// rgba points at w*h*4 straight-alpha bytes; len is checked against that size.
+int64_t mora_host_frame_image(int64_t window, int64_t x, int64_t y, int64_t w, int64_t h,
+                              const uint8_t *rgba, int64_t len) {
+    if (!frame_ready(window)) {
+        return 0;
+    }
+    MoraCanvas canvas = frame_canvas();
+    return mora_canvas_image(&canvas, mora_clip_top(&g_frame_clips), x, y, w, h, rgba, len);
 }
 
 int64_t mora_host_frame_end(int64_t window) {
@@ -367,7 +402,49 @@ int64_t mora_host_frame_end(int64_t window) {
     return 1;
 }
 
+// Frame ticks reach .mr as MORA_APP_CMD_FRAME, like TextChanged does.
+static _Thread_local int g_frame_pending;
+static _Thread_local int g_resumed;
+static _Thread_local int64_t g_frame_time_ns;
+
+static void on_frame(long frame_time_nanos, void *data) {
+    (void)data;
+    g_frame_pending = 0;
+    g_frame_time_ns = (int64_t)frame_time_nanos;
+    if (g_app == NULL || g_app->window == NULL || g_app->destroyRequested || !g_resumed) {
+        return;
+    }
+    mora_android_command(MORA_APP_CMD_FRAME, (int64_t)(intptr_t)g_app->window);
+}
+
+// Requests one tick at the next vsync; call again from each Frame command to keep going.
+// Returns 0 when paused, windowless or without a choreographer.
+int64_t mora_host_request_frame(void) {
+    if (g_app == NULL || g_app->window == NULL || !g_resumed) {
+        return 0;
+    }
+    if (g_frame_pending) {
+        return 1;
+    }
+    AChoreographer *choreographer = AChoreographer_getInstance();
+    if (choreographer == NULL) {
+        return 0;
+    }
+    AChoreographer_postFrameCallback(choreographer, on_frame, NULL);
+    g_frame_pending = 1;
+    return 1;
+}
+
+int64_t mora_host_frame_time(void) {
+    return g_frame_time_ns;
+}
+
 static void on_app_cmd(struct android_app *app, int32_t cmd) {
+    if (cmd == APP_CMD_RESUME) {
+        g_resumed = 1;
+    } else if (cmd == APP_CMD_PAUSE) {
+        g_resumed = 0;
+    }
     mora_android_command(cmd, (int64_t)(intptr_t)app->window);
 }
 

@@ -3,11 +3,14 @@
 // Minimal canvas over the Android window surface. Framework packages build on
 // these primitives; the host bridge only provides clipped rectangles.
 import "./android.mr"
-
 extern fn mora_host_frame_begin(window: i64) -> i64
 extern fn mora_host_frame_rect(window: i64, x: i64, y: i64, w: i64, h: i64, r: i64, g: i64, b: i64) -> i64
 extern fn mora_host_frame_end(window: i64) -> i64
-
+extern fn mora_host_frame_rect_alpha(window: i64, x: i64, y: i64, w: i64, h: i64, r: i64, g: i64, b: i64, a: i64) -> i64
+extern fn mora_host_frame_round_rect(window: i64, x: i64, y: i64, w: i64, h: i64, radius: i64, r: i64, g: i64, b: i64, a: i64) -> i64
+extern fn mora_host_frame_clip_push(window: i64, x: i64, y: i64, w: i64, h: i64) -> i64
+extern fn mora_host_frame_clip_pop(window: i64) -> i64
+extern fn mora_host_frame_image(window: i64, x: i64, y: i64, w: i64, h: i64, rgba: Ptr, len: i64) -> i64
 fn canvas_color(r: i64, g: i64, b: i64) -> AndroidColor {
     return AndroidColor { r: r, g: g, b: b }
 }
@@ -38,6 +41,30 @@ fn canvas_frame(window: AndroidWindow, rect: AndroidRect, thickness: i64, color:
     ok = canvas_fill(window, canvas_rect(rect.x, rect.y, thickness, rect.h), color) && ok
     ok = canvas_fill(window, canvas_rect(rect.x + rect.w - thickness, rect.y, thickness, rect.h), color) && ok
     return ok
+}
+
+// alpha is 0 (transparent) to 255 (opaque).
+fn canvas_fill_alpha(window: AndroidWindow, rect: AndroidRect, color: AndroidColor, alpha: i64) -> bool {
+    return mora_host_frame_rect_alpha(window.handle, rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, alpha) == 1
+}
+
+// Anti-aliased rounded rectangle; radius is capped at half the shorter side.
+fn canvas_round_rect(window: AndroidWindow, rect: AndroidRect, radius: i64, color: AndroidColor, alpha: i64) -> bool {
+    return mora_host_frame_round_rect(window.handle, rect.x, rect.y, rect.w, rect.h, radius, color.r, color.g, color.b, alpha) == 1
+}
+
+// Limits later drawing to rect, intersected with the current clip. Up to 8 levels.
+fn canvas_clip_push(window: AndroidWindow, rect: AndroidRect) -> bool {
+    return mora_host_frame_clip_push(window.handle, rect.x, rect.y, rect.w, rect.h) == 1
+}
+
+fn canvas_clip_pop(window: AndroidWindow) -> bool {
+    return mora_host_frame_clip_pop(window.handle) == 1
+}
+
+// pixels is width * height * 4 straight-alpha RGBA bytes; a shorter buffer draws nothing and returns false.
+fn canvas_image(window: AndroidWindow, rect: AndroidRect, pixels: Bytes) -> bool {
+    return mora_host_frame_image(window.handle, rect.x, rect.y, rect.w, rect.h, ffi.bytes_ptr(pixels), len(pixels)) == 1
 }
 
 fn canvas_button_color(pressed: bool) -> AndroidColor {
