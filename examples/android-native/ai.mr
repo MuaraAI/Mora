@@ -2,7 +2,6 @@
 // Copyright 2026 MuaraAI
 // On-device tensor inference: the tiny_llm decode loop with synthetic weights.
 import "../tiny_llm/layers.mr"
-
 // Runs `steps` KV-cached decode steps and returns the last token id.
 fn tiny_decode(steps: i64) -> i64 {
     let tok_emb = ones(16, 32) * 0.25
