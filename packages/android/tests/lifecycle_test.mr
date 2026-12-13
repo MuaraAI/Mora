@@ -1,0 +1,89 @@
+import "../src/lifecycle.mr"
+import "../src/insets.mr"
+
+fn apply_all(state: AndroidState, raws: list[i64]) -> AndroidState {
+    var current = state
+    for raw in raws {
+        current = android_state_apply(current, android_command_from_raw(raw))
+    }
+    return current
+}
+
+test "foreground session draws only with a window and resumed activity" {
+    let state = apply_all(android_state_initial(), [10, 11, 1, 6])
+    assert(android_is_foreground(state))
+    assert(android_can_draw(state))
+    assert(state.focused)
+}
+
+test "pause keeps the window drawable but leaves the foreground" {
+    let state = apply_all(android_state_initial(), [10, 11, 1, 13])
+    assert(!android_is_foreground(state))
+    assert(android_can_draw(state))
+}
+
+test "stop and window loss stop drawing until the window returns" {
+    let stopped = apply_all(android_state_initial(), [10, 11, 1, 13, 14, 2])
+    assert(!android_can_draw(stopped))
+    assert(android_lifecycle_name(stopped.lifecycle) == "stopped")
+    let back = apply_all(stopped, [10, 1, 11])
+    assert(android_can_draw(back))
+    assert(android_is_foreground(back))
+}
+
+test "focus follows gained and lost focus commands" {
+    let focused = apply_all(android_state_initial(), [6])
+    assert(focused.focused)
+    let lost = apply_all(focused, [7])
+    assert(!lost.focused)
+}
+
+test "destroy is terminal and clears the window" {
+    let state = apply_all(android_state_initial(), [10, 11, 1, 6, 13, 14, 15])
+    assert(android_lifecycle_name(state.lifecycle) == "destroyed")
+    assert(!android_can_draw(state))
+    assert(!state.has_window)
+}
+
+test "unrelated commands leave state unchanged" {
+    let before = apply_all(android_state_initial(), [10, 11, 1])
+    let after = apply_all(before, [1000, 1001, 3, 5, 8, 9, 12, 99])
+    assert(android_lifecycle_name(after.lifecycle) == android_lifecycle_name(before.lifecycle))
+    assert(after.has_window == before.has_window)
+}
+
+test "insets unpack four 16-bit edges" {
+    let insets = android_insets_from_raw(((24 * 65536 + 63) * 65536 + 48) * 65536 + 132)
+    assert(insets.left == 24)
+    assert(insets.top == 63)
+    assert(insets.right == 48)
+    assert(insets.bottom == 132)
+}
+
+test "safe rect removes insets from the window" {
+    let window = AndroidWindow { handle: 1, width: 1080, height: 2400 }
+    let rect = android_safe_rect(window, AndroidInsets { left: 0, top: 96, right: 0, bottom: 63 })
+    assert(rect.x == 0)
+    assert(rect.y == 96)
+    assert(rect.w == 1080)
+    assert(rect.h == 2241)
+}
+
+test "safe rect never goes negative when insets exceed the window" {
+    let window = AndroidWindow { handle: 1, width: 100, height: 100 }
+    let rect = android_safe_rect(window, AndroidInsets { left: 80, top: 80, right: 80, bottom: 80 })
+    assert(rect.w == 0)
+    assert(rect.h == 0)
+}
+
+test "state survives a round trip through a store slot" {
+    let state = apply_all(android_state_initial(), [10, 11, 1, 6, 13])
+    let restored = android_state_unpack(android_state_pack(state))
+    assert(android_lifecycle_name(restored.lifecycle) == "paused")
+    assert(restored.has_window)
+    assert(restored.focused)
+    let fresh = android_state_unpack(0)
+    assert(android_lifecycle_name(fresh.lifecycle) == "created")
+    assert(!fresh.has_window)
+    assert(!fresh.focused)
+}

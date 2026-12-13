@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Safe-area insets (status/navigation bars, display cutout) in window pixels.
+import "./lifecycle.mr"
+
+extern fn mora_host_insets() -> i64
+
+schema AndroidInsets {
+    left: i64
+    top: i64
+    right: i64
+    bottom: i64
+}
+
+// Packed as four 16-bit edges: left | top | right | bottom, most significant first.
+fn android_insets_from_raw(raw: i64) -> AndroidInsets {
+    return AndroidInsets {
+        left: (raw >> 48) & 65535,
+        top: (raw >> 32) & 65535,
+        right: (raw >> 16) & 65535,
+        bottom: raw & 65535
+    }
+}
+
+// Current insets, all zero when the host cannot report them. Query again after
+// `InitWindow`, `WindowResized`, `ContentRectChanged`, or `ConfigChanged`.
+fn android_insets() -> AndroidInsets {
+    return android_insets_from_raw(mora_host_insets())
+}
+
+fn android_clamp_min(value: i64, floor: i64) -> i64 {
+    if value < floor {
+        return floor
+    }
+    return value
+}
+
+// The part of `window` that no system bar or cutout covers.
+fn android_safe_rect(window: AndroidWindow, insets: AndroidInsets) -> AndroidRect {
+    return AndroidRect {
+        x: insets.left,
+        y: insets.top,
+        w: android_clamp_min(window.width - insets.left - insets.right, 0),
+        h: android_clamp_min(window.height - insets.top - insets.bottom, 0)
+    }
+}
