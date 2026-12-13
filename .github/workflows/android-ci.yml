@@ -3,10 +3,10 @@ name: Android CI
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/android-ci.yml', 'packages/platform/android/**', 'src/**', 'Cargo.*']
+    paths: ['.github/workflows/android-ci.yml', 'packages/platform/android/**', 'packages/ui/android-widgets/**', 'src/**', 'Cargo.*']
   pull_request:
     branches: [main]
-    paths: ['.github/workflows/android-ci.yml', 'packages/platform/android/**', 'src/**', 'Cargo.*']
+    paths: ['.github/workflows/android-ci.yml', 'packages/platform/android/**', 'packages/ui/android-widgets/**', 'src/**', 'Cargo.*']
 
 concurrency:
   group: android-ci-${{ github.ref }}
@@ -39,6 +39,7 @@ jobs:
         run: |
           cargo build --locked --bin mora
           "$PWD/target/debug/mora" test packages/platform/android/tests
+          "$PWD/target/debug/mora" test packages/ui/android-widgets/tests
           cc -Wall -Wextra -Werror -std=c99 -I packages/platform/android/host packages/platform/android/tests/canvas_ops_test.c -lm -o "$RUNNER_TEMP/canvas_ops_test"
           "$RUNNER_TEMP/canvas_ops_test"
           echo "MORA_BIN=$PWD/target/debug/mora" >> "$GITHUB_ENV"

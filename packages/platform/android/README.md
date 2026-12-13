@@ -5,8 +5,10 @@ Typed foundation for `.mr` Android apps. `host/bridge.c` connects Android's
 
 Modules: `types.mr` (commands/window/input/rect/color), `android.mr`
 (host window/log), `canvas.mr` (batched frames), `font.mr`/`text.mr` (5x7
-text), `layout.mr`, `gesture.mr`, `scroll.mr`, `store.mr`, `navigation.mr`,
-`input.mr`, and `widget.mr` (button/label/checkbox/list/text field). No Java/Kotlin app code is involved.
+text), `layout.mr`, `gesture.mr`, `scroll.mr`, `store.mr`, `frame.mr` and
+`input.mr`. The sample widgets and route helper live in
+[`packages/ui/android-widgets`](../../ui/android-widgets/src/widget.mr), a
+consumer of this package. No Java/Kotlin app code is involved.
 `storage.mr` reads bundled assets and locates the app's private files directory.
 
 ## Build a debug-signed APK from another project

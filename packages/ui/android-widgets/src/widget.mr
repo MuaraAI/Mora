@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 // Minimal widget layer over the canvas: label, button, checkbox, demo screen.
-import "./canvas.mr"
-import "./font.mr"
-import "./layout.mr"
-import "./scroll.mr"
-import "./text.mr"
-
+import "../../../platform/android/src/canvas.mr"
+import "../../../platform/android/src/font.mr"
+import "../../../platform/android/src/layout.mr"
+import "../../../platform/android/src/scroll.mr"
+import "../../../platform/android/src/text.mr"
 fn widget_button_rect(window: AndroidWindow) -> AndroidRect {
     return canvas_rect((window.width - 320) / 2, 240, 320, 96)
 }

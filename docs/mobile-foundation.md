@@ -46,8 +46,8 @@ touch events, and logs `.mr` output plus lifecycle commands.
    `frame_request()` asks for one vsync tick, delivered as
    `AndroidCommand::Frame`, and stops while paused or windowless), a 5x7 bitmap
    font (`font.mr`/`text.mr`), layout/gesture helpers, and a widget layer
-   (`widget.mr`: label, hit-tested button, checkbox, scroll list, text field)
-   plus route state (`navigation.mr`), scroll math (`scroll.mr`), key/text
+   (`packages/ui/android-widgets`: label, hit-tested button, checkbox, scroll
+   list, text field, and route state) on top of it, scroll math (`scroll.mr`), key/text
    input (`input.mr`), and foundation slots (`store.mr`) are in
    `packages/platform/android`. Press feedback, fling impulses, and content-rect-aware
    layout are wired. The IME host delivers UTF-8 snapshots as `TextChanged`.

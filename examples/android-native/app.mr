@@ -6,10 +6,10 @@ import "../../packages/platform/android/src/canvas.mr"
 import "../../packages/platform/android/src/frame.mr"
 import "../../packages/platform/android/src/gesture.mr"
 import "../../packages/platform/android/src/input.mr"
-import "../../packages/platform/android/src/navigation.mr"
+import "../../packages/ui/android-widgets/src/navigation.mr"
 import "../../packages/platform/android/src/scroll.mr"
 import "../../packages/platform/android/src/store.mr"
-import "../../packages/platform/android/src/widget.mr"
+import "../../packages/ui/android-widgets/src/widget.mr"
 fn list_items() -> i64 {
     return 40
 }
