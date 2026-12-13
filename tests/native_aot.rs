@@ -6144,3 +6144,142 @@ fn p78_transformer_autograd_and_native_gguf_save_parity() {
     assert_eq!(String::from_utf8_lossy(&bundle_run.stdout), expected);
     assert_eq!(String::from_utf8_lossy(&nat_run.stdout), expected);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_http_reclaims_request_memory_while_sse_stream_is_live() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::{Duration, Instant};
+
+    fn anonymous_kib(pid: u32) -> u64 {
+        let smaps = fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).unwrap();
+        for line in smaps.lines() {
+            if let Some(rest) = line.strip_prefix("Anonymous:") {
+                return rest.trim().trim_end_matches("kB").trim().parse().unwrap();
+            }
+        }
+        panic!("no Anonymous line in smaps_rollup for pid {pid}");
+    }
+
+    fn health(port: u16) {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let pad = "x".repeat(4096);
+        write!(s, "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-Pad: {pad}\r\n\r\n").unwrap();
+        let mut buf = String::new();
+        s.read_to_string(&mut buf).unwrap();
+        assert!(buf.contains("200") && buf.contains("healthy"), "health failed: {buf}");
+    }
+
+    let dir = TempDirGuard::new("http_sse_reclaim");
+    let src_path = dir.file("sse_reclaim.mr");
+    let bin = exe_file(&dir, "sse_reclaim_bin");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    fs::write(
+        &src_path,
+        format!(
+            r#"
+fn tick(ch: chan[map[str, str]]) -> i64 {{
+    var n = 0
+    while ch.send({{"id": json.stringify(n), "data": "tick"}}) {{
+        n = n + 1
+        time.sleep_ms(100)
+    }}
+    return 0
+}}
+
+fn handle(req: Request) -> Response {{
+    if req.path == "/health" {{ return http.text(200, "healthy") }}
+    if req.path == "/events" {{
+        let ch: chan[map[str, str]] = chan(8)
+        let _p = spawn tick(ch)
+        return http.sse_response(ch, 200, {{"X-Probe": "reclaim"}})
+    }}
+    return http.text(404, "not found")
+}}
+
+fn main() {{
+    http.serve("{addr}", handle, 1)
+}}
+"#,
+            addr = addr
+        ),
+    )
+    .unwrap();
+    let build = Command::new(mora_bin())
+        .args(["build", "--native"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "sse reclaim fixture build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    struct KillChild(std::process::Child);
+    impl Drop for KillChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let srv = KillChild(
+        Command::new(&bin)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "server did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    for _ in 0..8 {
+        health(port);
+    }
+    let base_kib = anonymous_kib(srv.0.id());
+
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(stream, "GET /events HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut received = String::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while received.matches("tick").count() < 2 {
+        let mut chunk = [0u8; 1024];
+        let n = stream.read(&mut chunk).unwrap();
+        assert!(n > 0, "stream ended before first event");
+        received.push_str(&String::from_utf8_lossy(&chunk[..n]));
+        assert!(Instant::now() < deadline, "no SSE event received: {received}");
+    }
+
+    for _ in 0..1024 {
+        health(port);
+    }
+    let grown_kib = anonymous_kib(srv.0.id()) as i64 - base_kib as i64;
+    assert!(
+        grown_kib <= 512,
+        "anonymous RSS grew {grown_kib} KiB across 1024 requests while an SSE stream stayed live (base {base_kib} KiB)"
+    );
+
+    let ticks_before = received.matches("tick").count();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while received.matches("tick").count() <= ticks_before {
+        let mut chunk = [0u8; 1024];
+        let n = stream.read(&mut chunk).unwrap();
+        assert!(n > 0, "stream ended during churn");
+        received.push_str(&String::from_utf8_lossy(&chunk[..n]));
+        assert!(Instant::now() < deadline, "stream stopped delivering after churn");
+    }
+}

@@ -1,5 +1,5 @@
 
-static MoraArena g_mora_sys_arena = {NULL, 0, 0, 0, true, MORA_RT_MUTEX_INIT};
+static MoraArena g_mora_sys_arena_global = {NULL, 0, 0, 0, true, MORA_RT_MUTEX_INIT};
 
 typedef struct MoraListBuf {
     size_t len;
@@ -50,10 +50,110 @@ typedef struct {
     size_t len;
 } MoraBytes;
 
-static MoraListBuf *g_mora_all_lists = NULL;
-static MoraMapBuf *g_mora_all_maps = NULL;
-static MoraBytesBuf *g_mora_all_bytes = NULL;
+static MoraListBuf *g_mora_all_lists_global = NULL;
+static MoraMapBuf *g_mora_all_maps_global = NULL;
+static MoraBytesBuf *g_mora_all_bytes_global = NULL;
 static MoraRtMutex g_mora_sys_alloc_lock = MORA_RT_MUTEX_INIT;
+
+/* Per-request allocation scope for synchronous HTTP dispatch. While a scope is
+   active on this thread, the sys arena and the list/map/bytes registries point
+   at the scope instead of the process-wide globals, so a finished request can
+   release its allocations even while SSE producer/writer threads keep using
+   the globals. Outside a dispatch the macros below resolve to the globals. */
+typedef struct MoraReqScope {
+    MoraArena arena;
+    MoraListBuf *lists;
+    MoraMapBuf *maps;
+    MoraBytesBuf *bytes;
+    struct MoraReqScope *next_deferred;
+} MoraReqScope;
+
+static _Thread_local MoraReqScope *g_mora_req_scope = NULL;
+
+static MoraArena *mora_sys_arena_ref(void) {
+    return g_mora_req_scope ? &g_mora_req_scope->arena : &g_mora_sys_arena_global;
+}
+
+static MoraListBuf **mora_all_lists_ref(void) {
+    return g_mora_req_scope ? &g_mora_req_scope->lists : &g_mora_all_lists_global;
+}
+
+static MoraMapBuf **mora_all_maps_ref(void) {
+    return g_mora_req_scope ? &g_mora_req_scope->maps : &g_mora_all_maps_global;
+}
+
+static MoraBytesBuf **mora_all_bytes_ref(void) {
+    return g_mora_req_scope ? &g_mora_req_scope->bytes : &g_mora_all_bytes_global;
+}
+
+#define g_mora_sys_arena (*mora_sys_arena_ref())
+#define g_mora_all_lists (*mora_all_lists_ref())
+#define g_mora_all_maps (*mora_all_maps_ref())
+#define g_mora_all_bytes (*mora_all_bytes_ref())
+
+static MoraRtMutex g_mora_spawn_active_lock = MORA_RT_MUTEX_INIT;
+static long g_mora_spawn_active = 0;
+
+static long mora_spawn_active_count(void) {
+    mora_rt_mutex_lock(&g_mora_spawn_active_lock);
+    long n = g_mora_spawn_active;
+    mora_rt_mutex_unlock(&g_mora_spawn_active_lock);
+    return n;
+}
+
+static void mora_spawn_active_inc(void) {
+    mora_rt_mutex_lock(&g_mora_spawn_active_lock);
+    g_mora_spawn_active++;
+    mora_rt_mutex_unlock(&g_mora_spawn_active_lock);
+}
+
+static void mora_spawn_active_dec(void) {
+    mora_rt_mutex_lock(&g_mora_spawn_active_lock);
+    g_mora_spawn_active--;
+    mora_rt_mutex_unlock(&g_mora_spawn_active_lock);
+}
+
+static MoraReqScope *mora_req_scope_new(void) {
+    MoraReqScope *scope = (MoraReqScope *)calloc(1, sizeof(*scope));
+    if (!scope) { fprintf(stderr, "mora native OOM (request scope)\n"); exit(1); }
+    scope->arena.use_lock = true;
+#if defined(_WIN32)
+    InitializeSRWLock(&scope->arena.lock);
+#else
+    pthread_mutex_init(&scope->arena.lock, NULL);
+#endif
+    return scope;
+}
+
+static void mora_req_scope_free(MoraReqScope *scope) {
+    MoraListBuf *cur = scope->lists;
+    while (cur) {
+        MoraListBuf *nxt = cur->alloc_next;
+        free(cur->data);
+        free(cur);
+        cur = nxt;
+    }
+    MoraMapBuf *mcur = scope->maps;
+    while (mcur) {
+        MoraMapBuf *mnxt = mcur->alloc_next;
+        free(mcur->keys);
+        free(mcur->vals);
+        free(mcur);
+        mcur = mnxt;
+    }
+    MoraBytesBuf *bcur = scope->bytes;
+    while (bcur) {
+        MoraBytesBuf *bnxt = bcur->alloc_next;
+        free(bcur->data);
+        free(bcur);
+        bcur = bnxt;
+    }
+    for (size_t j = 0; j < scope->arena.num_slabs; j++) {
+        free(scope->arena.slabs[j].buf);
+    }
+    free(scope->arena.slabs);
+    free(scope);
+}
 
 static void mora_sys_free(void) {
     MoraListBuf *cur = g_mora_all_lists;
