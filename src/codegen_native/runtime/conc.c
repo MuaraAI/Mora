@@ -119,12 +119,14 @@ static void mora_conc_timespec_after_ms(struct timespec *out, int64_t ms) {
 static unsigned __stdcall mora_win_task_trampoline(void *arg) {
     MoraTask *t = (MoraTask *)arg;
     t->entry(t);
+    mora_spawn_active_dec();
     return 0u;
 }
 #else
 static void *mora_posix_task_trampoline(void *arg) {
     MoraTask *t = (MoraTask *)arg;
     t->entry(t);
+    mora_spawn_active_dec();
     return NULL;
 }
 #endif
@@ -149,13 +151,15 @@ static void mora_task_start(MoraTask *t, void (*entry)(MoraTask *)) {
         fprintf(stderr, "error[E0401]: gagal membuat OS thread spawn: errno=%d\n", errno);
         exit(1);
     }
-    t->handle = (HANDLE)h;
+        t->handle = (HANDLE)h;
+        mora_spawn_active_inc();
 #else
     int rc = pthread_create(&t->thread, NULL, mora_posix_task_trampoline, t);
     if (rc != 0) {
         fprintf(stderr, "error[E0401]: gagal membuat pthread spawn: %s\n", strerror(rc));
         exit(1);
     }
+    mora_spawn_active_inc();
 #endif
 }
 

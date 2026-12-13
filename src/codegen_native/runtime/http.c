@@ -213,6 +213,39 @@ static bool mora_http_write_all(mora_sock_t fd, const char *data, size_t len) {
     return true;
 }
 
+/* Scopes of dispatches that handed off to an SSE stream stay deferred until
+   every writer and spawned producer has finished. */
+static MoraRtMutex g_mora_req_deferred_lock = MORA_RT_MUTEX_INIT;
+static MoraReqScope *g_mora_req_deferred = NULL;
+static long g_mora_sse_writers_active = 0;
+
+static void mora_sse_writer_inc(void) {
+    mora_rt_mutex_lock(&g_mora_req_deferred_lock);
+    g_mora_sse_writers_active++;
+    mora_rt_mutex_unlock(&g_mora_req_deferred_lock);
+}
+
+static void mora_sse_writer_dec(void) {
+    mora_rt_mutex_lock(&g_mora_req_deferred_lock);
+    g_mora_sse_writers_active--;
+    mora_rt_mutex_unlock(&g_mora_req_deferred_lock);
+}
+
+static void mora_req_maybe_reclaim_deferred(void) {
+    MoraReqScope *pending = NULL;
+    mora_rt_mutex_lock(&g_mora_req_deferred_lock);
+    if (g_mora_sse_writers_active == 0 && mora_spawn_active_count() == 0) {
+        pending = g_mora_req_deferred;
+        g_mora_req_deferred = NULL;
+    }
+    mora_rt_mutex_unlock(&g_mora_req_deferred_lock);
+    while (pending) {
+        MoraReqScope *next = pending->next_deferred;
+        mora_req_scope_free(pending);
+        pending = next;
+    }
+}
+
 #ifdef MORA_HAS_CONC
 typedef struct {
     uint64_t id;
@@ -284,6 +317,7 @@ static MoraHttpResponse mora_http_sse_response(
     mora_map_set_raw(&out_hdrs, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &skey, &sval, NULL);
     return mora_http_make_response(status, "text/event-stream", "", out_hdrs, true);
 }
+
 
 typedef struct {
     mora_sock_t fd;
@@ -363,6 +397,8 @@ static void mora_http_sse_writer_run(MoraSseWriterCtx *ctx) {
     if (mora_sock_valid(ctx->fd)) mora_sock_close(ctx->fd);
     free(ctx->init_hdr);
     free(ctx);
+    mora_sse_writer_dec();
+    mora_req_maybe_reclaim_deferred();
 }
 
 #if defined(_WIN32)
@@ -441,7 +477,7 @@ static bool mora_http_find_hdr_end(const char *buf, size_t len, size_t *out_end)
 }
 
 /* Returns: 0 = need more data, 1 = processed request (stay open if *keep_alive), -1 = error/close. */
-static int mora_http_try_dispatch_client(
+static int mora_http_try_dispatch_client_impl(
     MoraArenaPool *pool,
     MoraHttpClient *c,
     MoraHttpHandlerFn handler,
@@ -636,6 +672,7 @@ static int mora_http_try_dispatch_client(
                 c->rlen = 0u;
                 c->rcap = 0u;
 
+                mora_sse_writer_inc();
 #if defined(_WIN32)
                 uintptr_t h = _beginthreadex(NULL, 0, mora_sse_writer_win_entry, wctx, 0, NULL);
                 if (h) CloseHandle((HANDLE)h);
@@ -644,6 +681,7 @@ static int mora_http_try_dispatch_client(
                     mora_chan_close(sse_ch);
                     free(wctx->init_hdr);
                     free(wctx);
+                    mora_sse_writer_dec();
                 }
 #else
                 pthread_t th;
@@ -654,6 +692,7 @@ static int mora_http_try_dispatch_client(
                     mora_chan_close(sse_ch);
                     free(wctx->init_hdr);
                     free(wctx);
+                    mora_sse_writer_dec();
                 }
 #endif
                 mora_arena_reset(mora_pool_get(pool, 0), req_mark);
@@ -718,6 +757,35 @@ static int mora_http_try_dispatch_client(
     free(sb.buf);
     mora_arena_reset(mora_pool_get(pool, 0), req_mark);
     return ok ? 1 : -1;
+}
+
+/* Runs one dispatch inside a request scope so synchronous requests release
+   their allocations when done, even while SSE streams stay live. A dispatch
+   that hands off to a stream (rc == 2) defers its scope until every writer
+   and spawned producer has finished. */
+static int mora_http_try_dispatch_client(
+    MoraArenaPool *pool,
+    MoraHttpClient *c,
+    MoraHttpHandlerFn handler,
+    bool *keep_alive_out
+) {
+    if (g_mora_req_scope) {
+        return mora_http_try_dispatch_client_impl(pool, c, handler, keep_alive_out);
+    }
+    MoraReqScope *scope = mora_req_scope_new();
+    g_mora_req_scope = scope;
+    int rc = mora_http_try_dispatch_client_impl(pool, c, handler, keep_alive_out);
+    g_mora_req_scope = NULL;
+    if (rc == 2) {
+        mora_rt_mutex_lock(&g_mora_req_deferred_lock);
+        scope->next_deferred = g_mora_req_deferred;
+        g_mora_req_deferred = scope;
+        mora_rt_mutex_unlock(&g_mora_req_deferred_lock);
+    } else {
+        mora_req_scope_free(scope);
+    }
+    mora_req_maybe_reclaim_deferred();
+    return rc;
 }
 
 static mora_sock_t mora_http_listen_tcp(const char *addr) {
