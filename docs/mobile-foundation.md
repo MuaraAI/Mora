@@ -48,8 +48,9 @@ touch events, and logs `.mr` output plus lifecycle commands.
    layout are wired. The IME host delivers UTF-8 snapshots as `TextChanged`.
    On the RMX2195, Gboard reduced the reported content height from 1529 to 989
    pixels; Done restored it to 1529.
-3. **Platform services** — logging, assets, permission check/request,
-   clipboard, storage paths; all through host externs, never Java in the app.
+3. **Platform services** — logging, bundled APK assets, and app-private
+   files are available through the shared host. Permission check/request and
+   clipboard are next; the `.mr` application does not supply Java code.
 4. **Framework example** — a small `.mr` UI package (canvas + text + buttons)
    that another project can depend on, not a compiler feature.
 

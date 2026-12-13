@@ -7,6 +7,7 @@ Modules: `types.mr` (commands/window/input/rect/color), `android.mr`
 (host window/log), `canvas.mr` (batched frames), `font.mr`/`text.mr` (5x7
 text), `layout.mr`, `gesture.mr`, `scroll.mr`, `store.mr`, `navigation.mr`,
 `input.mr`, and `widget.mr` (button/label/checkbox/list/text field). No Java/Kotlin app code is involved.
+`storage.mr` reads bundled assets and locates the app's private files directory.
 
 ## Build a debug-signed APK from another project
 
@@ -61,6 +62,47 @@ The host editor is single-line and accepts up to 255 UTF-8 bytes. Manual
 buffer mutations return `false` while the IME has focus, a show/hide request
 is in flight, or an edit is pending. The latest editor snapshot takes precedence.
 
+### Bundle assets and save private files
+
+Pass `--assets <directory>` after the APK output path to include files under
+`assets/` in the APK. Omit it for an APK without bundled assets. The directory
+must contain only regular files and directories. Both stock and IME hosts use
+the same API.
+
+```mora
+import "./android-src/storage.mr"
+
+fn android_start() {
+    let seed = android_asset_read("data/seed.bin")
+    match android_private_files_dir() {
+        Some(directory) => {
+            if seed.is_ok() {
+                let file = directory + "/draft.bin"
+                if !fs.exists(file) {
+                    fs.write_bytes(file, seed.unwrap_or(bytes.alloc(0)))
+                }
+            }
+        }
+        None => {}
+    }
+}
+```
+
+`android_asset_read(name)` returns `Result[Bytes, str]`. Use an APK-relative
+name such as `data/seed.bin`, without the `assets/` prefix. Empty and compressed
+assets are supported. Reads are synchronous and limited to 16 MiB of
+uncompressed data per asset. Missing, invalid, oversized, or unreadable
+assets return an error.
+
+`android_private_files_dir()` returns `Option[str]`. Resolve it from an Android
+callback, including `android_start`, and use the existing `fs` functions with
+paths rooted there. Resolve it again for each Activity instance. Keep filenames
+app-controlled; the `fs` functions accept
+ordinary paths and do not confine them to that directory. Files persist across
+restarts; Android removes them on clear-data or uninstall. No storage permission
+is needed for these files.
+
 `tests/host_smoke.sh` builds both host modes from outside the repo. Add
-`--device` with an unlocked device to run the no-DEX fixture. The IME
+`--device` with an unlocked device to verify both can read bundled assets,
+save a private draft, and restore it after a process restart. The IME
 [demo runner](../../examples/android-native/README.md) tests the Gboard path.

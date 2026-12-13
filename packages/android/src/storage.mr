@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+extern fn mora_host_asset_read(path: str) -> i64
+extern fn mora_host_asset_hex(handle: i64) -> str
+extern fn mora_host_asset_release(handle: i64)
+extern fn mora_host_private_files_dir() -> str
+
+fn android_asset_read(name: str) -> Result[Bytes, str] {
+    let encoded = mora_host_asset_read(name)
+    if encoded == 0 {
+        return Err("Cannot read APK asset")
+    }
+    defer mora_host_asset_release(encoded)
+    // The shared native ABI has strings but no portable Bytes return type.
+    return Ok(bytes.from_hex(mora_host_asset_hex(encoded)))
+}
+
+fn android_private_files_dir() -> Option[str] {
+    let directory = mora_host_private_files_dir()
+    if directory == "" {
+        return None
+    }
+    return Some(directory)
+}

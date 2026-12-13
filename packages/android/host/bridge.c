@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 // Shared NativeActivity host. The .mr application implements the callbacks below.
+#include <android/asset_manager.h>
 #include <android/input.h>
 #include <android/keycodes.h>
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android_native_app_glue.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include "ime.h"
 
 extern void mora_android_start(void);
@@ -133,6 +136,76 @@ int64_t mora_host_log(const char *message) {
     __android_log_print(ANDROID_LOG_INFO, "MoraNative", "%s",
                         message ? message : "(null)");
     return 1;
+}
+
+static bool valid_asset_path(const char *path) {
+    if (!path || strchr(path, '\\')) {
+        return false;
+    }
+    for (const char *part = path;;) {
+        size_t len = strcspn(part, "/");
+        if (len == 0 || (len == 1 && part[0] == '.') ||
+            (len == 2 && part[0] == '.' && part[1] == '.')) {
+            return false;
+        }
+        if (part[len] == '\0') {
+            return true;
+        }
+        part += len + 1;
+    }
+}
+
+static bool encode_asset(AAsset *asset, char *encoded, size_t len) {
+    static const char digits[] = "0123456789abcdef";
+    uint8_t chunk[4096];
+    size_t offset = 0;
+    while (offset < len) {
+        size_t remaining = len - offset;
+        int n = AAsset_read(asset, chunk, remaining < sizeof(chunk) ? remaining : sizeof(chunk));
+        if (n <= 0) {
+            return false;
+        }
+        for (int i = 0; i < n; i++, offset++) {
+            encoded[2 * offset] = digits[chunk[i] >> 4];
+            encoded[2 * offset + 1] = digits[chunk[i] & 15];
+        }
+    }
+    encoded[2 * len] = '\0';
+    return true;
+}
+
+int64_t mora_host_asset_read(const char *path) {
+    if (!g_app || !valid_asset_path(path)) {
+        return 0;
+    }
+    AAsset *asset = AAssetManager_open(g_app->activity->assetManager, path, AASSET_MODE_STREAMING);
+    if (!asset) {
+        return 0;
+    }
+    static const int64_t max_bytes = 16 * 1024 * 1024;
+    int64_t len = AAsset_getLength64(asset);
+    char *encoded = NULL;
+    if (len >= 0 && len <= max_bytes) {
+        encoded = malloc((size_t)len * 2 + 1);
+        if (encoded && !encode_asset(asset, encoded, (size_t)len)) {
+            free(encoded);
+            encoded = NULL;
+        }
+    }
+    AAsset_close(asset);
+    return (int64_t)(intptr_t)encoded;
+}
+
+const char *mora_host_asset_hex(int64_t handle) {
+    return (const char *)(intptr_t)handle;
+}
+
+void mora_host_asset_release(int64_t handle) {
+    free((void *)(intptr_t)handle);
+}
+
+const char *mora_host_private_files_dir(void) {
+    return g_app && g_app->activity->internalDataPath ? g_app->activity->internalDataPath : "";
 }
 
 int64_t mora_host_window_size(int64_t window) {
