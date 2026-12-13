@@ -1,12 +1,13 @@
 import "../../packages/ui/src/ui.mr"
-fn activate() -> str {
-    print("Button clicked")
-    return "Clicked!"
+fn activate(value: str) -> str {
+    print("Submitted: " + value)
+    return "Submitted"
 }
 
 fn main() {
-    let button = UiButton { x: 24, y: 24, width: 136, height: 40, label: "Click me" }
-    match ui_run_button("Mora Native Desktop", 360, 160, button, activate) {
+    let field = UiButton { x: 24, y: 38, width: 312, height: 40, label: "Text (ASCII, max 32)" }
+    let button = UiButton { x: 24, y: 96, width: 136, height: 40, label: "Submit" }
+    match ui_run_form("Mora Native Desktop", 360, 160, button, field, activate) {
         Ok(_) => {}
         Err(message) => {
             print(message)

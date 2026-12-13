@@ -14,6 +14,7 @@ extern fn XInternAtom(display: Ptr, name: str, only_if_exists: i64) -> i64
 extern fn XSetWMProtocols(display: Ptr, window: i64, atoms: Ptr, count: i64) -> i64
 extern fn XMapWindow(display: Ptr, window: i64) -> i64
 extern fn XNextEvent(display: Ptr, event: Ptr) -> i64
+extern fn XLookupString(event: Ptr, buffer: Ptr, capacity: i64, keysym: Ptr, compose: Ptr) -> i64
 extern fn XClearWindow(display: Ptr, window: i64) -> i64
 extern fn XDrawRectangle(display: Ptr, window: i64, gc: Ptr, x: i64, y: i64, width: i64, height: i64) -> i64
 extern fn XDrawString(display: Ptr, window: i64, gc: Ptr, x: i64, y: i64, text: str, length: i64) -> i64
@@ -33,13 +34,59 @@ fn ui_button_clicked(button: UiButton, press_x: i64, press_y: i64, release_x: i6
     return ui_button_contains(button, press_x, press_y) && ui_button_contains(button, release_x, release_y)
 }
 
-fn ui_draw_button(display: Ptr, window: i64, gc: Ptr, button: UiButton, label: str) {
-    XClearWindow(display, window)
-    XDrawRectangle(display, window, gc, button.x, button.y, button.width - 1, button.height - 1)
-    XDrawString(display, window, gc, button.x + 12, button.y + button.height / 2 + 4, label, len(label))
+schema UiTextState {
+    text: str
+    cursor: i64
 }
 
-fn ui_run_button(title: str, width: i64, height: i64, button: UiButton, on_click: fn() -> str) -> Result[bool, str] {
+fn ui_text_key(state: UiTextState, keysym: i64, byte: i64) -> UiTextState {
+    let text = state.text
+    let cursor = state.cursor
+    let size = len(text)
+    if keysym == 65361 && cursor > 0 {
+        return UiTextState { text: text, cursor: cursor - 1 }
+    }
+    if keysym == 65363 && cursor < size {
+        return UiTextState { text: text, cursor: cursor + 1 }
+    }
+    if keysym == 65360 {
+        return UiTextState { text: text, cursor: 0 }
+    }
+    if keysym == 65367 {
+        return UiTextState { text: text, cursor: size }
+    }
+    if keysym == 65288 && cursor > 0 {
+        return UiTextState { text: str.slice(text, 0, cursor - 1) + str.slice(text, cursor, size), cursor: cursor - 1 }
+    }
+    if keysym == 65535 && cursor < size {
+        return UiTextState { text: str.slice(text, 0, cursor) + str.slice(text, cursor + 1, size), cursor: cursor }
+    }
+    if byte >= 32 && byte <= 126 && size < 32 {
+        return UiTextState { text: str.slice(text, 0, cursor) + str.from_byte(byte) + str.slice(text, cursor, size), cursor: cursor + 1 }
+    }
+    return state
+}
+
+fn ui_draw_control(display: Ptr, window: i64, gc: Ptr, control: UiButton, label: str, focused: bool) {
+    XDrawRectangle(display, window, gc, control.x, control.y, control.width - 1, control.height - 1)
+    if focused {
+        XDrawRectangle(display, window, gc, control.x + 2, control.y + 2, control.width - 5, control.height - 5)
+    }
+    XDrawString(display, window, gc, control.x + 12, control.y + control.height / 2 + 4, label, len(label))
+}
+
+fn ui_draw_form(display: Ptr, window: i64, gc: Ptr, button: UiButton, field: UiButton, state: UiTextState, label: str, focus_field: bool) {
+    XClearWindow(display, window)
+    var value = state.text
+    if focus_field {
+        value = str.slice(value, 0, state.cursor) + "|" + str.slice(value, state.cursor, len(value))
+    }
+    XDrawString(display, window, gc, field.x, field.y - 6, field.label, len(field.label))
+    ui_draw_control(display, window, gc, field, value, focus_field)
+    ui_draw_control(display, window, gc, button, label, !focus_field)
+}
+
+fn ui_run_form(title: str, width: i64, height: i64, button: UiButton, field: UiButton, on_click: fn(str) -> str) -> Result[bool, str] {
     if width < 1 || width > 65535 || height < 1 || height > 65535 {
         return Err("X11 window dimensions must be in 1..65535")
     }
@@ -52,8 +99,8 @@ fn ui_run_button(title: str, width: i64, height: i64, button: UiButton, on_click
     let window = XCreateSimpleWindow(display, XRootWindow(display, screen), 0, 0, width, height, 0, XBlackPixel(display, screen), XWhitePixel(display, screen))
     let gc = XDefaultGC(display, screen)
     XStoreName(display, window, title)
-    // ExposureMask | ButtonPressMask | ButtonReleaseMask.
-    XSelectInput(display, window, (1 << 15) | (1 << 2) | (1 << 3))
+    // ExposureMask | ButtonPressMask | ButtonReleaseMask | KeyPressMask.
+    XSelectInput(display, window, (1 << 15) | (1 << 2) | (1 << 3) | 1)
     let protocols = XInternAtom(display, "WM_PROTOCOLS", 0)
     let delete_window = XInternAtom(display, "WM_DELETE_WINDOW", 0)
     let event = ffi.alloc(192)
@@ -65,6 +112,12 @@ fn ui_run_button(title: str, width: i64, height: i64, button: UiButton, on_click
     }
     XMapWindow(display, window)
     var label = button.label
+    let key = ffi.alloc(8)
+    defer ffi.free(key)
+    let characters = ffi.alloc(8)
+    defer ffi.free(characters)
+    var state = UiTextState { text: "", cursor: 0 }
+    var focus_field = true
     var pressed = false
     var press_x = 0
     var press_y = 0
@@ -75,7 +128,23 @@ fn ui_run_button(title: str, width: i64, height: i64, button: UiButton, on_click
             return Ok(true)
         }
         if kind == 12 {
-            ui_draw_button(display, window, gc, button, label)
+            ui_draw_form(display, window, gc, button, field, state, label, focus_field)
+        }
+        if kind == 2 && (ffi.read_u32(event, 80) & 76) == 0 {
+            let count = XLookupString(event, characters, 8, key, ffi.null()) & 4294967295
+            let keysym = ffi.read_i64(key, 0)
+            if keysym == 65289 || keysym == 65056 {
+                focus_field = !focus_field
+            } else if !focus_field && (keysym == 65293 || keysym == 65421 || keysym == 32) {
+                label = on_click(state.text)
+            } else if focus_field {
+                var byte = 0
+                if count == 1 {
+                    byte = ffi.read_u8(characters, 0)
+                }
+                state = ui_text_key(state, keysym, byte)
+            }
+            ui_draw_form(display, window, gc, button, field, state, label, focus_field)
         }
         if (kind == 4 || kind == 5) && ffi.read_u32(event, 84) == 1 {
             // XButtonEvent x, y and button offsets on LP64.
@@ -84,11 +153,17 @@ fn ui_run_button(title: str, width: i64, height: i64, button: UiButton, on_click
             if kind == 4 {
                 press_x = x
                 press_y = y
-                pressed = true
+                pressed = ui_button_contains(button, x, y) && !ui_button_contains(field, x, y)
+                if ui_button_contains(field, x, y) {
+                    focus_field = true
+                } else if pressed {
+                    focus_field = false
+                }
+                ui_draw_form(display, window, gc, button, field, state, label, focus_field)
             } else {
-                if pressed && ui_button_clicked(button, press_x, press_y, x, y) {
-                    label = on_click()
-                    ui_draw_button(display, window, gc, button, label)
+                if pressed && !ui_button_contains(field, x, y) && ui_button_clicked(button, press_x, press_y, x, y) {
+                    label = on_click(state.text)
+                    ui_draw_form(display, window, gc, button, field, state, label, focus_field)
                 }
                 pressed = false
             }
