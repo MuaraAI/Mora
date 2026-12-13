@@ -60,6 +60,8 @@ cat > 'external app.mr' <<'MORA'
 import "./android-src/canvas.mr"
 import "./android-src/storage.mr"
 import "./android-src/services.mr"
+import "./android-src/insets.mr"
+import "./android-src/store.mr"
 
 fn android_start() {
     android_log("external-host-start")
@@ -98,6 +100,19 @@ fn android_start() {
 }
 
 fn android_command(cmd: i64, window: i64) {
+    let tracked = android_state_apply(android_state_unpack(store_get(1)), android_command_from_raw(cmd))
+    let _ = store_set(1, android_state_pack(tracked))
+    android_log("external-lifecycle=" + android_lifecycle_name(tracked.lifecycle) +
+        " window=" + str(tracked.has_window) + " focus=" + str(tracked.focused) +
+        " draw=" + str(android_can_draw(tracked)))
+    if window != 0 && android_can_draw(tracked) {
+        let bounds = android_window(window)
+        let inset = android_insets()
+        let safe = android_safe_rect(bounds, inset)
+        android_log("external-window=" + str(bounds.width) + "x" + str(bounds.height) +
+            " insets=" + str(inset.left) + "," + str(inset.top) + "," + str(inset.right) + "," + str(inset.bottom) +
+            " safe=" + str(safe.x) + "," + str(safe.y) + "," + str(safe.w) + "," + str(safe.h))
+    }
     if android_command_from_raw(cmd) == AndroidCommand::PermissionResult {
         let result = android_permission_result()
         if result == AndroidPermission::Granted {
@@ -249,6 +264,7 @@ if [ "${#release_args[@]}" -ne 0 ]; then
 fi
 
 if [[ "${1:-}" == --device || "${1:-}" == --emulator || "${1:-}" == --release-device ]]; then
+    mode="${1:-}"
     adb=("$ANDROID_SDK_ROOT/platform-tools/adb")
     serial="$("${adb[@]}" get-serialno | tr -d '\r')"
     if [ "${1:-}" = --emulator ] && [[ "$serial" != emulator-* ]]; then
@@ -275,8 +291,19 @@ if [[ "${1:-}" == --device || "${1:-}" == --emulator || "${1:-}" == --release-de
     }
     trap cleanup EXIT
 
+    clear_system_dialogs() {
+        [ "${1:-}" = --emulator ] || return 0
+        for _ in {1..10}; do
+            "${adb[@]}" shell dumpsys window | grep -q 'mCurrentFocus=.*Application Not Responding' || return 0
+            "${adb[@]}" shell input keyevent KEYCODE_DPAD_DOWN
+            "${adb[@]}" shell input keyevent KEYCODE_ENTER
+            sleep 2
+        done
+    }
+
     launch_and_check() {
         local fixture=$1 component=$2 expected=$3 pid
+        clear_system_dialogs "$mode"
         "${adb[@]}" shell am start --user "$user" -W -n "$fixture/$component"
         pid="$("${adb[@]}" shell pidof -s "$fixture" | tr -d '\r')"
         for _ in {1..20}; do
@@ -303,6 +330,57 @@ if [[ "${1:-}" == --device || "${1:-}" == --emulator || "${1:-}" == --release-de
         echo "PASS: $component read APK assets, posted a frame and restored its draft after process restart"
     }
     verify_device "$apk" "$app" android.app.NativeActivity
+    if [ "$mode" = --emulator ]; then
+        restore_display() {
+            "${adb[@]}" shell settings put system user_rotation 0 || true
+            "${adb[@]}" shell settings put system accelerometer_rotation 1 || true
+            "${adb[@]}" shell cmd overlay disable com.android.internal.display.cutout.emulation.tall >/dev/null 2>&1 || true
+        }
+        trap 'restore_display; cleanup' EXIT
+
+        log_lines() { "${adb[@]}" logcat -d -s MoraNative:I | wc -l; }
+        wait_for_new_log() {
+            local since=$1 pattern=$2
+            for _ in {1..60}; do
+                "${adb[@]}" logcat -d -s MoraNative:I | tail -n "+$((since + 1))" > lifecycle.log
+                grep -Eq -- "$pattern" lifecycle.log && return 0
+                sleep 0.5
+            done
+            echo "Expected log matching: $pattern" >&2
+            cat lifecycle.log >&2
+            return 1
+        }
+
+        clear_system_dialogs "$mode"
+        "${adb[@]}" shell am start --user "$user" -W -n "$app/android.app.NativeActivity"
+        wait_for_new_log 0 'external-lifecycle=resumed window=true focus=true draw=true'
+        since="$(log_lines)"
+        "${adb[@]}" shell input keyevent KEYCODE_HOME
+        wait_for_new_log "$since" 'external-lifecycle=paused .*draw=true'
+        wait_for_new_log "$since" 'external-lifecycle=stopped window=false focus=false draw=false'
+        since="$(log_lines)"
+        "${adb[@]}" shell am start --user "$user" -W -n "$app/android.app.NativeActivity"
+        wait_for_new_log "$since" 'external-lifecycle=resumed window=true focus=true draw=true'
+        echo 'PASS: Android lifecycle state followed background, foreground and focus'
+
+        wait_for_new_log "$since" 'external-window=1080x1920 insets=[0-9]+,([1-9][0-9]*),[0-9]+,[0-9]+ safe='
+        since="$(log_lines)"
+        "${adb[@]}" shell cmd overlay enable-exclusive --category com.android.internal.display.cutout.emulation.tall
+        "${adb[@]}" shell am force-stop "$app"
+        "${adb[@]}" shell am start --user "$user" -W -n "$app/android.app.NativeActivity"
+        wait_for_new_log "$since" 'external-window=1080x1920 insets=[0-9]+,([1-9][0-9]{2,}),[0-9]+,[0-9]+ safe='
+        echo 'PASS: Android safe-area insets reported the status bar and display cutout'
+
+        since="$(log_lines)"
+        "${adb[@]}" shell settings put system accelerometer_rotation 0
+        "${adb[@]}" shell settings put system user_rotation 1
+        wait_for_new_log "$since" 'external-lifecycle=destroyed '
+        wait_for_new_log "$since" 'external-window=1[0-9]{3}x1080 insets='
+        echo 'PASS: Android recreated the activity on rotation and reported a landscape window'
+        since="$(log_lines)"
+        restore_display
+        wait_for_new_log "$since" 'external-window=1080x1[0-9]{3} insets='
+    fi
     if [ "${1:-}" = --release-device ]; then
         "${adb[@]}" install -r --user "$user" "$update_apk"
         "${adb[@]}" shell dumpsys package "$app" > installed-package.txt

@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Pure lifecycle model for .mr apps. Feed every `android_command` through
+// `android_state_apply` and ask the result instead of tracking commands by hand.
+import "./types.mr"
+
+enum AndroidLifecycle {
+    Created
+    Started
+    Resumed
+    Paused
+    Stopped
+    Destroyed
+}
+
+schema AndroidState {
+    lifecycle: AndroidLifecycle
+    has_window: bool
+    focused: bool
+}
+
+fn android_state_initial() -> AndroidState {
+    return AndroidState { lifecycle: AndroidLifecycle::Created, has_window: false, focused: false }
+}
+
+fn android_lifecycle_name(lifecycle: AndroidLifecycle) -> str {
+    return match lifecycle {
+        AndroidLifecycle::Created => "created"
+        AndroidLifecycle::Started => "started"
+        AndroidLifecycle::Resumed => "resumed"
+        AndroidLifecycle::Paused => "paused"
+        AndroidLifecycle::Stopped => "stopped"
+        AndroidLifecycle::Destroyed => "destroyed"
+    }
+}
+
+fn android_state_with(state: AndroidState, lifecycle: AndroidLifecycle) -> AndroidState {
+    return AndroidState { lifecycle: lifecycle, has_window: state.has_window, focused: state.focused }
+}
+
+fn android_state_apply(state: AndroidState, cmd: AndroidCommand) -> AndroidState {
+    return match cmd {
+        AndroidCommand::Start => android_state_with(state, AndroidLifecycle::Started)
+        AndroidCommand::Resume => android_state_with(state, AndroidLifecycle::Resumed)
+        AndroidCommand::Pause => android_state_with(state, AndroidLifecycle::Paused)
+        AndroidCommand::Stop => android_state_with(state, AndroidLifecycle::Stopped)
+        AndroidCommand::Destroy => AndroidState { lifecycle: AndroidLifecycle::Destroyed, has_window: false, focused: false }
+        AndroidCommand::InitWindow => AndroidState { lifecycle: state.lifecycle, has_window: true, focused: state.focused }
+        AndroidCommand::TermWindow => AndroidState { lifecycle: state.lifecycle, has_window: false, focused: state.focused }
+        AndroidCommand::GainedFocus => AndroidState { lifecycle: state.lifecycle, has_window: state.has_window, focused: true }
+        AndroidCommand::LostFocus => AndroidState { lifecycle: state.lifecycle, has_window: state.has_window, focused: false }
+        _ => state
+    }
+}
+
+fn android_lifecycle_index(lifecycle: AndroidLifecycle) -> i64 {
+    return match lifecycle {
+        AndroidLifecycle::Created => 0
+        AndroidLifecycle::Started => 1
+        AndroidLifecycle::Resumed => 2
+        AndroidLifecycle::Paused => 3
+        AndroidLifecycle::Stopped => 4
+        AndroidLifecycle::Destroyed => 5
+    }
+}
+
+fn android_lifecycle_from_index(index: i64) -> AndroidLifecycle {
+    return match index {
+        1 => AndroidLifecycle::Started
+        2 => AndroidLifecycle::Resumed
+        3 => AndroidLifecycle::Paused
+        4 => AndroidLifecycle::Stopped
+        5 => AndroidLifecycle::Destroyed
+        _ => AndroidLifecycle::Created
+    }
+}
+
+// Pack into one i64 so apps can keep the state in a `store_set` slot.
+// An all-zero slot unpacks to `android_state_initial()`.
+fn android_state_pack(state: AndroidState) -> i64 {
+    var raw = android_lifecycle_index(state.lifecycle)
+    if state.has_window {
+        raw = raw + 8
+    }
+    if state.focused {
+        raw = raw + 16
+    }
+    return raw
+}
+
+fn android_state_unpack(raw: i64) -> AndroidState {
+    return AndroidState {
+        lifecycle: android_lifecycle_from_index(raw & 7),
+        has_window: (raw & 8) != 0,
+        focused: (raw & 16) != 0
+    }
+}
+
+fn android_is_foreground(state: AndroidState) -> bool {
+    return match state.lifecycle {
+        AndroidLifecycle::Resumed => true
+        _ => false
+    }
+}
+
+// True while a window exists and the activity has not been stopped or destroyed.
+fn android_can_draw(state: AndroidState) -> bool {
+    if !state.has_window {
+        return false
+    }
+    return match state.lifecycle {
+        AndroidLifecycle::Started => true
+        AndroidLifecycle::Resumed => true
+        AndroidLifecycle::Paused => true
+        _ => false
+    }
+}

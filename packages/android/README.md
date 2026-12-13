@@ -62,6 +62,35 @@ The host editor is single-line and accepts up to 255 UTF-8 bytes. Manual
 buffer mutations return `false` while the IME has focus, a show/hide request
 is in flight, or an edit is pending. The latest editor snapshot takes precedence.
 
+## Lifecycle and safe area
+
+`lifecycle.mr` is a pure model. Keep the state in a `store_set` slot and feed it
+every command from `android_command`:
+
+```mora
+let state = android_state_apply(android_state_unpack(store_get(1)),
+                                android_command_from_raw(cmd))
+let _ = store_set(1, android_state_pack(state))
+if android_can_draw(state) { /* draw */ }
+```
+
+`android_can_draw` is true while a window exists and the activity is started,
+resumed, or paused. It turns false after `Stop`, `TermWindow`, or `Destroy`, so
+apps stop touching a window the system has taken away. `android_is_foreground`
+is true only while resumed; pause work and timers when it is false.
+
+By default Android destroys and recreates the activity on rotation, so the
+state starts fresh and apps must reload what they keep in app-private files. To
+handle rotation in place instead, declare
+`android:configChanges="orientation|screenSize|keyboardHidden"` and react to
+`ConfigChanged` or `WindowResized`.
+
+`insets.mr` reports the status bar, navigation bar, and display cutout in
+window pixels. Call `android_insets()` after `InitWindow`, `WindowResized`,
+`ContentRectChanged`, or `ConfigChanged`, then `android_safe_rect(window,
+insets)` for the area to lay out in. Insets read zero before the first layout
+and on Android older than API 23. The stock no-DEX host needs no extra Java.
+
 ## Build a release-signed APK
 
 Add `--release` after the output path. Both host modes support release signing,

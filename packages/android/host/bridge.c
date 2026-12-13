@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
 // Shared NativeActivity host. The .mr application implements the callbacks below.
+#include <android/api-level.h>
 #include <android/asset_manager.h>
 #include <android/input.h>
 #include <android/keycodes.h>
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android_native_app_glue.h>
+#include <jni.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -120,6 +122,94 @@ int64_t mora_host_content_size(void) {
         return 0;
     }
     return ((int64_t)w << 32) | (int64_t)h;
+}
+
+static jobject call_object(JNIEnv *env, jobject target, const char *name, const char *signature) {
+    jclass cls = (*env)->GetObjectClass(env, target);
+    jmethodID method = cls ? (*env)->GetMethodID(env, cls, name, signature) : NULL;
+    jobject result = method ? (*env)->CallObjectMethod(env, target, method) : NULL;
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        result = NULL;
+    }
+    if (cls) {
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    return result;
+}
+
+static int32_t call_int(JNIEnv *env, jobject target, const char *name) {
+    jclass cls = (*env)->GetObjectClass(env, target);
+    jmethodID method = cls ? (*env)->GetMethodID(env, cls, name, "()I") : NULL;
+    jint result = method ? (*env)->CallIntMethod(env, target, method) : 0;
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        result = 0;
+    }
+    if (cls) {
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    return result;
+}
+
+static int32_t max_inset(int32_t a, int32_t b) {
+    return a > b ? a : b;
+}
+
+static int64_t pack_inset(int32_t value) {
+    return value < 0 ? 0 : (value > 65535 ? 65535 : value);
+}
+
+// Safe-area insets packed left|top|right|bottom as 16 bits each; 0 when the
+// window insets are not available (before the first layout or on API < 23).
+int64_t mora_host_insets(void) {
+    if (g_app == NULL || android_get_device_api_level() < 23) {
+        return 0;
+    }
+    JavaVM *vm = g_app->activity->vm;
+    JNIEnv *env = NULL;
+    bool attached = false;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+        if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) {
+            return 0;
+        }
+        attached = true;
+    }
+    int32_t edge[4] = {0, 0, 0, 0};
+    jobject window = call_object(env, g_app->activity->clazz, "getWindow",
+                                 "()Landroid/view/Window;");
+    jobject decor = window ? call_object(env, window, "getDecorView", "()Landroid/view/View;") : NULL;
+    jobject insets = decor ? call_object(env, decor, "getRootWindowInsets",
+                                         "()Landroid/view/WindowInsets;") : NULL;
+    if (insets) {
+        edge[0] = call_int(env, insets, "getSystemWindowInsetLeft");
+        edge[1] = call_int(env, insets, "getSystemWindowInsetTop");
+        edge[2] = call_int(env, insets, "getSystemWindowInsetRight");
+        edge[3] = call_int(env, insets, "getSystemWindowInsetBottom");
+        if (android_get_device_api_level() >= 28) {
+            jobject cutout = call_object(env, insets, "getDisplayCutout",
+                                         "()Landroid/view/DisplayCutout;");
+            if (cutout) {
+                edge[0] = max_inset(edge[0], call_int(env, cutout, "getSafeInsetLeft"));
+                edge[1] = max_inset(edge[1], call_int(env, cutout, "getSafeInsetTop"));
+                edge[2] = max_inset(edge[2], call_int(env, cutout, "getSafeInsetRight"));
+                edge[3] = max_inset(edge[3], call_int(env, cutout, "getSafeInsetBottom"));
+                (*env)->DeleteLocalRef(env, cutout);
+            }
+        }
+        (*env)->DeleteLocalRef(env, insets);
+    }
+    if (decor) {
+        (*env)->DeleteLocalRef(env, decor);
+    }
+    if (window) {
+        (*env)->DeleteLocalRef(env, window);
+    }
+    if (attached) {
+        (*vm)->DetachCurrentThread(vm);
+    }
+    return (pack_inset(edge[0]) << 48) | (pack_inset(edge[1]) << 32) |
+           (pack_inset(edge[2]) << 16) | pack_inset(edge[3]);
 }
 
 int64_t mora_host_show_keyboard(int64_t window) {
