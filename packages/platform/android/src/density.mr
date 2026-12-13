@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Screen density: dp scales with dpi (160 dpi = 1 px per dp), sp also follows the
+// user's font size setting.
+extern fn mora_host_density() -> i64
+schema AndroidDensity {
+    dpi: i64
+    font_percent: i64
+}
+
+// Packed as dpi << 16 | font scale in percent; 0 means unknown and falls back to 160 dpi, 100%.
+fn android_density_from_raw(raw: i64) -> AndroidDensity {
+    if raw <= 0 {
+        return AndroidDensity { dpi: 160, font_percent: 100 }
+    }
+    return AndroidDensity { dpi: raw >> 16, font_percent: raw & 65535 }
+}
+
+// Query again after `ConfigChanged`.
+fn android_density() -> AndroidDensity {
+    return android_density_from_raw(mora_host_density())
+}
+
+fn density_dp(density: AndroidDensity, dp: i64) -> i64 {
+    return (dp * density.dpi + 80) / 160
+}
+
+fn density_sp(density: AndroidDensity, sp: i64) -> i64 {
+    return (sp * density.dpi * density.font_percent + 8000) / 16000
+}

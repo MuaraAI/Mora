@@ -216,6 +216,56 @@ int64_t mora_host_insets(void) {
            (pack_inset(edge[2]) << 16) | pack_inset(edge[3]);
 }
 
+static float font_scale(JNIEnv *env, jobject activity) {
+    float scale = 1.0f;
+    jobject resources = call_object(env, activity, "getResources", "()Landroid/content/res/Resources;");
+    jobject config = resources ? call_object(env, resources, "getConfiguration",
+                                             "()Landroid/content/res/Configuration;") : NULL;
+    if (config) {
+        jclass cls = (*env)->GetObjectClass(env, config);
+        jfieldID field = cls ? (*env)->GetFieldID(env, cls, "fontScale", "F") : NULL;
+        if (field) {
+            scale = (*env)->GetFloatField(env, config, field);
+        }
+        (*env)->ExceptionClear(env);
+        if (cls) {
+            (*env)->DeleteLocalRef(env, cls);
+        }
+        (*env)->DeleteLocalRef(env, config);
+    }
+    if (resources) {
+        (*env)->DeleteLocalRef(env, resources);
+    }
+    return scale;
+}
+
+// Screen density in dpi shifted left 16 bits, plus the user font scale in percent; 0 if unknown.
+int64_t mora_host_density(void) {
+    if (g_app == NULL || g_app->config == NULL) {
+        return 0;
+    }
+    int32_t dpi = AConfiguration_getDensity(g_app->config);
+    if (dpi <= 0 || dpi == ACONFIGURATION_DENSITY_ANY || dpi == ACONFIGURATION_DENSITY_NONE) {
+        return 0;
+    }
+    int64_t percent = 100;
+    JavaVM *vm = g_app->activity->vm;
+    JNIEnv *env = NULL;
+    bool attached = false;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK ||
+        ((*vm)->AttachCurrentThread(vm, &env, NULL) == JNI_OK && (attached = true))) {
+        float scale = font_scale(env, g_app->activity->clazz);
+        percent = (int64_t)(scale * 100.0f + 0.5f);
+        if (percent < 50 || percent > 400) {
+            percent = 100;
+        }
+        if (attached) {
+            (*vm)->DetachCurrentThread(vm);
+        }
+    }
+    return ((int64_t)dpi << 16) | percent;
+}
+
 int64_t mora_host_show_keyboard(int64_t window) {
     return g_app != NULL && window != 0 && window == (int64_t)(intptr_t)g_app->window &&
            mora_ime_request(g_app->activity, g_text, g_text_len);

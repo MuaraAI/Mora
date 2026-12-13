@@ -3,6 +3,7 @@
 // Android entry point written in .mr: press feedback, routes, fling scroll,
 // text input, and keyboard-aware layout. No Java or Kotlin app code.
 import "../../packages/platform/android/src/canvas.mr"
+import "../../packages/platform/android/src/density.mr"
 import "./llm.mr"
 import "../../packages/platform/android/src/frame.mr"
 import "../../packages/platform/android/src/gesture.mr"
@@ -118,7 +119,9 @@ fn draw_story(window: AndroidWindow, y: i64) -> bool {
     if font == 0 || dir == "" || !fs.exists(dir + "/story.txt") {
         return false
     }
-    let px = 36
+    let density = android_density()
+    let px = density_sp(density, 18)
+    android_log("mora-android density dpi=" + str(density.dpi) + " font=" + str(density.font_percent) + " px=" + str(px))
     let line_h = ttf_line_height(font, px)
     var ok = true
     var row = 0
