@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+
+extern fn mora_host_clipboard_read() -> i64
+extern fn mora_host_clipboard_text(handle: i64) -> str
+extern fn mora_host_clipboard_release(handle: i64)
+extern fn mora_host_clipboard_write(text: str) -> i64
+extern fn mora_host_permission_check(permission: str) -> i64
+extern fn mora_host_permission_request(permission: str) -> i64
+extern fn mora_host_permission_result() -> i64
+
+enum AndroidPermission {
+    Unavailable
+    Granted
+    Denied
+    Cancelled
+}
+
+fn android_permission_from_raw(raw: i64) -> AndroidPermission {
+    return match raw {
+        1 => AndroidPermission::Granted
+        2 => AndroidPermission::Denied
+        3 => AndroidPermission::Cancelled
+        _ => AndroidPermission::Unavailable
+    }
+}
+
+fn android_clipboard_read() -> Option[str] {
+    let handle = mora_host_clipboard_read()
+    if handle == 0 {
+        return None
+    }
+    defer mora_host_clipboard_release(handle)
+    return Some(bytes.from_str(mora_host_clipboard_text(handle)).to_str())
+}
+
+fn android_clipboard_write(text: str) -> bool {
+    return mora_host_clipboard_write(text) == 1
+}
+
+fn android_permission_check(permission: str) -> AndroidPermission {
+    return android_permission_from_raw(mora_host_permission_check(permission))
+}
+
+fn android_permission_request(permission: str) -> bool {
+    return mora_host_permission_request(permission) == 1
+}
+
+fn android_permission_result() -> AndroidPermission {
+    return android_permission_from_raw(mora_host_permission_result())
+}

@@ -315,6 +315,9 @@ void android_main(struct android_app *app) {
         if (mora_ime_take_text(g_text, &g_text_len)) {
             mora_android_command(MORA_APP_CMD_TEXT_CHANGED, (int64_t)(intptr_t)app->window);
         }
+        if (mora_permission_dispatch()) {
+            mora_android_command(MORA_APP_CMD_PERMISSION_RESULT, (int64_t)(intptr_t)app->window);
+        }
         if (ready >= 0 && source != NULL) {
             source->process(app, source);
         }
