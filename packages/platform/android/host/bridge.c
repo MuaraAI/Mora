@@ -16,6 +16,7 @@
 #include <string.h>
 #include "canvas_ops.h"
 #include "font_ops.h"
+#include "image_ops.h"
 #include "ime.h"
 
 extern void mora_android_start(void);
@@ -624,4 +625,49 @@ int64_t mora_host_frame_text(int64_t window, int64_t font, int64_t px, int64_t x
     mora_font_draw(&canvas, mora_clip_top(&g_frame_clips), f, px, x, y, text, mora_clamp255(r),
                    mora_clamp255(g), mora_clamp255(b), mora_clamp255(a));
     return 1;
+}
+
+#define MORA_IMAGE_SLOTS 16
+static MoraImage g_images[MORA_IMAGE_SLOTS];
+
+static MoraImage *image_at(int64_t handle) {
+    return handle >= 1 && handle <= MORA_IMAGE_SLOTS && g_images[handle - 1].rgba
+               ? &g_images[handle - 1]
+               : NULL;
+}
+
+// Decodes PNG or JPEG bytes. Returns an image handle (1 or more) or 0 when the bytes are not an
+// image or all 16 slots are taken.
+int64_t mora_host_image_decode(const uint8_t *data, int64_t len) {
+    for (int i = 0; i < MORA_IMAGE_SLOTS; i++) {
+        if (!g_images[i].rgba) {
+            return mora_image_decode(data, len, &g_images[i]) ? i + 1 : 0;
+        }
+    }
+    return 0;
+}
+
+// Width in the high 32 bits, height in the low 32; 0 for an unknown handle.
+int64_t mora_host_image_size(int64_t handle) {
+    MoraImage *img = image_at(handle);
+    return img ? (img->width << 32) | img->height : 0;
+}
+
+int64_t mora_host_image_free(int64_t handle) {
+    MoraImage *img = image_at(handle);
+    if (!img) {
+        return 0;
+    }
+    mora_image_free(img);
+    return 1;
+}
+
+int64_t mora_host_frame_image_scaled(int64_t window, int64_t handle, int64_t x, int64_t y,
+                                     int64_t w, int64_t h) {
+    MoraImage *img = image_at(handle);
+    if (!img || !frame_ready(window)) {
+        return 0;
+    }
+    MoraCanvas canvas = frame_canvas();
+    return mora_canvas_image_scaled(&canvas, mora_clip_top(&g_frame_clips), x, y, w, h, img);
 }

@@ -6,6 +6,8 @@ import "../../packages/platform/android/src/canvas.mr"
 import "../../packages/platform/android/src/density.mr"
 import "./llm.mr"
 import "../../packages/platform/android/src/frame.mr"
+import "../../packages/platform/android/src/image.mr"
+import "../../packages/platform/android/src/storage.mr"
 import "../../packages/platform/android/src/gesture.mr"
 import "../../packages/platform/android/src/input.mr"
 import "../../packages/ui/android-widgets/src/navigation.mr"
@@ -62,6 +64,7 @@ fn draw_canvas_demo(window: AndroidWindow) -> bool {
     ok = canvas_round_rect(window, canvas_rect(0, 900, 520, 240), 110, canvas_color(245, 245, 245), 255) && ok
     ok = canvas_clip_pop(window) && ok
     ok = canvas_image(window, canvas_rect(400, 960, 16, 16), demo_image()) && ok
+    ok = draw_sample_image(window) && ok
     // Vsync-driven bar: store slot 4 holds the latest tick in milliseconds.
     let track = window.width - 96 - 80
     let bar_x = 48 + (store_get(4) / 4) % track
@@ -146,6 +149,26 @@ fn draw_ai_page(window: AndroidWindow) -> bool {
     }
     ok = draw_story(window, 420) && ok
     ok = canvas_present(window) && ok
+    return ok
+}
+
+fn draw_sample_image(window: AndroidWindow) -> bool {
+    let data = match android_asset_read("sample.png") {
+        Ok(d) => d,
+        Err(_) => {
+            return false
+        }
+        ,
+    }
+    let image = match image_decode(data) {
+        Ok(i) => i,
+        Err(_) => {
+            return false
+        }
+        ,
+    }
+    let ok = canvas_image_scaled(window, image, image_fit(image, canvas_rect(48, 1200, 300, 300)))
+    let _ = image_free(image)
     return ok
 }
 

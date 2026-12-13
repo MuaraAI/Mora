@@ -46,7 +46,9 @@ touch events, and logs `.mr` output plus lifecycle commands.
    font (`font.mr`/`text.mr`), TrueType text (`ttf.mr`: `ttf_load`,
    `canvas_ttf`, `ttf_width`, `ttf_wrap`; UTF-8 in, system fonts such as
    `/system/fonts/Roboto-Regular.ttf`, rasterized by the vendored
-   `stb_truetype.h` in `host/font_ops.h`), density (`density.mr`:
+   `stb_truetype.h` in `host/font_ops.h`), PNG/JPEG decoding (`image.mr`: `image_decode`, `canvas_image_scaled`,
+   `image_fit`, `image_free`; vendored `stb_image.h` in `host/image_ops.h`),
+   density (`density.mr`:
    `android_density`, `density_dp`, `density_sp`), layout/gesture helpers, and a widget layer
    (`packages/ui/android-widgets`: label, button, checkbox, scroll list, text
    field, route state) on top of it, scroll math (`scroll.mr`), key/text

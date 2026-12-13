@@ -37,4 +37,5 @@ for _ in range(n_kv):
 if tokens is None: raise SystemExit("no tokenizer.ggml.tokens")
 open(sys.argv[2], "w", encoding="utf-8").write("\n".join(t.replace("\\", "\\\\").replace("\n", "\\n") for t in tokens))
 PY
+cp "$here/sample.png" "$out/sample.png"
 echo "assets: $out"
