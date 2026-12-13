@@ -62,6 +62,27 @@ The host editor is single-line and accepts up to 255 UTF-8 bytes. Manual
 buffer mutations return `false` while the IME has focus, a show/hide request
 is in flight, or an edit is pending. The latest editor snapshot takes precedence.
 
+### Clipboard and runtime permissions
+
+Use `storage.mr` for files and `services.mr` for Android clipboard and permission
+APIs. The service APIs require `MoraImeActivity` (the Java host opt-in above);
+the stock no-DEX host returns unavailable rather than presenting UI.
+
+- From a user action in the focused app, call `android_clipboard_write(text)`
+  or `android_clipboard_read()`. Clipboard reads return `Option[str]` and
+  support the first item's plain text, up to 64 KiB of UTF-8. Empty text is
+  distinct from an unavailable clip. Text containing NUL is outside the native
+  string ABI. A successful write means Android accepted the call without a
+  synchronous error. The clipboard is shared with Android; don't store secrets
+  there.
+- Declare permissions in the manifest. Call `android_permission_check(name)`
+  to check the current state and `android_permission_request(name)` to queue
+  one request at a time per Activity. A `true` return means queued, not granted.
+  In `AndroidCommand::PermissionResult`, read `android_permission_result()`
+  for `Granted`, `Denied` or `Cancelled`. Recheck state after Activity recreation;
+  an outstanding request belongs to the Activity that started it. Do not use
+  `android:noHistory="true"` on an Activity that requests permissions.
+
 ### Bundle assets and save private files
 
 Pass `--assets <directory>` after the APK output path to include files under

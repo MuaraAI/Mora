@@ -3,6 +3,9 @@
 package ai.muara.mora.android;
 
 import android.app.NativeActivity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputFilter;
@@ -21,6 +24,19 @@ public final class MoraImeActivity extends NativeActivity implements TextWatcher
     private EditText editor;
     private View canvas;
     private boolean seeding;
+    private volatile boolean clipboardFocused;
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        clipboardFocused = focused;
+        super.onWindowFocusChanged(focused);
+    }
+
+    @Override
+    protected void onPause() {
+        clipboardFocused = false;
+        super.onPause();
+    }
 
     static {
         System.loadLibrary("mora_native");
@@ -28,6 +44,10 @@ public final class MoraImeActivity extends NativeActivity implements TextWatcher
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        if (savedInstanceState != null) {
+            lastPermissionRequest = Math.max(lastPermissionRequest,
+                savedInstanceState.getInt(PERMISSION_SEQUENCE));
+        }
         super.onCreate(savedInstanceState);
         FrameLayout content = findViewById(android.R.id.content);
         canvas = content.getChildAt(0);
@@ -120,6 +140,69 @@ public final class MoraImeActivity extends NativeActivity implements TextWatcher
         });
     }
 
+    private static int lastPermissionRequest;
+    private int activePermissionRequest;
+    private static final String PERMISSION_SEQUENCE = "mora.permission.sequence";
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putInt(PERMISSION_SEQUENCE, lastPermissionRequest);
+    }
+    private static final int CLIPBOARD_LIMIT = 64 * 1024;
+
+    // ClipboardManager and checkSelfPermission are synchronous system services.
+    private byte[] moraService(int operation, byte[] input) {
+        if (operation == 0 || operation == 1) {
+            if (!clipboardFocused) return null;
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard == null) return null;
+            if (operation == 1) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("", new String(input, StandardCharsets.UTF_8)));
+                return new byte[0];
+            }
+            ClipData clip = clipboard.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return null;
+            CharSequence text = clip.getItemAt(0).getText();
+            if (text == null || text.length() > CLIPBOARD_LIMIT) return null;
+            byte[] bytes = text.toString().getBytes(StandardCharsets.UTF_8);
+            return bytes.length <= CLIPBOARD_LIMIT ? bytes : null;
+        }
+
+        String permission = new String(input, StandardCharsets.UTF_8);
+        if (operation == 2) {
+            return new byte[] { (byte) (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED ? 1 : 2) };
+        }
+        if (operation == 3) {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    nativePermissionResult(3);
+                    return;
+                }
+                try {
+                    activePermissionRequest = ++lastPermissionRequest;
+                    requestPermissions(new String[] { permission }, activePermissionRequest);
+                } catch (IllegalArgumentException | SecurityException failure) {
+                    activePermissionRequest = 0;
+                    nativePermissionResult(3);
+                }
+            });
+            return new byte[0];
+        }
+        return null;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (activePermissionRequest != 0 && requestCode == activePermissionRequest) {
+            activePermissionRequest = 0;
+            nativePermissionResult(results.length == 0 ? 3 :
+                results[0] == PackageManager.PERMISSION_GRANTED ? 1 : 2);
+        }
+    }
+
+    private native void nativePermissionResult(int result);
     private native void nativeImeEdit(byte[] value, boolean focused);
     private native void nativeImeDone(boolean focused);
 }

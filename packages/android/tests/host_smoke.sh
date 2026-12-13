@@ -41,6 +41,8 @@ truncate -s "$((16 * 1024 * 1024 + 1))" 'fixture assets/oversized.bin'
 cat > AndroidManifest.xml <<XML
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="$app" android:versionCode="7" android:versionName="0.7">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
     <application android:label="Mora Host Smoke" android:hasCode="false"
         android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name="android.app.NativeActivity" android:exported="true">
@@ -57,9 +59,19 @@ XML
 cat > 'external app.mr' <<'MORA'
 import "./android-src/canvas.mr"
 import "./android-src/storage.mr"
+import "./android-src/services.mr"
 
 fn android_start() {
     android_log("external-host-start")
+    let permission = "android.permission.INTERNET"
+    let state = android_permission_check(permission)
+    if state == AndroidPermission::Unavailable {
+        assert(!android_permission_request(permission))
+        assert(android_clipboard_read().is_none())
+        assert(!android_clipboard_write("unsupported"))
+    } else {
+        assert(state == AndroidPermission::Granted)
+    }
     let seed = android_asset_read("nested/seed.bin")
     assert_eq(seed.unwrap_or(bytes.alloc(0)).to_hex(), "00ff4d6f72610a")
     let empty = android_asset_read("empty.txt")
@@ -86,6 +98,14 @@ fn android_start() {
 }
 
 fn android_command(cmd: i64, window: i64) {
+    if android_command_from_raw(cmd) == AndroidCommand::PermissionResult {
+        let result = android_permission_result()
+        if result == AndroidPermission::Granted {
+            android_log("external-permission-result=granted")
+        } else if result == AndroidPermission::Denied {
+            android_log("external-permission-result=denied")
+        }
+    }
     if window != 0 && android_command_from_raw(cmd) == AndroidCommand::InitWindow {
         let win = android_window(window)
         if canvas_begin(win) {
@@ -96,7 +116,13 @@ fn android_command(cmd: i64, window: i64) {
     }
 }
 
-fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64) {}
+fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64) {
+    if kind == 2 && action == 1 &&
+        android_permission_check("android.permission.CAMERA") == AndroidPermission::Denied {
+        assert(android_permission_request("android.permission.CAMERA"))
+        assert(!android_permission_request("android.permission.CAMERA"))
+    }
+}
 MORA
 cp 'external app.mr' 'missing callback.mr'
 cat >> 'external app.mr' <<'MORA'
@@ -215,4 +241,45 @@ if [ "${1:-}" = --device ]; then
     }
     verify_device "$apk" "$app" android.app.NativeActivity
     verify_device "$ime_apk" "$ime_app" ai.muara.mora.android.MoraImeActivity
+    permission_button() {
+        local id=$1 coordinates
+        local dump="/data/local/tmp/$ime_app-permission.xml"
+        "${adb[@]}" shell uiautomator dump "$dump" >&2
+        coordinates="$("${adb[@]}" exec-out cat "$dump" | python3 -c '
+import re, sys
+from xml.etree import ElementTree as ET
+data = sys.stdin.read()
+tree = ET.fromstring(data)
+wanted = "/" + sys.argv[1]
+node = next(node for node in tree.iter("node") if node.get("resource-id", "").endswith(wanted))
+x0, y0, x1, y1 = map(int, re.findall(r"\d+", node.get("bounds")))
+print((x0 + x1) // 2, (y0 + y1) // 2)
+' "$id")"
+        "${adb[@]}" shell rm -f "$dump"
+        local x y
+        read -r x y <<< "$coordinates"
+        "${adb[@]}" shell input tap "$x" "$y"
+    }
+
+    wait_for_result() {
+        local result=$1 count=$2
+        for _ in {1..20}; do
+            "${adb[@]}" logcat --pid "$pid" -d -s MoraNative:I > permission.log
+            if [ "$(grep -Fc "external-permission-result=$result" permission.log || true)" -eq "$count" ]; then
+                return
+            fi
+            sleep 0.25
+        done
+        echo "Expected $count permission result(s): $result" >&2
+        return 1
+    }
+
+    pid="$("${adb[@]}" shell pidof "$ime_app" | tr -d '\r')"
+    "${adb[@]}" shell input tap 180 300
+    permission_button permission_deny_button
+    wait_for_result denied 1
+    "${adb[@]}" shell input tap 180 300
+    permission_button permission_allow_foreground_only_button
+    wait_for_result granted 1
+    echo 'PASS: Android camera permission dialog delivered denial and grant'
 fi

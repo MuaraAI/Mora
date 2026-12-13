@@ -20,6 +20,7 @@ enum AndroidCommand {
     Stop
     Destroy
     TextChanged
+    PermissionResult
     Unknown(i64)
 }
 
@@ -67,6 +68,7 @@ fn android_command_from_raw(raw: i64) -> AndroidCommand {
         14 => AndroidCommand::Stop
         15 => AndroidCommand::Destroy
         1000 => AndroidCommand::TextChanged
+        1001 => AndroidCommand::PermissionResult
         _ => AndroidCommand::Unknown(raw)
     }
 }
@@ -90,6 +92,7 @@ fn android_command_name(cmd: AndroidCommand) -> str {
         AndroidCommand::Stop => "stop"
         AndroidCommand::Destroy => "destroy"
         AndroidCommand::TextChanged => "text_changed"
+        AndroidCommand::PermissionResult => "permission_result"
         AndroidCommand::Unknown(raw) => "unknown:" + str(raw)
     }
 }
