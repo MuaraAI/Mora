@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 MuaraAI
-// Vsync frame ticks. Call frame_request() once, then again from each
-// AndroidCommand::Frame while something still animates; ticks stop by
-// themselves when you stop asking, or when the app is paused or has no window.
+// Vsync ticks arrive as AndroidCommand::Frame. Call frame_request() again from
+// each one to keep animating; ticks stop when paused or without a window.
 import "./types.mr"
 extern fn mora_host_request_frame() -> i64
 extern fn mora_host_frame_time() -> i64
-// true when a tick is pending (new or already requested).
 fn frame_request() -> bool {
     return mora_host_request_frame() == 1
 }

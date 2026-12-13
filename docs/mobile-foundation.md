@@ -40,14 +40,12 @@ touch events, and logs `.mr` output plus lifecycle commands.
    raw codes as `AndroidCommand`, `AndroidWindow`, and `AndroidInput`
    (`window=720x1600 filled=1`, `input kind=2 action=0 x=300 y=600` on a
    physical RMX2195). Canvas (`canvas_begin`/`fill`/`present`, plus
-   `canvas_fill_alpha`, `canvas_round_rect` with anti-aliased corners,
-   `canvas_clip_push`/`canvas_clip_pop` (8 levels) and `canvas_image` for RGBA
-   bytes; pixel work lives in `host/canvas_ops.h` and is tested on desktop;
-   `frame_request()` asks for one vsync tick, delivered as
-   `AndroidCommand::Frame`, and stops while paused or windowless), a 5x7 bitmap
+   `canvas_fill_alpha`, `canvas_round_rect`, `canvas_clip_push`/`canvas_clip_pop`
+   and `canvas_image`; the pixel code is in `host/canvas_ops.h`), vsync ticks
+   (`frame_request()`, delivered as `AndroidCommand::Frame`), a 5x7 bitmap
    font (`font.mr`/`text.mr`), layout/gesture helpers, and a widget layer
-   (`packages/ui/android-widgets`: label, hit-tested button, checkbox, scroll
-   list, text field, and route state) on top of it, scroll math (`scroll.mr`), key/text
+   (`packages/ui/android-widgets`: label, button, checkbox, scroll list, text
+   field, route state) on top of it, scroll math (`scroll.mr`), key/text
    input (`input.mr`), and foundation slots (`store.mr`) are in
    `packages/platform/android`. Press feedback, fling impulses, and content-rect-aware
    layout are wired. The IME host delivers UTF-8 snapshots as `TextChanged`.

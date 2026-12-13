@@ -417,10 +417,8 @@ static void on_frame(long frame_time_nanos, void *data) {
     mora_android_command(MORA_APP_CMD_FRAME, (int64_t)(intptr_t)g_app->window);
 }
 
-// Asks for one frame tick at the next vsync. Nothing repeats on its own: .mr
-// calls this again from the Frame command while it still animates. Returns 1
-// when a tick is pending, 0 when the app is paused, has no window, or the
-// choreographer is unavailable.
+// Requests one tick at the next vsync; call again from each Frame command to keep going.
+// Returns 0 when paused, windowless or without a choreographer.
 int64_t mora_host_request_frame(void) {
     if (g_app == NULL || g_app->window == NULL || !g_resumed) {
         return 0;
@@ -437,7 +435,6 @@ int64_t mora_host_request_frame(void) {
     return 1;
 }
 
-// Vsync timestamp of the latest tick, in nanoseconds.
 int64_t mora_host_frame_time(void) {
     return g_frame_time_ns;
 }
