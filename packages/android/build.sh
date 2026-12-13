@@ -6,7 +6,9 @@ set -euo pipefail
 unset CDPATH
 
 fail() { echo "error: $*" >&2; exit 1; }
-[ "$#" -eq 3 ] || fail "usage: $0 <app.mr> <AndroidManifest.xml> <output.apk>"
+if [ "$#" -ne 3 ] && { [ "$#" -ne 5 ] || [ "$4" != --assets ]; }; then
+    fail "usage: $0 <app.mr> <AndroidManifest.xml> <output.apk> [--assets <directory>]"
+fi
 
 host="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source=$1
@@ -16,6 +18,19 @@ case "$manifest" in /*) ;; *) manifest="$PWD/$manifest" ;; esac
 [ -f "$source" ] || fail "Mora entry not found: $source"
 [ -f "$manifest" ] || fail "Android manifest not found: $manifest"
 [[ "$3" == *.apk && ! -d "$3" ]] || fail "output must be an APK file: $3"
+
+asset_args=()
+if [ "$#" -eq 5 ]; then
+    assets=$5
+    [ -n "$assets" ] || fail 'assets directory is empty'
+    case "$assets" in /*) ;; *) assets="$PWD/$assets" ;; esac
+    while [[ "$assets" != / && "$assets" == */ ]]; do assets=${assets%/}; done
+    [ -d "$assets" ] || fail "assets directory not found: $assets"
+    invalid_asset="$(find -P "$assets" ! -type d ! -type f -print -quit)" ||
+        fail "cannot inspect assets directory: $assets"
+    [ -z "$invalid_asset" ] || fail "assets must contain only regular files and directories: $invalid_asset"
+    asset_args=(-A "$assets")
+fi
 
 sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/.android-sdk}}"
 api="${ANDROID_API:-34}"
@@ -86,7 +101,8 @@ ANDROID_NDK_HOME="$ndk" ANDROID_API="$min_api" MORA_OPT="${MORA_OPT:--O2}" \
     --link=-Wl,-z,common-page-size=16384
 
 "$build_tools/aapt2" link -o "$work/app.apk" -I "$platform" \
-    --manifest "$manifest" --min-sdk-version "$min_api" --target-sdk-version "$api"
+    --manifest "$manifest" --min-sdk-version "$min_api" --target-sdk-version "$api" \
+    "${asset_args[@]}"
 if [ "$ime" = yes ]; then
     command -v javac >/dev/null || fail 'javac is needed for the IME host'
     [ -x "$build_tools/d8" ] || fail "build tool not found: $build_tools/d8"
