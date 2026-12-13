@@ -62,6 +62,32 @@ The host editor is single-line and accepts up to 255 UTF-8 bytes. Manual
 buffer mutations return `false` while the IME has focus, a show/hide request
 is in flight, or an edit is pending. The latest editor snapshot takes precedence.
 
+## Build a release-signed APK
+
+Add `--release` after the output path. Both host modes support release signing,
+with or without `--assets`.
+
+```sh
+MORA_ANDROID_RELEASE_KEYSTORE=/secure/android-release.p12 \
+MORA_ANDROID_RELEASE_KEY_ALIAS=my-app \
+    /path/to/Mora/packages/android/build.sh app.mr AndroidManifest.xml out/app.apk --release
+```
+
+Export `MORA_ANDROID_RELEASE_STORE_PASSWORD` through your secret manager or
+CI environment before running the command. Set `MORA_ANDROID_RELEASE_KEY_PASSWORD`
+if the private key has a different password. Without it the store password is
+used for both. Release mode requires explicit signing settings and rejects
+debuggable manifests. Keep the keystore outside the source tree and asset
+directory. The builder verifies the signed APK before replacing the output.
+
+For updates, keep the package ID and signer and increment `android:versionCode`.
+A release-signed APK cannot replace a debug install signed by a different key.
+This workflow produces APKs for direct distribution; it does not create an AAB.
+
+Run `tests/host_smoke.sh --release` to verify both host modes with a disposable
+signer. Use `--release-device` to also install and update the stock APK on a
+connected test device, checking that Android preserves the private draft.
+
 ### Clipboard and runtime permissions
 
 Use `storage.mr` for files and `services.mr` for Android clipboard and permission
