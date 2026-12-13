@@ -8,6 +8,16 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-13
+
+### Ditambahkan
+- Build APK Android dari `.mr` untuk perangkat ARM64 dan emulator x86_64 lewat host NativeActivity bersama. App bisa memilih host IME untuk keyboard, clipboard, dan izin runtime.
+- Sertakan aset dalam APK, simpan file privat, dan gunakan status lifecycle serta inset safe area di app Android.
+- Tanda tangani APK untuk distribusi langsung. Upgrade APK bertanda tangan di Android 11 ARM64 mempertahankan draft privat. Pengemasan AAB belum tersedia.
+
+### Batasan
+- GPU residency untuk milestone training Transformer lokal belum terverifikasi.
+
 ### Diperbaiki
 - VM mencatat gradien autograd untuk operasi Transformer dan shape, normalisasi L2, serta akar kuadrat skalar.
 - Fallback CPU saat alokasi buffer CUDA gagal tetap menerapkan aktivasi terfusi.

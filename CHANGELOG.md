@@ -8,6 +8,16 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-13
+
+### Added
+- Build Android APKs from `.mr` for ARM64 devices and x86_64 emulators using the shared NativeActivity host. Apps can opt into the shared IME host for soft keyboard, clipboard, and runtime permissions.
+- Bundle APK assets, store private files, and use lifecycle state and safe-area insets in Android apps.
+- Sign APKs for direct distribution. A signed update on Android 11 ARM64 preserved the app's private draft. AAB packaging is not included.
+
+### Known limitations
+- GPU residency for the local Transformer training milestone remains unverified.
+
 ### Fixed
 - Record VM autograd gradients for Transformer and shape operations, L2 normalization, and scalar square root.
 - Preserve fused activation when CUDA buffer allocation falls back to CPU.
