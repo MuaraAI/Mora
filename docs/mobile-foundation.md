@@ -39,7 +39,10 @@ touch events, and logs `.mr` output plus lifecycle commands.
    size/fill and forwards touch/key events, and `packages/platform/android` wraps the
    raw codes as `AndroidCommand`, `AndroidWindow`, and `AndroidInput`
    (`window=720x1600 filled=1`, `input kind=2 action=0 x=300 y=600` on a
-   physical RMX2195). Canvas (`canvas_begin`/`fill`/`present`), a 5x7 bitmap
+   physical RMX2195). Canvas (`canvas_begin`/`fill`/`present`, plus
+   `canvas_fill_alpha`, `canvas_round_rect` with anti-aliased corners,
+   `canvas_clip_push`/`canvas_clip_pop` (8 levels) and `canvas_image` for RGBA
+   bytes; pixel work lives in `host/canvas_ops.h` and is tested on desktop), a 5x7 bitmap
    font (`font.mr`/`text.mr`), layout/gesture helpers, and a widget layer
    (`widget.mr`: label, hit-tested button, checkbox, scroll list, text field)
    plus route state (`navigation.mr`), scroll math (`scroll.mr`), key/text

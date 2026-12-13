@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "canvas_ops.h"
 #include "ime.h"
 
 extern void mora_android_start(void);
@@ -309,6 +310,7 @@ int64_t mora_host_window_size(int64_t window) {
 
 static _Thread_local ANativeWindow *g_frame_window;
 static _Thread_local ANativeWindow_Buffer g_frame_buffer;
+static _Thread_local MoraClipStack g_frame_clips;
 
 int64_t mora_host_frame_begin(int64_t window) {
     ANativeWindow *native = (ANativeWindow *)(intptr_t)window;
@@ -329,33 +331,65 @@ int64_t mora_host_frame_begin(int64_t window) {
         return 0;
     }
     g_frame_window = native;
+    MoraCanvas canvas = {g_frame_buffer.bits, g_frame_buffer.stride, g_frame_buffer.width,
+                         g_frame_buffer.height};
+    mora_clip_reset(&g_frame_clips, &canvas);
+    return 1;
+}
+
+static int frame_ready(int64_t window) {
+    return g_frame_window != NULL && (int64_t)(intptr_t)g_frame_window == window;
+}
+
+static MoraCanvas frame_canvas(void) {
+    return (MoraCanvas){g_frame_buffer.bits, g_frame_buffer.stride, g_frame_buffer.width,
+                        g_frame_buffer.height};
+}
+
+int64_t mora_host_frame_rect_alpha(int64_t window, int64_t x, int64_t y, int64_t w,
+                                   int64_t h, int64_t r, int64_t g, int64_t b,
+                                   int64_t a) {
+    if (!frame_ready(window)) {
+        return 0;
+    }
+    MoraCanvas canvas = frame_canvas();
+    mora_canvas_fill(&canvas, mora_clip_top(&g_frame_clips), x, y, w, h, r, g, b, a);
     return 1;
 }
 
 int64_t mora_host_frame_rect(int64_t window, int64_t x, int64_t y, int64_t w,
                              int64_t h, int64_t r, int64_t g, int64_t b) {
-    if (g_frame_window == NULL || (int64_t)(intptr_t)g_frame_window != window) {
+    return mora_host_frame_rect_alpha(window, x, y, w, h, r, g, b, 255);
+}
+
+int64_t mora_host_frame_round_rect(int64_t window, int64_t x, int64_t y, int64_t w,
+                                   int64_t h, int64_t radius, int64_t r, int64_t g,
+                                   int64_t b, int64_t a) {
+    if (!frame_ready(window)) {
         return 0;
     }
-    int64_t x0 = x < 0 ? 0 : x;
-    int64_t y0 = y < 0 ? 0 : y;
-    int64_t x1 = x + w;
-    int64_t y1 = y + h;
-    if (x1 > g_frame_buffer.width) {
-        x1 = g_frame_buffer.width;
-    }
-    if (y1 > g_frame_buffer.height) {
-        y1 = g_frame_buffer.height;
-    }
-    uint32_t color = 0xFF000000u | ((uint32_t)b << 16) | ((uint32_t)g << 8) |
-                     (uint32_t)r;
-    uint32_t *pixels = (uint32_t *)g_frame_buffer.bits;
-    for (int64_t py = y0; py < y1; py++) {
-        for (int64_t px = x0; px < x1; px++) {
-            pixels[py * g_frame_buffer.stride + px] = color;
-        }
-    }
+    MoraCanvas canvas = frame_canvas();
+    mora_canvas_round(&canvas, mora_clip_top(&g_frame_clips), x, y, w, h, radius, r, g, b, a);
     return 1;
+}
+
+int64_t mora_host_frame_clip_push(int64_t window, int64_t x, int64_t y, int64_t w,
+                                  int64_t h) {
+    return frame_ready(window) && mora_clip_push(&g_frame_clips, x, y, w, h);
+}
+
+int64_t mora_host_frame_clip_pop(int64_t window) {
+    return frame_ready(window) && mora_clip_pop(&g_frame_clips);
+}
+
+// rgba points at w*h*4 straight-alpha bytes; len is checked against that size.
+int64_t mora_host_frame_image(int64_t window, int64_t x, int64_t y, int64_t w, int64_t h,
+                              const uint8_t *rgba, int64_t len) {
+    if (!frame_ready(window)) {
+        return 0;
+    }
+    MoraCanvas canvas = frame_canvas();
+    return mora_canvas_image(&canvas, mora_clip_top(&g_frame_clips), x, y, w, h, rgba, len);
 }
 
 int64_t mora_host_frame_end(int64_t window) {

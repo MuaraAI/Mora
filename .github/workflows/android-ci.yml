@@ -39,6 +39,8 @@ jobs:
         run: |
           cargo build --locked --bin mora
           "$PWD/target/debug/mora" test packages/platform/android/tests
+          cc -Wall -Wextra -Werror -std=c99 -I packages/platform/android/host packages/platform/android/tests/canvas_ops_test.c -lm -o "$RUNNER_TEMP/canvas_ops_test"
+          "$RUNNER_TEMP/canvas_ops_test"
           echo "MORA_BIN=$PWD/target/debug/mora" >> "$GITHUB_ENV"
 
       - name: Provision Android SDK and disposable debug keystore

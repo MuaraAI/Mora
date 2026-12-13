@@ -2,13 +2,13 @@
 // Copyright 2026 MuaraAI
 // Android entry point written in .mr: press feedback, routes, fling scroll,
 // text input, and keyboard-aware layout. No Java or Kotlin app code.
+import "../../packages/platform/android/src/canvas.mr"
 import "../../packages/platform/android/src/gesture.mr"
 import "../../packages/platform/android/src/input.mr"
 import "../../packages/platform/android/src/navigation.mr"
 import "../../packages/platform/android/src/scroll.mr"
 import "../../packages/platform/android/src/store.mr"
 import "../../packages/platform/android/src/widget.mr"
-
 fn list_items() -> i64 {
     return 40
 }
@@ -26,6 +26,41 @@ fn list_viewport(window: AndroidWindow) -> AndroidRect {
     return canvas_rect(48, 170, window.width - 96, height)
 }
 
+// 16x16 RGBA gradient; the corner pixels are transparent.
+fn demo_image() -> Bytes {
+    var data: list[i64] = []
+    var y = 0
+    while y < 16 {
+        var x = 0
+        while x < 16 {
+            var alpha = 255
+            if (x < 2 && y < 2) || (x > 13 && y > 13) {
+                alpha = 0
+            }
+            data.push(x * 16)
+            data.push(y * 16)
+            data.push(255 - x * 8)
+            data.push(alpha)
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return bytes.from_list(data)
+}
+
+// Alpha blending, rounded corners, clipping and image blit over two opaque stripes.
+fn draw_canvas_demo(window: AndroidWindow) -> bool {
+    var ok = canvas_fill(window, canvas_rect(48, 760, window.width - 96, 40), canvas_color(220, 60, 60))
+    ok = canvas_fill(window, canvas_rect(48, 840, window.width - 96, 40), canvas_color(60, 200, 90)) && ok
+    ok = canvas_round_rect(window, canvas_rect(48, 740, window.width - 96, 160), 40, canvas_color(64, 120, 200), 150) && ok
+    let clip = canvas_rect(48, 940, 300, 120)
+    ok = canvas_clip_push(window, clip) && ok
+    ok = canvas_round_rect(window, canvas_rect(0, 900, 520, 240), 110, canvas_color(245, 245, 245), 255) && ok
+    ok = canvas_clip_pop(window) && ok
+    ok = canvas_image(window, canvas_rect(400, 960, 16, 16), demo_image()) && ok
+    return ok
+}
+
 fn draw_home(window: AndroidWindow, pressed: bool) -> bool {
     let header = canvas_color(32, 48, 96)
     let title_color = canvas_color(245, 245, 245)
@@ -35,6 +70,7 @@ fn draw_home(window: AndroidWindow, pressed: bool) -> bool {
     ok = widget_label(window, layout_pad(canvas_rect(0, 0, window.width, 72), 20, 20, 20, 24), "MORA NATIVE", 3, title_color) && ok
     ok = widget_button(window, widget_button_rect(window), "OPEN LIST", pressed, 3) && ok
     ok = widget_text_field(window, widget_field_rect(window), input_text()) && ok
+    ok = draw_canvas_demo(window) && ok
     ok = canvas_present(window) && ok
     return ok
 }
