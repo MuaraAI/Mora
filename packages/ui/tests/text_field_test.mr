@@ -1,0 +1,13 @@
+import "../src/ui.mr"
+test "text input edits at the cursor and ignores non-printable input" {
+    let start = UiTextState { text: "ab", cursor: 2 }
+    let moved = ui_text_key(start, 65361, 0)
+    let inserted = ui_text_key(moved, 0, 88)
+    assert(inserted.text == "aXb")
+    assert(inserted.cursor == 2)
+    let deleted = ui_text_key(inserted, 65535, 0)
+    assert(deleted.text == "aX")
+    assert(ui_text_key(deleted, 65288, 0).text == "a")
+    assert(ui_text_key(deleted, 0, 9).text == "aX")
+    assert(ui_text_key(UiTextState { text: "", cursor: 0 }, 65288, 0).cursor == 0)
+}
