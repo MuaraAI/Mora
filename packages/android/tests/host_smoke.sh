@@ -131,12 +131,29 @@ fn android_text(codepoint: i64, window: i64) {}
 MORA
 
 builder="$package/build.sh"
+release_args=()
+if [[ "${1:-}" == --release || "${1:-}" == --release-device ]]; then
+    export MORA_ANDROID_RELEASE_KEYSTORE="$work/test release.jks"
+    export MORA_ANDROID_RELEASE_KEY_ALIAS=mora-smoke
+    export MORA_ANDROID_RELEASE_STORE_PASSWORD
+    MORA_ANDROID_RELEASE_STORE_PASSWORD="$(openssl rand -hex 24)"
+    unset MORA_ANDROID_RELEASE_KEY_PASSWORD
+    keytool -genkeypair -storetype JKS -keystore "$MORA_ANDROID_RELEASE_KEYSTORE" \
+        -alias "$MORA_ANDROID_RELEASE_KEY_ALIAS" -keyalg RSA -keysize 2048 \
+        -validity 2 -dname 'CN=Mora APK Smoke' \
+        -storepass:env MORA_ANDROID_RELEASE_STORE_PASSWORD \
+        -keypass:env MORA_ANDROID_RELEASE_STORE_PASSWORD >/dev/null 2>&1
+    expected_cert="$(keytool -exportcert -alias "$MORA_ANDROID_RELEASE_KEY_ALIAS" \
+        -keystore "$MORA_ANDROID_RELEASE_KEYSTORE" \
+        -storepass:env MORA_ANDROID_RELEASE_STORE_PASSWORD | sha256sum | cut -d ' ' -f 1)"
+    release_args=(--release)
+fi
 if [ ! -x "$builder" ]; then
     echo 'FAIL: external project has no reusable Android APK builder' >&2
     exit 1
 fi
 apk='out/Mora Host.apk'
-"$builder" 'external app.mr' AndroidManifest.xml "$apk" --assets 'fixture assets'
+"$builder" 'external app.mr' AndroidManifest.xml "$apk" --assets 'fixture assets' "${release_args[@]}"
 "$ANDROID_BUILD_TOOLS/aapt2" dump badging "$apk" > badging.txt
 grep -Fq "package: name='$app' versionCode='7'" badging.txt
 grep -Fq "launchable-activity: name='android.app.NativeActivity'" badging.txt
@@ -156,7 +173,7 @@ with ZipFile(sys.argv[1]) as archive:
 PY
 
 before="$(cksum < "$apk")"
-if "$builder" 'missing callback.mr' AndroidManifest.xml "$apk" > rejected.log 2>&1; then
+if "$builder" 'missing callback.mr' AndroidManifest.xml "$apk" "${release_args[@]}" > rejected.log 2>&1; then
     echo 'FAIL: APK build accepted a missing android_text callback' >&2
     exit 1
 fi
@@ -164,7 +181,7 @@ grep -Fq 'mora_android_text' rejected.log
 test "$(cksum < "$apk")" = "$before"
 mkdir 'linked assets'
 ln -s '../fixture assets/nested/seed.bin' 'linked assets/linked.bin'
-if "$builder" 'external app.mr' AndroidManifest.xml "$apk" --assets 'linked assets' > rejected-assets.log 2>&1; then
+if "$builder" 'external app.mr' AndroidManifest.xml "$apk" --assets 'linked assets' "${release_args[@]}" > rejected-assets.log 2>&1; then
     echo 'asset builder accepted a symlink' >&2
     exit 1
 fi
@@ -177,7 +194,7 @@ sed -e 's/android:hasCode="false"/android:hasCode="true"/' \
     -e "s/package=\"$app\"/package=\"$ime_app\"/" \
     AndroidManifest.xml > ImeManifest.xml
 ime_apk='out/Mora IME.apk'
-"$builder" 'external app.mr' ImeManifest.xml "$ime_apk" --assets 'fixture assets'
+"$builder" 'external app.mr' ImeManifest.xml "$ime_apk" --assets 'fixture assets' "${release_args[@]}"
 python3 - "$ime_apk" <<'PY'
 import sys
 from zipfile import ZipFile
@@ -189,7 +206,39 @@ with ZipFile(sys.argv[1]) as archive:
 PY
 echo 'PASS: IME manifest packages the shared host Activity'
 
-if [ "${1:-}" = --device ]; then
+update_apk='out/Mora Host Update.apk'
+if [ "${#release_args[@]}" -ne 0 ]; then
+    sed 's/android:versionCode="7"/android:versionCode="8"/' AndroidManifest.xml > UpdateManifest.xml
+    sed 's/external-draft-restored/external-v8-draft-restored/' 'external app.mr' > 'updated app.mr'
+    "$builder" 'updated app.mr' UpdateManifest.xml "$update_apk" --release --assets 'fixture assets'
+    "$ANDROID_BUILD_TOOLS/aapt2" dump badging "$update_apk" > update-badging.txt
+    grep -Fq "package: name='$app' versionCode='8'" update-badging.txt
+    for signed_apk in "$apk" "$ime_apk" "$update_apk"; do
+        "$ANDROID_BUILD_TOOLS/apksigner" verify --print-certs "$signed_apk" > certificate.txt
+        grep -Fxq "Signer #1 certificate SHA-256 digest: $expected_cert" certificate.txt
+    done
+    if MORA_ANDROID_RELEASE_STORE_PASSWORD= "$builder" 'external app.mr' AndroidManifest.xml "$apk" --release; then
+        echo 'Unsigned configuration unexpectedly built a release APK' >&2
+        exit 1
+    fi
+    if MORA_ANDROID_RELEASE_KEY_ALIAS=missing-signer \
+        "$builder" 'external app.mr' AndroidManifest.xml "$apk" --release > rejected-signing.log 2>&1; then
+        echo 'Signing with a nonexistent alias unexpectedly succeeded' >&2
+        exit 1
+    fi
+    grep -Fq 'missing-signer' rejected-signing.log
+    test "$(cksum < "$apk")" = "$before"
+    cp "$MORA_ANDROID_RELEASE_KEYSTORE" 'fixture assets/copied data.bin'
+    if "$builder" 'external app.mr' AndroidManifest.xml "$apk" --release --assets 'fixture assets' > rejected-keystore.log 2>&1; then
+        echo 'Release keystore was accepted as an APK asset' >&2
+        exit 1
+    fi
+    grep -Fq 'release keystore must not be included in APK assets' rejected-keystore.log
+    test "$(cksum < "$apk")" = "$before"
+    echo 'PASS: release APKs match supplied signer; signing and asset safety failures preserve APK'
+fi
+
+if [[ "${1:-}" == --device || "${1:-}" == --release-device ]]; then
     adb=("$ANDROID_SDK_ROOT/platform-tools/adb")
     serial="$("${adb[@]}" get-serialno | tr -d '\r')"
     adb+=(-s "$serial")
@@ -240,6 +289,14 @@ if [ "${1:-}" = --device ]; then
         echo "PASS: $component read APK assets, posted a frame and restored its draft after process restart"
     }
     verify_device "$apk" "$app" android.app.NativeActivity
+    if [ "${1:-}" = --release-device ]; then
+        "${adb[@]}" install -r --user "$user" "$update_apk"
+        "${adb[@]}" shell dumpsys package "$app" > installed-package.txt
+        grep -Eq 'versionCode=8([[:space:]]|$)' installed-package.txt
+        launch_and_check "$app" android.app.NativeActivity external-v8-draft-restored
+        echo 'PASS: Android installed release version 8 over version 7 and restored the private draft'
+        exit 0
+    fi
     verify_device "$ime_apk" "$ime_app" ai.muara.mora.android.MoraImeActivity
     permission_button() {
         local id=$1 coordinates

@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 MuaraAI
-# Build a debug NativeActivity APK from a Mora entry point and an Android manifest.
+# Build a signed NativeActivity APK from a Mora entry point and an Android manifest.
 set -euo pipefail
+set +x
+set +a
 unset CDPATH
 
 fail() { echo "error: $*" >&2; exit 1; }
-if [ "$#" -ne 3 ] && { [ "$#" -ne 5 ] || [ "$4" != --assets ]; }; then
-    fail "usage: $0 <app.mr> <AndroidManifest.xml> <output.apk> [--assets <directory>]"
-fi
+[ "$#" -ge 3 ] ||
+    fail "usage: $0 <app.mr> <AndroidManifest.xml> <output.apk> [--assets <directory>] [--release]"
 
-host="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source=$1
 manifest=$2
 case "$source" in /*) ;; *) source="$PWD/$source" ;; esac
@@ -19,10 +19,47 @@ case "$manifest" in /*) ;; *) manifest="$PWD/$manifest" ;; esac
 [ -f "$manifest" ] || fail "Android manifest not found: $manifest"
 [[ "$3" == *.apk && ! -d "$3" ]] || fail "output must be an APK file: $3"
 
+destination=$3
+shift 3
+assets=
+release=no
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --assets)
+            [ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$assets" ] ||
+                fail '--assets requires one directory and may only appear once'
+            assets=$2
+            shift
+            ;;
+        --release)
+            [ "$release" = no ] || fail '--release may only appear once'
+            release=yes
+            ;;
+        *) fail "unknown APK build option: $1" ;;
+    esac
+    shift
+done
+
+keystore="${ANDROID_DEBUG_KEYSTORE:-$HOME/.android/debug.keystore}"
+signer_args=()
+unset store_password key_password
+if [ "$release" = yes ]; then
+    keystore="${MORA_ANDROID_RELEASE_KEYSTORE:?set MORA_ANDROID_RELEASE_KEYSTORE}"
+    alias="${MORA_ANDROID_RELEASE_KEY_ALIAS:?set MORA_ANDROID_RELEASE_KEY_ALIAS}"
+    store_password="${MORA_ANDROID_RELEASE_STORE_PASSWORD:?set MORA_ANDROID_RELEASE_STORE_PASSWORD}"
+    key_password="${MORA_ANDROID_RELEASE_KEY_PASSWORD-$store_password}"
+    signer_args=(--ks-key-alias "$alias")
+else
+    store_password=android
+    key_password=$store_password
+fi
+unset MORA_ANDROID_RELEASE_STORE_PASSWORD MORA_ANDROID_RELEASE_KEY_PASSWORD
+host="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[ -f "$keystore" ] || fail "keystore not found: $keystore"
+[ ! "$destination" -ef "$keystore" ] || fail 'output APK must not overwrite the signing keystore'
+
 asset_args=()
-if [ "$#" -eq 5 ]; then
-    assets=$5
-    [ -n "$assets" ] || fail 'assets directory is empty'
+if [ -n "$assets" ]; then
     case "$assets" in /*) ;; *) assets="$PWD/$assets" ;; esac
     while [[ "$assets" != / && "$assets" == */ ]]; do assets=${assets%/}; done
     [ -d "$assets" ] || fail "assets directory not found: $assets"
@@ -39,18 +76,16 @@ ndk="${ANDROID_NDK_HOME:-$sdk/ndk/27.0.12077973}"
 build_tools="${ANDROID_BUILD_TOOLS:-$sdk/build-tools/34.0.0}"
 platform="$sdk/platforms/android-$api/android.jar"
 glue="$ndk/sources/android/native_app_glue"
-keystore="${ANDROID_DEBUG_KEYSTORE:-$HOME/.android/debug.keystore}"
 mora="$(command -v "${MORA_BIN:-mora}")" || fail "mora/morac not found (set MORA_BIN)"
 
 [ -f "$glue/android_native_app_glue.c" ] || fail "native_app_glue not found: $glue"
 [ -f "$platform" ] || fail "SDK platform not found: $platform"
-[ -f "$keystore" ] || fail "debug keystore not found: $keystore"
 for tool in aapt2 zipalign apksigner; do
     [ -x "$build_tools/$tool" ] || fail "build tool not found: $build_tools/$tool"
 done
 command -v python3 >/dev/null || fail 'python3 not found'
 
-ime="$(python3 - "$manifest" <<'PY'
+ime="$(python3 - "$manifest" "$release" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
 
@@ -65,7 +100,12 @@ def activity_name(node):
         return package + name
     return name if '.' in name else f'{package}.{name}'
 
-for app in root.findall('application'):
+apps = root.findall('application')
+if sys.argv[2] == 'yes' and any(
+    app.get(android + 'debuggable', 'false') != 'false' for app in apps
+):
+    sys.exit('error: release APK requires android:debuggable="false" or omitted')
+for app in apps:
     if any(activity_name(node) == activity for node in app.findall('activity')):
         if app.get(android + 'hasCode') == 'false':
             sys.exit(f'error: {activity} requires android:hasCode="true"')
@@ -83,10 +123,10 @@ case "$abi" in
     *) fail "unsupported ANDROID_ABI '$abi' (use arm64 or x86_64)" ;;
 esac
 
-output_dir="$(dirname -- "$3")"
+output_dir="$(dirname -- "$destination")"
 mkdir -p -- "$output_dir"
 output_dir="$(cd -- "$output_dir" && pwd)"
-output="$output_dir/$(basename -- "$3")"
+output="$output_dir/$(basename -- "$destination")"
 work="$(mktemp -d "$output_dir/.mora-android.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 export TMPDIR="$work"
@@ -112,13 +152,32 @@ if [ "$ime" = yes ]; then
     "$build_tools/d8" --min-api "$min_api" --lib "$platform" --output "$work" \
         "$work/classes/ai/muara/mora/android/"*.class
 fi
-python3 - "$work" "$apk_abi" <<'PY'
+python3 - "$work" "$apk_abi" "$release" "$keystore" <<'PY'
 import sys
+from hashlib import sha256
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
+def digest_of(stream):
+    digest = sha256()
+    for chunk in iter(lambda: stream.read(65536), b''):
+        digest.update(chunk)
+    return digest.digest()
+
 work, abi = Path(sys.argv[1]), sys.argv[2]
 with ZipFile(work / 'app.apk', 'a', ZIP_DEFLATED) as archive:
+    if sys.argv[3] == 'yes':
+        keystore = Path(sys.argv[4])
+        size = keystore.stat().st_size
+        candidates = [entry for entry in archive.infolist()
+                      if entry.filename.startswith('assets/') and entry.file_size == size]
+        if candidates:
+            with keystore.open('rb') as key:
+                digest = digest_of(key)
+            for entry in candidates:
+                with archive.open(entry) as asset:
+                    if digest_of(asset) == digest:
+                        sys.exit('error: release keystore must not be included in APK assets')
     archive.write(work / 'libmora_native.so', f'lib/{abi}/libmora_native.so')
     dex = work / 'classes.dex'
     if dex.is_file():
@@ -126,9 +185,9 @@ with ZipFile(work / 'app.apk', 'a', ZIP_DEFLATED) as archive:
 PY
 
 "$build_tools/zipalign" -f 4 "$work/app.apk" "$work/aligned.apk"
-MORA_ANDROID_DEBUG_PASSWORD=android "$build_tools/apksigner" sign \
-    --ks "$keystore" --ks-pass env:MORA_ANDROID_DEBUG_PASSWORD \
-    --key-pass env:MORA_ANDROID_DEBUG_PASSWORD \
+MORA_ANDROID_SIGN_STORE="$store_password" MORA_ANDROID_SIGN_KEY="$key_password" \
+    "$build_tools/apksigner" sign --ks "$keystore" "${signer_args[@]}" \
+    --ks-pass env:MORA_ANDROID_SIGN_STORE --key-pass env:MORA_ANDROID_SIGN_KEY \
     --out "$work/signed.apk" "$work/aligned.apk"
 "$build_tools/apksigner" verify "$work/signed.apk"
 python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$work/signed.apk" "$output"
