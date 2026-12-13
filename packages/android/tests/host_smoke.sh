@@ -377,6 +377,9 @@ if [[ "${1:-}" == --device || "${1:-}" == --emulator || "${1:-}" == --release-de
         wait_for_new_log "$since" 'external-lifecycle=destroyed '
         wait_for_new_log "$since" 'external-window=1[0-9]{3}x1080 insets='
         echo 'PASS: Android recreated the activity on rotation and reported a landscape window'
+        since="$(log_lines)"
+        restore_display
+        wait_for_new_log "$since" 'external-window=1080x1[0-9]{3} insets='
     fi
     if [ "${1:-}" = --release-device ]; then
         "${adb[@]}" install -r --user "$user" "$update_apk"
