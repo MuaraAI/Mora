@@ -83,7 +83,7 @@ work=$(mktemp -d)
 fixture="$PWD/examples/compare/training/fixture.txt"
 "$MORAC" build examples/compare/training/text.mr -o "$work/inference"
 (cd "$work" && MORA_TEXT_FIXTURE="$fixture" ./inference)
-cc -std=c11 -Wall -Wextra -pthread packages/http/examples/native_inference_host.c \
+cc -std=c11 -Wall -Wextra -pthread packages/net/http/examples/native_inference_host.c \
     -o "$work/host" $(pkg-config --cflags --libs libmicrohttpd)
 "$work/host" "$work/inference" "$work/text-model.gguf" 8080
 ```

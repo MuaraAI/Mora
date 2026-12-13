@@ -1,4 +1,4 @@
-import "../../packages/ui/src/ui.mr"
+import "../../packages/platform/ui/src/ui.mr"
 fn activate(value: str) -> str {
     print("Submitted: " + value)
     return "Submitted"

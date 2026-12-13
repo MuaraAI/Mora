@@ -70,7 +70,7 @@ Note: The self-hosting 13-module `morac` compiler (`compiler/`) compiles pure `.
 
 - Allowed C ABI types in `extern fn` and exported non-`main` functions under `--shared` / `--staticlib`: `i64` (`int64_t`), `f32` (`float`), `bool`, `str` (`const char *`), `Ptr` (`void *`), `void`, `f32[...]` (`MoraTensor`), and flat C-ABI `schema`s.
 - `--shared` and `--staticlib` export runtime helpers `mora_tensor_view(...)` and `mora_free_tensor(...)` alongside user `mora_<fn_name>(...)` functions (full prototypes generated via `--emit-header`).
-- Dynamic loading & zero-copy `Bytes`: `ffi.dlopen(path)`, `ffi.dlsym(h, sym)`, `ffi.dlclose(h)`, `ffi.bytes_ptr(b)`, `ffi.bytes_from_ptr(p, len)`. Official starter & FFI packages live in `examples/packages/` (`redis`, `postgres`, `treesitter`, `ghostty_vt`, `whisper`, `ffmpeg`) and `packages/onnxruntime`.
+- Dynamic loading & zero-copy `Bytes`: `ffi.dlopen(path)`, `ffi.dlsym(h, sym)`, `ffi.dlclose(h)`, `ffi.bytes_ptr(b)`, `ffi.bytes_from_ptr(p, len)`. Official starter & FFI packages live in `examples/packages/` (`redis`, `postgres`, `treesitter`, `ghostty_vt`, `whisper`, `ffmpeg`) and `packages/ai/onnxruntime`.
 
 ## Local GGUF (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`/`Q4_K_M`, `Q6_K`)
 

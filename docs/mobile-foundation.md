@@ -20,9 +20,9 @@ Android OS
 - The stock `NativeActivity` mode has `android:hasCode="false"` and no DEX.
   Apps that opt into the shared `MoraImeActivity` get just the host editor
   in `classes.dex`. Their own source is still `.mr`.
-- [`packages/android/host/bridge.c`](../packages/android/host/bridge.c) owns
+- [`packages/platform/android/host/bridge.c`](../packages/platform/android/host/bridge.c) owns
   process entry, lifecycle commands, window/surface, input events, and logging.
-  The [shared APK builder](../packages/android/README.md) links it for `.mr`
+  The [shared APK builder](../packages/platform/android/README.md) links it for `.mr`
   apps outside this repo as well as the demo.
 - Frameworks sit above it as `.mr` packages: canvas, widgets, navigation,
   state. The compiler stays free of app-framework concepts.
@@ -36,7 +36,7 @@ touch events, and logs `.mr` output plus lifecycle commands.
 1. **Entry + lifecycle** — proven: `mora_android_start`, command forwarding,
    `hasCode=false` APK.
 2. **Window, surface, input** — proven: the bridge exposes `ANativeWindow`
-   size/fill and forwards touch/key events, and `packages/android` wraps the
+   size/fill and forwards touch/key events, and `packages/platform/android` wraps the
    raw codes as `AndroidCommand`, `AndroidWindow`, and `AndroidInput`
    (`window=720x1600 filled=1`, `input kind=2 action=0 x=300 y=600` on a
    physical RMX2195). Canvas (`canvas_begin`/`fill`/`present`), a 5x7 bitmap
@@ -44,7 +44,7 @@ touch events, and logs `.mr` output plus lifecycle commands.
    (`widget.mr`: label, hit-tested button, checkbox, scroll list, text field)
    plus route state (`navigation.mr`), scroll math (`scroll.mr`), key/text
    input (`input.mr`), and foundation slots (`store.mr`) are in
-   `packages/android`. Press feedback, fling impulses, and content-rect-aware
+   `packages/platform/android`. Press feedback, fling impulses, and content-rect-aware
    layout are wired. The IME host delivers UTF-8 snapshots as `TextChanged`.
    On the RMX2195, Gboard reduced the reported content height from 1529 to 989
    pixels; Done restored it to 1529.

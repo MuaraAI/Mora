@@ -1485,8 +1485,8 @@ fn p62_test_fast_parallel_and_docker_generator() {
         .args([
             "test",
             "--fast",
-            "packages/ai-router/tests/ai_router_test.mr",
-            "packages/optim/tests/optim_test.mr",
+            "packages/ai/ai-router/tests/ai_router_test.mr",
+            "packages/ai/optim/tests/optim_test.mr",
             "--json",
         ])
         .output()
@@ -1562,7 +1562,7 @@ fn p63_wasm_emit_c_and_packages_media_webview() {
     let test_out = Command::new(mora_bin())
         .args([
             "test",
-            "packages/webview/tests/webview_test.mr",
+            "packages/ui/webview/tests/webview_test.mr",
             "--json",
         ])
         .output()

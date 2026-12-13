@@ -2,12 +2,12 @@
 // Copyright 2026 MuaraAI
 // Android entry point written in .mr: press feedback, routes, fling scroll,
 // text input, and keyboard-aware layout. No Java or Kotlin app code.
-import "../../packages/android/src/gesture.mr"
-import "../../packages/android/src/input.mr"
-import "../../packages/android/src/navigation.mr"
-import "../../packages/android/src/scroll.mr"
-import "../../packages/android/src/store.mr"
-import "../../packages/android/src/widget.mr"
+import "../../packages/platform/android/src/gesture.mr"
+import "../../packages/platform/android/src/input.mr"
+import "../../packages/platform/android/src/navigation.mr"
+import "../../packages/platform/android/src/scroll.mr"
+import "../../packages/platform/android/src/store.mr"
+import "../../packages/platform/android/src/widget.mr"
 
 fn list_items() -> i64 {
     return 40

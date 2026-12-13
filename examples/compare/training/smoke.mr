@@ -3,7 +3,7 @@
 // SwiGLU, tied token embeddings, learned absolute positions, one attention head.
 // Generated fixture helpers keep every byte in .mr: weights come from a
 // deterministic formula parsed through json.parse, so all backends start equal.
-import "../../../packages/optim/src/optim.mr"
+import "../../../packages/ai/optim/src/optim.mr"
 schema P1 {
     w: f32[32], m: f32[32], v: f32[32]
 }
@@ -121,7 +121,7 @@ fn trd(w: f32[64, 32]) -> f32[64, 32] {
 }
 
 fn u1(p: P1, step: i64, cfg: AdamWConfig) -> P1 {
-    // 1D AdamW: packages/optim exposes the update for 2D parameters only.
+    // 1D AdamW: packages/ai/optim exposes the update for 2D parameters only.
     let g = autograd.grad(p.w)
     let mn = cfg.beta1 * p.m + (1.0 - cfg.beta1) * g
     let vn = cfg.beta2 * p.v + (1.0 - cfg.beta2) * (g * g)

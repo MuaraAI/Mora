@@ -2,7 +2,7 @@
 // UTF-8 byte tokenizer (BOS=256, EOS=257), tiny FP32 decoder: C=16, D=16,
 // FFN=32, one pre-norm block, SwiGLU, tied embeddings. Train, checkpoint,
 // resume, export, then greedy-generate before export and after a fresh load.
-import "../../../packages/optim/src/optim.mr"
+import "../../../packages/ai/optim/src/optim.mr"
 schema P258 {
     w: f32[258, 16], m: f32[258, 16], v: f32[258, 16]
 }
