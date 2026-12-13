@@ -3,7 +3,7 @@
 // Android entry point written in .mr: press feedback, routes, fling scroll,
 // text input, and keyboard-aware layout. No Java or Kotlin app code.
 import "../../packages/platform/android/src/canvas.mr"
-import "./ai.mr"
+import "./llm.mr"
 import "../../packages/platform/android/src/frame.mr"
 import "../../packages/platform/android/src/gesture.mr"
 import "../../packages/platform/android/src/input.mr"
@@ -77,18 +77,30 @@ fn ai_button_rect(window: AndroidWindow) -> AndroidRect {
 
 // Slots 7 and 8 hold the last run: elapsed milliseconds and decoded tokens.
 fn run_ai_bench() {
-    let steps = 4
-    let runs = 250
-    let start = time.now_ms()
-    var n = 0
-    var last = 0
-    while n < runs {
-        last = tiny_decode(steps)
-        n = n + 1
+    let path = match llm_model_path() {
+        Ok(p) => p,
+        Err(e) => {
+            android_log("mora-android ai error " + e)
+            return
+        }
+        ,
     }
+    let vocab = match llm_vocab() {
+        Ok(v) => v,
+        Err(e) => {
+            android_log("mora-android ai error " + e)
+            return
+        }
+        ,
+    }
+    let model = llm_load(path)
+    let start = time.now_ms()
+    let ids = llm_generate(model, 100)
     let _ = store_set(7, time.now_ms() - start)
-    let _ = store_set(8, runs * steps)
-    android_log("mora-android ai tokens=" + str(runs * steps) + " ms=" + str(store_get(7)) + " last=" + str(last))
+    let _ = store_set(8, len(ids))
+    android_log("mora-android ai tokens=" + str(len(ids)) + " ms=" + str(store_get(7)))
+    android_log("mora-android ai ids=" + str(ids))
+    android_log("mora-android ai text=" + llm_text(ids, vocab))
 }
 
 fn draw_ai_page(window: AndroidWindow) -> bool {
