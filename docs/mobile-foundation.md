@@ -42,7 +42,9 @@ touch events, and logs `.mr` output plus lifecycle commands.
    physical RMX2195). Canvas (`canvas_begin`/`fill`/`present`, plus
    `canvas_fill_alpha`, `canvas_round_rect` with anti-aliased corners,
    `canvas_clip_push`/`canvas_clip_pop` (8 levels) and `canvas_image` for RGBA
-   bytes; pixel work lives in `host/canvas_ops.h` and is tested on desktop), a 5x7 bitmap
+   bytes; pixel work lives in `host/canvas_ops.h` and is tested on desktop;
+   `frame_request()` asks for one vsync tick, delivered as
+   `AndroidCommand::Frame`, and stops while paused or windowless), a 5x7 bitmap
    font (`font.mr`/`text.mr`), layout/gesture helpers, and a widget layer
    (`widget.mr`: label, hit-tested button, checkbox, scroll list, text field)
    plus route state (`navigation.mr`), scroll math (`scroll.mr`), key/text

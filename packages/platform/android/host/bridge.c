@@ -3,6 +3,7 @@
 // Shared NativeActivity host. The .mr application implements the callbacks below.
 #include <android/api-level.h>
 #include <android/asset_manager.h>
+#include <android/choreographer.h>
 #include <android/input.h>
 #include <android/keycodes.h>
 #include <android/log.h>
@@ -401,7 +402,52 @@ int64_t mora_host_frame_end(int64_t window) {
     return 1;
 }
 
+// Frame ticks reach .mr as MORA_APP_CMD_FRAME, like TextChanged does.
+static _Thread_local int g_frame_pending;
+static _Thread_local int g_resumed;
+static _Thread_local int64_t g_frame_time_ns;
+
+static void on_frame(long frame_time_nanos, void *data) {
+    (void)data;
+    g_frame_pending = 0;
+    g_frame_time_ns = (int64_t)frame_time_nanos;
+    if (g_app == NULL || g_app->window == NULL || g_app->destroyRequested || !g_resumed) {
+        return;
+    }
+    mora_android_command(MORA_APP_CMD_FRAME, (int64_t)(intptr_t)g_app->window);
+}
+
+// Asks for one frame tick at the next vsync. Nothing repeats on its own: .mr
+// calls this again from the Frame command while it still animates. Returns 1
+// when a tick is pending, 0 when the app is paused, has no window, or the
+// choreographer is unavailable.
+int64_t mora_host_request_frame(void) {
+    if (g_app == NULL || g_app->window == NULL || !g_resumed) {
+        return 0;
+    }
+    if (g_frame_pending) {
+        return 1;
+    }
+    AChoreographer *choreographer = AChoreographer_getInstance();
+    if (choreographer == NULL) {
+        return 0;
+    }
+    AChoreographer_postFrameCallback(choreographer, on_frame, NULL);
+    g_frame_pending = 1;
+    return 1;
+}
+
+// Vsync timestamp of the latest tick, in nanoseconds.
+int64_t mora_host_frame_time(void) {
+    return g_frame_time_ns;
+}
+
 static void on_app_cmd(struct android_app *app, int32_t cmd) {
+    if (cmd == APP_CMD_RESUME) {
+        g_resumed = 1;
+    } else if (cmd == APP_CMD_PAUSE) {
+        g_resumed = 0;
+    }
     mora_android_command(cmd, (int64_t)(intptr_t)app->window);
 }
 

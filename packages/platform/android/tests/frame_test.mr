@@ -1,0 +1,6 @@
+import "../src/frame.mr"
+test "frame delta is whole milliseconds and never negative" {
+    assert_eq(frame_delta_ms(1000000000, 1016666666), 16)
+    assert_eq(frame_delta_ms(5, 5), 0)
+    assert_eq(frame_delta_ms(2000000, 1000000), 0)
+}

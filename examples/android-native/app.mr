@@ -3,6 +3,7 @@
 // Android entry point written in .mr: press feedback, routes, fling scroll,
 // text input, and keyboard-aware layout. No Java or Kotlin app code.
 import "../../packages/platform/android/src/canvas.mr"
+import "../../packages/platform/android/src/frame.mr"
 import "../../packages/platform/android/src/gesture.mr"
 import "../../packages/platform/android/src/input.mr"
 import "../../packages/platform/android/src/navigation.mr"
@@ -58,6 +59,10 @@ fn draw_canvas_demo(window: AndroidWindow) -> bool {
     ok = canvas_round_rect(window, canvas_rect(0, 900, 520, 240), 110, canvas_color(245, 245, 245), 255) && ok
     ok = canvas_clip_pop(window) && ok
     ok = canvas_image(window, canvas_rect(400, 960, 16, 16), demo_image()) && ok
+    // Vsync-driven bar: store slot 4 holds the latest tick in milliseconds.
+    let track = window.width - 96 - 80
+    let bar_x = 48 + (store_get(4) / 4) % track
+    ok = canvas_round_rect(window, canvas_rect(bar_x, 1140, 80, 24), 12, canvas_color(240, 160, 40), 255) && ok
     return ok
 }
 
@@ -105,6 +110,21 @@ fn android_command(cmd: i64, window: i64) {
     let kind = android_command_from_raw(cmd)
     let content = android_content(android_window(window))
     android_log("mora-android cmd=" + str(cmd) + " name=" + android_command_name(kind) + " content=" + str(content.width) + "x" + str(content.height))
+    if kind == AndroidCommand::Frame {
+        let now = frame_time_ns()
+        let count = store_get(5) + 1
+        let _ = store_set(5, count)
+        let _ = store_set(4, now / 1000000)
+        if count % 30 == 0 {
+            android_log("mora-android frame n=" + str(count) + " dt=" + str(frame_delta_ms(store_get(6), now)) + "ms")
+        }
+        let _ = store_set(6, now)
+    }
+    if kind == AndroidCommand::Resume || kind == AndroidCommand::InitWindow || kind == AndroidCommand::Frame {
+        if nav_route() == 0 && window != 0 {
+            let _ = frame_request()
+        }
+    }
     if kind == AndroidCommand::TextChanged {
         android_log("mora-android ime length=" + str(len(input_text())))
     }
