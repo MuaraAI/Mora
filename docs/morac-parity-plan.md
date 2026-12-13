@@ -15,7 +15,7 @@ proof only runs on binaries built by the Rust `mora`. The self-hosting claim
 — `morac` rebuilds itself byte-identically (Stage 2/3 fixed point, green in
 CI) — is hollow for the release's headline workload if morac cannot compile
 the training programs. Tier A below closes exactly that hole: the surface the
-training programs (`cpu/main.mr`, `text/main.mr`, `packages/optim`) actually
+training programs (`cpu/main.mr`, `text/main.mr`, `packages/ai/optim`) actually
 use. Everything else is Tier B/C.
 
 ## Measured current state (morac_s1 probes)
@@ -82,7 +82,7 @@ flipping from expected-fail to pass in the same change.
    morac may come from the `mora` build cache on warm machines; cold builds
    take minutes, so the suite builds morac exactly once.)_
 2. **`math` namespace (scalar subset).** Start with `sqrt` (the only member
-   `packages/optim` uses today); inventory `packages/train` usage when that
+   `packages/ai/optim` uses today); inventory `packages/train` usage when that
    package lands and port what it actually calls. Unblocks the spike's
    `optim` import, currently the first hard failure.
    _(Landed 2026-12-11: full scalar contract — `pi`/`e`, the 13 unary

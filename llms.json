@@ -198,25 +198,25 @@
     {
       "name": "mora-http",
       "version": "0.6.0",
-      "path": "packages/http",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/http/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/http/src/http.mr",
+      "path": "packages/net/http",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/http/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/http/src/http.mr",
       "description": "HTTP router and middleware."
     },
     {
       "name": "mora-mcp",
       "version": "0.6.0",
-      "path": "packages/mcp",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/mcp/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/mcp/src/mcp.mr",
+      "path": "packages/ai/mcp",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/mcp/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/mcp/src/mcp.mr",
       "description": "MCP protocol helpers."
     },
     {
       "name": "mora-workflow",
       "version": "0.6.0",
-      "path": "packages/workflow",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/workflow/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/workflow/src/workflow.mr",
+      "path": "packages/ai/workflow",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/workflow/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/workflow/src/workflow.mr",
       "description": "DAG workflow engine (Pillar 5)."
     },
     {
@@ -230,57 +230,57 @@
     {
       "name": "mora-redis",
       "version": "0.6.0",
-      "path": "packages/redis",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/redis/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/redis/src/redis.mr",
+      "path": "packages/net/redis",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/redis/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/redis/src/redis.mr",
       "description": "Pure-Mora RESP2/RESP3 Redis client."
     },
     {
       "name": "mora-postgres",
       "version": "0.6.0",
-      "path": "packages/postgres",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/postgres/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/postgres/src/postgres.mr",
+      "path": "packages/net/postgres",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/postgres/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/postgres/src/postgres.mr",
       "description": "Pure-Mora PostgreSQL wire protocol v3 client."
     },
     {
       "name": "mora-html",
       "version": "0.6.0",
-      "path": "packages/html",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/html/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/html/src/html.mr",
+      "path": "packages/ui/html",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ui/html/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ui/html/src/html.mr",
       "description": "Pure-Mora HTML tokenizer and CSS selector."
     },
     {
       "name": "mora-onnxruntime",
       "version": "0.6.0",
-      "path": "packages/onnxruntime",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/onnxruntime/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/onnxruntime/src/onnxruntime.mr",
+      "path": "packages/ai/onnxruntime",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/onnxruntime/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/onnxruntime/src/onnxruntime.mr",
       "description": "FFI ML adapter for ONNX Runtime."
     },
     {
       "name": "mora-ai-router",
       "version": "0.6.0",
-      "path": "packages/ai-router",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai-router/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai-router/src/ai_router.mr",
+      "path": "packages/ai/ai-router",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/ai-router/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/ai-router/src/ai_router.mr",
       "description": "Pure-Mora LLM provider router, capability-aware fallback, circuit breaker, budget guard, and fail-open compression."
     },
     {
       "name": "mora-optim",
       "version": "0.6.0",
-      "path": "packages/optim",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/optim/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/optim/src/optim.mr",
+      "path": "packages/ai/optim",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/optim/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/optim/src/optim.mr",
       "description": "Pure-Mora AdamW optimizer, cosine annealing LR scheduler, and L2 gradient norm clipping."
     },
     {
       "name": "mora-webview",
       "version": "0.6.0",
-      "path": "packages/webview",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/webview/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/webview/src/webview.mr",
+      "path": "packages/ui/webview",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ui/webview/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ui/webview/src/webview.mr",
       "description": "Lightweight desktop WebView C-ABI FFI bindings and HTML shell helpers."
     },
     {
@@ -294,57 +294,57 @@
     {
       "name": "mora-protobuf",
       "version": "0.6.0",
-      "path": "packages/protobuf",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/protobuf/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/protobuf/src/protobuf.mr",
+      "path": "packages/net/protobuf",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/protobuf/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/protobuf/src/protobuf.mr",
       "description": "Pure-Mora Protobuf wire format codec (Varint, ZigZag, varint/length-delimited fields)."
     },
     {
       "name": "mora-context",
       "version": "0.6.0",
-      "path": "packages/context",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/context/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/context/src/context.mr",
+      "path": "packages/ai/context",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/context/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/context/src/context.mr",
       "description": "Pure-Mora context optimization engine (content detection, fail-open log/diff compression, CCR IDs)."
     },
     {
       "name": "mora-graph",
       "version": "0.6.0",
-      "path": "packages/graph",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/graph/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/graph/src/graph.mr",
+      "path": "packages/ai/graph",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/graph/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/graph/src/graph.mr",
       "description": "Pure-Mora property graph, neighborhood traversal, BFS, and reverse impact analysis."
     },
     {
       "name": "mora-quickjs",
       "version": "0.6.0",
-      "path": "packages/quickjs",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/quickjs/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/quickjs/src/quickjs.mr",
+      "path": "packages/native/quickjs",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/native/quickjs/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/native/quickjs/src/quickjs.mr",
       "description": "QuickJS C-ABI FFI bindings and JS challenge evaluation helper (--native --link quickjs)."
     },
     {
       "name": "mora-hls",
       "version": "0.6.0",
-      "path": "packages/hls",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/hls/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/hls/src/hls.mr",
+      "path": "packages/net/hls",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/hls/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/hls/src/hls.mr",
       "description": "Pure-Mora HLS (.m3u8) master/media playlist parser, chunked range planner, and progress formatter."
     },
     {
       "name": "mora-tls-impersonate",
       "version": "0.6.0",
-      "path": "packages/tls-impersonate",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/tls-impersonate/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/tls-impersonate/src/tls_impersonate.mr",
+      "path": "packages/net/tls-impersonate",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/tls-impersonate/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/tls-impersonate/src/tls_impersonate.mr",
       "description": "libcurl-impersonate C-ABI FFI bindings and browser TLS profile presets."
     },
     {
       "name": "mora-raylib",
       "version": "0.6.1",
-      "path": "packages/raylib",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/raylib/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/raylib/src/raylib.mr",
+      "path": "packages/native/raylib",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/native/raylib/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/native/raylib/src/raylib.mr",
       "description": "Zero-GC 2D/3D game, windowing, and C-struct FFI bindings for raylib (--native --lto --link raylib)."
     },
     {
@@ -358,9 +358,9 @@
     {
       "name": "mora-sync",
       "version": "0.6.1",
-      "path": "packages/sync",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/sync/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/sync/src/sync.mr",
+      "path": "packages/net/sync",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/sync/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/sync/src/sync.mr",
       "description": "Go-style WaitGroup, Once, and bounded Semaphore concurrency primitives."
     },
     {
@@ -382,9 +382,9 @@
     {
       "name": "mora-agent",
       "version": "0.6.1",
-      "path": "packages/agent",
-      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/agent/mora.toml",
-      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/agent/src/agent.mr",
+      "path": "packages/ai/agent",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/agent/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/agent/src/agent.mr",
       "description": "17-role AI agent orchestrator, dependency planner, executor, judge, advisor council, and budget guardrails."
     }
   ],

@@ -3,10 +3,10 @@ name: Android CI
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/android-ci.yml', 'packages/android/**', 'src/**', 'Cargo.*']
+    paths: ['.github/workflows/android-ci.yml', 'packages/platform/android/**', 'src/**', 'Cargo.*']
   pull_request:
     branches: [main]
-    paths: ['.github/workflows/android-ci.yml', 'packages/android/**', 'src/**', 'Cargo.*']
+    paths: ['.github/workflows/android-ci.yml', 'packages/platform/android/**', 'src/**', 'Cargo.*']
 
 concurrency:
   group: android-ci-${{ github.ref }}
@@ -38,7 +38,7 @@ jobs:
       - name: Build Mora and test the Android package
         run: |
           cargo build --locked --bin mora
-          "$PWD/target/debug/mora" test packages/android/tests
+          "$PWD/target/debug/mora" test packages/platform/android/tests
           echo "MORA_BIN=$PWD/target/debug/mora" >> "$GITHUB_ENV"
 
       - name: Provision Android SDK and disposable debug keystore
@@ -89,5 +89,5 @@ jobs:
           timeout 120 bash -c 'until "$1" shell dumpsys window | grep -q "mCurrentFocus=.*Launcher"; do "$1" shell input keyevent KEYCODE_HOME; sleep 3; done' _ "$adb"
           "$adb" shell getprop ro.build.version.sdk
           "$adb" shell getprop ro.product.cpu.abi
-          packages/android/tests/host_smoke.sh --emulator
-          packages/android/tests/host_smoke.sh --release-device
+          packages/platform/android/tests/host_smoke.sh --emulator
+          packages/platform/android/tests/host_smoke.sh --release-device

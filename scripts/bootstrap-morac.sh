@@ -83,16 +83,16 @@ test -s "$OUT_DIR/liblinear_relu.a"
 "$OUT_DIR/morac_s3" test compiler/tests/v06_binary_path.mr
 "$OUT_DIR/morac_s3" test compiler/tests/v06_fs_crypto.mr
 "$OUT_DIR/morac_s3" test compiler/tests/v06_proc_spawn.mr
-"$OUT_DIR/morac_s3" check packages/mcp/examples/echo_server.mr
-"$OUT_DIR/morac_s3" test packages/mcp/tests/mcp_e2e.mr
+"$OUT_DIR/morac_s3" check packages/ai/mcp/examples/echo_server.mr
+"$OUT_DIR/morac_s3" test packages/ai/mcp/tests/mcp_e2e.mr
 "$OUT_DIR/morac_s3" test packages/cli/tests/cli_test.mr
-"$OUT_DIR/morac_s3" test packages/http/tests/http_test.mr
-"$OUT_DIR/morac_s3" test packages/workflow/tests/workflow_test.mr
+"$OUT_DIR/morac_s3" test packages/net/http/tests/http_test.mr
+"$OUT_DIR/morac_s3" test packages/ai/workflow/tests/workflow_test.mr
 "$OUT_DIR/morac_s3" test packages/media/tests/media_test.mr
-"$OUT_DIR/morac_s3" test packages/redis/tests/redis_test.mr
-"$OUT_DIR/morac_s3" test packages/postgres/tests/postgres_test.mr
-"$OUT_DIR/morac_s3" test packages/html/tests/html_test.mr
-"$OUT_DIR/morac_s3" test packages/onnxruntime/tests/onnxruntime_test.mr
+"$OUT_DIR/morac_s3" test packages/net/redis/tests/redis_test.mr
+"$OUT_DIR/morac_s3" test packages/net/postgres/tests/postgres_test.mr
+"$OUT_DIR/morac_s3" test packages/ui/html/tests/html_test.mr
+"$OUT_DIR/morac_s3" test packages/ai/onnxruntime/tests/onnxruntime_test.mr
 
 # Stage 3 compiler must accept the compatibility corpus and run the raw-text
 # training fixture (P0 gate, not just self-rebuild).

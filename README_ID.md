@@ -76,10 +76,10 @@ fn main() {
 - **Konkurensi Terstruktur & Sintaks Inti Stabil (`v0.5+` -> `v1.0.0`):** `spawn`/`join`, `chan[T]`, `select`, `schema`, `enum`/`match`/`?`, `trait`/`impl`, generik `[T]`, `Bytes`, `Ptr`, `extern fn`, dan LIFO `defer` tanpa breaking change sebelum maupun saat `v1.0.0`.
 - **Platform Modular 5 Pilar (`packages/*`):**
   1. **Mora Developer Platform:** Kompiler self-hosting `morac`, Bytecode VM, Native C99/direct AOT, LSP 3.17, `mora fmt`, `mora test`, dan `mora.toml`/`mora.lock`.
-  2. **Mora AI Runtime:** `llm.*`, `autograd.*`, `gguf`, `safetensors`, plus `packages/mcp` (client & server MCP stdio/HTTP) dan `packages/onnxruntime` (adapter FFI `InferenceBackend`).
+  2. **Mora AI Runtime:** `llm.*`, `autograd.*`, `gguf`, `safetensors`, plus `packages/ai/mcp` (client & server MCP stdio/HTTP) dan `packages/ai/onnxruntime` (adapter FFI `InferenceBackend`).
   3. **Mora Media Runtime:** `packages/media` (audio WAV/PCM16 + DSP, gambar BMP 24-bit + konversi tensor `f32`, `MediaTimeline` non-destruktif).
-  4. **Mora Application Runtime:** `http.*`, `ws.*`, `db.*` SQLite/vektor, `crypto.*` (SHA-256/512, BLAKE2b, Ed25519), plus `packages/cli`, `packages/http` (Router, OpenAPI 3.1, `CookieJar`, `RetryPolicy`), `packages/redis`, `packages/postgres`, dan `packages/html`.
-  5. **Mora Workflow Runtime:** `packages/workflow` (`WorkflowEngine` persisten atomik, enqueue idempoten, DAG `depends_on`, retry exponential backoff, crash recovery).
+  4. **Mora Application Runtime:** `http.*`, `ws.*`, `db.*` SQLite/vektor, `crypto.*` (SHA-256/512, BLAKE2b, Ed25519), plus `packages/cli`, `packages/net/http` (Router, OpenAPI 3.1, `CookieJar`, `RetryPolicy`), `packages/net/redis`, `packages/net/postgres`, dan `packages/ui/html`.
+  5. **Mora Workflow Runtime:** `packages/ai/workflow` (`WorkflowEngine` persisten atomik, enqueue idempoten, DAG `depends_on`, retry exponential backoff, crash recovery).
 
 ## Kapan Memilih Mora (dan Batasan Jujur v0.5 / v0.6-dev)
 

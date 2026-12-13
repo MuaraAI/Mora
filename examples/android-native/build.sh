@@ -9,5 +9,5 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 ANDROID_ABI="${ANDROID_ABI:-${SPIKE_ABI:-arm64}}" \
 MORA_BIN="${MORA_BIN:-$repo/target/release/mora}" \
-    exec "$repo/packages/android/build.sh" "$here/app.mr" \
+    exec "$repo/packages/platform/android/build.sh" "$here/app.mr" \
     "$here/AndroidManifest.xml" "$here/build/mora-native.apk"

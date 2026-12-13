@@ -5,7 +5,7 @@ The app code is `.mr`. The shared `MoraImeActivity` supplies Android's
 `NativeActivity` and `native_app_glue` to load `libmora_native.so` and invoke
 the `.mr` callbacks.
 
-The example calls the [shared Android builder](../../packages/android/README.md).
+The example calls the [shared Android builder](../../packages/platform/android/README.md).
 Its app-specific inputs are `app.mr` and `AndroidManifest.xml`.
 
 ```sh

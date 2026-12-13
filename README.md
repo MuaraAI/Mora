@@ -76,10 +76,10 @@ fn main() {
 - **Structured Concurrency & Frozen Core Syntax (`v0.6.3` -> `v1.0.0`):** Built-in `spawn`/`join`, `chan[T]`, `select`, `schema`, `enum`/`match`/`?`, `trait`/`impl`, generics `[T]`, `f64`, first-class closures (`|x| ...`, `fn(...) -> ...`), `Bytes`, `Ptr`, `extern fn`, and LIFO `defer` with no breaking syntax changes before or at `v1.0.0`.
 - **5 Modular Runtime Pillars (`packages/*`):**
   1. **Mora Developer Platform:** Self-hosting `morac` compiler, Bytecode VM, Native C99/direct AOT, LSP 3.17, `mora fmt`, `mora test`, and `mora.toml`/`mora.lock`.
-  2. **Mora AI Runtime:** `llm.*`, `autograd.*`, `gguf`, `safetensors`, plus `packages/mcp` (MCP stdio/HTTP client & server) and `packages/onnxruntime` (`InferenceBackend` FFI adapter).
+  2. **Mora AI Runtime:** `llm.*`, `autograd.*`, `gguf`, `safetensors`, plus `packages/ai/mcp` (MCP stdio/HTTP client & server) and `packages/ai/onnxruntime` (`InferenceBackend` FFI adapter).
   3. **Mora Media Runtime:** `packages/media` (WAV/PCM16 audio + DSP, 24-bit BMP + `f32` tensor conversion, non-destructive `MediaTimeline`).
-  4. **Mora Application Runtime:** `http.*`, `ws.*`, `db.*` SQLite/vectors, `crypto.*` (SHA-256/512, BLAKE2b, Ed25519), plus `packages/cli`, `packages/http` (Router, OpenAPI 3.1, `CookieJar`, `RetryPolicy`), `packages/redis`, `packages/postgres`, `packages/html`, and `packages/ui-layout` (responsive Flexbox/Box layout solver).
-  5. **Mora Workflow Runtime:** `packages/workflow` (atomic durable `WorkflowEngine`, idempotent enqueue, DAG `depends_on`, exponential backoff retry, crash recovery).
+  4. **Mora Application Runtime:** `http.*`, `ws.*`, `db.*` SQLite/vectors, `crypto.*` (SHA-256/512, BLAKE2b, Ed25519), plus `packages/cli`, `packages/net/http` (Router, OpenAPI 3.1, `CookieJar`, `RetryPolicy`), `packages/net/redis`, `packages/net/postgres`, `packages/ui/html`, and `packages/ui/ui-layout` (responsive Flexbox/Box layout solver).
+  5. **Mora Workflow Runtime:** `packages/ai/workflow` (atomic durable `WorkflowEngine`, idempotent enqueue, DAG `depends_on`, exponential backoff retry, crash recovery).
 
 ## Who Should Use Mora (and Honest v0.5 / v0.6-dev Limits)
 
