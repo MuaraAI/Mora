@@ -146,13 +146,50 @@ fn ai_button_rect(window: AndroidWindow) -> AndroidRect {
     return canvas_rect((window.width - 320) / 2, 640, 320, 96)
 }
 
-// Slots 7 and 8 hold the last run: elapsed milliseconds and decoded tokens.
-fn run_ai_bench() {
+// Shared slots (visible to the worker thread): 0 state, 1 tokens, 2 cancel flag, 3 run id, 4 decode ms.
+fn ai_state() -> i64 {
+    return store_shared_get(0)
+}
+
+fn ai_active() -> bool {
+    return ai_state() == 1 || ai_state() == 2
+}
+
+// A worker keeps going only while its run is the newest one and nobody asked to cancel.
+fn ai_live(run: i64) -> bool {
+    return store_shared_get(3) == run && store_shared_get(2) == 0
+}
+
+fn ai_end(run: i64, state: i64) {
+    if store_shared_get(3) == run {
+        let _ = store_shared_set(0, state)
+    }
+}
+
+fn ai_cancel() {
+    if ai_active() {
+        let _ = store_shared_set(2, 1)
+    }
+}
+
+fn ai_write_story(dir: str, text: str) {
+    fs.write(dir + "/story.tmp", text)
+    fs.rename(dir + "/story.tmp", dir + "/story.txt")
+}
+
+// Runs on its own thread: it must not draw or touch per-thread slots.
+fn ai_worker(run: i64) -> i64 {
+    let t0 = time.now_ms()
+    let dir = match android_private_files_dir() {
+        Some(d) => d,
+        None => "",
+    }
     let path = match llm_model_path() {
         Ok(p) => p,
         Err(e) => {
             android_log("mora-android ai error " + e)
-            return
+            ai_end(run, 5)
+            return 0
         }
         ,
     }
@@ -160,23 +197,63 @@ fn run_ai_bench() {
         Ok(v) => v,
         Err(e) => {
             android_log("mora-android ai error " + e)
-            return
+            ai_end(run, 5)
+            return 0
         }
         ,
     }
     let model = llm_load(path)
-    let start = time.now_ms()
-    let ids = llm_generate(model, 100)
-    let _ = store_set(7, time.now_ms() - start)
-    let _ = store_set(8, len(ids))
-    android_log("mora-android ai tokens=" + str(len(ids)) + " ms=" + str(store_get(7)))
-    android_log("mora-android ai ids=" + str(ids))
-    let text = llm_text(ids, vocab)
-    android_log("mora-android ai text=" + text)
-    match android_private_files_dir() {
-        Some(dir) => fs.write(dir + "/story.txt", text),
-        None => {},
+    android_log("mora-android ai load_ms=" + str(time.now_ms() - t0))
+    if !ai_live(run) {
+        ai_end(run, 4)
+        return 0
     }
+    let _ = store_shared_set(0, 2)
+    let start = time.now_ms()
+    var heads = llm_empty_cache()
+    var ids: list[i64] = []
+    var tok = 1
+    var pos = 0
+    while pos < 100 {
+        if !ai_live(run) {
+            android_log("mora-android ai cancelled tokens=" + str(len(ids)))
+            ai_end(run, 4)
+            return 0
+        }
+        let n = llm_next(model, heads, tok, pos)
+        tok = n.tok
+        heads = n.heads
+        if tok == 2 {
+            break
+        }
+        ids.push(tok)
+        pos = pos + 1
+        let _ = store_shared_set(1, len(ids))
+        let _ = store_shared_set(4, time.now_ms() - start)
+        if dir != "" && pos % 10 == 0 {
+            ai_write_story(dir, llm_text(ids, vocab))
+        }
+    }
+    if !ai_live(run) {
+        ai_end(run, 4)
+        return 0
+    }
+    if dir != "" {
+        ai_write_story(dir, llm_text(ids, vocab))
+    }
+    android_log("mora-android ai tokens=" + str(len(ids)) + " ms=" + str(store_shared_get(4)))
+    ai_end(run, 3)
+    return len(ids)
+}
+
+fn ai_start() {
+    let run = store_shared_get(3) + 1
+    let _ = store_shared_set(3, run)
+    let _ = store_shared_set(2, 0)
+    let _ = store_shared_set(1, 0)
+    let _ = store_shared_set(4, 0)
+    let _ = store_shared_set(0, 1)
+    let _worker = spawn ai_worker(run)
 }
 
 fn draw_story(window: AndroidWindow, theme: AndroidTheme, y: i64) -> bool {
@@ -201,17 +278,39 @@ fn draw_story(window: AndroidWindow, theme: AndroidTheme, y: i64) -> bool {
     return ok
 }
 
+fn ai_state_label() -> str {
+    let state = ai_state()
+    if state == 1 {
+        return "LOADING"
+    }
+    if state == 2 {
+        return "GENERATING"
+    }
+    if state == 3 {
+        return "DONE"
+    }
+    if state == 4 {
+        return "CANCELLED"
+    }
+    if state == 5 {
+        return "ERROR"
+    }
+    return "IDLE"
+}
+
 fn draw_ai_page(window: AndroidWindow) -> bool {
     let theme = theme_current()
-    let ms = store_get(7)
+    let ms = store_shared_get(4)
+    let tokens = store_shared_get(1)
     var ok = canvas_begin(window)
     ok = canvas_clear(window, theme.background) && ok
     ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), theme.header) && ok
     ok = widget_button(window, theme, widget_back_rect(window), "BACK", false, 2) && ok
-    ok = widget_label(window, canvas_rect(48, 200, window.width - 96, 40), "TOKENS " + str(store_get(8)), 3, theme.text) && ok
+    ok = widget_label(window, canvas_rect(48, 200, window.width - 96, 40), "TOKENS " + str(tokens), 3, theme.text) && ok
     ok = widget_label(window, canvas_rect(48, 270, window.width - 96, 40), "MS " + str(ms), 3, theme.text) && ok
+    ok = widget_label(window, canvas_rect(48, 130, window.width - 96, 40), ai_state_label(), 3, theme.text) && ok
     if ms > 0 {
-        ok = widget_label(window, canvas_rect(48, 340, window.width - 96, 40), "TOK PER S " + str(store_get(8) * 1000 / ms), 3, theme.text) && ok
+        ok = widget_label(window, canvas_rect(48, 340, window.width - 96, 40), "TOK PER S " + str(tokens * 1000 / ms), 3, theme.text) && ok
     }
     ok = draw_story(window, theme, 420) && ok
     ok = canvas_present(window) && ok
@@ -317,9 +416,12 @@ fn android_command(cmd: i64, window: i64) {
         let _ = store_set(6, now)
     }
     if kind == AndroidCommand::Resume || kind == AndroidCommand::InitWindow || kind == AndroidCommand::Frame {
-        if nav_route() == 2 && window != 0 {
+        if (nav_route() == 2 || (nav_route() == 3 && ai_active())) && window != 0 {
             let _ = frame_request()
         }
+    }
+    if kind == AndroidCommand::Pause || nav_route() != 3 {
+        ai_cancel()
     }
     if kind == AndroidCommand::TextChanged {
         android_log("mora-android ime length=" + str(len(input_text())))
@@ -358,8 +460,9 @@ fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64)
                             android_log("mora-android route=4")
                         } else if gesture_release(ai_button_rect(win), touch_action, px, py) {
                             let _hidden = input_hide_keyboard(win)
-                            run_ai_bench()
+                            ai_start()
                             let _route = nav_go(3)
+                            let _ = frame_request()
                             let _drawn = draw_route(win)
                             android_log("mora-android route=3")
                         } else if gesture_release(canvas_button_rect(win), touch_action, px, py) {
@@ -455,6 +558,9 @@ fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64)
             android_log("mora-android input kind=2 action=" + str(touch_action) + " x=" + str(px) + " y=" + str(py) + " code=0")
         }
         _ => {}
+    }
+    if nav_route() != 3 {
+        ai_cancel()
     }
 }
 
