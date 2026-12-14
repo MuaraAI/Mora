@@ -4,6 +4,16 @@
 // host bridge owns the storage.
 extern fn mora_host_slot_get(slot: i64) -> i64
 extern fn mora_host_slot_set(slot: i64, value: i64) -> i64
+// Slots visible to every thread (a spawned worker and the event loop). store_get/store_set are per thread.
+extern fn mora_host_shared_get(slot: i64) -> i64
+extern fn mora_host_shared_set(slot: i64, value: i64) -> i64
+fn store_shared_get(slot: i64) -> i64 {
+    return mora_host_shared_get(slot)
+}
+
+fn store_shared_set(slot: i64, value: i64) -> bool {
+    return mora_host_shared_set(slot, value) == 1
+}
 
 fn store_get(slot: i64) -> i64 {
     return mora_host_slot_get(slot)

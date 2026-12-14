@@ -190,3 +190,18 @@ is needed for these files.
 `--device` with an unlocked device to verify both can read bundled assets,
 save a private draft, and restore it after a process restart. The IME
 [demo runner](../../../../examples/android-native/README.md) tests the Gboard path.
+
+## Background work
+
+`spawn` runs a function on its own thread on Android. The per-thread `store_get`
+and `store_set` slots do not cross threads, so a worker and the event loop talk
+through `store_shared_get` and `store_shared_set` (16 atomic slots). The worker
+must not draw or call anything bound to the event thread; asset reads and
+`android_private_files_dir` work from any thread. To cancel, set a shared flag
+that the worker checks between small steps (for example one token) and keep a
+run id in a shared slot so a stale worker drops its result. `examples/android-native`
+runs its on-device LLM this way: the event loop kept 16 ms frames while a
+60 ms-per-token worker generated, BACK stopped it within 23 ms, and Home (Pause)
+stopped it too. A call already in flight, such as `llm_load` (about 40 ms on the
+RMX2195), cannot be interrupted.
+

@@ -17,6 +17,7 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 - `scripts/check-packages-isolated.sh` runs `mora pkg check` on every package in place and again on a lone copy, and CI runs it for any PR touching `packages/`. Packages that import siblings by relative path (`browser-engine`, `workflow`, `android-widgets`) or need morac-only builtins (`mcp`, `onnxruntime`) are listed with a reason in `packages/isolation-exceptions.txt`.
 
 ### Changed
+- Android: `store_shared_get`/`store_shared_set` (16 atomic slots) let a `spawn` worker and the event loop share state, and the host `g_app` is now process-wide so workers can read assets. The `android-native` demo runs LLM load and decode on a worker instead of the touch callback, and cancels it on BACK or Pause.
 - `docs/native-compiler-defaults.md` lists the programs that pass `mora check` but need `MORA_NATIVE_COMPILER=rust` (`http.serve` with `Request`, `fn(...)` callback types, `--gpu`, `--freestanding`).
 - Native `http.serve(addr, handler, workers)` now honors `workers` (up to 64): each worker runs its own event loop on a shared listener, and a connection stays on the loop that accepted it. `workers <= 1` keeps the single loop. Idle or half-sent connections are closed after 30 s.
 - README and `docs/native-aot-and-vm.md` now say `--gpu` needs the Rust native backend (release packages that default to morac exit 2 on it) and that `gguf.save`/`gguf.set_meta` compile natively with the Rust backend.

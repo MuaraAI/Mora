@@ -10,6 +10,7 @@
 #include <android/native_window.h>
 #include <android_native_app_glue.h>
 #include <jni.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,8 +26,11 @@ extern void mora_android_input(int64_t kind, int64_t action, int64_t x,
                                int64_t y, int64_t code, int64_t window);
 extern void mora_android_text(int64_t codepoint, int64_t window);
 
-static _Thread_local struct android_app *g_app;
+// Process-wide so a spawned worker can read assets and the files dir. Set and cleared on the event thread.
+static struct android_app *g_app;
 static _Thread_local int64_t g_slots[16];
+// Cross-thread state for workers: g_slots is per thread, these are shared.
+static _Atomic int64_t g_shared[16];
 static _Thread_local char g_text[MORA_TEXT_CAPACITY];
 static _Thread_local size_t g_text_len;
 
@@ -42,6 +46,21 @@ int64_t mora_host_slot_set(int64_t slot, int64_t value) {
         return 0;
     }
     g_slots[slot] = value;
+    return 1;
+}
+
+int64_t mora_host_shared_get(int64_t slot) {
+    if (slot < 0 || slot >= 16) {
+        return 0;
+    }
+    return atomic_load_explicit(&g_shared[slot], memory_order_acquire);
+}
+
+int64_t mora_host_shared_set(int64_t slot, int64_t value) {
+    if (slot < 0 || slot >= 16) {
+        return 0;
+    }
+    atomic_store_explicit(&g_shared[slot], value, memory_order_release);
     return 1;
 }
 
