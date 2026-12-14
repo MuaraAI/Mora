@@ -1,0 +1,13 @@
+import "../src/theme.mr"
+test "night mode picks the dark palette" {
+    assert(theme_from_raw(1).dark)
+    assert(!theme_from_raw(0).dark)
+    assert(!theme_from_raw(2).dark)
+}
+
+test "light and dark differ on the page background and the text" {
+    let dark = theme_dark()
+    let light = theme_light()
+    assert(dark.background.r < light.background.r)
+    assert(dark.text.r > light.text.r)
+}
