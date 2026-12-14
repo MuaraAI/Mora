@@ -9,6 +9,7 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 ## [Unreleased]
 
 ### Fixed
+- Native `http.serve` with `workers > 1` accepts one connection per wakeup, so a burst of connections spreads across the worker loops instead of one loop taking several. The parallel-workers regression test had been failing about 3 runs in 8.
 - `mora build --wasm` now fails and removes the output when a `.wasm` target is not a Wasm module (for example `MORA_WASM_CC=cc` writing an ELF with exit 0).
 - `packages/game/mora.toml` no longer sets the unknown `edition` field, so `mora pkg check` accepts it.
 - A `json.parse` failure inside a native `http.serve` handler (for example `"messages": "text"` where a list is expected) no longer exits the whole server. The request now gets `400 {"error": ...}` and the process keeps serving. The MCP envelope parser restores the outer catch state, so the two nest safely.
