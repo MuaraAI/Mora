@@ -2,8 +2,9 @@
 # Run `mora pkg check` on every package in place and again on a lone copy, so a hidden
 # import of a sibling folder fails here instead of for the first user. Usage: MORA_BIN=... sh scripts/check-packages-isolated.sh
 set -u
-MORA_BIN="${MORA_BIN:-mora}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
+MORA_BIN="${MORA_BIN:-mora}"
+case "$MORA_BIN" in */*) MORA_BIN="$(cd "$root" && cd "$(dirname "$MORA_BIN")" && pwd)/$(basename "$MORA_BIN")" ;; esac
 scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
 fail=0
