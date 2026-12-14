@@ -37,6 +37,22 @@ MORA_NATIVE_COMPILER=morac MORAC=./morac-preview/morac mora build --native app.m
 MORA_NATIVE_COMPILER=rust mora build --native app.mr -o app
 ```
 
+## Programs that need the Rust backend
+
+`mora check` does not know which backend will build the program, so these pass
+check and still fail under the packaged morac default. Set
+`MORA_NATIVE_COMPILER=rust` for them. Observed on Linux x86_64, 2026-12-14:
+
+| Program feature | morac default | Rust backend |
+|---|---|---|
+| `http.serve` handler taking `Request` | `unknown type 'Request'` (exit 1) | supported |
+| Callback types such as `fn(str) -> str` (used by `packages/platform/ui`, so `examples/desktop-native`) | `expected type name (found 'fn')` (exit 1) | accepted by the parser; the desktop example also needs X11 linked |
+| `--gpu`, `--freestanding` | rejected, exit 2 | supported |
+| `gguf.save`, `gguf.set_meta` | not probed | supported (`p78_`) |
+
+`--freestanding` only proves the build emits a relocatable object with
+`mora_kernel_main`. Booting it on an emulator or device is not tested.
+
 ## Per-target state
 
 | Target | Default compiler | morac route | Evidence |
