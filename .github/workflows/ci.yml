@@ -38,7 +38,7 @@ jobs:
           CHANGED="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
           echo "Changed files:"
           echo "$CHANGED"
-          if echo "$CHANGED" | grep -Eq '^(src/|compiler/|fast/|tests/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$|examples/|registry/)'; then
+          if echo "$CHANGED" | grep -Eq '^(src/|compiler/|fast/|tests/|packages/|scripts/check-packages-isolated\.sh$|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$|examples/|registry/)'; then
             echo "rust_changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "rust_changed=false" >> "$GITHUB_OUTPUT"
@@ -96,6 +96,13 @@ jobs:
           if [ "${{ github.event_name }}" = "push" ]; then MORA_BIN="./target/release/mora"; fi
           "$MORA_BIN" test examples/tests_demo.mr
           "$MORA_BIN" test registry/tests/registry_test.mr
+
+      - name: Check every package in place and on its own
+        if: needs.detect-changes.outputs.rust_changed == 'true'
+        run: |
+          MORA_BIN="./target/debug/mora"
+          if [ "${{ github.event_name }}" = "push" ]; then MORA_BIN="./target/release/mora"; fi
+          MORA_NATIVE_COMPILER=rust MORA_BIN="$MORA_BIN" sh scripts/check-packages-isolated.sh
 
       - name: Run static shape check on sample program
         if: needs.detect-changes.outputs.rust_changed == 'true'

@@ -1,0 +1,8 @@
+# Packages that skip part of scripts/check-packages-isolated.sh, one per line: <dir> <kind> # reason
+# monorepo-only: imports sibling packages by relative path; checked in the repo only.
+# morac-only: uses builtins the Rust checker does not know; checked with morac, not `mora pkg check`.
+packages/ui/browser-engine monorepo-only # imports packages/ui/html and ui-layout
+packages/ai/workflow monorepo-only # imports packages/ai/mcp/src/json.mr
+packages/ui/android-widgets monorepo-only # imports packages/platform/android/src/*
+packages/ai/mcp morac-only # proc.spawn_ex
+packages/ai/onnxruntime morac-only # ptr.null
