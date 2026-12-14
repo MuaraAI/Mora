@@ -88,6 +88,27 @@ static MoraHttpResponse mora_http_make_response(
     return r;
 }
 
+#ifdef MORA_HAS_JSON_CATCH
+static MoraHttpResponse mora_http_json_error_response(MoraArenaPool *pool, const char *msg) {
+    MoraStrBuf sb;
+    mora_sb_init(&sb);
+    mora_sb_push_str(&sb, "{\"error\":\"");
+    for (const char *p = msg ? msg : "invalid JSON"; *p; p++) {
+        unsigned char ch = (unsigned char)*p;
+        if (ch == '"' || ch == '\\') {
+            char esc[3] = {'\\', (char)ch, '\0'};
+            mora_sb_push_str(&sb, esc);
+        } else if (ch >= 0x20) {
+            char one[2] = {(char)ch, '\0'};
+            mora_sb_push_str(&sb, one);
+        }
+    }
+    mora_sb_push_str(&sb, "\"}");
+    const char *body = mora_sb_finish(mora_pool_get(pool, 0), &sb);
+    return mora_http_make_response(400, "application/json", body, mora_map_new(MORA_KEY_STR, sizeof(const char *), sizeof(const char *)), false);
+}
+#endif
+
 static const char *mora_http_status_reason(int64_t status) {
     switch (status) {
         case 200: return "OK";
@@ -608,7 +629,23 @@ static int mora_http_try_dispatch_client_impl(
     c->rlen = rem;
 
     MoraMark req_mark = mora_arena_mark(mora_pool_get(pool, 0));
-    MoraHttpResponse resp = handler(pool, req);
+    MoraHttpResponse resp;
+#ifdef MORA_HAS_JSON_CATCH
+    // A failed json.parse inside the handler answers 400 instead of exiting the server.
+    jmp_buf json_outer_jmp;
+    bool json_outer_catch = g_mora_json_catch;
+    memcpy(&json_outer_jmp, &g_mora_json_jmp, sizeof(jmp_buf));
+    g_mora_json_catch = true;
+    if (setjmp(g_mora_json_jmp) == 0) {
+        resp = handler(pool, req);
+    } else {
+        resp = mora_http_json_error_response(pool, g_mora_json_err_msg);
+    }
+    g_mora_json_catch = json_outer_catch;
+    memcpy(&g_mora_json_jmp, &json_outer_jmp, sizeof(jmp_buf));
+#else
+    resp = handler(pool, req);
+#endif
 
 #ifdef MORA_HAS_CONC
     if (resp.f_headers.buf) {

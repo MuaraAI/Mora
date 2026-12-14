@@ -8,6 +8,9 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ## [Unreleased]
 
+### Fixed
+- Kegagalan `json.parse` di dalam handler `http.serve` native (misalnya `"messages": "teks"` padahal schema minta list) tidak lagi mematikan seluruh server. Request itu dibalas `400 {"error": ...}` dan proses tetap melayani. Parser envelope MCP memulihkan state catch luar, jadi keduanya aman bersarang.
+
 ## [0.6.5] - 2026-12-13
 
 ### Ditambahkan
