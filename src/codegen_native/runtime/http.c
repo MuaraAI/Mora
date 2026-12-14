@@ -907,15 +907,7 @@ static mora_sock_t mora_http_listen_tcp(const char *addr) {
     return listen_fd;
 }
 
-static void mora_http_serve_raw(
-    MoraArenaPool *pool,
-    const char *addr,
-    MoraHttpHandlerFn handler,
-    int64_t workers
-) {
-    (void)workers;
-    mora_sock_t listen_fd = mora_http_listen_tcp(addr);
-
+static void mora_http_loop(MoraArenaPool *pool, mora_sock_t listen_fd, MoraHttpHandlerFn handler) {
     MoraHttpClient clients[MORA_HTTP_MAX_CLIENTS];
     for (int i = 0; i < MORA_HTTP_MAX_CLIENTS; i++) {
         clients[i].fd = MORA_INVALID_SOCK;
@@ -1059,6 +1051,56 @@ static void mora_http_serve_raw(
     for (int i = 0; i < MORA_HTTP_MAX_CLIENTS; i++) {
         mora_http_client_close(&clients[i]);
     }
+}
+
+#define MORA_HTTP_MAX_WORKERS 64
+
+typedef struct {
+    mora_sock_t listen_fd;
+    MoraHttpHandlerFn handler;
+} MoraHttpWorkerArgs;
+
+static void mora_http_worker_main(MoraHttpWorkerArgs *args) {
+    MoraArenaPool pool;
+    memset(&pool, 0, sizeof(pool));
+    mora_http_loop(&pool, args->listen_fd, args->handler);
+    mora_pool_free(&pool);
+}
+
+#if defined(_WIN32)
+static unsigned __stdcall mora_http_worker_entry(void *p) {
+    mora_http_worker_main((MoraHttpWorkerArgs *)p);
+    return 0;
+}
+#else
+static void *mora_http_worker_entry(void *p) {
+    mora_http_worker_main((MoraHttpWorkerArgs *)p);
+    return NULL;
+}
+#endif
+
+// workers > 1 runs that many independent event loops sharing one listener; a connection stays on the loop that accepted it.
+static void mora_http_serve_raw(
+    MoraArenaPool *pool,
+    const char *addr,
+    MoraHttpHandlerFn handler,
+    int64_t workers
+) {
+    mora_sock_t listen_fd = mora_http_listen_tcp(addr);
+    static MoraHttpWorkerArgs args;
+    args.listen_fd = listen_fd;
+    args.handler = handler;
+    int64_t extra = (workers > MORA_HTTP_MAX_WORKERS ? MORA_HTTP_MAX_WORKERS : workers) - 1;
+    for (int64_t i = 0; i < extra; i++) {
+#if defined(_WIN32)
+        uintptr_t h = _beginthreadex(NULL, 0, mora_http_worker_entry, &args, 0, NULL);
+        if (h) CloseHandle((HANDLE)h);
+#else
+        pthread_t th;
+        if (pthread_create(&th, NULL, mora_http_worker_entry, &args) == 0) pthread_detach(th);
+#endif
+    }
+    mora_http_loop(pool, listen_fd, handler);
     mora_sock_close(listen_fd);
 }
 
