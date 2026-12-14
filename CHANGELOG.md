@@ -17,6 +17,7 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ### Changed
 - Native `http.serve(addr, handler, workers)` now honors `workers` (up to 64): each worker runs its own event loop on a shared listener, and a connection stays on the loop that accepted it. `workers <= 1` keeps the single loop. Idle or half-sent connections are closed after 30 s.
+- README and `docs/native-aot-and-vm.md` now say `--gpu` needs the Rust native backend (release packages that default to morac exit 2 on it) and that `gguf.save`/`gguf.set_meta` compile natively with the Rust backend.
 
 ## [0.6.5] - 2026-12-13
 
