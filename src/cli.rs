@@ -1026,7 +1026,19 @@ fn execute_clap_cli() -> ExitCode {
                         };
                         let _ = fs::remove_file(&tmp_c);
                         match status {
-                            Ok(st) if st.success() => Ok(0),
+                            Ok(st) if st.success() => {
+                                // A host cc via MORA_WASM_CC can exit 0 and still write an ELF.
+                                let is_wasm_ext = output.extension().is_some_and(|e| e.eq_ignore_ascii_case("wasm"));
+                                let magic_ok = fs::read(&output).is_ok_and(|b| b.starts_with(b"\0asm"));
+                                if is_wasm_ext && !magic_ok {
+                                    let _ = fs::remove_file(&output);
+                                    Err(BuildError::Io(
+                                        "compiler WebAssembly sukses tetapi keluaran bukan modul Wasm (magic `\\0asm` tidak ada); cek `MORA_WASM_CC` menargetkan wasm32".to_string(),
+                                    ))
+                                } else {
+                                    Ok(0)
+                                }
+                            }
                             Ok(st) => Err(BuildError::Io(format!(
                                 "kompilasi WebAssembly gagal (exit {:?})",
                                 st.code()
