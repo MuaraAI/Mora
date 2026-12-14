@@ -66,6 +66,29 @@ touch events, and logs `.mr` output plus lifecycle commands.
 4. **Framework example** — a small `.mr` UI package (canvas + text + buttons)
    that another project can depend on, not a compiler feature.
 
+### Measured baseline
+
+Hello-world apps on one phone (RMX2195, Android 11, 720x1600), release builds.
+Each app was installed fresh, then cold-started 10 times with
+`am start -S -W` (`TotalTime`), with PSS read from `dumpsys meminfo` three
+seconds after each start. The Kotlin app is plain `android.app.Activity` views
+with R8 and no AndroidX or Compose, so it is a lower bound for Kotlin.
+
+| App | APK | Cold start, median (range) | PSS, median |
+|---|---|---|---|
+| Kotlin, one TextView and one Button | 18.3 KB | 538 ms (455 to 2526) | 32.9 MB |
+| Mora example, no model asset | 188.9 KB | 504 ms (378 to 1630) | 11.8 MB |
+
+What this supports: Mora uses about 2.8 times less memory in this case. Cold
+start is within run-to-run noise, so no speed claim follows from it. The APK is
+about 10 times larger because it ships an arm64 native library.
+
+Limits: the screens differ (Mora draws four buttons and a field), each app was
+run 10 times in a fixed order, and CPU, battery and frame time were not
+measured. No React Native baseline exists yet. On-device inference (100 tokens
+in 92 to 104 ms, about 30 MB PSS with the 2-layer model) has no Kotlin
+comparison.
+
 ### Android ABI notes
 
 - `--target aarch64-linux-android` / `x86_64-linux-android` selects the NDK

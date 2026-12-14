@@ -22,7 +22,8 @@ From your app directory, run:
 The host build needs the Android SDK platform 34, Build Tools 34.0.0, NDK
 27.0.12077973, Python 3, a JDK for `apksigner`, and a standard Android debug
 keystore. Set `ANDROID_SDK_ROOT` for a non-default SDK path or `MORA_BIN` to
-select a `mora` or `morac` with Android `--target` support. The builder targets
+select a `mora` with Android `--target` support. The builder sets
+`MORA_NATIVE_COMPILER=rust` unless you set it yourself. The builder targets
 API 34 by default (`ANDROID_API`); it links for the APK's minimum API 26.
 Use `ANDROID_ABI=x86_64` for an x86_64 emulator (default: `arm64`). The app
 does not copy bridge sources or use Gradle.
