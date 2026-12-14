@@ -53,8 +53,8 @@ touch events, and logs `.mr` output plus lifecycle commands.
    `android_density`, `density_dp`, `density_sp`), light and dark themes (`theme.mr`:
    `theme_current` follows the system night mode live; widgets take an `AndroidTheme`),
    layout/gesture helpers, and a widget layer
-   (`packages/ui/android-widgets`: label, button, checkbox, scroll list, text
-   field, route state) on top of it, scroll math (`scroll.mr`), key/text
+   (`packages/ui/android-widgets`: label, button, checkbox, switch, tabs, modal dialog,
+   scroll list, text field, route state) on top of it, scroll math (`scroll.mr`), key/text
    input (`input.mr`), and foundation slots (`store.mr`) are in
    `packages/platform/android`. Press feedback, fling impulses, and content-rect-aware
    layout are wired. The IME host delivers UTF-8 snapshots as `TextChanged`.
