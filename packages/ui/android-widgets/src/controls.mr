@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Switch, tabs and a modal dialog over the canvas. Hit rects are pure so apps and tests share them.
+import "../../../platform/android/src/canvas.mr"
+import "../../../platform/android/src/gesture.mr"
+import "../../../platform/android/src/layout.mr"
+import "../../../platform/android/src/text.mr"
+import "../../../platform/android/src/theme.mr"
+import "./widget.mr"
+
+fn widget_switch_track(rect: AndroidRect) -> AndroidRect {
+    return canvas_rect(rect.x + rect.w - 96, rect.y + (rect.h - 48) / 2, 96, 48)
+}
+
+// The whole row is the touch target, not just the track.
+fn widget_switch(window: AndroidWindow, theme: AndroidTheme, rect: AndroidRect, label: str, on: bool, scale: i64) -> bool {
+    let track = widget_switch_track(rect)
+    var fill = theme.border
+    var thumb_x = track.x + 6
+    if on {
+        fill = theme.accent
+        thumb_x = track.x + track.w - 42
+    }
+    var ok = widget_label(window, canvas_rect(rect.x, rect.y, rect.w - 112, rect.h), label, scale, theme.text)
+    ok = canvas_round_rect(window, track, 24, fill, 255) && ok
+    ok = canvas_round_rect(window, canvas_rect(thumb_x, track.y + 6, 36, 36), 18, theme.surface, 255) && ok
+    return ok
+}
+
+fn widget_tab_rect(rect: AndroidRect, index: i64, count: i64) -> AndroidRect {
+    return layout_row(rect, index, count, 0)
+}
+
+// Index of the tab under (x, y), or -1.
+fn widget_tab_at(rect: AndroidRect, count: i64, x: i64, y: i64) -> i64 {
+    var i = 0
+    while i < count {
+        if gesture_hit(widget_tab_rect(rect, i, count), x, y) {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn widget_tabs(window: AndroidWindow, theme: AndroidTheme, rect: AndroidRect, labels: list[str], selected: i64, scale: i64) -> bool {
+    var ok = canvas_fill(window, rect, theme.surface)
+    var i = 0
+    while i < len(labels) {
+        let cell = widget_tab_rect(rect, i, len(labels))
+        var color = theme.muted
+        if i == selected {
+            color = theme.text
+            ok = canvas_fill(window, canvas_rect(cell.x, cell.y + cell.h - 6, cell.w, 6), theme.accent) && ok
+        }
+        let label_w = text_width(labels[i], scale)
+        ok = canvas_text(window, color, cell.x + (cell.w - label_w) / 2, cell.y + (cell.h - text_height(scale)) / 2, labels[i], scale) && ok
+        i = i + 1
+    }
+    return ok
+}
+
+fn widget_dialog_rect(window: AndroidWindow) -> AndroidRect {
+    return layout_center(canvas_rect(0, 0, window.width, window.height), window.width - 96, 320)
+}
+
+fn widget_dialog_buttons(window: AndroidWindow) -> AndroidRect {
+    let card = widget_dialog_rect(window)
+    return canvas_rect(card.x + 24, card.y + card.h - 24 - 80, card.w - 48, 80)
+}
+
+fn widget_dialog_cancel_rect(window: AndroidWindow) -> AndroidRect {
+    return layout_row(widget_dialog_buttons(window), 0, 2, 24)
+}
+
+fn widget_dialog_ok_rect(window: AndroidWindow) -> AndroidRect {
+    return layout_row(widget_dialog_buttons(window), 1, 2, 24)
+}
+
+// Dim the page, then draw a card. Callers stop routing taps to the page while it is open.
+fn widget_dialog(window: AndroidWindow, theme: AndroidTheme, title: str, body: str, cancel: str, ok_label: str) -> bool {
+    let card = widget_dialog_rect(window)
+    var ok = canvas_fill_alpha(window, canvas_rect(0, 0, window.width, window.height), canvas_color(0, 0, 0), 150)
+    ok = canvas_round_rect(window, card, 24, theme.surface, 255) && ok
+    ok = widget_label(window, canvas_rect(card.x + 24, card.y + 24, card.w - 48, 48), title, 3, theme.text) && ok
+    ok = widget_label(window, canvas_rect(card.x + 24, card.y + 100, card.w - 48, 40), body, 2, theme.muted) && ok
+    let cancel_rect = widget_dialog_cancel_rect(window)
+    ok = canvas_frame(window, cancel_rect, 3, theme.border) && ok
+    ok = widget_label(window, layout_pad(cancel_rect, 0, 0, 0, (cancel_rect.w - text_width(cancel, 2)) / 2), cancel, 2, theme.text) && ok
+    ok = widget_button(window, theme, widget_dialog_ok_rect(window), ok_label, false, 2) && ok
+    return ok
+}

@@ -10,6 +10,7 @@ import "../../packages/platform/android/src/image.mr"
 import "../../packages/platform/android/src/storage.mr"
 import "../../packages/platform/android/src/gesture.mr"
 import "../../packages/platform/android/src/input.mr"
+import "../../packages/ui/android-widgets/src/controls.mr"
 import "../../packages/ui/android-widgets/src/navigation.mr"
 import "../../packages/platform/android/src/scroll.mr"
 import "../../packages/platform/android/src/store.mr"
@@ -93,6 +94,50 @@ fn draw_notes_page(window: AndroidWindow) -> bool {
     ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), theme.header) && ok
     ok = widget_button(window, theme, widget_back_rect(window), "BACK", false, 2) && ok
     ok = widget_text_area(window, theme, notes_rect(window), input_text(), font, density_sp(android_density(), 18)) && ok
+    ok = canvas_present(window) && ok
+    return ok
+}
+
+fn widgets_button_rect(window: AndroidWindow) -> AndroidRect {
+    return canvas_rect((window.width - 320) / 2, 920, 320, 96)
+}
+
+fn widgets_tabs_rect(window: AndroidWindow) -> AndroidRect {
+    return canvas_rect(0, 120, window.width, 80)
+}
+
+fn widgets_switch_rect(window: AndroidWindow) -> AndroidRect {
+    return canvas_rect(48, 300, window.width - 96, 80)
+}
+
+fn widgets_open_rect(window: AndroidWindow) -> AndroidRect {
+    return canvas_rect((window.width - 360) / 2, 440, 360, 96)
+}
+
+// Slots 9, 10, 11, 12: switch on, selected tab, dialog open, dialog result (1 ok, 2 cancel).
+fn draw_widgets_page(window: AndroidWindow) -> bool {
+    let theme = theme_current()
+    var ok = canvas_begin(window)
+    ok = canvas_clear(window, theme.background) && ok
+    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), theme.header) && ok
+    ok = widget_button(window, theme, widget_back_rect(window), "BACK", false, 2) && ok
+    ok = widget_tabs(window, theme, widgets_tabs_rect(window), ["ONE", "TWO", "THREE"], store_get(10), 2) && ok
+    ok = widget_label(window, canvas_rect(48, 230, window.width - 96, 40), "TAB " + str(store_get(10) + 1), 2, theme.text) && ok
+    var state = "OFF"
+    if store_get(9) == 1 {
+        state = "ON"
+    }
+    ok = widget_switch(window, theme, widgets_switch_rect(window), "SWITCH " + state, store_get(9) == 1, 2) && ok
+    ok = widget_button(window, theme, widgets_open_rect(window), "OPEN DIALOG", false, 2) && ok
+    if store_get(12) == 1 {
+        ok = widget_label(window, canvas_rect(48, 570, window.width - 96, 40), "DIALOG OK", 2, theme.text) && ok
+    }
+    if store_get(12) == 2 {
+        ok = widget_label(window, canvas_rect(48, 570, window.width - 96, 40), "DIALOG CANCELLED", 2, theme.text) && ok
+    }
+    if store_get(11) == 1 {
+        ok = widget_dialog(window, theme, "DELETE NOTE", "THIS CANNOT BE UNDONE", "CANCEL", "DELETE") && ok
+    }
     ok = canvas_present(window) && ok
     return ok
 }
@@ -215,6 +260,7 @@ fn draw_home(window: AndroidWindow, pressed: bool) -> bool {
     ok = widget_button(window, theme, canvas_button_rect(window), "CANVAS TEST", false, 3) && ok
     ok = widget_button(window, theme, ai_button_rect(window), "AI TEST", false, 3) && ok
     ok = widget_button(window, theme, notes_button_rect(window), "NOTES", false, 3) && ok
+    ok = widget_button(window, theme, widgets_button_rect(window), "WIDGETS", false, 3) && ok
     ok = canvas_present(window) && ok
     return ok
 }
@@ -245,6 +291,9 @@ fn draw_route(window: AndroidWindow) -> bool {
     }
     if nav_route() == 4 {
         return draw_notes_page(window)
+    }
+    if nav_route() == 5 {
+        return draw_widgets_page(window)
     }
     return draw_home(window, false)
 }
@@ -296,7 +345,12 @@ fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64)
                         android_log("mora-android button_pressed")
                     }
                     if gesture_is_up(touch_action) {
-                        if gesture_release(notes_button_rect(win), touch_action, px, py) {
+                        if gesture_release(widgets_button_rect(win), touch_action, px, py) {
+                            let _hidden = input_hide_keyboard(win)
+                            let _ = nav_go(5)
+                            let _drawn = draw_route(win)
+                            android_log("mora-android route=5")
+                        } else if gesture_release(notes_button_rect(win), touch_action, px, py) {
                             let _ = input_clear_text()
                             let _ = nav_go(4)
                             let _ = input_show_keyboard_multiline(win)
@@ -322,6 +376,36 @@ fn android_input(kind: i64, action: i64, x: i64, y: i64, code: i64, window: i64)
                         } else {
                             let _drawn = draw_home(win, false)
                         }
+                    }
+                } else if nav_route() == 5 {
+                    if gesture_is_up(touch_action) {
+                        if store_get(11) == 1 {
+                            if gesture_hit(widget_dialog_ok_rect(win), px, py) {
+                                let _ = store_set(11, 0)
+                                let _ = store_set(12, 1)
+                                android_log("mora-android dialog=ok")
+                            } else if gesture_hit(widget_dialog_cancel_rect(win), px, py) {
+                                let _ = store_set(11, 0)
+                                let _ = store_set(12, 2)
+                                android_log("mora-android dialog=cancel")
+                            }
+                        } else if gesture_hit(widget_back_rect(win), px, py) {
+                            let _ = nav_home()
+                            android_log("mora-android route=0")
+                        } else if gesture_hit(widgets_open_rect(win), px, py) {
+                            let _ = store_set(12, 0)
+                            let _ = store_set(11, 1)
+                        } else if gesture_hit(widgets_switch_rect(win), px, py) {
+                            let _ = store_set(9, 1 - store_get(9))
+                            android_log("mora-android switch=" + str(store_get(9)))
+                        } else {
+                            let tab = widget_tab_at(widgets_tabs_rect(win), 3, px, py)
+                            if tab >= 0 {
+                                let _ = store_set(10, tab)
+                                android_log("mora-android tab=" + str(tab))
+                            }
+                        }
+                        let _drawn = draw_route(win)
                     }
                 } else if nav_route() >= 2 {
                     if gesture_release(widget_back_rect(win), touch_action, px, py) {

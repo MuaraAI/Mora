@@ -1,0 +1,27 @@
+import "../src/controls.mr"
+test "tab hit test maps x to the tab and misses outside" {
+    let bar = canvas_rect(0, 100, 600, 80)
+    assert_eq(widget_tab_at(bar, 3, 10, 120), 0)
+    assert_eq(widget_tab_at(bar, 3, 250, 120), 1)
+    assert_eq(widget_tab_at(bar, 3, 599, 179), 2)
+    assert_eq(widget_tab_at(bar, 3, 300, 60), -1)
+    assert_eq(widget_tab_at(bar, 3, 600, 120), -1)
+}
+
+test "switch track sits at the right edge of the row" {
+    let track = widget_switch_track(canvas_rect(48, 300, 624, 80))
+    assert_eq(track.x, 576)
+    assert_eq(track.y, 316)
+    assert_eq(track.w, 96)
+}
+
+test "dialog buttons sit inside the card and do not overlap" {
+    let window = AndroidWindow { handle: 0, width: 720, height: 1600 }
+    let card = widget_dialog_rect(window)
+    let cancel = widget_dialog_cancel_rect(window)
+    let ok = widget_dialog_ok_rect(window)
+    assert(cancel.x >= card.x && ok.x + ok.w <= card.x + card.w)
+    assert(cancel.y + cancel.h <= card.y + card.h)
+    assert(cancel.x + cancel.w < ok.x)
+    assert(!gesture_hit(cancel, ok.x + 1, ok.y + 1))
+}
