@@ -77,6 +77,8 @@ build_tools="${ANDROID_BUILD_TOOLS:-$sdk/build-tools/34.0.0}"
 platform="$sdk/platforms/android-$api/android.jar"
 glue="$ndk/sources/android/native_app_glue"
 mora="$(command -v "${MORA_BIN:-mora}")" || fail "mora/morac not found (set MORA_BIN)"
+# The host needs the Rust backend (tensor builtins, extern fns); an explicit value still wins.
+export MORA_NATIVE_COMPILER="${MORA_NATIVE_COMPILER:-rust}"
 
 [ -f "$glue/android_native_app_glue.c" ] || fail "native_app_glue not found: $glue"
 [ -f "$platform" ] || fail "SDK platform not found: $platform"
