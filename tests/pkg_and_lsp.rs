@@ -1536,6 +1536,29 @@ fn p62_test_fast_parallel_and_docker_generator() {
 }
 
 #[test]
+fn wasm_build_rejects_non_wasm_output_from_custom_cc() {
+    let dir = std::env::temp_dir().join(format!("mora_wasm_magic_{}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+    let mr = dir.join("app.mr");
+    let out_wasm = dir.join("app.wasm");
+    fs::write(&mr, "fn main() { print(\"hi\") }\n").unwrap();
+
+    // A host cc exits 0 but writes a native binary, not a Wasm module.
+    let out = Command::new(mora_bin())
+        .args(["build"])
+        .arg(&mr)
+        .arg("-o")
+        .arg(&out_wasm)
+        .arg("--wasm")
+        .env("MORA_WASM_CC", "cc")
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "build must fail for non-wasm output");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("bukan modul Wasm"));
+    assert!(!out_wasm.exists(), "bogus .wasm must be removed");
+}
+
+#[test]
 fn p63_wasm_emit_c_and_packages_media_webview() {
     let dir = std::env::temp_dir().join("mora_p63_wasm_emit_c");
     let _ = fs::create_dir_all(&dir);
