@@ -193,7 +193,10 @@ typedef struct {
     char *rbuf;
     size_t rlen;
     size_t rcap;
+    time_t last_active;
 } MoraHttpClient;
+
+#define MORA_HTTP_IDLE_SECS 30
 
 static void mora_http_client_close(MoraHttpClient *c) {
     if (mora_sock_valid(c->fd)) {
@@ -904,15 +907,7 @@ static mora_sock_t mora_http_listen_tcp(const char *addr) {
     return listen_fd;
 }
 
-static void mora_http_serve_raw(
-    MoraArenaPool *pool,
-    const char *addr,
-    MoraHttpHandlerFn handler,
-    int64_t workers
-) {
-    (void)workers;
-    mora_sock_t listen_fd = mora_http_listen_tcp(addr);
-
+static void mora_http_loop(MoraArenaPool *pool, mora_sock_t listen_fd, MoraHttpHandlerFn handler) {
     MoraHttpClient clients[MORA_HTTP_MAX_CLIENTS];
     for (int i = 0; i < MORA_HTTP_MAX_CLIENTS; i++) {
         clients[i].fd = MORA_INVALID_SOCK;
@@ -942,7 +937,7 @@ static void mora_http_serve_raw(
             }
         }
 
-        int prc = mora_sock_poll(pfds, nfds, -1);
+        int prc = mora_sock_poll(pfds, nfds, 1000);
         if (prc < 0) {
             if (mora_sock_eintr()) continue;
             break;
@@ -968,6 +963,7 @@ static void mora_http_serve_raw(
                 (void)setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
                 clients[slot].fd = cfd;
                 clients[slot].rlen = 0;
+                clients[slot].last_active = time(NULL);
             }
         }
 
@@ -989,6 +985,7 @@ static void mora_http_serve_raw(
                     mora_sock_io_t n = recv(clients[i].fd, tmp, sizeof(tmp), 0);
 #endif
                     if (n > 0) {
+                        clients[i].last_active = time(NULL);
                         size_t need = clients[i].rlen + (size_t)n;
                         if (need > clients[i].rcap) {
                             size_t nc = clients[i].rcap == 0 ? 4096u : clients[i].rcap * 2u;
@@ -1041,11 +1038,69 @@ static void mora_http_serve_raw(
                 }
             }
         }
+
+        // Drop idle and slow-loris sockets so they cannot hold all client slots.
+        time_t now = time(NULL);
+        for (int i = 0; i < MORA_HTTP_MAX_CLIENTS; i++) {
+            if (mora_sock_valid(clients[i].fd) && now - clients[i].last_active > MORA_HTTP_IDLE_SECS) {
+                mora_http_client_close(&clients[i]);
+            }
+        }
     }
 
     for (int i = 0; i < MORA_HTTP_MAX_CLIENTS; i++) {
         mora_http_client_close(&clients[i]);
     }
+}
+
+#define MORA_HTTP_MAX_WORKERS 64
+
+typedef struct {
+    mora_sock_t listen_fd;
+    MoraHttpHandlerFn handler;
+} MoraHttpWorkerArgs;
+
+static void mora_http_worker_main(MoraHttpWorkerArgs *args) {
+    MoraArenaPool pool;
+    memset(&pool, 0, sizeof(pool));
+    mora_http_loop(&pool, args->listen_fd, args->handler);
+    mora_pool_free(&pool);
+}
+
+#if defined(_WIN32)
+static unsigned __stdcall mora_http_worker_entry(void *p) {
+    mora_http_worker_main((MoraHttpWorkerArgs *)p);
+    return 0;
+}
+#else
+static void *mora_http_worker_entry(void *p) {
+    mora_http_worker_main((MoraHttpWorkerArgs *)p);
+    return NULL;
+}
+#endif
+
+// workers > 1 runs that many independent event loops sharing one listener; a connection stays on the loop that accepted it.
+static void mora_http_serve_raw(
+    MoraArenaPool *pool,
+    const char *addr,
+    MoraHttpHandlerFn handler,
+    int64_t workers
+) {
+    mora_sock_t listen_fd = mora_http_listen_tcp(addr);
+    static MoraHttpWorkerArgs args;
+    args.listen_fd = listen_fd;
+    args.handler = handler;
+    int64_t extra = (workers > MORA_HTTP_MAX_WORKERS ? MORA_HTTP_MAX_WORKERS : workers) - 1;
+    for (int64_t i = 0; i < extra; i++) {
+#if defined(_WIN32)
+        uintptr_t h = _beginthreadex(NULL, 0, mora_http_worker_entry, &args, 0, NULL);
+        if (h) CloseHandle((HANDLE)h);
+#else
+        pthread_t th;
+        if (pthread_create(&th, NULL, mora_http_worker_entry, &args) == 0) pthread_detach(th);
+#endif
+    }
+    mora_http_loop(pool, listen_fd, handler);
     mora_sock_close(listen_fd);
 }
 

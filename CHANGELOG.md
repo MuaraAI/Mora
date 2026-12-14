@@ -8,6 +8,9 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ## [Unreleased]
 
+### Changed
+- Native `http.serve(addr, handler, workers)` now honors `workers` (up to 64): each worker runs its own event loop on a shared listener, and a connection stays on the loop that accepted it. `workers <= 1` keeps the single loop. Idle or half-sent connections are closed after 30 s.
+
 ### Fixed
 - A `json.parse` failure inside a native `http.serve` handler (for example `"messages": "text"` where a list is expected) no longer exits the whole server. The request now gets `400 {"error": ...}` and the process keeps serving. The MCP envelope parser restores the outer catch state, so the two nest safely.
 

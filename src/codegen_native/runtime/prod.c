@@ -864,9 +864,15 @@ static void mora_json_ws(MoraJsonCur *c) {
     while (*c->p == ' ' || *c->p == '\t' || *c->p == '\n' || *c->p == '\r') c->p++;
 }
 
-static jmp_buf g_mora_json_jmp;
-static bool g_mora_json_catch = false;
-static const char *g_mora_json_err_msg = NULL;
+#if defined(_MSC_VER)
+#define MORA_TLS __declspec(thread)
+#else
+#define MORA_TLS _Thread_local
+#endif
+// Per thread: http.serve runs one event loop per worker, each with its own catch state.
+static MORA_TLS jmp_buf g_mora_json_jmp;
+static MORA_TLS bool g_mora_json_catch = false;
+static MORA_TLS const char *g_mora_json_err_msg = NULL;
 
 static void mora_json_fail(const char *msg) {
     if (g_mora_json_catch) {
