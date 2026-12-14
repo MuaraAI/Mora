@@ -6,6 +6,7 @@ import "../../../platform/android/src/font.mr"
 import "../../../platform/android/src/layout.mr"
 import "../../../platform/android/src/scroll.mr"
 import "../../../platform/android/src/text.mr"
+import "../../../platform/android/src/theme.mr"
 import "../../../platform/android/src/ttf.mr"
 fn widget_button_rect(window: AndroidWindow) -> AndroidRect {
     return canvas_rect((window.width - 320) / 2, 240, 320, 96)
@@ -16,61 +17,55 @@ fn widget_label(window: AndroidWindow, rect: AndroidRect, text: str, scale: i64,
     return canvas_text(window, color, rect.x, y, text, scale)
 }
 
-fn widget_button(window: AndroidWindow, rect: AndroidRect, label: str, pressed: bool, scale: i64) -> bool {
-    let border = canvas_color(240, 240, 240)
-    let label_color = canvas_color(245, 245, 245)
-    var ok = canvas_fill(window, rect, canvas_button_color(pressed))
-    ok = canvas_frame(window, rect, 4, border) && ok
+fn widget_button(window: AndroidWindow, theme: AndroidTheme, rect: AndroidRect, label: str, pressed: bool, scale: i64) -> bool {
+    var fill = theme.button
+    if pressed {
+        fill = theme.button_pressed
+    }
+    var ok = canvas_fill(window, rect, fill)
+    ok = canvas_frame(window, rect, 4, theme.on_button) && ok
     let label_w = text_width(label, scale)
     let label_h = text_height(scale)
     let label_x = rect.x + (rect.w - label_w) / 2
     let label_y = rect.y + (rect.h - label_h) / 2
-    ok = canvas_text(window, label_color, label_x, label_y, label, scale) && ok
+    ok = canvas_text(window, theme.on_button, label_x, label_y, label, scale) && ok
     return ok
 }
 
-fn widget_checkbox(window: AndroidWindow, rect: AndroidRect, label: str, checked: bool, scale: i64) -> bool {
-    let border = canvas_color(240, 240, 240)
-    let accent = canvas_color(64, 200, 120)
-    let label_color = canvas_color(220, 224, 232)
+fn widget_checkbox(window: AndroidWindow, theme: AndroidTheme, rect: AndroidRect, label: str, checked: bool, scale: i64) -> bool {
     let box_size = 24
     let box = canvas_rect(rect.x, rect.y + (rect.h - box_size) / 2, box_size, box_size)
-    var ok = canvas_frame(window, box, 3, border)
+    var ok = canvas_frame(window, box, 3, theme.text)
     if checked {
-        ok = canvas_fill(window, canvas_rect(box.x + 7, box.y + 7, box_size - 14, box_size - 14), accent) && ok
+        ok = canvas_fill(window, canvas_rect(box.x + 7, box.y + 7, box_size - 14, box_size - 14), theme.accent) && ok
     }
     let label_x = box.x + box_size + 12
     let label_w = text_width(label, scale)
     let label_rect = canvas_rect(label_x, rect.y, label_w, rect.h)
-    ok = widget_label(window, label_rect, label, scale, label_color) && ok
+    ok = widget_label(window, label_rect, label, scale, theme.text) && ok
     return ok
 }
 
-fn widget_demo(window: AndroidWindow, pressed: bool) -> bool {
-    let background = canvas_color(16, 20, 28)
-    let header = canvas_color(32, 48, 96)
-    let title_color = canvas_color(245, 245, 245)
-    let muted = canvas_color(96, 104, 120)
-
+fn widget_demo(window: AndroidWindow, theme: AndroidTheme, pressed: bool) -> bool {
     var ok = canvas_begin(window)
-    ok = canvas_clear(window, background) && ok
+    ok = canvas_clear(window, theme.background) && ok
 
     let header_rect = canvas_rect(0, 0, window.width, 72)
-    ok = canvas_fill(window, header_rect, header) && ok
+    ok = canvas_fill(window, header_rect, theme.header) && ok
     let title_rect = layout_pad(header_rect, 20, 20, 20, 24)
-    ok = widget_label(window, title_rect, "MORA NATIVE", 3, title_color) && ok
+    ok = widget_label(window, title_rect, "MORA NATIVE", 3, theme.on_header) && ok
 
     let button = widget_button_rect(window)
-    ok = widget_button(window, button, "PRESS ME", pressed, 3) && ok
+    ok = widget_button(window, theme, button, "PRESS ME", pressed, 3) && ok
 
     let checkbox_rect = canvas_rect(button.x, button.y + button.h + 36, button.w, 40)
-    ok = widget_checkbox(window, checkbox_rect, "SHOW HINTS", true, 2) && ok
+    ok = widget_checkbox(window, theme, checkbox_rect, "SHOW HINTS", true, 2) && ok
 
     let bars = canvas_rect(48, button.y + button.h + 120, window.width - 96, 180)
     var bar = 0
     while bar < 6 {
         let row = layout_column(bars, bar, 6, 16)
-        ok = canvas_fill(window, row, muted) && ok
+        ok = canvas_fill(window, row, theme.row) && ok
         bar = bar + 1
     }
     ok = canvas_present(window) && ok
@@ -90,16 +85,14 @@ fn widget_back_rect(window: AndroidWindow) -> AndroidRect {
     return canvas_rect(24, 24, 180, 64)
 }
 
-fn widget_text_field(window: AndroidWindow, rect: AndroidRect, text: str) -> bool {
-    let background = canvas_color(28, 34, 44)
-    let border = canvas_color(96, 104, 120)
-    var ok = canvas_fill(window, rect, background)
-    ok = canvas_frame(window, rect, 2, border) && ok
+fn widget_text_field(window: AndroidWindow, theme: AndroidTheme, rect: AndroidRect, text: str) -> bool {
+    var ok = canvas_fill(window, rect, theme.surface)
+    ok = canvas_frame(window, rect, 2, theme.border) && ok
     let inner = layout_pad(rect, 8, 12, 8, 12)
     if len(text) == 0 {
-        ok = widget_label(window, inner, "TYPE HERE", 2, canvas_color(120, 128, 144)) && ok
+        ok = widget_label(window, inner, "TYPE HERE", 2, theme.muted) && ok
     } else {
-        ok = widget_label(window, inner, text, 2, canvas_color(230, 234, 240)) && ok
+        ok = widget_label(window, inner, text, 2, theme.text) && ok
     }
     return ok
 }
@@ -118,13 +111,13 @@ fn widget_area_first_line(line_count: i64, line_height: i64, height: i64) -> i64
 
 // Multiline field drawn with a TrueType font. Wraps to the width, scrolls to the end, and draws
 // the caret there; the text is edited through the keyboard (input_show_keyboard_multiline).
-fn widget_text_area(window: AndroidWindow, rect: AndroidRect, text: str, font: i64, px: i64) -> bool {
+fn widget_text_area(window: AndroidWindow, theme: AndroidTheme, rect: AndroidRect, text: str, font: i64, px: i64) -> bool {
     let inner = layout_pad(rect, 12, 16, 12, 16)
-    var ok = canvas_fill(window, rect, canvas_color(28, 34, 44))
-    ok = canvas_frame(window, rect, 2, canvas_color(96, 104, 120)) && ok
+    var ok = canvas_fill(window, rect, theme.surface)
+    ok = canvas_frame(window, rect, 2, theme.border) && ok
     let line_h = ttf_line_height(font, px)
     if len(text) == 0 {
-        ok = canvas_ttf(window, font, px, inner.x, inner.y, "Type here", canvas_color(120, 128, 144), 255) && ok
+        ok = canvas_ttf(window, font, px, inner.x, inner.y, "Type here", theme.muted, 255) && ok
         return ok
     }
     let lines = ttf_wrap(font, px, text, inner.w)
@@ -132,34 +125,31 @@ fn widget_text_area(window: AndroidWindow, rect: AndroidRect, text: str, font: i
     ok = canvas_clip_push(window, inner) && ok
     var i = first
     while i < len(lines) {
-        ok = canvas_ttf(window, font, px, inner.x, inner.y + (i - first) * line_h, lines[i], canvas_color(230, 234, 240), 255) && ok
+        ok = canvas_ttf(window, font, px, inner.x, inner.y + (i - first) * line_h, lines[i], theme.text, 255) && ok
         i = i + 1
     }
     let last = len(lines) - 1
     let caret_x = inner.x + ttf_width(font, px, lines[last]) + 2
-    ok = canvas_fill(window, canvas_rect(caret_x, inner.y + (last - first) * line_h, 2, line_h), canvas_color(230, 234, 240)) && ok
+    ok = canvas_fill(window, canvas_rect(caret_x, inner.y + (last - first) * line_h, 2, line_h), theme.text) && ok
     ok = canvas_clip_pop(window) && ok
     return ok
 }
 
-fn widget_list(window: AndroidWindow, viewport: AndroidRect, offset: i64, count: i64, row_height: i64) -> bool {
-    let background = canvas_color(22, 26, 34)
-    let row_color = canvas_color(40, 48, 62)
-    let text_color = canvas_color(220, 224, 232)
-    var ok = canvas_fill(window, viewport, background)
+fn widget_list(window: AndroidWindow, theme: AndroidTheme, viewport: AndroidRect, offset: i64, count: i64, row_height: i64) -> bool {
+    var ok = canvas_fill(window, viewport, theme.surface)
     var i = 0
     while i < count {
         let item = scroll_item_rect(viewport, i, row_height, offset)
         if scroll_item_visible(viewport, item) {
             let clipped = scroll_clip(item, viewport)
-            ok = canvas_fill(window, clipped, row_color) && ok
+            ok = canvas_fill(window, clipped, theme.row) && ok
             let label_rect = canvas_rect(item.x + 16, item.y + 16, item.w - 32, row_height - 24)
             if scroll_item_visible(viewport, label_rect) {
-                ok = widget_label(window, label_rect, "ITEM " + str(i + 1), 2, text_color) && ok
+                ok = widget_label(window, label_rect, "ITEM " + str(i + 1), 2, theme.text) && ok
             }
         }
         i = i + 1
     }
-    ok = canvas_frame(window, viewport, 2, canvas_color(70, 80, 100)) && ok
+    ok = canvas_frame(window, viewport, 2, theme.border) && ok
     return ok
 }

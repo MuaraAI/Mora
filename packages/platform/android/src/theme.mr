@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+// Color roles for light and dark mode. The system night setting picks the palette.
+import "./canvas.mr"
+extern fn mora_host_dark_mode() -> i64
+schema AndroidTheme {
+    dark: bool
+    background: AndroidColor
+    surface: AndroidColor
+    row: AndroidColor
+    header: AndroidColor
+    on_header: AndroidColor
+    text: AndroidColor
+    muted: AndroidColor
+    border: AndroidColor
+    accent: AndroidColor
+    button: AndroidColor
+    button_pressed: AndroidColor
+    on_button: AndroidColor
+}
+
+fn theme_dark() -> AndroidTheme {
+    return AndroidTheme {
+        dark: true,
+        background: canvas_color(16, 20, 28),
+        surface: canvas_color(28, 34, 44),
+        row: canvas_color(40, 48, 62),
+        header: canvas_color(32, 48, 96),
+        on_header: canvas_color(245, 245, 245),
+        text: canvas_color(230, 234, 240),
+        muted: canvas_color(140, 148, 164),
+        border: canvas_color(110, 118, 134),
+        accent: canvas_color(64, 200, 120),
+        button: canvas_color(48, 100, 190),
+        button_pressed: canvas_color(180, 76, 44),
+        on_button: canvas_color(245, 245, 245),
+    }
+}
+
+fn theme_light() -> AndroidTheme {
+    return AndroidTheme {
+        dark: false,
+        background: canvas_color(245, 246, 250),
+        surface: canvas_color(255, 255, 255),
+        row: canvas_color(232, 236, 244),
+        header: canvas_color(40, 70, 150),
+        on_header: canvas_color(255, 255, 255),
+        text: canvas_color(24, 28, 36),
+        muted: canvas_color(96, 104, 120),
+        border: canvas_color(128, 136, 152),
+        accent: canvas_color(22, 140, 84),
+        button: canvas_color(48, 100, 190),
+        button_pressed: canvas_color(190, 84, 52),
+        on_button: canvas_color(255, 255, 255),
+    }
+}
+
+// raw is the host value: 1 when the system is in night mode, anything else means light.
+fn theme_from_raw(raw: i64) -> AndroidTheme {
+    if raw == 1 {
+        return theme_dark()
+    }
+    return theme_light()
+}
+
+// Query again on every frame or after `ConfigChanged`; the host reads the live configuration.
+fn theme_current() -> AndroidTheme {
+    return theme_from_raw(mora_host_dark_mode())
+}

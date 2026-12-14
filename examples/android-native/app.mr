@@ -13,6 +13,7 @@ import "../../packages/platform/android/src/input.mr"
 import "../../packages/ui/android-widgets/src/navigation.mr"
 import "../../packages/platform/android/src/scroll.mr"
 import "../../packages/platform/android/src/store.mr"
+import "../../packages/platform/android/src/theme.mr"
 import "../../packages/platform/android/src/ttf.mr"
 import "../../packages/ui/android-widgets/src/widget.mr"
 fn list_items() -> i64 {
@@ -85,12 +86,13 @@ fn notes_rect(window: AndroidWindow) -> AndroidRect {
 }
 
 fn draw_notes_page(window: AndroidWindow) -> bool {
+    let theme = theme_current()
     let font = ttf_load("/system/fonts/Roboto-Regular.ttf")
     var ok = canvas_begin(window)
-    ok = canvas_clear(window, canvas_color(16, 20, 28)) && ok
-    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), canvas_color(32, 48, 96)) && ok
-    ok = widget_button(window, widget_back_rect(window), "BACK", false, 2) && ok
-    ok = widget_text_area(window, notes_rect(window), input_text(), font, density_sp(android_density(), 18)) && ok
+    ok = canvas_clear(window, theme.background) && ok
+    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), theme.header) && ok
+    ok = widget_button(window, theme, widget_back_rect(window), "BACK", false, 2) && ok
+    ok = widget_text_area(window, theme, notes_rect(window), input_text(), font, density_sp(android_density(), 18)) && ok
     ok = canvas_present(window) && ok
     return ok
 }
@@ -132,7 +134,7 @@ fn run_ai_bench() {
     }
 }
 
-fn draw_story(window: AndroidWindow, y: i64) -> bool {
+fn draw_story(window: AndroidWindow, theme: AndroidTheme, y: i64) -> bool {
     let font = ttf_load("/system/fonts/Roboto-Regular.ttf")
     let dir = match android_private_files_dir() {
         Some(d) => d,
@@ -148,25 +150,25 @@ fn draw_story(window: AndroidWindow, y: i64) -> bool {
     var ok = true
     var row = 0
     for line in ttf_wrap(font, px, fs.read(dir + "/story.txt"), window.width - 96) {
-        ok = canvas_ttf(window, font, px, 48, y + row * line_h, line, canvas_color(245, 245, 245), 255) && ok
+        ok = canvas_ttf(window, font, px, 48, y + row * line_h, line, theme.text, 255) && ok
         row = row + 1
     }
     return ok
 }
 
 fn draw_ai_page(window: AndroidWindow) -> bool {
-    let white = canvas_color(245, 245, 245)
+    let theme = theme_current()
     let ms = store_get(7)
     var ok = canvas_begin(window)
-    ok = canvas_clear(window, canvas_color(16, 20, 28)) && ok
-    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), canvas_color(32, 48, 96)) && ok
-    ok = widget_button(window, widget_back_rect(window), "BACK", false, 2) && ok
-    ok = widget_label(window, canvas_rect(48, 200, window.width - 96, 40), "TOKENS " + str(store_get(8)), 3, white) && ok
-    ok = widget_label(window, canvas_rect(48, 270, window.width - 96, 40), "MS " + str(ms), 3, white) && ok
+    ok = canvas_clear(window, theme.background) && ok
+    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), theme.header) && ok
+    ok = widget_button(window, theme, widget_back_rect(window), "BACK", false, 2) && ok
+    ok = widget_label(window, canvas_rect(48, 200, window.width - 96, 40), "TOKENS " + str(store_get(8)), 3, theme.text) && ok
+    ok = widget_label(window, canvas_rect(48, 270, window.width - 96, 40), "MS " + str(ms), 3, theme.text) && ok
     if ms > 0 {
-        ok = widget_label(window, canvas_rect(48, 340, window.width - 96, 40), "TOK PER S " + str(store_get(8) * 1000 / ms), 3, white) && ok
+        ok = widget_label(window, canvas_rect(48, 340, window.width - 96, 40), "TOK PER S " + str(store_get(8) * 1000 / ms), 3, theme.text) && ok
     }
-    ok = draw_story(window, 420) && ok
+    ok = draw_story(window, theme, 420) && ok
     ok = canvas_present(window) && ok
     return ok
 }
@@ -192,43 +194,41 @@ fn draw_sample_image(window: AndroidWindow) -> bool {
 }
 
 fn draw_canvas_page(window: AndroidWindow) -> bool {
-    let header = canvas_color(32, 48, 96)
+    let theme = theme_current()
     var ok = canvas_begin(window)
-    ok = canvas_clear(window, canvas_color(16, 20, 28)) && ok
-    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), header) && ok
-    ok = widget_button(window, widget_back_rect(window), "BACK", false, 2) && ok
+    ok = canvas_clear(window, theme.background) && ok
+    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), theme.header) && ok
+    ok = widget_button(window, theme, widget_back_rect(window), "BACK", false, 2) && ok
     ok = draw_canvas_demo(window) && ok
     ok = canvas_present(window) && ok
     return ok
 }
 
 fn draw_home(window: AndroidWindow, pressed: bool) -> bool {
-    let header = canvas_color(32, 48, 96)
-    let title_color = canvas_color(245, 245, 245)
+    let theme = theme_current()
     var ok = canvas_begin(window)
-    ok = canvas_clear(window, canvas_color(16, 20, 28)) && ok
-    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), header) && ok
-    ok = widget_label(window, layout_pad(canvas_rect(0, 0, window.width, 120), 20, 20, 20, 24), "MORA NATIVE", 3, title_color) && ok
-    ok = widget_button(window, widget_button_rect(window), "OPEN LIST", pressed, 3) && ok
-    ok = widget_text_field(window, widget_field_rect(window), input_text()) && ok
-    ok = widget_button(window, canvas_button_rect(window), "CANVAS TEST", false, 3) && ok
-    ok = widget_button(window, ai_button_rect(window), "AI TEST", false, 3) && ok
-    ok = widget_button(window, notes_button_rect(window), "NOTES", false, 3) && ok
+    ok = canvas_clear(window, theme.background) && ok
+    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), theme.header) && ok
+    ok = widget_label(window, layout_pad(canvas_rect(0, 0, window.width, 120), 20, 20, 20, 24), "MORA NATIVE", 3, theme.on_header) && ok
+    ok = widget_button(window, theme, widget_button_rect(window), "OPEN LIST", pressed, 3) && ok
+    ok = widget_text_field(window, theme, widget_field_rect(window), input_text()) && ok
+    ok = widget_button(window, theme, canvas_button_rect(window), "CANVAS TEST", false, 3) && ok
+    ok = widget_button(window, theme, ai_button_rect(window), "AI TEST", false, 3) && ok
+    ok = widget_button(window, theme, notes_button_rect(window), "NOTES", false, 3) && ok
     ok = canvas_present(window) && ok
     return ok
 }
 
 fn draw_list(window: AndroidWindow) -> bool {
-    let header = canvas_color(32, 48, 96)
-    let title_color = canvas_color(245, 245, 245)
+    let theme = theme_current()
     let viewport = list_viewport(window)
     let offset = store_get(2)
     var ok = canvas_begin(window)
-    ok = canvas_clear(window, canvas_color(16, 20, 28)) && ok
-    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), header) && ok
-    ok = widget_label(window, layout_pad(canvas_rect(0, 0, window.width, 120), 20, 20, 20, 24), "ITEMS", 3, title_color) && ok
-    ok = widget_button(window, widget_back_rect(window), "BACK", false, 2) && ok
-    ok = widget_list(window, viewport, offset, list_items(), list_row()) && ok
+    ok = canvas_clear(window, theme.background) && ok
+    ok = canvas_fill(window, canvas_rect(0, 0, window.width, 120), theme.header) && ok
+    ok = widget_label(window, layout_pad(canvas_rect(0, 0, window.width, 120), 20, 20, 20, 24), "ITEMS", 3, theme.on_header) && ok
+    ok = widget_button(window, theme, widget_back_rect(window), "BACK", false, 2) && ok
+    ok = widget_list(window, theme, viewport, offset, list_items(), list_row()) && ok
     ok = canvas_present(window) && ok
     return ok
 }

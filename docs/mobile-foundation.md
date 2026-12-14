@@ -50,7 +50,9 @@ touch events, and logs `.mr` output plus lifecycle commands.
    `image_fit`, `image_free`; vendored `stb_image.h` in `host/image_ops.h`),
    multiline input (`input_show_keyboard_multiline` plus `widget_text_area`),
    density (`density.mr`:
-   `android_density`, `density_dp`, `density_sp`), layout/gesture helpers, and a widget layer
+   `android_density`, `density_dp`, `density_sp`), light and dark themes (`theme.mr`:
+   `theme_current` follows the system night mode live; widgets take an `AndroidTheme`),
+   layout/gesture helpers, and a widget layer
    (`packages/ui/android-widgets`: label, button, checkbox, scroll list, text
    field, route state) on top of it, scroll math (`scroll.mr`), key/text
    input (`input.mr`), and foundation slots (`store.mr`) are in

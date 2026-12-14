@@ -14,7 +14,7 @@
         <activity
             android:name="ai.muara.mora.android.MoraImeActivity"
             android:exported="true"
-            android:configChanges="orientation|keyboardHidden|screenSize">
+            android:configChanges="orientation|keyboardHidden|screenSize|uiMode">
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="mora_native" />

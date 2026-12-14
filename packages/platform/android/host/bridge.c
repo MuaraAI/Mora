@@ -267,6 +267,49 @@ int64_t mora_host_density(void) {
     return ((int64_t)dpi << 16) | percent;
 }
 
+// Configuration.uiMode of the activity resources, which follows night mode changes right away.
+static int32_t ui_mode(JNIEnv *env, jobject activity) {
+    int32_t mode = 0;
+    jobject resources = call_object(env, activity, "getResources", "()Landroid/content/res/Resources;");
+    jobject config = resources ? call_object(env, resources, "getConfiguration",
+                                             "()Landroid/content/res/Configuration;") : NULL;
+    if (config) {
+        jclass cls = (*env)->GetObjectClass(env, config);
+        jfieldID field = cls ? (*env)->GetFieldID(env, cls, "uiMode", "I") : NULL;
+        if (field) {
+            mode = (*env)->GetIntField(env, config, field);
+        }
+        (*env)->ExceptionClear(env);
+        if (cls) {
+            (*env)->DeleteLocalRef(env, cls);
+        }
+        (*env)->DeleteLocalRef(env, config);
+    }
+    if (resources) {
+        (*env)->DeleteLocalRef(env, resources);
+    }
+    return mode;
+}
+
+// 1 when the system is in night mode, else 0. Read through JNI because the native config copy lags.
+int64_t mora_host_dark_mode(void) {
+    if (g_app == NULL) {
+        return 0;
+    }
+    JavaVM *vm = g_app->activity->vm;
+    JNIEnv *env = NULL;
+    bool attached = false;
+    int32_t mode = 0;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK ||
+        ((*vm)->AttachCurrentThread(vm, &env, NULL) == JNI_OK && (attached = true))) {
+        mode = ui_mode(env, g_app->activity->clazz);
+        if (attached) {
+            (*vm)->DetachCurrentThread(vm);
+        }
+    }
+    return (mode & 0x30) == 0x20 ? 1 : 0;
+}
+
 int64_t mora_host_show_keyboard(int64_t window) {
     return g_app != NULL && window != 0 && window == (int64_t)(intptr_t)g_app->window &&
            mora_ime_request(g_app->activity, g_text, g_text_len, false);
