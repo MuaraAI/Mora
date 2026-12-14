@@ -8,11 +8,15 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ## [Unreleased]
 
+### Fixed
+- `packages/game/mora.toml` tidak lagi memakai field `edition` yang tidak dikenal, jadi `mora pkg check` menerimanya.
+- Kegagalan `json.parse` di dalam handler `http.serve` native (misalnya `"messages": "teks"` padahal schema minta list) tidak lagi mematikan seluruh server. Request itu dibalas `400 {"error": ...}` dan proses tetap melayani. Parser envelope MCP memulihkan state catch luar, jadi keduanya aman bersarang.
+
+### Added
+- `scripts/check-packages-isolated.sh` menjalankan `mora pkg check` pada setiap paket di tempat dan pada salinan tunggal, dan CI menjalankannya untuk PR yang menyentuh `packages/`. Paket yang mengimpor paket tetangga lewat path relatif (`browser-engine`, `workflow`, `android-widgets`) atau butuh builtin khusus morac (`mcp`, `onnxruntime`) dicatat beserta alasannya di `packages/isolation-exceptions.txt`.
+
 ### Changed
 - `http.serve(addr, handler, workers)` native sekarang memakai `workers` (maks 64): tiap worker menjalankan event loop sendiri di listener yang sama, dan satu koneksi tetap di loop yang menerimanya. `workers <= 1` tetap satu loop. Koneksi diam atau request setengah terkirim ditutup setelah 30 detik.
-
-### Fixed
-- Kegagalan `json.parse` di dalam handler `http.serve` native (misalnya `"messages": "teks"` padahal schema minta list) tidak lagi mematikan seluruh server. Request itu dibalas `400 {"error": ...}` dan proses tetap melayani. Parser envelope MCP memulihkan state catch luar, jadi keduanya aman bersarang.
 
 ## [0.6.5] - 2026-12-13
 

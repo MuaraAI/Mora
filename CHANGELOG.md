@@ -8,11 +8,15 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ## [Unreleased]
 
+### Fixed
+- `packages/game/mora.toml` no longer sets the unknown `edition` field, so `mora pkg check` accepts it.
+- A `json.parse` failure inside a native `http.serve` handler (for example `"messages": "text"` where a list is expected) no longer exits the whole server. The request now gets `400 {"error": ...}` and the process keeps serving. The MCP envelope parser restores the outer catch state, so the two nest safely.
+
+### Added
+- `scripts/check-packages-isolated.sh` runs `mora pkg check` on every package in place and again on a lone copy, and CI runs it for any PR touching `packages/`. Packages that import siblings by relative path (`browser-engine`, `workflow`, `android-widgets`) or need morac-only builtins (`mcp`, `onnxruntime`) are listed with a reason in `packages/isolation-exceptions.txt`.
+
 ### Changed
 - Native `http.serve(addr, handler, workers)` now honors `workers` (up to 64): each worker runs its own event loop on a shared listener, and a connection stays on the loop that accepted it. `workers <= 1` keeps the single loop. Idle or half-sent connections are closed after 30 s.
-
-### Fixed
-- A `json.parse` failure inside a native `http.serve` handler (for example `"messages": "text"` where a list is expected) no longer exits the whole server. The request now gets `400 {"error": ...}` and the process keeps serving. The MCP envelope parser restores the outer catch state, so the two nest safely.
 
 ## [0.6.5] - 2026-12-13
 
