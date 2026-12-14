@@ -964,6 +964,8 @@ static void mora_http_loop(MoraArenaPool *pool, mora_sock_t listen_fd, MoraHttpH
                 clients[slot].fd = cfd;
                 clients[slot].rlen = 0;
                 clients[slot].last_active = time(NULL);
+                /* One per wakeup: draining here lets one loop take a burst while its siblings idle. */
+                break;
             }
         }
 
