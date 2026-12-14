@@ -9,6 +9,7 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 ## [Unreleased]
 
 ### Fixed
+- `http.serve` native dengan `workers > 1` menerima satu koneksi per wakeup, jadi lonjakan koneksi tersebar ke semua loop worker, bukan diambil beberapa sekaligus oleh satu loop. Tes regresi worker paralel sebelumnya gagal sekitar 3 dari 8 kali jalan.
 - `mora build --wasm` sekarang gagal dan menghapus keluaran saat target `.wasm` bukan modul Wasm (misalnya `MORA_WASM_CC=cc` menulis ELF dengan exit 0).
 - `packages/game/mora.toml` tidak lagi memakai field `edition` yang tidak dikenal, jadi `mora pkg check` menerimanya.
 - Kegagalan `json.parse` di dalam handler `http.serve` native (misalnya `"messages": "teks"` padahal schema minta list) tidak lagi mematikan seluruh server. Request itu dibalas `400 {"error": ...}` dan proses tetap melayani. Parser envelope MCP memulihkan state catch luar, jadi keduanya aman bersarang.
