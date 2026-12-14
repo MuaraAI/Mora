@@ -16,6 +16,7 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 - `scripts/check-packages-isolated.sh` menjalankan `mora pkg check` pada setiap paket di tempat dan pada salinan tunggal, dan CI menjalankannya untuk PR yang menyentuh `packages/`. Paket yang mengimpor paket tetangga lewat path relatif (`browser-engine`, `workflow`, `android-widgets`) atau butuh builtin khusus morac (`mcp`, `onnxruntime`) dicatat beserta alasannya di `packages/isolation-exceptions.txt`.
 
 ### Changed
+- `docs/native-compiler-defaults.md` mendaftar program yang lolos `mora check` tetapi butuh `MORA_NATIVE_COMPILER=rust` (`http.serve` dengan `Request`, tipe callback `fn(...)`, `--gpu`, `--freestanding`).
 - `http.serve(addr, handler, workers)` native sekarang memakai `workers` (maks 64): tiap worker menjalankan event loop sendiri di listener yang sama, dan satu koneksi tetap di loop yang menerimanya. `workers <= 1` tetap satu loop. Koneksi diam atau request setengah terkirim ditutup setelah 30 detik.
 - README dan `docs/native-aot-and-vm_ID.md` sekarang menyebut `--gpu` butuh backend native Rust (paket rilis yang default-nya morac keluar dengan kode 2) dan `gguf.save`/`gguf.set_meta` terkompilasi native dengan backend Rust.
 
