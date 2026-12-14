@@ -190,9 +190,14 @@ static const char *mora_mcp_dispatch_jsonrpc(
     trimmed[rlen] = '\0';
 
     MoraMcpParsedReq req;
+    // The HTTP server may already hold the catch; restore it after this parse.
+    jmp_buf outer_jmp;
+    bool outer_catch = g_mora_json_catch;
+    memcpy(&outer_jmp, &g_mora_json_jmp, sizeof(jmp_buf));
     g_mora_json_catch = true;
     if (setjmp(g_mora_json_jmp) != 0) {
-        g_mora_json_catch = false;
+        g_mora_json_catch = outer_catch;
+        memcpy(&g_mora_json_jmp, &outer_jmp, sizeof(jmp_buf));
         const char *emsg = g_mora_json_err_msg ? g_mora_json_err_msg : "invalid JSON";
         MoraStrBuf eb;
         mora_sb_init(&eb);
@@ -202,7 +207,8 @@ static const char *mora_mcp_dispatch_jsonrpc(
         return mora_mcp_err_json(a, "null", -32700, full_err);
     }
     mora_mcp_parse_envelope(a, trimmed, &req);
-    g_mora_json_catch = false;
+    g_mora_json_catch = outer_catch;
+    memcpy(&g_mora_json_jmp, &outer_jmp, sizeof(jmp_buf));
 
     if (!req.is_object) {
         return mora_mcp_err_json(a, "null", -32600, "Invalid Request: JSON-RPC message must be an object");

@@ -257,6 +257,9 @@ static void mora_ffi_dlclose(void *handle) {
         if uses_conc {
             out.push_str("#define MORA_HAS_CONC 1\n");
         }
+        if uses_prod {
+            out.push_str("#define MORA_HAS_JSON_CATCH 1\n");
+        }
         out.push_str(C99_HTTP_RUNTIME);
         out.push('\n');
     }

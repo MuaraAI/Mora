@@ -8,6 +8,9 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 
 ## [Unreleased]
 
+### Fixed
+- A `json.parse` failure inside a native `http.serve` handler (for example `"messages": "text"` where a list is expected) no longer exits the whole server. The request now gets `400 {"error": ...}` and the process keeps serving. The MCP envelope parser restores the outer catch state, so the two nest safely.
+
 ## [0.6.5] - 2026-12-13
 
 ### Added
