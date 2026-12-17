@@ -809,13 +809,15 @@ static int mora_http_try_dispatch_client(
     MoraHttpHandlerFn handler,
     bool *keep_alive_out
 ) {
-    if (g_mora_req_scope) {
+    /* An export scope lives as long as its server thread, so requests still get their own. */
+    MoraReqScope *outer = g_mora_req_scope;
+    if (outer && !outer->exported) {
         return mora_http_try_dispatch_client_impl(pool, c, handler, keep_alive_out);
     }
     MoraReqScope *scope = mora_req_scope_new();
     g_mora_req_scope = scope;
     int rc = mora_http_try_dispatch_client_impl(pool, c, handler, keep_alive_out);
-    g_mora_req_scope = NULL;
+    g_mora_req_scope = outer;
     if (rc == 2) {
         mora_rt_mutex_lock(&g_mora_req_deferred_lock);
         scope->next_deferred = g_mora_req_deferred;

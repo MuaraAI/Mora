@@ -9,6 +9,7 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 ## [Unreleased]
 
 ### Fixed
+- Memori build Android tidak lagi bertambah di setiap frame, event, dan worker hasil `spawn`: export C bertipe void sekarang berjalan dalam scope alokasi yang dipakai bersama thread yang di-spawn-nya, dan dibebaskan saat export serta thread tersebut selesai. Kode host C harus menyalin string yang ingin disimpan. Target lain tetap seperti sebelumnya. Berlaku untuk backend native Rust.
 - `http.serve` native dengan `workers > 1` menerima satu koneksi per wakeup, jadi lonjakan koneksi tersebar ke semua loop worker, bukan diambil beberapa sekaligus oleh satu loop. Tes regresi worker paralel sebelumnya gagal sekitar 3 dari 8 kali jalan.
 - `mora build --wasm` sekarang gagal dan menghapus keluaran saat target `.wasm` bukan modul Wasm (misalnya `MORA_WASM_CC=cc` menulis ELF dengan exit 0).
 - `packages/game/mora.toml` tidak lagi memakai field `edition` yang tidak dikenal, jadi `mora pkg check` menerimanya.
