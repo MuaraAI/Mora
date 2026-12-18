@@ -14,6 +14,7 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 - `mora build --wasm` sekarang gagal dan menghapus keluaran saat target `.wasm` bukan modul Wasm (misalnya `MORA_WASM_CC=cc` menulis ELF dengan exit 0).
 - `packages/game/mora.toml` tidak lagi memakai field `edition` yang tidak dikenal, jadi `mora pkg check` menerimanya.
 - Kegagalan `json.parse` di dalam handler `http.serve` native (misalnya `"messages": "teks"` padahal schema minta list) tidak lagi mematikan seluruh server. Request itu dibalas `400 {"error": ...}` dan proses tetap melayani. Parser envelope MCP memulihkan state catch luar, jadi keduanya aman bersarang.
+- Worker demo `android-native` tidak lagi menimpa `story.txt` milik run yang lebih baru: worker mengecek run-nya masih terbaru sebelum menulis, dan tiap run memakai file sementara sendiri.
 
 ### Added
 - `scripts/check-packages-isolated.sh` menjalankan `mora pkg check` pada setiap paket di tempat dan pada salinan tunggal, dan CI menjalankannya untuk PR yang menyentuh `packages/`. Paket yang mengimpor paket tetangga lewat path relatif (`browser-engine`, `workflow`, `android-widgets`) atau butuh builtin khusus morac (`mcp`, `onnxruntime`) dicatat beserta alasannya di `packages/isolation-exceptions.txt`.

@@ -172,9 +172,14 @@ fn ai_cancel() {
     }
 }
 
-fn ai_write_story(dir: str, text: str) {
-    fs.write(dir + "/story.tmp", text)
-    fs.rename(dir + "/story.tmp", dir + "/story.txt")
+// A stale worker must not overwrite a newer run's story; each run uses its own tmp file.
+fn ai_write_story(run: i64, dir: str, text: str) {
+    if !ai_live(run) {
+        return
+    }
+    let tmp = dir + "/story." + str(run) + ".tmp"
+    fs.write(tmp, text)
+    fs.rename(tmp, dir + "/story.txt")
 }
 
 // Runs on its own thread: it must not draw or touch per-thread slots.
@@ -231,7 +236,7 @@ fn ai_worker(run: i64) -> i64 {
         let _ = store_shared_set(1, len(ids))
         let _ = store_shared_set(4, time.now_ms() - start)
         if dir != "" && pos % 10 == 0 {
-            ai_write_story(dir, llm_text(ids, vocab))
+            ai_write_story(run, dir, llm_text(ids, vocab))
         }
     }
     if !ai_live(run) {
@@ -239,7 +244,7 @@ fn ai_worker(run: i64) -> i64 {
         return 0
     }
     if dir != "" {
-        ai_write_story(dir, llm_text(ids, vocab))
+        ai_write_story(run, dir, llm_text(ids, vocab))
     }
     android_log("mora-android ai tokens=" + str(len(ids)) + " ms=" + str(store_shared_get(4)))
     ai_end(run, 3)
