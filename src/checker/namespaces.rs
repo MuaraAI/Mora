@@ -2236,6 +2236,23 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[0], &Type::Str, "addr 'net.tcp_connect'", ctx);
                 Some(Type::TcpStream)
             }
+            ("net", "tcp_connect_timeout") => {
+                if args.len() != 2 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'net.tcp_connect_timeout' membutuhkan 2 argumen (addr: str, ms: i64), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "addr 'net.tcp_connect_timeout'", ctx);
+                self.expect_arg_type(&args[1], &Type::I64, "ms 'net.tcp_connect_timeout'", ctx);
+                Some(Type::Option(Box::new(Type::TcpStream)))
+            }
             ("net", "udp_bind") => {
                 if args.len() != 1 {
                     self.error(

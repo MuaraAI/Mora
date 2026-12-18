@@ -4014,12 +4014,48 @@ pub(super) async fn call_namespace_eval(
             Ok(Value::TcpStream(Rc::new(crate::value::TcpStreamInner {
                 local_addr,
                 peer_addr,
+                timeout_ms: 0,
                 reader: tokio::sync::Mutex::new(Some(crate::value::TcpReaderState {
                     reader: tokio::io::BufReader::new(rd),
                     buf: String::new(),
                 })),
                 writer: tokio::sync::Mutex::new(Some(wr)),
             })))
+        }
+        ("net", "tcp_connect_timeout") => {
+            let (Value::Str(addr), Value::Int(ms)) = (&args[0], &args[1]) else {
+                return Err(RuntimeError::new("net", "argumen 'net.tcp_connect_timeout' harus (str, i64)").with_span(span));
+            };
+            let connect = tokio::net::TcpStream::connect(addr.as_str());
+            let stream = if *ms > 0 {
+                match tokio::time::timeout(std::time::Duration::from_millis(*ms as u64), connect).await {
+                    Ok(Ok(s)) => s,
+                    _ => return Ok(Value::Option(None)),
+                }
+            } else {
+                match connect.await {
+                    Ok(s) => s,
+                    Err(_) => return Ok(Value::Option(None)),
+                }
+            };
+            let local_addr = stream.local_addr().map(|a| a.to_string()).unwrap_or_default();
+            let peer_addr = stream
+                .peer_addr()
+                .map(|a| a.to_string())
+                .unwrap_or_else(|_| addr.as_ref().clone());
+            let (rd, wr) = stream.into_split();
+            Ok(Value::Option(Some(Box::new(Value::TcpStream(Rc::new(
+                crate::value::TcpStreamInner {
+                    local_addr,
+                    peer_addr,
+                    timeout_ms: (*ms).max(0),
+                    reader: tokio::sync::Mutex::new(Some(crate::value::TcpReaderState {
+                        reader: tokio::io::BufReader::new(rd),
+                        buf: String::new(),
+                    })),
+                    writer: tokio::sync::Mutex::new(Some(wr)),
+                },
+            ))))))
         }
         ("net", "udp_bind") => {
             let Value::Str(addr) = &args[0] else {

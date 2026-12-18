@@ -1693,6 +1693,21 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (dst, Type::TcpStream);
                         }
+                        ("net", "tcp_connect_timeout") => {
+                            let (addr, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                            let (ms, _) = self.lower_expr_expected(&args[1], Some(&Type::I64));
+                            let out_sem = Type::Option(Box::new(Type::TcpStream));
+                            let out_ty = self.parent.type_to_ir(&out_sem, span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::NetOp {
+                                dst,
+                                op: NetOpKind::TcpConnectTimeout,
+                                args: vec![addr, ms],
+                                out_ty,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
                         ("net", "udp_bind") => {
                             let (addr, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
                             let dst = self.alloc_reg();

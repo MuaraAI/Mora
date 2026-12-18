@@ -2051,6 +2051,14 @@ fn main() {
             check_code(bad_type).unwrap_err()[0].code,
             codes::E0306_TYPE_MISMATCH
         );
+
+        let ok_timeout = "fn main() { let _s: Option[TcpStream] = net.tcp_connect_timeout(\"127.0.0.1:1\", 100) }\n";
+        assert!(check_code(ok_timeout).is_ok(), "{:?}", check_code(ok_timeout));
+        let bad_timeout = "fn main() { let _x = net.tcp_connect_timeout(\"127.0.0.1:1\") }\n";
+        assert_eq!(
+            check_code(bad_timeout).unwrap_err()[0].code,
+            codes::E0311_INVALID_CALL
+        );
     }
 
     #[test]

@@ -6429,3 +6429,49 @@ fn main() {
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "7:tail negative");
 }
+
+#[test]
+fn native_tcp_connect_timeout_matches_interpreter() {
+    let dir = TempDirGuard::new("native_connect_timeout");
+    let source = dir.file("ct.mr");
+    let executable = exe_file(&dir, "ct");
+    fs::write(
+        &source,
+        r#"fn main() {
+    let refused = match net.tcp_connect_timeout("127.0.0.1:1", 500) {
+        Some(_) => "some",
+        None => "none",
+    }
+    let srv = net.tcp_listen("127.0.0.1:0")
+    let s = match net.tcp_connect_timeout(srv.local_addr(), 150) {
+        Some(x) => x,
+        None => { print("connect failed"); return },
+    }
+    let t0 = time.now_ms()
+    let got = match s.read(8) {
+        Some(_) => "some",
+        None => "none",
+    }
+    let dt = time.now_ms() - t0
+    print(refused + " " + got + " " + str(dt >= 100 && dt < 2000))
+}
+"#,
+    )
+    .unwrap();
+    let interp = Command::new(mora_bin()).arg("run").arg(&source).output().unwrap();
+    assert!(interp.status.success(), "{}", String::from_utf8_lossy(&interp.stderr));
+    let build = Command::new(mora_bin())
+        .env("MORA_NATIVE_COMPILER", "rust")
+        .arg("build")
+        .arg(&source)
+        .args(["--native", "-o"])
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let native = Command::new(&executable).output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    let want = "none none true";
+    assert_eq!(String::from_utf8_lossy(&interp.stdout).trim(), want);
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), want);
+}

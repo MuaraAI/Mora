@@ -14,7 +14,7 @@ fn pair() -> list[TcpStream] {
 fn target(r: Result[RedisTarget, str]) -> RedisTarget {
     return match r {
         Ok(t) => t,
-        Err(_) => RedisTarget { addr: "ERR", password: "", db: -1 },
+        Err(_) => RedisTarget { addr: "ERR", password: "", db: -1, timeout_ms: 0 },
     }
 }
 
@@ -27,6 +27,7 @@ test "redis url parsing" {
     assert_eq(b.addr, "cache.local:6380")
     assert_eq(b.password, "s3cret")
     assert_eq(b.db, 2)
+    assert_eq(b.timeout_ms, 5000)
     assert_eq(target(redis_parse_url("http://x")).addr, "ERR")
     assert_eq(target(redis_parse_url("redis://")).addr, "ERR")
 }
@@ -98,4 +99,27 @@ test "next_message skips non-message frames" {
     assert_eq(m.payload, "hello")
     cli.close()
     srv.close()
+}
+
+test "redis_open returns Err instead of exiting when nothing listens" {
+    let t = RedisTarget { addr: "127.0.0.1:1", password: "", db: 0, timeout_ms: 500 }
+    let msg = match redis_open(t) {
+        Ok(_) => "ok",
+        Err(e) => e,
+    }
+    assert_eq(msg, "redis connect failed: 127.0.0.1:1")
+}
+
+test "a silent server makes redis_exec fail once timeout_ms passes" {
+    let srv = net.tcp_listen("127.0.0.1:0")
+    let t = RedisTarget { addr: srv.local_addr(), password: "", db: 0, timeout_ms: 150 }
+    let s = match redis_open(t) {
+        Ok(x) => x,
+        Err(_) => net.tcp_connect(srv.local_addr()),
+    }
+    let msg = match redis_exec(s, ["PING"]) {
+        Ok(_) => "ok",
+        Err(e) => e,
+    }
+    assert_eq(msg, "redis connection closed")
 }

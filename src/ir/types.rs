@@ -294,6 +294,7 @@ impl fmt::Display for UnixOpKind {
 pub enum NetOpKind {
     TcpListen,
     TcpConnect,
+    TcpConnectTimeout,
     UdpBind,
     TcpAccept,
     TcpCloseListener,
@@ -329,6 +330,7 @@ impl fmt::Display for NetOpKind {
         let name = match self {
             NetOpKind::TcpListen => "TCP_LISTEN",
             NetOpKind::TcpConnect => "TCP_CONNECT",
+            NetOpKind::TcpConnectTimeout => "TCP_CONNECT_TIMEOUT",
             NetOpKind::UdpBind => "UDP_BIND",
             NetOpKind::TcpAccept => "TCP_ACCEPT",
             NetOpKind::TcpCloseListener => "TCP_CLOSE_LISTENER",
