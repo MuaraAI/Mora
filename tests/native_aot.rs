@@ -6621,3 +6621,36 @@ fn main() {{
     assert_eq!(String::from_utf8_lossy(&interp.stdout).trim(), want);
     assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), want);
 }
+
+#[test]
+fn crypto_blake2b_keyed_person_matches_reference_in_both_backends() {
+    let dir = TempDirGuard::new("native_blake2b");
+    let source = dir.file("b2.mr");
+    let executable = exe_file(&dir, "b2");
+    // Expected digests come from Python hashlib.blake2b(data, digest_size, key, person).
+    fs::write(&source, r#"fn main() {
+    print(crypto.blake2b(bytes.from_hex(""), bytes.from_hex(""), bytes.from_hex(""), 64).to_hex())
+    print(crypto.blake2b(bytes.from_hex("616263"), bytes.from_hex(""), bytes.from_hex(""), 64).to_hex())
+    print(crypto.blake2b(bytes.from_hex("616263"), bytes.from_hex("6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b"), bytes.from_hex("6d6972612d7631"), 32).to_hex())
+    print(crypto.blake2b(bytes.from_hex("787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878"), bytes.from_hex("6b6579"), bytes.from_hex("706572736f6e2d31362d627974657321"), 16).to_hex())
+    print(crypto.blake2b(bytes.from_hex(""), bytes.from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"), bytes.from_hex(""), 64).to_hex())
+    print(crypto.blake2b(bytes.from_hex("7979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979"), bytes.from_hex(""), bytes.from_hex("70"), 20).to_hex())
+    print(crypto.blake2b(bytes.from_hex("7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"), bytes.from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"), bytes.from_hex(""), 64).to_hex())
+}
+"#).unwrap();
+    let want = "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce\nba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923\n4b0280aa6bc87f835459a51ce8b4ee84e49f786c19310c7713dc26b1a7a20d64\n41934542501dc0fbb404789aaf04c427\n10ebb67700b1868efb4417987acf4690ae9d972fb7a590c2f02871799aaa4786b5e996e8f0f4eb981fc214b005f42d2ff4233499391653df7aefcbc13fc51568\n6481b2f0fa1063573b8ce7f5010cda0bcb4d5fb6\nc41697abc347c43e7289e02571507aaa3cacc30c7daa16809ce9e3ce040c63fe8a08c93518f01b0f79d8a8ee916b2d84c22db9196ba1ffe9c1a4d4e3d435164f\n";
+    let interp = Command::new(mora_bin()).arg("run").arg(&source).output().unwrap();
+    assert!(interp.status.success(), "{}", String::from_utf8_lossy(&interp.stderr));
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), want);
+    let build = Command::new(mora_bin())
+        .env("MORA_NATIVE_COMPILER", "rust")
+        .args(["build", "--native"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let native = Command::new(&executable).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&native.stdout), want);
+}

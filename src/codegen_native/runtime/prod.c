@@ -2530,10 +2530,7 @@ static void mora_blake2b_compress(uint64_t h[8], const uint8_t block[128], uint6
     for (size_t i = 0u; i < 8u; i++) h[i] ^= v[i] ^ v[i + 8u];
 }
 
-static void mora_blake2b(const uint8_t *data, size_t len, uint8_t *out, size_t out_len) {
-    uint64_t h[8];
-    for (size_t i = 0u; i < 8u; i++) h[i] = MORA_BLAKE2B_IV[i];
-    h[0] ^= 0x01010000ULL ^ (uint64_t)out_len;
+static void mora_blake2b_run(const uint8_t *data, size_t len, uint64_t h[8], uint8_t *out, size_t out_len) {
     size_t off = 0u;
     uint64_t t_lo = 0ULL;
     while (len - off > 128u) {
@@ -2550,6 +2547,46 @@ static void mora_blake2b(const uint8_t *data, size_t len, uint8_t *out, size_t o
     uint8_t full[64];
     for (size_t i = 0u; i < 8u; i++) mora_store_le64(full + i * 8u, h[i]);
     memcpy(out, full, out_len);
+}
+
+static void mora_blake2b(const uint8_t *data, size_t len, uint8_t *out, size_t out_len) {
+    uint64_t h[8];
+    for (size_t i = 0u; i < 8u; i++) h[i] = MORA_BLAKE2B_IV[i];
+    h[0] ^= 0x01010000ULL ^ (uint64_t)out_len;
+    mora_blake2b_run(data, len, h, out, out_len);
+}
+
+static uint64_t mora_load_le64_bytes(const uint8_t *p) {
+    uint64_t v = 0ULL;
+    for (size_t i = 0u; i < 8u; i++) v |= (uint64_t)p[i] << (8u * i);
+    return v;
+}
+
+static MoraBytes mora_crypto_blake2b(MoraBytes data, MoraBytes key, MoraBytes person, int64_t out_len_i) {
+    if (out_len_i < 1 || out_len_i > 64 || key.len > 64u || person.len > 16u) {
+        fprintf(stderr, "error[E0401]: argumen 'crypto.blake2b' tidak valid (digest_size 1..=64, key <= 64, person <= 16)\n");
+        exit(1);
+    }
+    size_t out_len = (size_t)out_len_i;
+    const uint8_t *dptr = (data.len > 0u && data.buf && data.buf->data) ? (data.buf->data + data.off) : (const uint8_t *)"";
+    const uint8_t *kptr = (key.len > 0u && key.buf && key.buf->data) ? (key.buf->data + key.off) : (const uint8_t *)"";
+    uint8_t p16[16];
+    memset(p16, 0, sizeof(p16));
+    if (person.len > 0u && person.buf && person.buf->data) memcpy(p16, person.buf->data + person.off, person.len);
+    uint64_t h[8];
+    for (size_t i = 0u; i < 8u; i++) h[i] = MORA_BLAKE2B_IV[i];
+    h[0] ^= 0x01010000ULL ^ ((uint64_t)key.len << 8) ^ (uint64_t)out_len;
+    h[6] ^= mora_load_le64_bytes(p16);
+    h[7] ^= mora_load_le64_bytes(p16 + 8);
+    size_t mlen = (key.len > 0u ? 128u : 0u) + data.len;
+    uint8_t *msg = (uint8_t *)calloc(mlen > 0u ? mlen : 1u, 1u);
+    if (!msg) { fprintf(stderr, "mora native OOM (blake2b)\n"); exit(1); }
+    if (key.len > 0u) memcpy(msg, kptr, key.len);
+    if (data.len > 0u) memcpy(msg + (key.len > 0u ? 128u : 0u), dptr, data.len);
+    uint8_t out[64];
+    mora_blake2b_run(msg, mlen, h, out, out_len);
+    free(msg);
+    return mora_bytes_from_raw(out, out_len);
 }
 
 static void mora_argon2_h_prime(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len) {
