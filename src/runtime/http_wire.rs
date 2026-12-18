@@ -206,6 +206,17 @@ pub fn validate_http_header_pair(name: &str, value: &str) -> Result<(String, Str
     Ok((name.to_string(), value.to_string()))
 }
 
+/// Joins a repeated header value. Set-Cookie cannot be comma-joined (Expires
+/// contains a comma), so repeats are newline-separated; the server side splits them back.
+pub fn fold_header_value(name: &str, existing: &mut String, val: &str) {
+    if name.eq_ignore_ascii_case("set-cookie") {
+        existing.push('\n');
+    } else if !existing.is_empty() && !val.is_empty() {
+        existing.push_str(", ");
+    }
+    existing.push_str(val);
+}
+
 pub(super) fn is_sensitive_header(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
@@ -348,13 +359,8 @@ pub(super) fn parse_http1_head(
             let val_trim = val.trim();
             let lower = key.to_ascii_lowercase();
             headers
-                .entry(lower)
-                .and_modify(|existing: &mut String| {
-                    if !existing.is_empty() && !val_trim.is_empty() {
-                        existing.push_str(", ");
-                    }
-                    existing.push_str(val_trim);
-                })
+                .entry(lower.clone())
+                .and_modify(|existing: &mut String| fold_header_value(&lower, existing, val_trim))
                 .or_insert_with(|| val_trim.to_string());
 
             if key.eq_ignore_ascii_case("content-encoding") {
@@ -697,8 +703,10 @@ pub async fn write_http_response_with_keep_alive(
         ) {
             continue;
         }
-        if let Ok((vk, vv)) = validate_http_header_pair(k, v) {
-            let _ = write!(&mut wire, "{}: {}\r\n", vk, vv);
+        for line in v.split('\n').filter(|l| !l.is_empty()) {
+            if let Ok((vk, vv)) = validate_http_header_pair(k, line) {
+                let _ = write!(&mut wire, "{}: {}\r\n", vk, vv);
+            }
         }
     }
     if keep_alive {

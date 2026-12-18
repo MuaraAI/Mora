@@ -329,12 +329,9 @@ pub(super) fn call_namespace_sync(
                 for (k, v) in hdrs {
                     let lower = k.to_ascii_lowercase();
                     headers
-                        .entry(lower)
+                        .entry(lower.clone())
                         .and_modify(|existing: &mut String| {
-                            if !existing.is_empty() && !v.is_empty() {
-                                existing.push_str(", ");
-                            }
-                            existing.push_str(&v);
+                            crate::runtime::fold_header_value(&lower, existing, &v)
                         })
                         .or_insert(v);
                 }
@@ -4432,8 +4429,14 @@ fn parse_http_headers_arg(
             )
             .with_span(span));
         };
-        let validated =
-            crate::runtime::validate_http_header_pair(ks, vs.as_str()).map_err(|e| e.with_span(span))?;
+        let validated = if ctx_name == "http.response" && vs.contains('\n') {
+            for line in vs.split('\n').filter(|l| !l.is_empty()) {
+                crate::runtime::validate_http_header_pair(ks, line).map_err(|e| e.with_span(span))?;
+            }
+            (ks.to_string(), vs.to_string())
+        } else {
+            crate::runtime::validate_http_header_pair(ks, vs.as_str()).map_err(|e| e.with_span(span))?
+        };
         out.push(validated);
     }
     Ok(out)

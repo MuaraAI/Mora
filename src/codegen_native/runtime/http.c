@@ -69,6 +69,24 @@ static const char *mora_http_header_get(MoraArena *a, MoraMap headers, const cha
     return "";
 }
 
+/* Stores a response header; repeats join with ", " (Set-Cookie: newline, as in the interpreter). */
+static void mora_http_resp_header_put(MoraArena *a, MoraMap *m, const char *k, const char *v) {
+    bool found = false;
+    const char *old = mora_http_header_get(a, *m, k, &found);
+    if (found) {
+        bool nl = strcmp(k, "set-cookie") == 0;
+        size_t lo = strlen(old), lv = strlen(v);
+        const char *sep = nl ? "\n" : ((lo && lv) ? ", " : "");
+        size_t ls = strlen(sep);
+        char *joined = (char *)mora_arena_alloc(a, lo + ls + lv + 1u);
+        memcpy(joined, old, lo);
+        memcpy(joined + lo, sep, ls);
+        memcpy(joined + lo + ls, v, lv + 1u);
+        v = joined;
+    }
+    mora_map_set_raw(m, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &k, &v, NULL);
+}
+
 static MoraHttpResponse mora_http_make_response(
     int64_t status,
     const char *content_type,
@@ -784,10 +802,17 @@ static int mora_http_try_dispatch_client_impl(
                 mora_ascii_ieq(k, "content-type")) {
                 continue;
             }
-            mora_sb_push_str(&sb, k);
-            mora_sb_push_str(&sb, ": ");
-            mora_sb_push_str(&sb, v);
-            mora_sb_push_str(&sb, "\r\n");
+            for (const char *line = v; *line;) {
+                const char *nl = strchr(line, '\n');
+                size_t ll = nl ? (size_t)(nl - line) : strlen(line);
+                if (ll > 0u) {
+                    mora_sb_push_str(&sb, k);
+                    mora_sb_push_str(&sb, ": ");
+                    mora_sb_push_bytes(&sb, line, ll);
+                    mora_sb_push_str(&sb, "\r\n");
+                }
+                line = nl ? nl + 1 : line + ll;
+            }
         }
     }
     mora_sb_push_str(&sb, "\r\n");
@@ -1647,15 +1672,7 @@ static MoraHttpResponse mora_http_client_exchange_io(
                 const char *k = mora_http_arena_lower_trim(a, cur, (size_t)(colon - cur));
                 const char *v = mora_http_arena_trim(a, colon + 1, trim_llen - (size_t)(colon + 1 - cur));
                 if (*k) {
-                    mora_map_set_raw(
-                        &resp_headers,
-                        MORA_KEY_STR,
-                        sizeof(const char *),
-                        sizeof(const char *),
-                        &k,
-                        &v,
-                        NULL
-                    );
+                    mora_http_resp_header_put(a, &resp_headers, k, v);
                     if (strcmp(k, "content-type") == 0) ct_val = v;
                     else if (strcmp(k, "location") == 0) *out_location = v;
                     else if (strcmp(k, "transfer-encoding") == 0 && strstr(v, "chunked") != NULL) {
@@ -1876,7 +1893,7 @@ static MoraHttpResponse mora_http_client_winhttp(
                                 const char *k = mora_http_arena_lower_trim(a, cur, (size_t)(colon - cur));
                                 const char *v = mora_http_arena_trim(a, colon + 1, llen - (size_t)(colon + 1 - cur));
                                 if (*k) {
-                                    mora_map_set_raw(&resp_headers, MORA_KEY_STR, sizeof(const char *), sizeof(const char *), &k, &v, NULL);
+                                    mora_http_resp_header_put(a, &resp_headers, k, v);
                                     if (strcmp(k, "content-type") == 0) ct_val = v;
                                     else if (strcmp(k, "location") == 0) *out_location = v;
                                 }

@@ -127,7 +127,7 @@ for t in tasks {
   - `http.text(status: i64, body: str) -> Response`
   - `http.json(status: i64, val: SchemaOrPrimitive) -> Response`
   - `http.response(status: i64, content_type: str, body: str, [headers: map[str, str]]) -> Response`
-  - Field & lookup: `.status: i64`, `.body: str`, `.content_type: str`, `.headers: map[str, str]`, `.header(name: str) -> str` (*case-insensitive*)
+  - Field & lookup: `.status: i64`, `.body: str`, `.content_type: str`, `.headers: map[str, str]`, `.header(name: str) -> str` (*case-insensitive*), `.header_all(name: str) -> list[str]` (header berulang; `Set-Cookie` berulang dipisah newline, tidak digabung koma). Nilai header `http.response` yang berisi `\n` dikirim sebagai satu baris header per entri
 
 ### Client HTTP & SSE Generik (`http.*`)
 

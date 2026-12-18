@@ -13,7 +13,7 @@ use crate::hybrid::HybridNativeArtifact;
 
 pub use client::RuntimeClient;
 pub use http_wire::{
-    format_cookie_header, http_status_reason, multipart_encode, multipart_parse, parse_cookies,
+    fold_header_value, format_cookie_header, http_status_reason, multipart_encode, multipart_parse, parse_cookies,
     read_http_request, read_http_request_buffered, validate_http_header_pair, validate_http_method,
     write_http_response, write_http_response_with_keep_alive,
 };

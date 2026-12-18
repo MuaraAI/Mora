@@ -15,7 +15,7 @@ use crate::value::Value;
 use super::calls::{
     apply_bytes_append_method, apply_bytes_clear_method, apply_push_method, apply_remove_method,
     eval_builtin_sync, eval_bytes_concat_method, eval_bytes_get_method, eval_bytes_slice_method,
-    eval_get_method, eval_has_method, eval_header_method, eval_try_send_method,
+    eval_get_method, eval_has_method, eval_header_all_method, eval_header_method, eval_try_send_method,
     eval_unwrap_or_method, eval_zero_arg_value_method, expr_is_lvalue, is_sync_builtin,
 };
 use super::eval::{
@@ -247,6 +247,7 @@ fn is_sync_receiver_method(field: &str) -> bool {
             | "keys"
             | "values"
             | "header"
+            | "header_all"
             | "is_some"
             | "is_none"
             | "is_ok"
@@ -1176,6 +1177,10 @@ fn eval_call_sync(
             "header" => {
                 let hname = eval_expr_sync(shared, &args[0], env)?;
                 eval_header_method(obj_val, hname, span)
+            }
+            "header_all" => {
+                let hname = eval_expr_sync(shared, &args[0], env)?;
+                eval_header_all_method(obj_val, hname, span)
             }
             "unwrap_or" => {
                 let default_val = eval_expr_sync(shared, &args[0], env)?;

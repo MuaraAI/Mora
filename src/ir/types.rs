@@ -1789,6 +1789,7 @@ pub enum IrInstr {
         dst: Reg,
         src: Reg,
         is_response: bool,
+        all: bool,
         name: Reg,
         region: ArenaRegion,
     },

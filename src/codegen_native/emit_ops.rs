@@ -1835,12 +1835,20 @@ pub(super) fn emit_stdlib_and_server_op(
                     );
                 }
             },
-            IrInstr::HttpHeaderGet { dst, src, name, .. } => {
-                let _ = writeln!(
-                    out,
-                    "    {{ bool _hf = false; r{} = mora_http_header_get(&g_mora_sys_arena, r{}.f_headers, r{}, &_hf); (void)_hf; }}",
-                    dst.0, src.0, name.0
-                );
+            IrInstr::HttpHeaderGet { dst, src, name, all, .. } => {
+                if *all {
+                    let _ = writeln!(
+                        out,
+                        "    {{ bool _hf = false; const char *_hv = mora_http_header_get(&g_mora_sys_arena, r{}.f_headers, r{}, &_hf); r{} = _hf ? mora_str_split(&g_mora_sys_arena, _hv, \"\\n\") : mora_list_new(sizeof(const char *), 0); }}",
+                        src.0, name.0, dst.0
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "    {{ bool _hf = false; r{} = mora_http_header_get(&g_mora_sys_arena, r{}.f_headers, r{}, &_hf); (void)_hf; }}",
+                        dst.0, src.0, name.0
+                    );
+                }
             }
             IrInstr::HttpMakeResponse {
                 dst,

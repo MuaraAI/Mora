@@ -127,7 +127,7 @@ for t in tasks {
   - `http.text(status: i64, body: str) -> Response`
   - `http.json(status: i64, val: SchemaOrPrimitive) -> Response`
   - `http.response(status: i64, content_type: str, body: str, [headers: map[str, str]]) -> Response`
-  - Fields & lookup: `.status: i64`, `.body: str`, `.content_type: str`, `.headers: map[str, str]`, `.header(name: str) -> str` (case-insensitive)
+  - Fields & lookup: `.status: i64`, `.body: str`, `.content_type: str`, `.headers: map[str, str]`, `.header(name: str) -> str` (case-insensitive), `.header_all(name: str) -> list[str]` (repeats of one header; `Set-Cookie` repeats are newline-separated, never comma-joined). A `http.response` header value containing `\n` is sent as one header line per entry
 
 ### HTTP Client & Generic SSE (`http.*`)
 
