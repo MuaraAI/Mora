@@ -382,10 +382,15 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::TensorTopk { dst, .. } => {
                 types[dst.0] = IrType::List(Box::new(IrType::I64));
             }
-            IrInstr::JsonStringify { dst, .. }
-            | IrInstr::McpDispatchJsonrpc { dst, .. }
-            | IrInstr::HttpHeaderGet { dst, .. } => {
+            IrInstr::JsonStringify { dst, .. } | IrInstr::McpDispatchJsonrpc { dst, .. } => {
                 types[dst.0] = IrType::Str;
+            }
+            IrInstr::HttpHeaderGet { dst, all, .. } => {
+                types[dst.0] = if *all {
+                    IrType::List(Box::new(IrType::Str))
+                } else {
+                    IrType::Str
+                };
             }
             IrInstr::TensorIndex { dst, .. } => {
                 types[dst.0] = IrType::F32;

@@ -6475,3 +6475,96 @@ fn native_tcp_connect_timeout_matches_interpreter() {
     assert_eq!(String::from_utf8_lossy(&interp.stdout).trim(), want);
     assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), want);
 }
+
+#[test]
+fn http_multi_set_cookie_roundtrip_matches_interpreter() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let tmp = TempDirGuard::new("mora_multi_set_cookie");
+    let src_path = tmp.file("sc.mr");
+    let bin_path = exe_file(&tmp, "sc_bin");
+
+    // Client side: the server sends two Set-Cookie lines, one with a comma in Expires.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut s, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let resp = "HTTP/1.1 200 OK\r\nSet-Cookie: a=1; Expires=Wed, 01 Jan 2031 00:00:00 GMT\r\nSet-Cookie: b=2; Path=/\r\nX-Dup: x\r\nX-Dup: y\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let src = format!(
+        r#"fn main() {{
+    let r = http.request_ex("GET", "http://127.0.0.1:{port}/", {{"X-T": "1"}}, "", {{"timeout_ms": "5000"}})
+    let sc = r.header_all("Set-Cookie")
+    let none = r.header_all("x-missing")
+    print(str(sc.len()) + "|" + sc[0] + "|" + sc[1] + "|" + str(none.len()) + "|" + r.header("x-dup"))
+}}
+"#
+    );
+    fs::write(&src_path, src).unwrap();
+    let want = "2|a=1; Expires=Wed, 01 Jan 2031 00:00:00 GMT|b=2; Path=/|0|x, y";
+    let interp = Command::new(mora_bin()).arg("run").arg(&src_path).output().unwrap();
+    assert!(interp.status.success(), "{}", String::from_utf8_lossy(&interp.stderr));
+    assert_eq!(String::from_utf8_lossy(&interp.stdout).trim(), want);
+    let build = Command::new(mora_bin())
+        .env("MORA_NATIVE_COMPILER", "rust")
+        .args(["build", "--native"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let native = Command::new(&bin_path).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), want);
+    server.join().unwrap();
+
+    // Server side: a newline-joined header value becomes one wire line per entry.
+    let srv_src = tmp.file("srv.mr");
+    let srv_bin = exe_file(&tmp, "srv_bin");
+    let sport = free_port();
+    fs::write(
+        &srv_src,
+        format!(
+            r#"fn handle(req: Request) -> Response {{
+    var h: map[str, str] = {{ "Set-Cookie": "a=1; Path=/\nb=2; Path=/" }}
+    return http.response(200, "text/plain", "hi", h)
+}}
+fn main() {{
+    http.serve("127.0.0.1:{sport}", handle, 1)
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let b = Command::new(mora_bin())
+        .env("MORA_NATIVE_COMPILER", "rust")
+        .args(["build", "--native"])
+        .arg(&srv_src)
+        .arg("-o")
+        .arg(&srv_bin)
+        .output()
+        .unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    struct Kill(std::process::Child);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _srv = Kill(Command::new(&srv_bin).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    wait_for_port(sport);
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", sport)).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+    let mut raw = String::new();
+    let _ = c.read_to_string(&mut raw);
+    let lines: Vec<&str> = raw.lines().filter(|l| l.starts_with("Set-Cookie:")).collect();
+    assert_eq!(lines, vec!["Set-Cookie: a=1; Path=/", "Set-Cookie: b=2; Path=/"], "{raw}");
+}

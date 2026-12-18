@@ -2062,6 +2062,14 @@ fn main() {
     }
 
     #[test]
+    fn header_all_returns_list_of_str() {
+        let ok = "fn f(r: Response) -> list[str] { return r.header_all(\"set-cookie\") }\nfn main() {}\n";
+        assert!(check_code(ok).is_ok(), "{:?}", check_code(ok));
+        let bad = "fn f(r: Response) -> str { return r.header_all(\"x\") }\nfn main() {}\n";
+        assert_eq!(check_code(bad).unwrap_err()[0].code, codes::E0306_TYPE_MISMATCH);
+    }
+
+    #[test]
     fn ws_client_server_and_select_typecheck() {
         let src = r#"
 fn main() {

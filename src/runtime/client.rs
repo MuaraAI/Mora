@@ -226,13 +226,8 @@ impl RuntimeClient {
                 let lower = k.as_str().to_ascii_lowercase();
                 let val_str = String::from_utf8_lossy(v.as_bytes()).into_owned();
                 resp_headers
-                    .entry(lower)
-                    .and_modify(|existing: &mut String| {
-                        if !existing.is_empty() && !val_str.is_empty() {
-                            existing.push_str(", ");
-                        }
-                        existing.push_str(&val_str);
-                    })
+                    .entry(lower.clone())
+                    .and_modify(|existing: &mut String| fold_header_value(&lower, existing, &val_str))
                     .or_insert(val_str);
             }
             let content_type = resp_headers.get("content-type").cloned().unwrap_or_default();

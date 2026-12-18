@@ -864,6 +864,10 @@ pub(super) async fn eval_call(
                 let hname = eval_expr(shared, &args[0], env).await?;
                 return eval_header_method(obj_val, hname, span);
             }
+            "header_all" => {
+                let hname = eval_expr(shared, &args[0], env).await?;
+                return eval_header_all_method(obj_val, hname, span);
+            }
             "unwrap_or" => {
                 let default_val = eval_expr(shared, &args[0], env).await?;
                 return eval_unwrap_or_method(obj_val, default_val, span);
@@ -1862,6 +1866,32 @@ pub(super) fn eval_header_method(
         )
         .with_span(span)),
     }
+}
+
+pub(super) fn eval_header_all_method(
+    obj_val: Value,
+    hname: Value,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Str(name) = hname else {
+        return Err(RuntimeError::new("runtime", "nama header harus str").with_span(span));
+    };
+    let key = name.to_ascii_lowercase();
+    let raw = match &obj_val {
+        Value::Request(req) => req.headers.get(&key),
+        Value::Response(resp) => resp.headers.get(&key),
+        _ => {
+            return Err(RuntimeError::new(
+                "runtime",
+                "method '.header_all()' hanya untuk Request atau Response",
+            )
+            .with_span(span))
+        }
+    };
+    let items = raw
+        .map(|v| v.split('\n').map(|s| Value::Str(Rc::new(s.to_string()))).collect())
+        .unwrap_or_default();
+    Ok(Value::List(Rc::new(items)))
 }
 
 pub(super) fn eval_unwrap_or_method(

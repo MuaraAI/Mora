@@ -2198,6 +2198,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     | "ok"
                     | "err"
                     | "header"
+                    | "header_all"
                     | "send"
                     | "try_send"
                     | "recv"
@@ -3078,7 +3079,11 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                         });
                         return (dst, out_sem);
                     }
-                    ("header", ref hdr_ty @ (Type::Request | Type::Response)) => {
+                    (
+                        "header" | "header_all",
+                        ref hdr_ty @ (Type::Request | Type::Response),
+                    ) => {
+                        let all = field == "header_all";
                         let is_response = matches!(hdr_ty, Type::Response);
                         let (name_r, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
                         let dst = self.alloc_reg();
@@ -3086,10 +3091,14 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             dst,
                             src: obj_reg,
                             is_response,
+                            all,
                             name: name_r,
                             region: ArenaRegion::Frame,
                         });
-                        return (dst, Type::Str);
+                        return (
+                            dst,
+                            if all { Type::List(Box::new(Type::Str)) } else { Type::Str },
+                        );
                     }
                     ("get", Type::Map(k_sem, v_sem)) => {
                         let (key_r, _) = self.lower_expr_expected(&args[0], Some(&k_sem));

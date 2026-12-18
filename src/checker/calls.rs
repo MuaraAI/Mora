@@ -312,7 +312,7 @@ impl<'a> Checker<'a> {
                     }
                     return Some(Type::List(v));
                 }
-                (Type::Request | Type::Response, "header") => {
+                (Type::Request | Type::Response, "header" | "header_all") => {
                     if args.len() != 1 {
                         self.error(
                             codes::E0311_INVALID_CALL,
@@ -331,6 +331,9 @@ impl<'a> Checker<'a> {
                                 None,
                             );
                         }
+                    }
+                    if field == "header_all" {
+                        return Some(Type::List(Box::new(Type::Str)));
                     }
                     return Some(Type::Str);
                 }
