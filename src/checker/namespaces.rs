@@ -3104,6 +3104,22 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[3], &Type::I64, "length 'crypto.hkdf_sha256'", ctx);
                 Some(Type::Bytes)
             }
+            ("crypto", "blake2b") => {
+                if args.len() != 4 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.blake2b' membutuhkan 4 argumen (data: Bytes, key: Bytes, person: Bytes, digest_size: i64), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "data 'crypto.blake2b'", ctx);
+                self.expect_arg_type(&args[1], &Type::Bytes, "key 'crypto.blake2b'", ctx);
+                self.expect_arg_type(&args[2], &Type::Bytes, "person 'crypto.blake2b'", ctx);
+                self.expect_arg_type(&args[3], &Type::I64, "digest_size 'crypto.blake2b'", ctx);
+                Some(Type::Bytes)
+            }
             ("crypto", "pbkdf2_sha256") => {
                 if args.len() != 4 {
                     self.error(

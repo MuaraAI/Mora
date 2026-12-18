@@ -278,9 +278,7 @@ fn blake2b_compress(h: &mut [u64; 8], block: &[u8; 128], t: u128, last: bool) {
     }
 }
 
-pub fn blake2b(data: &[u8], out_len: usize) -> Vec<u8> {
-    let mut h = BLAKE2B_IV;
-    h[0] ^= 0x0101_0000 ^ (out_len as u64);
+fn blake2b_run(data: &[u8], mut h: [u64; 8], out_len: usize) -> Vec<u8> {
     let mut offset = 0usize;
     let mut t: u128 = 0;
     while data.len().saturating_sub(offset) > 128 {
@@ -304,6 +302,39 @@ pub fn blake2b(data: &[u8], out_len: usize) -> Vec<u8> {
     }
     out.truncate(out_len);
     out
+}
+
+pub fn blake2b(data: &[u8], out_len: usize) -> Vec<u8> {
+    let mut h = BLAKE2B_IV;
+    h[0] ^= 0x0101_0000 ^ (out_len as u64);
+    blake2b_run(data, h, out_len)
+}
+
+/// BLAKE2b with optional key (<= 64 bytes) and personalization (<= 16 bytes, zero padded),
+/// matching Python `hashlib.blake2b(data, digest_size=, key=, person=)`.
+pub fn blake2b_keyed(data: &[u8], key: &[u8], person: &[u8], out_len: usize) -> Result<Vec<u8>, String> {
+    if !(1..=64).contains(&out_len) {
+        return Err(format!("digest_size 'crypto.blake2b' harus 1..=64, ditemukan {}", out_len));
+    }
+    if key.len() > 64 {
+        return Err(format!("key 'crypto.blake2b' maksimal 64 byte, ditemukan {}", key.len()));
+    }
+    if person.len() > 16 {
+        return Err(format!("person 'crypto.blake2b' maksimal 16 byte, ditemukan {}", person.len()));
+    }
+    let mut h = BLAKE2B_IV;
+    h[0] ^= 0x0101_0000 ^ ((key.len() as u64) << 8) ^ (out_len as u64);
+    let mut p = [0u8; 16];
+    p[..person.len()].copy_from_slice(person);
+    h[6] ^= u64::from_le_bytes(p[..8].try_into().unwrap());
+    h[7] ^= u64::from_le_bytes(p[8..].try_into().unwrap());
+    if key.is_empty() {
+        return Ok(blake2b_run(data, h, out_len));
+    }
+    let mut msg = vec![0u8; 128];
+    msg[..key.len()].copy_from_slice(key);
+    msg.extend_from_slice(data);
+    Ok(blake2b_run(&msg, h, out_len))
 }
 
 fn argon2_h_prime(input: &[u8], out_len: usize) -> Vec<u8> {

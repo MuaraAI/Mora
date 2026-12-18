@@ -2062,6 +2062,14 @@ fn main() {
     }
 
     #[test]
+    fn crypto_blake2b_typechecks_as_bytes() {
+        let ok = "fn f(b: Bytes) -> Bytes { return crypto.blake2b(b, b, b, 32) }\nfn main() {}\n";
+        assert!(check_code(ok).is_ok(), "{:?}", check_code(ok));
+        let bad = "fn f(b: Bytes) -> Bytes { return crypto.blake2b(b, b, 32) }\nfn main() {}\n";
+        assert_eq!(check_code(bad).unwrap_err()[0].code, codes::E0311_INVALID_CALL);
+    }
+
+    #[test]
     fn db_try_exec_typechecks_as_result() {
         let ok = "fn f() -> Result[i64, str] { return db.try_exec_params(\"a.db\", \"x\", [\"1\"]) }\nfn main() {}\n";
         assert!(check_code(ok).is_ok(), "{:?}", check_code(ok));
