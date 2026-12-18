@@ -193,6 +193,7 @@ impl<'a> Lowerer<'a> {
             | Type::F64
             | Type::Bool
             | Type::Str
+            | Type::Bytes
             | Type::Ptr
             | Type::Tensor(_)
             | Type::UncheckedTensor { .. }

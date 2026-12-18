@@ -6382,3 +6382,50 @@ int main(void) {
     let rss: i64 = stdout.trim().parse().expect("rss");
     assert!(rss < 80_000, "rss {rss} kB");
 }
+
+#[test]
+fn native_schema_with_bytes_field_works_inside_result() {
+    let dir = TempDirGuard::new("native_schema_bytes");
+    let source = dir.file("schema_bytes.mr");
+    let executable = exe_file(&dir, "schema_bytes");
+    fs::write(
+        &source,
+        r#"schema Frame {
+    n: i64
+    rest: Bytes
+}
+
+fn make(n: i64) -> Result[Frame, str] {
+    if n < 0 {
+        return Err("negative")
+    }
+    return Ok(Frame { n: n, rest: bytes.from_str("tail") })
+}
+
+fn main() {
+    let a = match make(7) {
+        Ok(f) => str(f.n) + ":" + f.rest.to_str(),
+        Err(e) => e,
+    }
+    let b = match make(-1) {
+        Ok(_) => "ok",
+        Err(e) => e,
+    }
+    print(a + " " + b)
+}
+"#,
+    )
+    .unwrap();
+    let build = Command::new(mora_bin())
+        .env("MORA_NATIVE_COMPILER", "rust")
+        .arg("build")
+        .arg(&source)
+        .args(["--native", "-o"])
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let run = Command::new(&executable).output().unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "7:tail negative");
+}
