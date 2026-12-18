@@ -66,6 +66,8 @@ typedef struct MoraReqScope {
     MoraMapBuf *maps;
     MoraBytesBuf *bytes;
     struct MoraReqScope *next_deferred;
+    bool exported;
+    long refs; /* export scopes only: the export itself plus its live threads */
 } MoraReqScope;
 
 static _Thread_local MoraReqScope *g_mora_req_scope = NULL;
@@ -154,6 +156,44 @@ static void mora_req_scope_free(MoraReqScope *scope) {
     free(scope->arena.slabs);
     free(scope);
 }
+
+/* Android callbacks are C exports that never exit the process, so without a
+   scope every frame and event leaks. Other targets keep the old lifetime:
+   a C host may hold pointers Mora passed to it. */
+#if defined(__ANDROID__) && !defined(MORA_SCOPED_EXPORTS)
+#define MORA_SCOPED_EXPORTS 1
+#endif
+
+#ifdef MORA_SCOPED_EXPORTS
+static void mora_export_scope_release(MoraReqScope *scope) {
+    if (scope && __atomic_sub_fetch(&scope->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        mora_req_scope_free(scope);
+    }
+}
+
+/* A spawned thread shares the export's scope, so it must keep it alive.
+   ponytail: a thread that never ends keeps its own export's scope. */
+static MoraReqScope *mora_export_scope_retain(void) {
+    MoraReqScope *scope = g_mora_req_scope;
+    if (!scope || !scope->exported) return NULL;
+    __atomic_add_fetch(&scope->refs, 1, __ATOMIC_RELAXED);
+    return scope;
+}
+
+static MoraReqScope *mora_export_scope_begin(void) {
+    if (g_mora_req_scope) return NULL;
+    g_mora_req_scope = mora_req_scope_new();
+    g_mora_req_scope->exported = true;
+    g_mora_req_scope->refs = 1;
+    return g_mora_req_scope;
+}
+
+static void mora_export_scope_end(MoraReqScope *scope) {
+    if (!scope) return;
+    g_mora_req_scope = NULL;
+    mora_export_scope_release(scope);
+}
+#endif
 
 static void mora_sys_free(void) {
     MoraListBuf *cur = g_mora_all_lists;

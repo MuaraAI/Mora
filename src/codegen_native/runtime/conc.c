@@ -22,6 +22,9 @@ typedef struct MoraTask {
     pthread_t thread;
 #endif
     struct MoraTask *alloc_next;
+#ifdef MORA_SCOPED_EXPORTS
+    MoraReqScope *scope;
+#endif
 } MoraTask;
 
 typedef struct MoraMutex {
@@ -118,14 +121,28 @@ static void mora_conc_timespec_after_ms(struct timespec *out, int64_t ms) {
 #if defined(_WIN32)
 static unsigned __stdcall mora_win_task_trampoline(void *arg) {
     MoraTask *t = (MoraTask *)arg;
+#ifdef MORA_SCOPED_EXPORTS
+    g_mora_req_scope = t->scope;
+#endif
     t->entry(t);
+#ifdef MORA_SCOPED_EXPORTS
+    g_mora_req_scope = NULL;
+    mora_export_scope_release(t->scope);
+#endif
     mora_spawn_active_dec();
     return 0u;
 }
 #else
 static void *mora_posix_task_trampoline(void *arg) {
     MoraTask *t = (MoraTask *)arg;
+#ifdef MORA_SCOPED_EXPORTS
+    g_mora_req_scope = t->scope;
+#endif
     t->entry(t);
+#ifdef MORA_SCOPED_EXPORTS
+    g_mora_req_scope = NULL;
+    mora_export_scope_release(t->scope);
+#endif
     mora_spawn_active_dec();
     return NULL;
 }
@@ -135,6 +152,9 @@ static void mora_task_start(MoraTask *t, void (*entry)(MoraTask *)) {
     t->entry = entry;
     t->started = true;
     t->joined = false;
+#ifdef MORA_SCOPED_EXPORTS
+    t->scope = mora_export_scope_retain();
+#endif
 #if defined(_WIN32)
     InitializeCriticalSection(&t->join_cs);
 #else

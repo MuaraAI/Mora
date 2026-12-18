@@ -665,11 +665,18 @@ MORA_EXPORT void mora_free_str(char *s) {
             }
             match &func.ret_ty {
                 IrType::Void => {
+                    // Only void exports: other results could point into the scope.
+                    if uses_sys {
+                        out.push_str("#ifdef MORA_SCOPED_EXPORTS\n    MoraReqScope *scope = mora_export_scope_begin();\n#endif\n");
+                    }
                     let _ = writeln!(out, "    mora_fn_{}({});", func.name, call_args.join(", "));
                     if uses_autograd {
                         let _ = writeln!(out, "    mora_ag_free();");
                     }
                     let _ = writeln!(out, "    mora_pool_free(&pool);");
+                    if uses_sys {
+                        out.push_str("#ifdef MORA_SCOPED_EXPORTS\n    mora_export_scope_end(scope);\n#endif\n");
+                    }
                 }
                 IrType::Tensor { .. } => {
                     if uses_autograd {

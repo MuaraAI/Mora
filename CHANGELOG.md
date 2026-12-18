@@ -9,6 +9,7 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 ## [Unreleased]
 
 ### Fixed
+- Android builds no longer grow with every frame, event and spawned worker: a void C export now runs in an allocation scope shared with the threads it spawns, freed when the export and those threads have finished. C host code must copy strings it keeps. Other targets keep the previous lifetime. Applies to the Rust native backend.
 - Native `http.serve` with `workers > 1` accepts one connection per wakeup, so a burst of connections spreads across the worker loops instead of one loop taking several. The parallel-workers regression test had been failing about 3 runs in 8.
 - `mora build --wasm` now fails and removes the output when a `.wasm` target is not a Wasm module (for example `MORA_WASM_CC=cc` writing an ELF with exit 0).
 - `packages/game/mora.toml` no longer sets the unknown `edition` field, so `mora pkg check` accepts it.

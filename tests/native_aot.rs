@@ -6283,3 +6283,102 @@ fn main() {{
         assert!(Instant::now() < deadline, "stream stopped delivering after churn");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn scoped_void_exports_release_memory_and_keep_spawn_arguments_alive() {
+    let dir = TempDirGuard::new("scoped_exports");
+    let lib_mr = dir.file("lib.mr");
+    let lib_c = dir.file("lib.c");
+    let host_c = dir.file("host.c");
+    let host_bin = exe_file(&dir, "host");
+    fs::write(
+        &lib_mr,
+        r#"
+fn build(n: i64) -> list[str] {
+    var xs: list[str] = []
+    var i = 0
+    while i < n {
+        xs.push("0123456789012345678901234567890123456789012345678901234567890123" + str(i))
+        i = i + 1
+    }
+    return xs
+}
+
+fn check(text: str) -> i64 {
+    time.sleep_ms(1)
+    if !str.contains(text, "tail-199") {
+        print("BAD " + text)
+    }
+    return len(build(10000))
+}
+
+fn linger(n: i64) -> i64 {
+    time.sleep_ms(30000)
+    return n
+}
+
+fn tick(n: i64) {
+    if n == 0 {
+        let _server = spawn linger(n)
+    }
+    let _frame = build(10000)
+    let _worker = spawn check("x" + str(n) + " tail-199")
+}
+"#,
+    )
+    .unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .args(["build", "--shared", "--emit-c", "-o"])
+        .arg(&lib_c)
+        .arg(&lib_mr)
+        .output()
+        .expect("emit shared C");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    fs::write(
+        &host_c,
+        r#"
+#include "lib.c"
+static long rss_kb(void) {
+    long pages = 0, resident = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f || fscanf(f, "%ld %ld", &pages, &resident) != 2) exit(2);
+    fclose(f);
+    return resident * (sysconf(_SC_PAGESIZE) / 1024);
+}
+int main(void) {
+    for (int i = 0; i < 200; i++) { mora_tick(i); usleep(20000); }
+    usleep(200000);
+    mora_tick(1);
+    printf("%ld\n", rss_kb());
+    fflush(stdout);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let cc = std::env::var("MORA_CC").unwrap_or_else(|_| "cc".to_string());
+    let linked = Command::new(cc)
+        .args(["-O1", "-DMORA_SCOPED_EXPORTS"])
+        .arg(&host_c)
+        .args(["-lm", "-lpthread", "-o"])
+        .arg(&host_bin)
+        .output()
+        .expect("compile host");
+    assert!(
+        linked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    let run = Command::new(&host_bin).output().expect("run host");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success() && !stdout.contains("BAD"), "{stdout}");
+    // The lingering thread must only keep its own tick; leaking the rest is hundreds of MB.
+    println!("rss after 200 ticks: {stdout}");
+    let rss: i64 = stdout.trim().parse().expect("rss");
+    assert!(rss < 80_000, "rss {rss} kB");
+}

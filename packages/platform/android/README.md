@@ -205,3 +205,12 @@ runs its on-device LLM this way: the event loop kept 16 ms frames while a
 stopped it too. A call already in flight, such as `llm_load` (about 40 ms on the
 RMX2195), cannot be interrupted.
 
+## Memory lifetime
+
+On Android, everything a callback allocates (`android_command`, `android_input`,
+`android_text`, `android_start`) is freed when it returns. Threads it spawned
+share that allocation scope and keep it alive until they finish, so a worker that
+never ends keeps its own scope, and whatever it allocates, for the life of the
+process. C host code must copy any string or byte buffer it wants after the call
+returns. This applies to the Rust native backend; other targets do not scope
+allocations.
