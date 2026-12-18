@@ -1,0 +1,97 @@
+import "../src/fernet.mr"
+
+// Official Fernet spec vector: key, token, IV 00..0f, plaintext "hello", timestamp 499162800.
+fn spec_key() -> str {
+    return "cw_0x689RpI-jtRR7oE8h_eQsKImvJapLeSbXpwF4e4="
+}
+
+fn spec_token() -> str {
+    return "gAAAAAAdwJ6wAAECAwQFBgcICQoLDA0ODy021cpGVWKZ_eEwCGM4BLLF_5CV9dOPmrhuVUPgJobwOz7JcbmrR64jVmpU4IwqDA=="
+}
+
+fn spec_iv() -> Bytes {
+    return bytes.from_hex("000102030405060708090a0b0c0d0e0f")
+}
+
+fn other_key() -> str {
+    return fernet_pad(bytes.from_hex("0101010101010101010101010101010101010101010101010101010101010101").to_base64url())
+}
+
+fn tok(r: Result[str, str]) -> str {
+    return match r {
+        Ok(t) => t,
+        Err(e) => "ERR:" + e,
+    }
+}
+
+fn txt(r: Result[Bytes, str]) -> str {
+    return match r {
+        Ok(b) => b.to_str(),
+        Err(e) => "ERR:" + e,
+    }
+}
+
+test "encrypting the spec inputs gives the spec token" {
+    assert_eq(tok(fernet_encrypt_at(spec_key(), bytes.from_str("hello"), spec_iv(), 499162800)), spec_token())
+}
+
+test "the spec token decrypts to hello" {
+    assert_eq(txt(fernet_decrypt_at(spec_key(), spec_token(), 0, 0)), "hello")
+}
+
+test "ttl accepts a fresh token and rejects expired and future ones" {
+    assert_eq(txt(fernet_decrypt_at(spec_key(), spec_token(), 60, 499162830)), "hello")
+    assert_eq(txt(fernet_decrypt_at(spec_key(), spec_token(), 10, 499162830)), "ERR:fernet: token expired")
+    assert_eq(txt(fernet_decrypt_at(spec_key(), spec_token(), 60, 499162700)), "ERR:fernet: token timestamp is in the future")
+}
+
+test "round trip with a random iv for lengths around the block size" {
+    var n = 0
+    while n < 40 {
+        let msg = bytes.alloc(n)
+        let t = tok(fernet_encrypt(spec_key(), msg))
+        assert_eq(str.starts_with(t, "gAAAAA"), true)
+        assert_eq(t.len() % 4, 0)
+        match fernet_decrypt(spec_key(), t, 60) {
+            Ok(b) => assert_eq(b.len(), n),
+            Err(e) => assert_eq(e, "round trip should not fail"),
+        }
+        n = n + 7
+    }
+}
+
+test "two encryptions of the same text differ because the iv is random" {
+    let a = tok(fernet_encrypt(spec_key(), bytes.from_str("same")))
+    let b = tok(fernet_encrypt(spec_key(), bytes.from_str("same")))
+    assert_eq(a == b, false)
+}
+
+test "a changed body character fails the mac" {
+    let t = spec_token()
+    let a = str.slice(t, 0, 50) + "Z" + str.slice(t, 51, t.len())
+    let b = str.slice(t, 0, 50) + "Y" + str.slice(t, 51, t.len())
+    assert_eq(txt(fernet_decrypt_at(spec_key(), a, 0, 0)) == "hello", false)
+    assert_eq(txt(fernet_decrypt_at(spec_key(), b, 0, 0)) == "hello", false)
+}
+
+test "the wrong key is rejected" {
+    assert_eq(txt(fernet_decrypt_at(other_key(), spec_token(), 0, 0)), "ERR:fernet: invalid token")
+}
+
+test "malformed tokens return Err instead of aborting" {
+    let bad = ["", "abc", "!!!!", "AAAA", "gAAAAAAdwJ6w", "====", "AA=A", "café"]
+    var i = 0
+    while i < bad.len() {
+        assert_eq(txt(fernet_decrypt_at(spec_key(), bad[i], 0, 0)), "ERR:fernet: invalid token")
+        i = i + 1
+    }
+    // unpadded form of a real token is not valid base64url for Fernet
+    let t = spec_token()
+    assert_eq(txt(fernet_decrypt_at(spec_key(), str.slice(t, 0, t.len() - 2), 0, 0)), "ERR:fernet: invalid token")
+}
+
+test "bad keys and ivs return Err" {
+    assert_eq(tok(fernet_encrypt_at("short", bytes.from_str("x"), spec_iv(), 1)), "ERR:fernet: key must be url-safe base64")
+    assert_eq(tok(fernet_encrypt_at("AAAA", bytes.from_str("x"), spec_iv(), 1)), "ERR:fernet: key must decode to 32 bytes")
+    assert_eq(tok(fernet_encrypt_at(spec_key(), bytes.from_str("x"), bytes.from_hex("00"), 1)), "ERR:fernet: iv must be 16 bytes")
+}

@@ -51,6 +51,7 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - `mora-workflow` (`packages/ai/workflow`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/workflow/src/workflow.mr (DAG workflow engine, Pillar 5)
 - `mora-media` (`packages/media`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/media/src/media.mr (Pure-Mora image & media codec, Pillar 3)
 - `mora-redis` (`packages/net/redis`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/redis/src/redis.mr (Pure-Mora RESP2/RESP3 Redis client)
+- `mora-fernet` (`packages/crypto/fernet`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/crypto/fernet/src/fernet.mr (Pure-Mora Fernet tokens, compatible with Python cryptography.fernet)
 - `mora-postgres` (`packages/net/postgres`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/postgres/src/postgres.mr (Pure-Mora PostgreSQL wire protocol v3 client)
 - `mora-html` (`packages/ui/html`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ui/html/src/html.mr (Pure-Mora HTML tokenizer and CSS selector)
 - `mora-onnxruntime` (`packages/ai/onnxruntime`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/onnxruntime/src/onnxruntime.mr (FFI ML adapter for ONNX Runtime)

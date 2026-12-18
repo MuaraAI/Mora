@@ -171,7 +171,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
                     | "vec_keys"
                     | "delete_vec"
             )
-            | ("crypto", "sha256" | "keccak256" | "sha1" | "hmac_sha256" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "aes_cbc_encrypt" | "aes_cbc_decrypt" | "aes_cfb8_encrypt" | "aes_cfb8_decrypt" | "hkdf_sha256" | "blake2b" | "pbkdf2_sha256" | "scrypt" | "argon2id" | "p256_keypair" | "p256_sign" | "p256_verify" | "p256_ecdh" | "x25519_keypair" | "x25519_dh" | "ct_eq" | "random_hex" | "uuid4")
+            | ("crypto", "sha256" | "keccak256" | "sha1" | "hmac_sha256" | "hmac_sha256_bytes" | "jwt_sign" | "jwt_verify" | "aes_gcm_encrypt" | "aes_gcm_decrypt" | "aes_cbc_encrypt" | "aes_cbc_decrypt" | "aes_cfb8_encrypt" | "aes_cfb8_decrypt" | "hkdf_sha256" | "blake2b" | "pbkdf2_sha256" | "scrypt" | "argon2id" | "p256_keypair" | "p256_sign" | "p256_verify" | "p256_ecdh" | "x25519_keypair" | "x25519_dh" | "ct_eq" | "random_hex" | "uuid4")
             | ("regex", "is_match" | "match" | "find" | "find_all" | "replace" | "captures")
             | ("url", "parse" | "encode" | "decode" | "build_query")
             | ("gzip", "compress" | "decompress")
@@ -2381,6 +2381,18 @@ pub(super) fn call_namespace_sync(
                     .map(|out| Value::Bytes(Rc::new(out)))
                     .map_err(|msg| RuntimeError::new("crypto", msg).with_span(span)),
             )
+        }
+        ("crypto", "hmac_sha256_bytes") => {
+            let (Value::Bytes(key), Value::Bytes(data)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new(
+                    "crypto",
+                    "argumen crypto.hmac_sha256_bytes harus (Bytes, Bytes)",
+                )
+                .with_span(span)));
+            };
+            Some(Ok(Value::Bytes(Rc::new(
+                crate::kdf::hmac_sha256_raw(key, data).to_vec(),
+            ))))
         }
         ("crypto", "blake2b") => {
             let (Value::Bytes(data), Value::Bytes(key), Value::Bytes(person), Value::Int(out_len)) =

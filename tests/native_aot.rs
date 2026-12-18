@@ -6654,3 +6654,89 @@ fn crypto_blake2b_keyed_person_matches_reference_in_both_backends() {
     let native = Command::new(&executable).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&native.stdout), want);
 }
+
+#[test]
+fn crypto_hmac_sha256_bytes_matches_reference_in_both_backends() {
+    let dir = TempDirGuard::new("native_hmac_bytes");
+    let source = dir.file("h.mr");
+    let executable = exe_file(&dir, "h");
+    // Expected digests come from Python hmac.new(key, data, sha256), including a key longer than the block size.
+    fs::write(&source, r#"fn main() {
+    print(crypto.hmac_sha256_bytes(bytes.from_hex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"), bytes.from_hex("4869205468657265")).to_hex())
+    print(crypto.hmac_sha256_bytes(bytes.from_hex("4a656665"), bytes.from_hex("7768617420646f2079612077616e7420666f72206e6f7468696e673f")).to_hex())
+    print(crypto.hmac_sha256_bytes(bytes.from_hex(""), bytes.from_hex("")).to_hex())
+    print(crypto.hmac_sha256_bytes(bytes.from_hex("6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b"), bytes.from_hex("646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464")).to_hex())
+    print(crypto.hmac_sha256_bytes(bytes.from_hex("000102030405060708090a0b0c0d0e0f"), bytes.from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfe")).to_hex())
+}
+"#).unwrap();
+    let want = "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7\n5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843\nb613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad\ne7f6aa729150b7e1e8a0fec0c396718a0ed65bde3ed1606546d026edb4bcd768\n6e36344d2e048cf4ca644ebdbcaeffd2fcfd9f7c0d17dbb02bf4090564e865f4\n";
+    let interp = Command::new(mora_bin()).arg("run").arg(&source).output().unwrap();
+    assert!(interp.status.success(), "{}", String::from_utf8_lossy(&interp.stderr));
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), want);
+    let build = Command::new(mora_bin())
+        .env("MORA_NATIVE_COMPILER", "rust")
+        .args(["build", "--native"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let native = Command::new(&executable).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&native.stdout), want);
+}
+
+#[test]
+fn fernet_package_matches_spec_vector_and_interpreter() {
+    let dir = TempDirGuard::new("native_fernet");
+    let source = dir.file("fp.mr");
+    let executable = exe_file(&dir, "fp");
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/crypto/fernet/src/fernet.mr");
+    fs::copy(&package, dir.file("fernet.mr")).unwrap();
+    fs::write(&source, r#"import "./fernet.mr"
+
+fn show(r: Result[Bytes, str]) -> str {
+    return match r {
+        Ok(b) => "ok:" + b.to_str(),
+        Err(e) => "err:" + e,
+    }
+}
+
+fn main() {
+    let key = "cw_0x689RpI-jtRR7oE8h_eQsKImvJapLeSbXpwF4e4="
+    let tok = "gAAAAAAdwJ6wAAECAwQFBgcICQoLDA0ODy021cpGVWKZ_eEwCGM4BLLF_5CV9dOPmrhuVUPgJobwOz7JcbmrR64jVmpU4IwqDA=="
+    let iv = bytes.from_hex("000102030405060708090a0b0c0d0e0f")
+    let made = match fernet_encrypt_at(key, bytes.from_str("hello"), iv, 499162800) {
+        Ok(t) => t,
+        Err(e) => e,
+    }
+    print(str(made == tok))
+    print(show(fernet_decrypt_at(key, tok, 0, 0)))
+    print(show(fernet_decrypt_at(key, tok, 10, 499162830)))
+    let bad = ["", "abc", "!!!!", "AAAA", "====", "AA=A", "café", "ééééééé="]
+    var i = 0
+    while i < bad.len() {
+        print(show(fernet_decrypt_at(key, bad[i], 0, 0)))
+        i = i + 1
+    }
+    print(str("café".len()))
+}
+"#).unwrap();
+    let want = "true\nok:hello\nerr:fernet: token expired\n".to_string()
+        + &"err:fernet: invalid token\n".repeat(8)
+        + "4\n";
+    let interp = Command::new(mora_bin()).arg("run").arg(&source).output().unwrap();
+    assert!(interp.status.success(), "{}", String::from_utf8_lossy(&interp.stderr));
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), want);
+    let build = Command::new(mora_bin())
+        .env("MORA_NATIVE_COMPILER", "rust")
+        .args(["build", "--native"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let native = Command::new(&executable).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&native.stdout), want);
+}

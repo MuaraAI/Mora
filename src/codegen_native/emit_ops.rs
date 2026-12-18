@@ -1270,6 +1270,13 @@ pub(super) fn emit_stdlib_and_server_op(
                         dst.0, args[0].0, args[1].0, args[2].0, args[3].0
                     );
                 }
+                crate::ir::CryptoOpKind::HmacSha256Bytes => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_hmac_sha256_bytes(r{}, r{});",
+                        dst.0, args[0].0, args[1].0
+                    );
+                }
                 crate::ir::CryptoOpKind::Blake2b => {
                     let _ = writeln!(
                         out,
