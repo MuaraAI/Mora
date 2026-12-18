@@ -18,6 +18,7 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 - AOT native tidak lagi gagal compile dengan `unknown type name MoraSchema_X` saat sebuah `schema` punya field `Bytes`: schema seperti itu sebelumnya diam-diam terbuang dari IR.
 
 ### Added
+- `packages/net/redis/src/redis_client.mr`: client koneksi Redis (blocking) di atas `net.tcp_connect` (`redis_open` dengan AUTH/SELECT, `redis_exec`, `redis_pipeline`, `redis_get`/`set`/`set_nx`/`del`/`incr`/`expire`/`publish`, `redis_subscribe` + `redis_next_message`, `redis_parse_url`). Hanya RESP2, tanpa read timeout; connect yang gagal mengabort proses native. `redis.mr` tidak diubah supaya tes bootstrap morac tetap jalan.
 - `scripts/check-packages-isolated.sh` menjalankan `mora pkg check` pada setiap paket di tempat dan pada salinan tunggal, dan CI menjalankannya untuk PR yang menyentuh `packages/`. Paket yang mengimpor paket tetangga lewat path relatif (`browser-engine`, `workflow`, `android-widgets`) atau butuh builtin khusus morac (`mcp`, `onnxruntime`) dicatat beserta alasannya di `packages/isolation-exceptions.txt`.
 
 ### Changed

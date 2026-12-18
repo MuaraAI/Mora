@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/net/redis: blocking RESP2 connection client on top of the codec in redis.mr.
+// Kept apart from redis.mr because morac cannot compile `net.*`.
+import "./redis.mr"
+
+// Blocking, no read timeout (TcpStream has none). In native AOT a failed connect exits the process.
+
+schema RedisReply {
+    val: RespVal
+    rest: Bytes
+}
+
+schema RedisMessage {
+    channel: str
+    payload: str
+    rest: Bytes
+}
+
+schema RedisTarget {
+    addr: str
+    password: str
+    db: i64
+}
+
+fn resp_need_more(e: str) -> bool {
+    return str.starts_with(e, "incomplete RESP") || str.starts_with(e, "truncated RESP") || e == "RESP offset out of bounds"
+}
+
+// Reads from `s` until one full reply is decoded; bytes after it come back in `rest`.
+fn redis_read_reply(s: TcpStream, buf: Bytes) -> Result[RedisReply, str] {
+    var acc = buf
+    while true {
+        if acc.len() > 0 {
+            match resp_decode(acc, 0) {
+                Ok(r) => {
+                    return Ok(RedisReply { val: r.val, rest: acc.slice(r.next, acc.len()) })
+                },
+                Err(e) => {
+                    if !resp_need_more(e) {
+                        return Err(e)
+                    }
+                },
+            }
+        }
+        match s.read(16384) {
+            Some(chunk) => {
+                acc = acc + chunk
+            },
+            None => {
+                return Err("redis connection closed")
+            },
+        }
+    }
+    return Err("unreachable")
+}
+
+fn redis_ok(v: RespVal) -> Result[RespVal, str] {
+    return match v {
+        RespVal::RErr(m) => Err(m),
+        _ => Ok(v),
+    }
+}
+
+fn redis_exec(s: TcpStream, args: list[str]) -> Result[RespVal, str] {
+    let _ = s.write_bytes(resp_encode_cmd(args))
+    let rep = redis_read_reply(s, bytes.from_str(""))?
+    return redis_ok(rep.val)
+}
+
+// One write, one reply per command. Every reply is read so the stream stays in sync; the first error reply wins.
+fn redis_pipeline(s: TcpStream, cmds: list[list[str]]) -> Result[list[RespVal], str] {
+    var out = bytes.from_str("")
+    for c in cmds {
+        out = out + resp_encode_cmd(c)
+    }
+    let _ = s.write_bytes(out)
+    var buf = bytes.from_str("")
+    var vals: list[RespVal] = []
+    var first_err = ""
+    for _i in 0..cmds.len() {
+        let rep = redis_read_reply(s, buf)?
+        buf = rep.rest
+        match rep.val {
+            RespVal::RErr(m) => {
+                if first_err == "" {
+                    first_err = m
+                }
+            },
+            _ => {},
+        }
+        vals.push(rep.val)
+    }
+    if first_err != "" {
+        return Err(first_err)
+    }
+    return Ok(vals)
+}
+
+// redis://[[user]:password@]host[:port][/db]
+fn redis_parse_url(url: str) -> Result[RedisTarget, str] {
+    if !str.starts_with(url, "redis://") {
+        return Err("redis url must start with redis://")
+    }
+    var rest = str.slice(url, 8, url.len())
+    var password = ""
+    let at = str.split(rest, "@")
+    if at.len() > 1 {
+        let cred = str.split(at[0], ":")
+        password = cred[cred.len() - 1]
+        rest = at[at.len() - 1]
+    }
+    var db = 0
+    let parts = str.split(rest, "/")
+    if parts.len() > 1 && parts[1] != "" {
+        db = resp_parse_i64(parts[1])?
+    }
+    var hostport = parts[0]
+    if hostport == "" {
+        return Err("redis url has no host")
+    }
+    if !str.contains(hostport, ":") {
+        hostport = hostport + ":6379"
+    }
+    return Ok(RedisTarget { addr: hostport, password: password, db: db })
+}
+
+fn redis_open(t: RedisTarget) -> Result[TcpStream, str] {
+    let s = net.tcp_connect(t.addr)
+    if t.password != "" {
+        let _ = redis_exec(s, ["AUTH", t.password])?
+    }
+    if t.db != 0 {
+        let _ = redis_exec(s, ["SELECT", str(t.db)])?
+    }
+    return Ok(s)
+}
+
+fn redis_as_str(v: RespVal) -> Option[str] {
+    return match v {
+        RespVal::RBulk(b) => Some(b),
+        RespVal::RSimple(b) => Some(b),
+        _ => None,
+    }
+}
+
+fn redis_as_int(v: RespVal) -> Result[i64, str] {
+    return match v {
+        RespVal::RInt(n) => Ok(n),
+        _ => Err("redis reply is not an integer"),
+    }
+}
+
+fn redis_get(s: TcpStream, key: str) -> Result[Option[str], str] {
+    let v = redis_exec(s, ["GET", key])?
+    return Ok(redis_as_str(v))
+}
+
+// ttl_sec <= 0 stores without expiry.
+fn redis_set(s: TcpStream, key: str, val: str, ttl_sec: i64) -> Result[bool, str] {
+    var args = ["SET", key, val]
+    if ttl_sec > 0 {
+        args = ["SET", key, val, "EX", str(ttl_sec)]
+    }
+    let _ = redis_exec(s, args)?
+    return Ok(true)
+}
+
+// SET NX EX: true when this call took the key.
+fn redis_set_nx(s: TcpStream, key: str, val: str, ttl_sec: i64) -> Result[bool, str] {
+    let v = redis_exec(s, ["SET", key, val, "NX", "EX", str(ttl_sec)])?
+    return Ok(match v {
+        RespVal::RNull => false,
+        _ => true,
+    })
+}
+
+fn redis_del(s: TcpStream, key: str) -> Result[i64, str] {
+    return redis_as_int(redis_exec(s, ["DEL", key])?)
+}
+
+fn redis_incr(s: TcpStream, key: str) -> Result[i64, str] {
+    return redis_as_int(redis_exec(s, ["INCR", key])?)
+}
+
+fn redis_expire(s: TcpStream, key: str, ttl_sec: i64) -> Result[bool, str] {
+    let n = redis_as_int(redis_exec(s, ["EXPIRE", key, str(ttl_sec)])?)?
+    return Ok(n == 1)
+}
+
+fn redis_publish(s: TcpStream, channel: str, msg: str) -> Result[i64, str] {
+    return redis_as_int(redis_exec(s, ["PUBLISH", channel, msg])?)
+}
+
+// Puts the connection in subscriber mode; returns the bytes already read past the confirmations.
+fn redis_subscribe(s: TcpStream, channels: list[str]) -> Result[Bytes, str] {
+    var args = ["SUBSCRIBE"]
+    for c in channels {
+        args.push(c)
+    }
+    let _ = s.write_bytes(resp_encode_cmd(args))
+    var buf = bytes.from_str("")
+    for _i in 0..channels.len() {
+        let rep = redis_read_reply(s, buf)?
+        buf = rep.rest
+        let _ = redis_ok(rep.val)?
+    }
+    return Ok(buf)
+}
+
+// Blocks for the next published message; thread `rest` back in as `buf`.
+fn redis_next_message(s: TcpStream, buf: Bytes) -> Result[RedisMessage, str] {
+    var cur = buf
+    while true {
+        let rep = redis_read_reply(s, cur)?
+        cur = rep.rest
+        match rep.val {
+            RespVal::RArr(items) => {
+                if items.len() == 3 {
+                    match items[0] {
+                        RespVal::RBulk(kind) => {
+                            if kind == "message" {
+                                let ch = redis_as_str(items[1]).unwrap_or("")
+                                let pl = redis_as_str(items[2]).unwrap_or("")
+                                return Ok(RedisMessage { channel: ch, payload: pl, rest: cur })
+                            }
+                        },
+                        _ => {},
+                    }
+                }
+            },
+            RespVal::RErr(m) => {
+                return Err(m)
+            },
+            _ => {},
+        }
+    }
+    return Err("unreachable")
+}

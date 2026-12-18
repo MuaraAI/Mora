@@ -1,0 +1,114 @@
+// Manual check against a real Redis (not run in CI):
+//   docker run -d --rm --name mora-redis-test -p 127.0.0.1:16379:6379 redis:7-alpine
+//   mora run examples/live_check.mr            (or: MORA_NATIVE_COMPILER=rust mora build --native ...)
+import "../src/redis_client.mr"
+
+fn check(name: str, ok: bool) -> i64 {
+    if ok {
+        print("PASS " + name)
+        return 0
+    }
+    print("FAIL " + name)
+    return 1
+}
+
+fn str_or(r: Result[Option[str], str], d: str) -> str {
+    return match r {
+        Ok(o) => o.unwrap_or(d),
+        Err(e) => "ERR:" + e,
+    }
+}
+
+fn int_or(r: Result[i64, str], d: i64) -> i64 {
+    return match r {
+        Ok(n) => n,
+        Err(_) => d,
+    }
+}
+
+fn val_or(r: Result[RespVal, str]) -> RespVal {
+    return match r {
+        Ok(v) => v,
+        Err(_) => RespVal::RNull,
+    }
+}
+
+fn arr_len(v: RespVal) -> i64 {
+    return match v {
+        RespVal::RArr(x) => x.len(),
+        _ => -1,
+    }
+}
+
+fn main() {
+    let t = match redis_parse_url("redis://127.0.0.1:16379/0") {
+        Ok(x) => x,
+        Err(_) => RedisTarget { addr: "", password: "", db: 0 },
+    }
+    let s = match redis_open(t) {
+        Ok(c) => c,
+        Err(_) => net.tcp_connect(t.addr),
+    }
+    var fails = 0
+    let _ = redis_exec(s, ["FLUSHDB"])
+
+    let _ = redis_set(s, "k1", "héllo wörld", 60)
+    fails = fails + check("set/get utf8", str_or(redis_get(s, "k1"), "?") == "héllo wörld")
+    fails = fails + check("get missing is None", str_or(redis_get(s, "nope"), "none") == "none")
+    let ttl = int_or(redis_as_int(match redis_exec(s, ["TTL", "k1"]) { Ok(v) => v, Err(_) => RespVal::RInt(-9) }), -9)
+    fails = fails + check("ttl set by EX", ttl > 0 && ttl <= 60)
+    let _ = redis_expire(s, "k1", 300)
+    let ttl2 = int_or(redis_as_int(match redis_exec(s, ["TTL", "k1"]) { Ok(v) => v, Err(_) => RespVal::RInt(-9) }), -9)
+    fails = fails + check("expire slides ttl", ttl2 > 60)
+
+    fails = fails + check("incr 1", int_or(redis_incr(s, "n"), -1) == 1)
+    fails = fails + check("incr 2", int_or(redis_incr(s, "n"), -1) == 2)
+    fails = fails + check("claim first", match redis_set_nx(s, "claim", "a", 30) { Ok(b) => b, Err(_) => false })
+    fails = fails + check("claim second is false", !(match redis_set_nx(s, "claim", "b", 30) { Ok(b) => b, Err(_) => true }))
+
+    let _ = redis_exec(s, ["SADD", "set", "a", "b", "c"])
+    fails = fails + check("scard", int_or(redis_as_int(match redis_exec(s, ["SCARD", "set"]) { Ok(v) => v, Err(_) => RespVal::RNull }), -1) == 3)
+    let members = arr_len(val_or(redis_exec(s, ["SMEMBERS", "set"])))
+    fails = fails + check("smembers", members == 3)
+
+    let pl = redis_pipeline(s, [["INCR", "limit"], ["EXPIRE", "limit", "60"], ["INCR", "limit"]])
+    fails = fails + check("pipeline", match pl { Ok(v) => v.len() == 3, Err(_) => false })
+
+    let bad = redis_exec(s, ["INCR", "k1"])
+    fails = fails + check("error reply is Err", match bad { Err(e) => str.starts_with(e, "ERR"), Ok(_) => false })
+    fails = fails + check("conn still in sync after error", str_or(redis_get(s, "k1"), "?") == "héllo wörld")
+
+    var big = "x"
+    for _i in 0..18 {
+        big = big + big
+    }
+    let _ = redis_set(s, "big", big, 60)
+    fails = fails + check("262144-byte value round trip", str_or(redis_get(s, "big"), "").len() == 262144)
+
+    let sub = match redis_open(t) {
+        Ok(c) => c,
+        Err(_) => net.tcp_connect(t.addr),
+    }
+    let rest = match redis_subscribe(sub, ["events"]) {
+        Ok(b) => b,
+        Err(_) => bytes.from_str(""),
+    }
+    fails = fails + check("publish reaches 1 subscriber", int_or(redis_publish(s, "events", "ping-1"), -1) == 1)
+    let m = match redis_next_message(sub, rest) {
+        Ok(x) => x,
+        Err(_) => RedisMessage { channel: "", payload: "", rest: bytes.from_str("") },
+    }
+    fails = fails + check("subscriber gets message", m.channel == "events" && m.payload == "ping-1")
+    let _ = redis_publish(s, "events", "a")
+    let _ = redis_publish(s, "events", "b")
+    let m1 = match redis_next_message(sub, m.rest) { Ok(x) => x, Err(_) => m }
+    let m2 = match redis_next_message(sub, m1.rest) { Ok(x) => x, Err(_) => m }
+    fails = fails + check("two queued messages in order", m1.payload == "a" && m2.payload == "b")
+
+    sub.close()
+    s.close()
+    print("fails=" + str(fails))
+    if fails > 0 {
+        os.exit(1)
+    }
+}
