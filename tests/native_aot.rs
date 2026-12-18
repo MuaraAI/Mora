@@ -6603,7 +6603,7 @@ fn main() {{
     db.try_exec(p, "ROLLBACK")
     print(a + "|" + b + "|" + c + "|" + d + "|" + str(cnt(p)))
 }}
-"#, db = db.display())).unwrap();
+"#, db = db.display().to_string().replace('\\', "/"))).unwrap();
     let interp = Command::new(mora_bin()).arg("run").arg(&source).output().unwrap();
     assert!(interp.status.success(), "{}", String::from_utf8_lossy(&interp.stderr));
     let build = Command::new(mora_bin())
