@@ -2667,6 +2667,24 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[2], &Type::List(Box::new(Type::Str)), "params 'db.exec_params'", ctx);
                 Some(Type::I64)
             }
+            ("db", "try_exec") | ("db", "try_exec_params") => {
+                let n = if method == "try_exec" { 2 } else { 3 };
+                if args.len() != n {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'db.{}' membutuhkan {} argumen, ditemukan {}", method, n, args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, &format!("path 'db.{}'", method), ctx);
+                self.expect_arg_type(&args[1], &Type::Str, &format!("sql 'db.{}'", method), ctx);
+                if n == 3 {
+                    self.expect_arg_type(&args[2], &Type::List(Box::new(Type::Str)), &format!("params 'db.{}'", method), ctx);
+                }
+                Some(Type::Result(Box::new(Type::I64), Box::new(Type::Str)))
+            }
             ("db", "query") => {
                 if args.len() != 3 {
                     self.error(
