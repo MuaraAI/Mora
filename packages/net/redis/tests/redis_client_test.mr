@@ -1,0 +1,101 @@
+import "../src/redis_client.mr"
+
+fn pair() -> list[TcpStream] {
+    let srv = net.tcp_listen("127.0.0.1:0")
+    let cli = net.tcp_connect(srv.local_addr())
+    let conn = match srv.accept() {
+        Some(c) => c,
+        None => net.tcp_connect(srv.local_addr()),
+    }
+    srv.close()
+    return [cli, conn]
+}
+
+fn target(r: Result[RedisTarget, str]) -> RedisTarget {
+    return match r {
+        Ok(t) => t,
+        Err(_) => RedisTarget { addr: "ERR", password: "", db: -1 },
+    }
+}
+
+test "redis url parsing" {
+    let a = target(redis_parse_url("redis://localhost"))
+    assert_eq(a.addr, "localhost:6379")
+    assert_eq(a.db, 0)
+    assert_eq(a.password, "")
+    let b = target(redis_parse_url("redis://:s3cret@cache.local:6380/2"))
+    assert_eq(b.addr, "cache.local:6380")
+    assert_eq(b.password, "s3cret")
+    assert_eq(b.db, 2)
+    assert_eq(target(redis_parse_url("http://x")).addr, "ERR")
+    assert_eq(target(redis_parse_url("redis://")).addr, "ERR")
+}
+
+test "read_reply completes a reply split across reads and keeps the rest" {
+    let p = pair()
+    let cli = p[0]
+    let srv = p[1]
+    let _ = srv.write_bytes(bytes.from_str("o\r\n:7\r\n"))
+    let first = redis_read_reply(cli, bytes.from_str("*2\r\n$3\r\nfo")).unwrap_or(RedisReply { val: RespVal::RNull, rest: bytes.from_str("") })
+    assert_eq(first.rest.len(), 0)
+    assert_eq(redis_as_str(match first.val { RespVal::RArr(x) => x[0], _ => RespVal::RNull }).unwrap_or(""), "foo")
+    cli.close()
+    srv.close()
+}
+
+test "read_reply returns pipelined replies one at a time" {
+    let p = pair()
+    let cli = p[0]
+    let srv = p[1]
+    let _ = srv.write_bytes(bytes.from_str("+OK\r\n:5\r\n$-1\r\n"))
+    let r1 = redis_read_reply(cli, bytes.from_str("")).unwrap_or(RedisReply { val: RespVal::RNull, rest: bytes.from_str("") })
+    let r2 = redis_read_reply(cli, r1.rest).unwrap_or(RedisReply { val: RespVal::RNull, rest: bytes.from_str("") })
+    let r3 = redis_read_reply(cli, r2.rest).unwrap_or(RedisReply { val: RespVal::RInt(0), rest: bytes.from_str("") })
+    assert_eq(redis_as_str(r1.val).unwrap_or(""), "OK")
+    assert_eq(redis_as_int(r2.val).unwrap_or(0), 5)
+    assert_eq(match r3.val { RespVal::RNull => true, _ => false }, true)
+    assert_eq(r3.rest.len(), 0)
+    cli.close()
+    srv.close()
+}
+
+test "exec sends the encoded command and maps error replies to Err" {
+    let p = pair()
+    let cli = p[0]
+    let srv = p[1]
+    let _ = srv.write_bytes(bytes.from_str("-ERR unknown command\r\n"))
+    let r = redis_exec(cli, ["BOGUS", "x"])
+    assert_eq(match r { Err(e) => e, Ok(_) => "no error" }, "ERR unknown command")
+    let got = srv.read(64).unwrap_or(bytes.from_str(""))
+    assert_eq(got.to_str(), "*2\r\n$5\r\nBOGUS\r\n$1\r\nx\r\n")
+    cli.close()
+    srv.close()
+}
+
+test "pipeline reads every reply and reports the first error" {
+    let p = pair()
+    let cli = p[0]
+    let srv = p[1]
+    let _ = srv.write_bytes(bytes.from_str(":1\r\n-WRONGTYPE bad\r\n:3\r\n"))
+    let r = redis_pipeline(cli, [["INCR", "a"], ["INCR", "b"], ["INCR", "c"]])
+    assert_eq(match r { Err(e) => e, Ok(_) => "no error" }, "WRONGTYPE bad")
+    srv.close()
+    let closed = redis_read_reply(cli, bytes.from_str(""))
+    assert_eq(match closed { Err(e) => e, Ok(_) => "no error" }, "redis connection closed")
+    cli.close()
+}
+
+test "next_message skips non-message frames" {
+    let p = pair()
+    let cli = p[0]
+    let srv = p[1]
+    let _ = srv.write_bytes(bytes.from_str("*3\r\n$9\r\nsubscribe\r\n$2\r\nch\r\n:1\r\n"))
+    let rest = redis_subscribe(cli, ["ch"]).unwrap_or(bytes.from_str("x"))
+    assert_eq(rest.len(), 0)
+    let _ = srv.write_bytes(bytes.from_str("+PONG\r\n*3\r\n$7\r\nmessage\r\n$2\r\nch\r\n$5\r\nhello\r\n"))
+    let m = redis_next_message(cli, rest).unwrap_or(RedisMessage { channel: "", payload: "", rest: bytes.from_str("") })
+    assert_eq(m.channel, "ch")
+    assert_eq(m.payload, "hello")
+    cli.close()
+    srv.close()
+}

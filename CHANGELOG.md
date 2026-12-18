@@ -18,6 +18,7 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 - Native AOT no longer fails to compile with `unknown type name MoraSchema_X` when a `schema` has a `Bytes` field: such schemas were silently dropped from the IR.
 
 ### Added
+- `packages/net/redis/src/redis_client.mr`: a blocking Redis connection client over `net.tcp_connect` (`redis_open` with AUTH/SELECT, `redis_exec`, `redis_pipeline`, `redis_get`/`set`/`set_nx`/`del`/`incr`/`expire`/`publish`, `redis_subscribe` + `redis_next_message`, `redis_parse_url`). RESP2 only, no read timeout; a failed connect aborts a native process. `redis.mr` is unchanged so the morac bootstrap test keeps working.
 - `scripts/check-packages-isolated.sh` runs `mora pkg check` on every package in place and again on a lone copy, and CI runs it for any PR touching `packages/`. Packages that import siblings by relative path (`browser-engine`, `workflow`, `android-widgets`) or need morac-only builtins (`mcp`, `onnxruntime`) are listed with a reason in `packages/isolation-exceptions.txt`.
 
 ### Changed
