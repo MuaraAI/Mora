@@ -2062,6 +2062,14 @@ fn main() {
     }
 
     #[test]
+    fn db_try_exec_typechecks_as_result() {
+        let ok = "fn f() -> Result[i64, str] { return db.try_exec_params(\"a.db\", \"x\", [\"1\"]) }\nfn main() {}\n";
+        assert!(check_code(ok).is_ok(), "{:?}", check_code(ok));
+        let bad = "fn main() { let _x = db.try_exec(\"a.db\") }\n";
+        assert_eq!(check_code(bad).unwrap_err()[0].code, codes::E0311_INVALID_CALL);
+    }
+
+    #[test]
     fn header_all_returns_list_of_str() {
         let ok = "fn f(r: Response) -> list[str] { return r.header_all(\"set-cookie\") }\nfn main() {}\n";
         assert!(check_code(ok).is_ok(), "{:?}", check_code(ok));

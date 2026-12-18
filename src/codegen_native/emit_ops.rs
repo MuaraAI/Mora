@@ -1731,6 +1731,7 @@ pub(super) fn emit_stdlib_and_server_op(
                 op,
                 args,
                 schema,
+                out_ty,
                 ..
             } => match op {
                 crate::ir::DbOpKind::Exec => {
@@ -1745,6 +1746,19 @@ pub(super) fn emit_stdlib_and_server_op(
                         out,
                         "    r{} = mora_db_exec_params(r{}, r{}, r{});",
                         dst.0, args[0].0, args[1].0, args[2].0
+                    );
+                }
+                crate::ir::DbOpKind::TryExec | crate::ir::DbOpKind::TryExecParams => {
+                    let ct = c_type_mode(out_ty, uses_autograd);
+                    let call = if matches!(op, crate::ir::DbOpKind::TryExec) {
+                        format!("mora_db_try_exec(r{}, r{}, &_n)", args[0].0, args[1].0)
+                    } else {
+                        format!("mora_db_try_exec_params(r{}, r{}, r{}, &_n)", args[0].0, args[1].0, args[2].0)
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    {{ {} _res = {{0}}; int64_t _n = 0; const char *_e = {}; if (_e) {{ _res.tag = 1u; _res.u.err = _e; }} else {{ _res.tag = 0u; _res.u.ok = _n; }} r{} = _res; }}",
+                        ct, call, dst.0
                     );
                 }
                 crate::ir::DbOpKind::Query => {

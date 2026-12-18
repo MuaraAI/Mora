@@ -6568,3 +6568,56 @@ fn main() {{
     let lines: Vec<&str> = raw.lines().filter(|l| l.starts_with("Set-Cookie:")).collect();
     assert_eq!(lines, vec!["Set-Cookie: a=1; Path=/", "Set-Cookie: b=2; Path=/"], "{raw}");
 }
+
+#[test]
+fn db_try_exec_returns_err_instead_of_exiting_and_matches_interpreter() {
+    let dir = TempDirGuard::new("native_db_try_exec");
+    let source = dir.file("tx.mr");
+    let executable = exe_file(&dir, "tx");
+    let db = dir.file("tx.db");
+    fs::write(&source, format!(r#"schema Row {{
+    n: i64,
+}}
+
+fn cnt(p: str) -> i64 {{
+    let rows = db.query(p, "SELECT count(*) AS n FROM t", Row)
+    return rows[0].n
+}}
+
+fn show(r: Result[i64, str]) -> str {{
+    return match r {{
+        Ok(n) => "ok:" + str(n),
+        Err(e) => "err:" + str(str.contains(e, "UNIQUE constraint failed")),
+    }}
+}}
+
+fn main() {{
+    let p = "{db}"
+    db.exec(p, "DROP TABLE IF EXISTS t")
+    db.exec(p, "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+    let a = show(db.try_exec(p, "INSERT INTO t (id, v) VALUES (1, 'a')"))
+    let b = show(db.try_exec(p, "INSERT INTO t (id, v) VALUES (1, 'dup')"))
+    db.try_exec(p, "BEGIN")
+    let c = show(db.try_exec_params(p, "INSERT INTO t (id, v) VALUES (?, ?)", ["2", "b"]))
+    let d = show(db.try_exec_params(p, "INSERT INTO t (id, v) VALUES (?, ?)", ["2", "x"]))
+    db.try_exec(p, "ROLLBACK")
+    print(a + "|" + b + "|" + c + "|" + d + "|" + str(cnt(p)))
+}}
+"#, db = db.display())).unwrap();
+    let interp = Command::new(mora_bin()).arg("run").arg(&source).output().unwrap();
+    assert!(interp.status.success(), "{}", String::from_utf8_lossy(&interp.stderr));
+    let build = Command::new(mora_bin())
+        .env("MORA_NATIVE_COMPILER", "rust")
+        .args(["build", "--native"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let native = Command::new(&executable).output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    let want = "ok:1|err:true|ok:1|err:true|1";
+    assert_eq!(String::from_utf8_lossy(&interp.stdout).trim(), want);
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), want);
+}

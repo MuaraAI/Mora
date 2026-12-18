@@ -315,6 +315,29 @@ static int64_t mora_db_exec(const char *path, const char *sql) {
     return (int64_t)sqlite3_changes(db);
 }
 
+/* Non-aborting exec: returns NULL on success, else an arena-copied error message. */
+static const char *mora_db_err_msg(const char *prefix, const char *msg) {
+    size_t lp = strlen(prefix), lm = strlen(msg ? msg : "");
+    char *out = (char *)mora_arena_alloc(&g_mora_sys_arena, lp + lm + 1u);
+    memcpy(out, prefix, lp);
+    memcpy(out + lp, msg ? msg : "", lm + 1u);
+    return out;
+}
+
+static const char *mora_db_try_exec(const char *path, const char *sql, int64_t *changes) {
+    if (mora_db_sql_has_drop(sql)) mora_db_invalidate_vec_cache(path);
+    sqlite3 *db = mora_db_connection(path);
+    if (mora_db_sql_has_drop(sql)) mora_db_stmt_cache_invalidate(db);
+    char *errmsg = NULL;
+    if (sqlite3_exec(db, sql ? sql : "", NULL, NULL, &errmsg) != SQLITE_OK) {
+        const char *e = mora_db_err_msg("gagal mengeksekusi SQL: ", errmsg);
+        if (errmsg) sqlite3_free(errmsg);
+        return e;
+    }
+    *changes = (int64_t)sqlite3_changes(db);
+    return NULL;
+}
+
 static void mora_db_bind_str_list(sqlite3_stmt *stmt, MoraList params) {
     size_t n = params.buf ? params.buf->len : 0u;
     const char **arr = params.buf ? (const char **)params.buf->data : NULL;
@@ -344,6 +367,22 @@ static int64_t mora_db_exec_params(const char *path, const char *sql, MoraList p
     }
     mora_db_stmt_release(stmt, stmt_cached);
     return (int64_t)sqlite3_changes(db);
+}
+
+static const char *mora_db_try_exec_params(const char *path, const char *sql, MoraList params, int64_t *changes) {
+    if (mora_db_sql_has_drop(sql)) mora_db_invalidate_vec_cache(path);
+    sqlite3 *db = mora_db_connection(path);
+    if (mora_db_sql_has_drop(sql)) mora_db_stmt_cache_invalidate(db);
+    bool stmt_cached = false;
+    sqlite3_stmt *stmt = mora_db_prepare_cached(db, sql ? sql : "", &stmt_cached);
+    if (!stmt) return mora_db_err_msg("gagal mengeksekusi SQL berparameter: ", sqlite3_errmsg(db));
+    mora_db_bind_str_list(stmt, params);
+    int rc = sqlite3_step(stmt);
+    const char *e = NULL;
+    if (rc != SQLITE_DONE && rc != SQLITE_ROW) e = mora_db_err_msg("gagal mengeksekusi SQL berparameter: ", sqlite3_errmsg(db));
+    mora_db_stmt_release(stmt, stmt_cached);
+    if (!e) *changes = (int64_t)sqlite3_changes(db);
+    return e;
 }
 
 static void mora_db_put_vec(const char *path, const char *table, const char *key, MoraTensor vec) {

@@ -983,6 +983,8 @@ impl fmt::Display for ArchiveOpKind {
 pub enum DbOpKind {
     Exec,
     ExecParams,
+    TryExec,
+    TryExecParams,
     Query,
     QueryParams,
     PutVec,
@@ -998,6 +1000,8 @@ impl fmt::Display for DbOpKind {
         match self {
             DbOpKind::Exec => write!(f, "EXEC"),
             DbOpKind::ExecParams => write!(f, "EXEC_PARAMS"),
+            DbOpKind::TryExec => write!(f, "TRY_EXEC"),
+            DbOpKind::TryExecParams => write!(f, "TRY_EXEC_PARAMS"),
             DbOpKind::Query => write!(f, "QUERY"),
             DbOpKind::QueryParams => write!(f, "QUERY_PARAMS"),
             DbOpKind::PutVec => write!(f, "PUT_VEC"),

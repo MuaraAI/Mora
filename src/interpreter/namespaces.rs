@@ -1938,6 +1938,24 @@ pub(super) fn call_namespace_sync(
                     .map_err(|e| e.with_span(span)),
             )
         }
+        ("db", "try_exec") | ("db", "try_exec_params") => {
+            let (Value::Str(path), Value::Str(sql)) = (&args[0], &args[1]) else {
+                return Some(Err(RuntimeError::new("db", "argumen db.try_exec harus (str, str[, list[str]])").with_span(span)));
+            };
+            let res = if method == "try_exec" {
+                shared.db_pool.borrow_mut().exec(path.as_str(), sql.as_str())
+            } else {
+                let params = match extract_str_list(&args[2], "db.try_exec_params", span) {
+                    Ok(p) => p,
+                    Err(e) => return Some(Err(e)),
+                };
+                shared.db_pool.borrow_mut().exec_params(path.as_str(), sql.as_str(), &params)
+            };
+            Some(Ok(Value::Result(match res {
+                Ok(n) => Ok(Box::new(Value::Int(n))),
+                Err(e) => Err(Box::new(Value::Str(Rc::new(e.message)))),
+            })))
+        }
         ("db", "query") => {
             let (Value::Str(path), Value::Str(sql)) = (&args[0], &args[1]) else {
                 return Some(Err(RuntimeError::new(

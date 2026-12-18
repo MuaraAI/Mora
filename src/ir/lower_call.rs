@@ -1891,6 +1891,29 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                     });
                                     return (dst, Type::I64);
                                 }
+                                "try_exec" | "try_exec_params" => {
+                                    let with_params = member == "try_exec_params";
+                                    let (path, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
+                                    let (sql, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                                    let mut op_args = vec![path, sql];
+                                    if with_params {
+                                        let (params, _) =
+                                            self.lower_expr_expected(&args[2], Some(&str_list_ty));
+                                        op_args.push(self.coerce_shape_to_list(params));
+                                    }
+                                    let res_ty = Type::Result(Box::new(Type::I64), Box::new(Type::Str));
+                                    let out_ty = self.parent.type_to_ir(&res_ty, span);
+                                    let dst = self.alloc_reg();
+                                    self.instrs.push(IrInstr::DbOp {
+                                        dst,
+                                        op: if with_params { DbOpKind::TryExecParams } else { DbOpKind::TryExec },
+                                        args: op_args,
+                                        schema: None,
+                                        out_ty,
+                                        region: ArenaRegion::Frame,
+                                    });
+                                    return (dst, res_ty);
+                                }
                                 "query" => {
                                     let Some(Type::Schema(sname)) = self.resolve_ir_type_arg(&args[2]) else {
                                         self.parent.unsupported(span, "db.query()");
