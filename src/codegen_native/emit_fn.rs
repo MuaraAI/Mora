@@ -2182,6 +2182,14 @@ pub(super) fn emit_fn(
                             dst.0, args[0].0
                         );
                     }
+                    NetOpKind::TcpConnectTimeout => {
+                        let opt_ct = c_type_mode(out_ty, uses_autograd);
+                        let _ = writeln!(
+                            out,
+                            "    {{ {} _opt = {{0}}; MoraTcpStream *_ts = mora_net_tcp_connect_timeout(r{}, r{}); if (_ts) {{ _opt.tag = 1u; _opt.val = _ts; }} r{} = _opt; }}",
+                            opt_ct, args[0].0, args[1].0, dst.0
+                        );
+                    }
                     NetOpKind::UdpBind => {
                         let _ =
                             writeln!(out, "    r{} = mora_net_udp_bind(r{});", dst.0, args[0].0);

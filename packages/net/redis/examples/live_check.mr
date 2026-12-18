@@ -43,7 +43,7 @@ fn arr_len(v: RespVal) -> i64 {
 fn main() {
     let t = match redis_parse_url("redis://127.0.0.1:16379/0") {
         Ok(x) => x,
-        Err(_) => RedisTarget { addr: "", password: "", db: 0 },
+        Err(_) => RedisTarget { addr: "", password: "", db: 0, timeout_ms: 0 },
     }
     let s = match redis_open(t) {
         Ok(c) => c,

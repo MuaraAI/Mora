@@ -31,6 +31,7 @@ typedef struct MoraTcpStream {
     size_t rlen;
     size_t rcap;
     bool eof;
+    int64_t timeout_ms;
 #if !defined(_WIN32)
     int close_pipe[2];
 #endif
@@ -308,6 +309,66 @@ static MoraTcpStream *mora_net_tcp_connect(const char *addr) {
     return s;
 }
 
+static MoraTcpStream *mora_net_tcp_connect_timeout(const char *addr, int64_t ms) {
+    mora_net_init_once();
+    char host[256], port[32];
+    mora_net_split_host_port(addr, host, sizeof(host), port, sizeof(port));
+
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, port, &hints, &res) != 0 || !res) return NULL;
+    int64_t deadline = (ms > 0) ? (mora_rt_now_ms() + ms) : -1LL;
+    mora_net_fd_t fd = MORA_NET_INVALID_FD;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (!mora_net_fd_valid(fd)) continue;
+        mora_net_set_nonblock(fd);
+        bool ok = connect(fd, ai->ai_addr, (socklen_t)ai->ai_addrlen) == 0;
+        if (!ok && mora_net_would_block()) {
+            int wait = -1;
+            if (deadline >= 0) {
+                int64_t rem = deadline - mora_rt_now_ms();
+                wait = rem < 0 ? 0 : (int)rem;
+            }
+#if defined(_WIN32)
+            fd_set wset, eset;
+            FD_ZERO(&wset); FD_ZERO(&eset);
+            FD_SET(fd, &wset); FD_SET(fd, &eset);
+            struct timeval tv, *tvp = NULL;
+            if (wait >= 0) { tv.tv_sec = wait / 1000; tv.tv_usec = (wait % 1000) * 1000; tvp = &tv; }
+            if (select(0, NULL, &wset, &eset, tvp) > 0 && FD_ISSET(fd, &wset)) {
+                int err = 0; int len = (int)sizeof(err);
+                ok = getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&err, &len) == 0 && err == 0;
+            }
+#else
+            struct pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            if (poll(&pfd, 1, wait) > 0) {
+                int err = 0; socklen_t len = (socklen_t)sizeof(err);
+                ok = getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0;
+            }
+#endif
+        }
+        if (ok) break;
+        mora_net_fd_close(fd);
+        fd = MORA_NET_INVALID_FD;
+        if (deadline >= 0 && mora_rt_now_ms() >= deadline) break;
+    }
+    freeaddrinfo(res);
+    if (!mora_net_fd_valid(fd)) return NULL;
+    char *la = mora_net_query_local_addr(fd);
+    char *pa = mora_net_query_peer_addr(fd);
+    MoraTcpStream *st = mora_net_alloc_stream(fd, la, pa);
+    free(la);
+    free(pa);
+    st->timeout_ms = ms > 0 ? ms : 0;
+    return st;
+}
+
 static void mora_net_tcp_close_listener(MoraTcpListener *tl) {
     if (!tl) return;
     mora_rt_mutex_lock(&tl->lock);
@@ -563,6 +624,13 @@ static const char *mora_net_tcp_read_line_raw(MoraTcpStream *s, int64_t timeout_
     }
 }
 
+static int mora_net_wait_ms(int64_t deadline) {
+    if (deadline < 0) return 50;
+    int64_t rem = deadline - mora_rt_now_ms();
+    if (rem < 1) return 1;
+    return rem < 50 ? (int)rem : 50;
+}
+
 static MoraBytes mora_net_tcp_read_raw(MoraTcpStream *s, int64_t max_bytes, bool *out_ok) {
     if (max_bytes < 0) {
         fprintf(stderr, "error[E0401]: max_bytes '.read()' harus >= 0\n");
@@ -590,6 +658,7 @@ static MoraBytes mora_net_tcp_read_raw(MoraTcpStream *s, int64_t max_bytes, bool
     }
     uint8_t *buf = (uint8_t *)malloc(want);
     if (!buf) { fprintf(stderr, "mora native OOM (tcp read)\n"); exit(1); }
+    int64_t deadline = (s->timeout_ms > 0) ? (mora_rt_now_ms() + s->timeout_ms) : -1LL;
     for (;;) {
 #if defined(_WIN32)
         int rn = recv(s->fd, (char *)buf, (int)want, 0);
@@ -625,10 +694,10 @@ static MoraBytes mora_net_tcp_read_raw(MoraTcpStream *s, int64_t max_bytes, bool
         pfd.fd = s->fd;
         pfd.events = POLLIN;
         pfd.revents = 0;
-        (void)poll(&pfd, 1, 50);
+        (void)poll(&pfd, 1, mora_net_wait_ms(deadline));
 #endif
         mora_rt_mutex_lock(&s->rd_lock);
-        if (s->closed || !mora_net_fd_valid(s->fd)) {
+        if (s->closed || !mora_net_fd_valid(s->fd) || (deadline >= 0 && mora_rt_now_ms() >= deadline)) {
             free(buf);
             mora_rt_mutex_unlock(&s->rd_lock);
             *out_ok = false;
@@ -649,6 +718,7 @@ static MoraBytes mora_net_tcp_read_exact_raw(MoraTcpStream *s, int64_t n_i, bool
     uint8_t *buf = (uint8_t *)malloc(want);
     if (!buf) { fprintf(stderr, "mora native OOM (tcp read_exact)\n"); exit(1); }
     size_t got = 0u;
+    int64_t deadline = (s->timeout_ms > 0) ? (mora_rt_now_ms() + s->timeout_ms) : -1LL;
     mora_rt_mutex_lock(&s->rd_lock);
     if (s->rlen > 0u) {
         size_t take = s->rlen < want ? s->rlen : want;
@@ -689,9 +759,15 @@ static MoraBytes mora_net_tcp_read_exact_raw(MoraTcpStream *s, int64_t n_i, bool
         pfd.fd = s->fd;
         pfd.events = POLLIN;
         pfd.revents = 0;
-        (void)poll(&pfd, 1, 50);
+        (void)poll(&pfd, 1, mora_net_wait_ms(deadline));
 #endif
         mora_rt_mutex_lock(&s->rd_lock);
+        if (deadline >= 0 && mora_rt_now_ms() >= deadline) {
+            free(buf);
+            mora_rt_mutex_unlock(&s->rd_lock);
+            *out_ok = false;
+            return mora_bytes_from_raw(NULL, 0u);
+        }
     }
     mora_rt_mutex_unlock(&s->rd_lock);
     MoraBytes out = mora_bytes_from_raw(buf, want);

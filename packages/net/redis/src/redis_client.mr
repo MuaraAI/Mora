@@ -5,7 +5,8 @@
 // Kept apart from redis.mr because morac cannot compile `net.*`.
 import "./redis.mr"
 
-// Blocking, no read timeout (TcpStream has none). In native AOT a failed connect exits the process.
+// Blocking. RedisTarget.timeout_ms bounds connect and every read (0 = wait forever, use that for subscribers).
+// A failed connect returns Err; a timed-out read looks like a closed connection, so drop the stream afterwards.
 
 schema RedisReply {
     val: RespVal
@@ -22,6 +23,7 @@ schema RedisTarget {
     addr: str
     password: str
     db: i64
+    timeout_ms: i64
 }
 
 fn resp_need_more(e: str) -> bool {
@@ -123,11 +125,14 @@ fn redis_parse_url(url: str) -> Result[RedisTarget, str] {
     if !str.contains(hostport, ":") {
         hostport = hostport + ":6379"
     }
-    return Ok(RedisTarget { addr: hostport, password: password, db: db })
+    return Ok(RedisTarget { addr: hostport, password: password, db: db, timeout_ms: 5000 })
 }
 
 fn redis_open(t: RedisTarget) -> Result[TcpStream, str] {
-    let s = net.tcp_connect(t.addr)
+    let s = match net.tcp_connect_timeout(t.addr, t.timeout_ms) {
+        Some(x) => x,
+        None => { return Err("redis connect failed: " + t.addr) },
+    }
     if t.password != "" {
         let _ = redis_exec(s, ["AUTH", t.password])?
     }

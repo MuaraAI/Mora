@@ -269,6 +269,7 @@ pub struct TcpReaderState {
 pub struct TcpStreamInner {
     pub local_addr: String,
     pub peer_addr: String,
+    pub timeout_ms: i64,
     pub reader: tokio::sync::Mutex<Option<TcpReaderState>>,
     pub writer: tokio::sync::Mutex<Option<tokio::net::tcp::OwnedWriteHalf>>,
 }

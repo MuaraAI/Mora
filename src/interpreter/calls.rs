@@ -3080,6 +3080,7 @@ pub(super) async fn tcp_accept_wait(
                 Ok(Some(Value::TcpStream(Rc::new(crate::value::TcpStreamInner {
                     local_addr,
                     peer_addr: peer.to_string(),
+                    timeout_ms: 0,
                     reader: tokio::sync::Mutex::new(Some(crate::value::TcpReaderState {
                         reader: tokio::io::BufReader::new(rd),
                         buf: String::new(),
@@ -3136,7 +3137,16 @@ async fn tcp_read_some(
         return Ok(Some(Vec::new()));
     }
     let mut buf = vec![0u8; max_bytes];
-    let n = st.reader.read(&mut buf).await.map_err(|e| {
+    let read = st.reader.read(&mut buf);
+    let n = if ts.timeout_ms > 0 {
+        match tokio::time::timeout(std::time::Duration::from_millis(ts.timeout_ms as u64), read).await {
+            Ok(r) => r,
+            Err(_) => return Ok(None),
+        }
+    } else {
+        read.await
+    }
+    .map_err(|e| {
         RuntimeError::new("net", format!("gagal membaca TCP '{}': {}", ts.peer_addr, e))
             .with_span(span)
     })?;
@@ -3161,7 +3171,16 @@ async fn tcp_read_exact(
         return Ok(Some(Vec::new()));
     }
     let mut buf = vec![0u8; n];
-    match st.reader.read_exact(&mut buf).await {
+    let read = st.reader.read_exact(&mut buf);
+    let res = if ts.timeout_ms > 0 {
+        match tokio::time::timeout(std::time::Duration::from_millis(ts.timeout_ms as u64), read).await {
+            Ok(r) => r,
+            Err(_) => return Ok(None),
+        }
+    } else {
+        read.await
+    };
+    match res {
         Ok(_) => Ok(Some(buf)),
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
         Err(e) => Err(RuntimeError::new("net", format!("gagal read_exact TCP '{}': {}", ts.peer_addr, e)).with_span(span)),
