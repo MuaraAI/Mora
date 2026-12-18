@@ -15,6 +15,7 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 - `packages/game/mora.toml` no longer sets the unknown `edition` field, so `mora pkg check` accepts it.
 - A `json.parse` failure inside a native `http.serve` handler (for example `"messages": "text"` where a list is expected) no longer exits the whole server. The request now gets `400 {"error": ...}` and the process keeps serving. The MCP envelope parser restores the outer catch state, so the two nest safely.
 - The `android-native` demo worker no longer overwrites a newer run's `story.txt`: it checks that its run is still current before each write, and each run uses its own temp file.
+- Native AOT no longer fails to compile with `unknown type name MoraSchema_X` when a `schema` has a `Bytes` field: such schemas were silently dropped from the IR.
 
 ### Added
 - `scripts/check-packages-isolated.sh` runs `mora pkg check` on every package in place and again on a lone copy, and CI runs it for any PR touching `packages/`. Packages that import siblings by relative path (`browser-engine`, `workflow`, `android-widgets`) or need morac-only builtins (`mcp`, `onnxruntime`) are listed with a reason in `packages/isolation-exceptions.txt`.
