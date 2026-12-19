@@ -33,11 +33,29 @@ test "percent decoding leaves broken sequences alone" {
     assert_eq(pg_pct_decode("a+b"), "a+b")
 }
 
-test "tls modes are refused instead of downgraded" {
-    var t = PgTarget { addr: "127.0.0.1:1", user: "u", password: "", database: "d", sslmode: "verify-full", timeout_ms: 100 }
+test "unknown sslmode is refused" {
+    var t = PgTarget { addr: "127.0.0.1:1", user: "u", password: "", database: "d", sslmode: "sometimes", sslrootcert: "", timeout_ms: 100 }
     let r = match pg_open(t) {
         Ok(_) => "opened",
         Err(e) => e,
     }
-    assert_eq(r, "postgres: sslmode=verify-full needs TLS, which this client does not support yet")
+    assert_eq(r, "postgres: unknown sslmode sometimes")
+}
+
+test "a TLS mode never falls back to plaintext when the connection fails" {
+    var t = PgTarget { addr: "127.0.0.1:1", user: "u", password: "", database: "d", sslmode: "verify-full", sslrootcert: "", timeout_ms: 100 }
+    let r = match pg_open(t) {
+        Ok(_) => "opened",
+        Err(e) => e,
+    }
+    assert_eq(r, "postgres connect failed: 127.0.0.1:1")
+}
+
+test "url carries sslmode and sslrootcert" {
+    let t = match pg_parse_url("postgres://u:p@db.example:5433/app?sslmode=verify-full&sslrootcert=%2Ftmp%2Fca.pem") {
+        Ok(x) => x,
+        Err(e) => { return },
+    }
+    assert_eq(t.sslmode, "verify-full")
+    assert_eq(t.sslrootcert, "/tmp/ca.pem")
 }

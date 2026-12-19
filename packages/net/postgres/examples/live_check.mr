@@ -1,6 +1,7 @@
 // Manual check against a real Postgres (not run in CI). The roles and hba rules below are what it expects:
 //   mora_trust (trust), mora_clear (password 'clear-pass', cleartext), mora_scram (scram-sha-256) on database moradb.
 //   MORA_PG=127.0.0.1:55432 mora run examples/live_check.mr
+//   TLS part: also set MORA_PG_TLS=localhost:55432 and MORA_PG_CA=<ca.pem> (server ssl=on, certificate for that DNS name).
 import "../src/pg_client.mr"
 
 fn check(name: str, ok: bool) -> i64 {
@@ -17,7 +18,7 @@ fn addr() -> str {
 }
 
 fn target(user: str, password: str) -> PgTarget {
-    return PgTarget { addr: addr(), user: user, password: password, database: "moradb", sslmode: "disable", timeout_ms: 5000 }
+    return PgTarget { addr: addr(), user: user, password: password, database: "moradb", sslmode: "disable", sslrootcert: "", timeout_ms: 5000 }
 }
 
 fn err_of(r: Result[TcpStream, str]) -> str {
@@ -56,9 +57,44 @@ fn auth_checks() -> i64 {
     bad = bad + check("wrong cleartext password is 28P01", str.starts_with(err_of(pg_open(target("mora_clear", "nope"))), "28P01"))
     bad = bad + check("scram-sha-256 login", err_of(pg_open(target("mora_scram", "scram-pass"))) == "")
     bad = bad + check("wrong scram password is 28P01", str.starts_with(err_of(pg_open(target("mora_scram", "nope"))), "28P01"))
-    var tls = target("mora_trust", "")
-    tls.sslmode = "require"
-    bad = bad + check("sslmode=require is refused", str.contains(err_of(pg_open(tls)), "needs TLS"))
+    return bad
+}
+
+fn tls_target(mode: str, ca: str) -> PgTarget {
+    var t = target("mora_scram", "scram-pass")
+    t.addr = env.get_or("MORA_PG_TLS", "localhost:55432")
+    t.sslmode = mode
+    t.sslrootcert = ca
+    return t
+}
+
+fn ssl_state(t: PgTarget) -> str {
+    return match pg_open(t) {
+        Ok(s) => {
+            let v = q1(s, "select ssl from pg_stat_ssl where pid = pg_backend_pid()", [])
+            pg_close(s)
+            return v
+        },
+        Err(e) => "ERR:" + e,
+    }
+}
+
+// Needs a server with ssl=on whose certificate is for the DNS name in MORA_PG_TLS, signed by the CA file in MORA_PG_CA.
+fn tls_checks() -> i64 {
+    let ca = env.get_or("MORA_PG_CA", "")
+    if ca == "" {
+        print("SKIP tls checks (set MORA_PG_CA and MORA_PG_TLS)")
+        return 0
+    }
+    var bad = check("require: query runs over TLS", ssl_state(tls_target("require", ca)) == "t")
+    bad = bad + check("verify-full: query runs over TLS", ssl_state(tls_target("verify-full", ca)) == "t")
+    bad = bad + check("prefer: upgrades when the server agrees", ssl_state(tls_target("prefer", ca)) == "t")
+    bad = bad + check("disable: stays plaintext", ssl_state(tls_target("disable", ca)) == "f")
+    bad = bad + check("untrusted CA is refused, no downgrade", str.contains(err_of(pg_open(tls_target("require", ""))), "TLS failed"))
+    bad = bad + check("prefer does not downgrade on a bad certificate", str.contains(err_of(pg_open(tls_target("prefer", ""))), "TLS failed"))
+    var wrong = tls_target("require", ca)
+    wrong.password = "nope"
+    bad = bad + check("wrong password over TLS is 28P01", str.starts_with(err_of(pg_open(wrong)), "28P01"))
     return bad
 }
 
@@ -138,6 +174,7 @@ fn run(s: TcpStream) -> i64 {
     bad = bad + query_checks(s)
     bad = bad + table_checks(s)
     bad = bad + big_check(s)
+    bad = bad + tls_checks()
     return bad
 }
 

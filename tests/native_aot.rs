@@ -7104,7 +7104,7 @@ fn postgres_scram_login_checks_the_server_signature_in_both_backends() {
     fs::write(&source, r#"import "./pg_client.mr"
 
 fn main() {
-    let t = PgTarget { addr: env.get_or("PG_ADDR", ""), user: "u", password: env.get_or("PG_PW", ""), database: "d", sslmode: "disable", timeout_ms: 5000 }
+    let t = PgTarget { addr: env.get_or("PG_ADDR", ""), user: "u", password: env.get_or("PG_PW", ""), database: "d", sslmode: "disable", sslrootcert: "", timeout_ms: 5000 }
     match pg_open(t) {
         Ok(s) => print("opened"),
         Err(e) => print("err:" + e),
@@ -7165,7 +7165,7 @@ fn show(r: Result[PgResult, str]) -> str {{
 }}
 
 fn main() {{
-    let t = PgTarget {{ addr: "{addr}", user: "u", password: "", database: "d", sslmode: "disable", timeout_ms: 5000 }}
+    let t = PgTarget {{ addr: "{addr}", user: "u", password: "", database: "d", sslmode: "disable", sslrootcert: "", timeout_ms: 5000 }}
     let s = match pg_open(t) {{
         Ok(x) => x,
         Err(e) => {{
