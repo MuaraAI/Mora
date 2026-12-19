@@ -2046,6 +2046,7 @@ impl<'a> Parser<'a> {
                 ExprKind::Field { object, field, .. } => match &object.kind {
                     ExprKind::Ident(namespace) => match (namespace.as_str(), field.as_str()) {
                         ("json" | "toml" | "yaml", "parse")
+                        | ("json", "try_parse")
                         | ("http", "get_json")
                         | ("py", "eval") => args.len() == 1,
                         ("chan", "new") => args.is_empty(),

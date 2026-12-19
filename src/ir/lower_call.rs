@@ -139,12 +139,14 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (dst, ty);
                         }
-                        ("json", "parse") => {
+                        ("json", "parse" | "try_parse") => {
+                            let try_mode = field.as_str() == "try_parse";
                             if args.len() == 2 {
                                 if let (
+                                    false,
                                     ExprKind::StrLit(raw),
                                     ExprKind::TypeArg(TypeAnn::Tensor(dim_anns, _)),
-                                ) = (&args[0].kind, &args[1].kind)
+                                ) = (try_mode, &args[0].kind, &args[1].kind)
                                 {
                                     #[cfg(feature = "pure_std")]
                                     {
@@ -234,6 +236,10 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                         self.parent.unsupported(span, "json.parse() tensor rank > 2");
                                         return (self.alloc_reg(), Type::Void);
                                     }
+                                    if try_mode && matches!(target_sem_ty, Type::Tensor(_)) {
+                                        self.parent.unsupported(span, "json.try_parse() into a tensor (use json.parse)");
+                                        return (self.alloc_reg(), Type::Void);
+                                    }
                                     let (raw, _) =
                                         self.lower_expr_expected(&args[0], Some(&Type::Str));
                                     let target_ty =
@@ -244,8 +250,15 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                         raw,
                                         target_ty,
                                         expected_dims,
+                                        try_mode,
                                         region: ArenaRegion::Frame,
                                     });
+                                    if try_mode {
+                                        return (
+                                            dst,
+                                            Type::Result(Box::new(target_sem_ty), Box::new(Type::Str)),
+                                        );
+                                    }
                                     return (dst, target_sem_ty);
                                 }
                             }
@@ -292,6 +305,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                         raw: json_reg,
                                         target_ty,
                                         expected_dims,
+                                        try_mode: false,
                                         region: ArenaRegion::Frame,
                                     });
                                     return (dst, target_sem_ty);
@@ -1570,6 +1584,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                 raw,
                                 target_ty,
                                 expected_dims,
+                                try_mode: false,
                                 region: ArenaRegion::Frame,
                             });
                             return (dst, target_sem_ty);

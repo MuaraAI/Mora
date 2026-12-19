@@ -59,7 +59,7 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "Request" => Some("```mora\nRequest { method: str, path: str, query: str, body: str, headers: map[str, str] }\n```\nIncoming HTTP request passed to `http.serve(...)` handlers. Use `req.header(name)` for case-insensitive lookup."),
         "Response" => Some("```mora\nResponse { status: i64, body: str, content_type: str, headers: map[str, str] }\n```\nHTTP response returned by `http.request(...)` or constructed via `http.text`, `http.json`, or `http.response`. Use `resp.header(name)` for case-insensitive lookup."),
         "http" => Some("`http` namespace: `http.get`, `http.post`, `http.get_json`, `http.request`, `http.sse`, `http.serve`, `http.text`, `http.json`, `http.response`, `http.query_param`."),
-        "json" => Some("`json` namespace: `json.parse(raw, Type)`, `json.stringify(val)`."),
+        "json" => Some("`json` namespace: `json.parse(raw, Type)`, `json.try_parse(raw, Type)`, `json.stringify(val)`."),
         "toml" => Some("`toml` namespace: `toml.parse(raw, Type)`."),
         "yaml" => Some("`yaml` namespace: `yaml.parse(raw, Type)`."),
         "fs" => Some("`fs` namespace: `fs.read`, `fs.write`, `fs.read_bytes`, `fs.write_bytes`, `fs.mmap`, `fs.exists`, `fs.list_dir`, `fs.mkdir`, `fs.remove`, `fs.is_dir`, `fs.file_size`, `fs.rename`, `fs.watch`, `fs.walk_parallel`."),
@@ -299,6 +299,7 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("env", "get") => Some("```mora\nenv.get(key: str) -> str\n```"),
         ("env", "get_or") => Some("```mora\nenv.get_or(key: str, default: str) -> str\n```"),
         ("json", "parse") => Some("```mora\njson.parse(raw: str, TargetType) -> TargetType\n```"),
+        ("json", "try_parse") => Some("```mora\njson.try_parse(raw: str, TargetType) -> Result[TargetType, str]\n```"),
         ("json", "stringify") => Some("```mora\njson.stringify(val: any) -> str\n```"),
         ("toml", "parse") => Some("```mora\ntoml.parse(raw: str, TargetType) -> TargetType\n```"),
         ("yaml", "parse") => Some("```mora\nyaml.parse(raw: str, TargetType) -> TargetType\n```"),
@@ -380,6 +381,7 @@ pub(super) fn namespace_completions(ns: &str) -> Option<Vec<Value>> {
         ],
         "json" => vec![
             ("parse", "json.parse(raw, TargetType) -> TargetType"),
+            ("try_parse", "json.try_parse(raw, TargetType) -> Result[TargetType, str]"),
             ("stringify", "json.stringify(val) -> str"),
         ],
         "fs" => vec![

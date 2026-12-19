@@ -1708,6 +1708,28 @@ pub(super) fn emit_stdlib_and_server_op(
                 dst,
                 raw,
                 target_ty,
+                try_mode: true,
+                ..
+            } => {
+                let res_ct = c_type_mode(
+                    &IrType::Result(Box::new(target_ty.clone()), Box::new(IrType::Str)),
+                    uses_autograd,
+                );
+                let val_ct = c_type_mode(target_ty, uses_autograd);
+                let _ = writeln!(
+                    out,
+                    "    {{ bool _oc = g_mora_json_catch; jmp_buf _oj; memcpy(&_oj, &g_mora_json_jmp, sizeof(jmp_buf)); {rc} _res = {{0}}; {vc} _val; memset(&_val, 0, sizeof(_val)); g_mora_json_catch = true; if (setjmp(g_mora_json_jmp) == 0) {{ MoraJsonCur _cur = {{ r{raw} ? r{raw} : \"\" }}; _val = mora_json_read_{m}(&_cur, &g_mora_sys_arena); mora_json_ws(&_cur); if (*_cur.p != '\\0') mora_json_fail(\"json: karakter sisa tidak valid\"); _res.tag = 0u; _res.u.ok = _val; }} else {{ _res.tag = 1u; _res.u.err = g_mora_json_err_msg; }} g_mora_json_catch = _oc; memcpy(&g_mora_json_jmp, &_oj, sizeof(jmp_buf)); r{dst} = _res; }}",
+                    rc = res_ct,
+                    vc = val_ct,
+                    raw = raw.0,
+                    m = ir_type_mangle(target_ty),
+                    dst = dst.0
+                );
+            }
+            IrInstr::JsonParse {
+                dst,
+                raw,
+                target_ty,
                 expected_dims,
                 ..
         } => match target_ty {

@@ -58,7 +58,7 @@ pub(super) fn is_sync_namespace_call(ns: &str, method: &str) -> bool {
     matches!(
         (ns, method),
         ("toml" | "yaml", "parse")
-            | ("json", "parse" | "stringify")
+            | ("json", "parse" | "try_parse" | "stringify")
             | ("http", "text" | "json" | "response" | "sse_response" | "query_param" | "multipart_encode" | "multipart_parse" | "parse_cookies" | "cookie_header")
             | ("env", "get" | "get_or")
             | ("gguf", "meta" | "tensors" | "load" | "set_meta" | "save")
@@ -228,26 +228,36 @@ pub(super) fn call_namespace_sync(
                     }),
             )
         }
-        ("json", "parse") => {
+        ("json", "parse" | "try_parse") => {
+            let try_mode = method == "try_parse";
             let Value::Str(raw) = &args[0] else {
-                return Some(Err(RuntimeError::new("json", "argumen json.parse harus str")
+                return Some(Err(RuntimeError::new("json", format!("argumen json.{method} harus str"))
                     .with_span(span)));
             };
             let Some(target_ty) = type_arg else {
                 return Some(Err(
-                    RuntimeError::new("json", "target tipe json.parse tidak ditemukan")
+                    RuntimeError::new("json", format!("target tipe json.{method} tidak ditemukan"))
                         .with_span(span),
                 ));
             };
             let parsed: serde_json::Value = match serde_json::from_str(raw) {
                 Ok(v) => v,
                 Err(e) => {
-                    return Some(Err(
-                        RuntimeError::new("json", format!("gagal parse JSON: {}", e))
-                            .with_span(span),
-                    ))
+                    let msg = format!("gagal parse JSON: {}", e);
+                    if try_mode {
+                        return Some(Ok(Value::Result(Err(Box::new(Value::Str(Rc::new(msg)))))));
+                    }
+                    return Some(Err(RuntimeError::new("json", msg).with_span(span)));
                 }
             };
+            if try_mode {
+                return Some(Ok(Value::Result(
+                    match json_value_to_mora_value(&parsed, target_ty, &shared.schemas, runtime_dims, sig_dims) {
+                        Ok(v) => Ok(Box::new(v)),
+                        Err(e) => Err(Box::new(Value::Str(Rc::new(e.message)))),
+                    },
+                )));
+            }
             Some(
                 json_value_to_mora_value(&parsed, target_ty, &shared.schemas, runtime_dims, sig_dims)
                     .map_err(|e| e.with_span(span)),

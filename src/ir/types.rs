@@ -1784,6 +1784,8 @@ pub enum IrInstr {
         raw: Reg,
         target_ty: IrType,
         expected_dims: Vec<i64>,
+        /// `json.try_parse`: `dst` is `Result[target_ty, str]` and a bad document is an `Err`, not a fatal error.
+        try_mode: bool,
         region: ArenaRegion,
     },
     DbOp {

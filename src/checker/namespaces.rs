@@ -413,12 +413,12 @@ impl<'a> Checker<'a> {
                 }
                 self.resolve_type_arg_expr(&args[1], ctx)
             }
-            ("json", "parse") => {
+            ("json", "parse" | "try_parse") => {
                 if args.len() != 2 {
                     self.error(
                         codes::E0311_INVALID_CALL,
                         span,
-                        format!("'json.parse' membutuhkan 2 argumen (json_str, TargetType), ditemukan {}", args.len()),
+                        format!("'json.{}' membutuhkan 2 argumen (json_str, TargetType), ditemukan {}", method, args.len()),
                         None,
                     );
                     return None;
@@ -428,12 +428,17 @@ impl<'a> Checker<'a> {
                     self.error(
                         codes::E0306_TYPE_MISMATCH,
                         args[0].span,
-                        format!("argumen pertama 'json.parse' harus 'str', ditemukan {}", st),
+                        format!("argumen pertama 'json.{}' harus 'str', ditemukan {}", method, st),
                         None,
                     );
                     return None;
                 }
-                self.resolve_type_arg_expr(&args[1], ctx)
+                let target = self.resolve_type_arg_expr(&args[1], ctx)?;
+                if method == "try_parse" {
+                    Some(Type::Result(Box::new(target), Box::new(Type::Str)))
+                } else {
+                    Some(target)
+                }
             }
             ("json", "stringify") => {
                 if args.len() != 1 {
