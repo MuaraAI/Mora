@@ -827,6 +827,11 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                             Some(Type::I64),
                                         ],
                                     ),
+                                    "sha256_bytes" => (
+                                        CryptoOpKind::Sha256Bytes,
+                                        Type::Bytes,
+                                        vec![Some(Type::Bytes)],
+                                    ),
                                     "hmac_sha256_bytes" => (
                                         CryptoOpKind::HmacSha256Bytes,
                                         Type::Bytes,

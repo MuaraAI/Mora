@@ -6687,6 +6687,41 @@ fn crypto_hmac_sha256_bytes_matches_reference_in_both_backends() {
 }
 
 #[test]
+fn crypto_sha256_bytes_matches_reference_in_both_backends() {
+    let dir = TempDirGuard::new("native_sha256_bytes");
+    let source = dir.file("s.mr");
+    let executable = exe_file(&dir, "s");
+    // Expected digests come from Python hashlib.sha256, with lengths around the 55/56/64 byte padding boundaries.
+    fs::write(&source, r#"fn main() {
+    print(crypto.sha256_bytes(bytes.alloc(0)).to_hex())
+    print(crypto.sha256_bytes(bytes.alloc(1)).to_hex())
+    print(crypto.sha256_bytes(bytes.alloc(55)).to_hex())
+    print(crypto.sha256_bytes(bytes.alloc(56)).to_hex())
+    print(crypto.sha256_bytes(bytes.alloc(64)).to_hex())
+    print(crypto.sha256_bytes(bytes.alloc(119)).to_hex())
+    print(crypto.sha256_bytes(bytes.alloc(120)).to_hex())
+    print(crypto.sha256_bytes(bytes.alloc(1000)).to_hex())
+    print(crypto.sha256_bytes(bytes.from_str("abc")).to_hex())
+}
+"#).unwrap();
+    let want = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d\n02779466cdec163811d078815c633f21901413081449002f24aa3e80f0b88ef7\nd4817aa5497628e7c77e6b606107042bbba3130888c5f47a375e6179be789fbb\nf5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b\nf616b0d54e78571a9611f343c9f8e022e859e920381ab0e4d3da01e193a7bd7e\n6edd9f6f9cc92cded36e6c4a580933f9c9f1b90562b46903b806f21902a1a54f\n541b3e9daa09b20bf85fa273e5cbd3e80185aa4ec298e765db87742b70138a53\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n";
+    let interp = Command::new(mora_bin()).arg("run").arg(&source).output().unwrap();
+    assert!(interp.status.success(), "{}", String::from_utf8_lossy(&interp.stderr));
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), want);
+    let build = Command::new(mora_bin())
+        .env("MORA_NATIVE_COMPILER", "rust")
+        .args(["build", "--native"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let native = Command::new(&executable).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&native.stdout), want);
+}
+
+#[test]
 fn fernet_package_matches_spec_vector_and_interpreter() {
     let dir = TempDirGuard::new("native_fernet");
     let source = dir.file("fp.mr");
@@ -6949,14 +6984,174 @@ fn fake_postgres_server() -> (String, std::thread::JoinHandle<()>) {
     (addr, handle)
 }
 
+fn b64_encode(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn b64_decode(s: &str) -> Vec<u8> {
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        _ => 63,
+    };
+    let b: Vec<u8> = s.bytes().filter(|&c| c != b'=').collect();
+    let mut out = Vec::new();
+    for chunk in b.chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= (val(c) as u32) << (18 - 6 * i);
+        }
+        for i in 0..chunk.len() - 1 {
+            out.push((n >> (16 - 8 * i)) as u8);
+        }
+    }
+    out
+}
+
+/// Backend that demands SCRAM-SHA-256 for `password` and, when `corrupt` is set, answers with a wrong server signature.
+fn fake_scram_server(password: &'static str, corrupt: bool) -> (String, std::thread::JoinHandle<()>) {
+    use mora::kdf::{hmac_sha256_raw, pbkdf2_sha256, sha256_raw};
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let handle = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let frame = |tag: u8, body: &[u8]| {
+            let mut f = vec![tag];
+            f.extend_from_slice(&((body.len() + 4) as u32).to_be_bytes());
+            f.extend_from_slice(body);
+            f
+        };
+        let auth = |code: u32, text: &str| {
+            let mut b = code.to_be_bytes().to_vec();
+            b.extend_from_slice(text.as_bytes());
+            frame(b'R', &b)
+        };
+        let mut len = [0u8; 4];
+        sock.read_exact(&mut len).unwrap();
+        let mut startup = vec![0u8; u32::from_be_bytes(len) as usize - 4];
+        sock.read_exact(&mut startup).unwrap();
+        sock.write_all(&auth(10, "SCRAM-SHA-256\0\0")).unwrap();
+        let read_p = |sock: &mut std::net::TcpStream| {
+            let mut head = [0u8; 5];
+            sock.read_exact(&mut head).unwrap();
+            assert_eq!(head[0], b'p');
+            let mut body = vec![0u8; u32::from_be_bytes(head[1..5].try_into().unwrap()) as usize - 4];
+            sock.read_exact(&mut body).unwrap();
+            body
+        };
+        let first = read_p(&mut sock);
+        let mech_end = first.iter().position(|&c| c == 0).unwrap();
+        assert_eq!(&first[..mech_end], b"SCRAM-SHA-256");
+        let msg = String::from_utf8(first[mech_end + 5..].to_vec()).unwrap();
+        let bare = msg.strip_prefix("n,,").unwrap().to_string();
+        let client_nonce = bare.split("r=").nth(1).unwrap().to_string();
+        let nonce = format!("{client_nonce}SERVEREXT");
+        let salt = b"0123456789abcdef";
+        let server_first = format!("r={nonce},s={},i=4096", b64_encode(salt));
+        sock.write_all(&auth(11, &server_first)).unwrap();
+        let fin = String::from_utf8(read_p(&mut sock)).unwrap();
+        let (without_proof, proof_b64) = fin.split_once(",p=").unwrap();
+        let salted = pbkdf2_sha256(password.as_bytes(), salt, 4096, 32).unwrap();
+        let client_key = hmac_sha256_raw(&salted, b"Client Key");
+        let stored = sha256_raw(&client_key);
+        let am = format!("{bare},{server_first},{without_proof}");
+        let sig = hmac_sha256_raw(&stored, am.as_bytes());
+        let proof = b64_decode(proof_b64);
+        let recovered: Vec<u8> = proof.iter().zip(sig.iter()).map(|(a, b)| a ^ b).collect();
+        if sha256_raw(&recovered).to_vec() != stored.to_vec() {
+            sock.write_all(&frame(b'E', b"SFATAL\0C28P01\0Mpassword authentication failed\0\0")).unwrap();
+            return;
+        }
+        let server_key = hmac_sha256_raw(&salted, b"Server Key");
+        let mut server_sig = hmac_sha256_raw(&server_key, am.as_bytes());
+        if corrupt {
+            server_sig[0] ^= 1;
+        }
+        let mut out = auth(12, &format!("v={}", b64_encode(&server_sig)));
+        out.extend(auth(0, ""));
+        out.extend(frame(b'Z', b"I"));
+        sock.write_all(&out).unwrap();
+        let mut rest = [0u8; 1];
+        let _ = sock.read(&mut rest);
+    });
+    (addr, handle)
+}
+
+#[test]
+fn postgres_scram_login_checks_the_server_signature_in_both_backends() {
+    let dir = TempDirGuard::new("native_pg_scram");
+    let source = dir.file("pgs.mr");
+    let executable = exe_file(&dir, "pgs");
+    let pkg = Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/net/postgres/src");
+    for f in ["postgres.mr", "pg_scram.mr", "pg_client.mr"] {
+        fs::copy(pkg.join(f), dir.file(f)).unwrap();
+    }
+    fs::write(&source, r#"import "./pg_client.mr"
+
+fn main() {
+    let t = PgTarget { addr: env.get_or("PG_ADDR", ""), user: "u", password: env.get_or("PG_PW", ""), database: "d", sslmode: "disable", timeout_ms: 5000 }
+    match pg_open(t) {
+        Ok(s) => print("opened"),
+        Err(e) => print("err:" + e),
+    }
+}
+"#).unwrap();
+    let build = Command::new(mora_bin())
+        .env("MORA_NATIVE_COMPILER", "rust")
+        .args(["build", "--native"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let cases: [(&str, bool, &str, &str); 3] = [
+        ("s3cret", false, "s3cret", "opened"),
+        ("s3cret", true, "s3cret", "err:postgres: server SCRAM signature is wrong"),
+        ("s3cret", false, "wrong", "err:28P01: password authentication failed"),
+    ];
+    for (server_pw, corrupt, client_pw, want) in cases {
+        for native in [false, true] {
+            let (addr, server) = fake_scram_server(server_pw, corrupt);
+            let mut cmd = if native {
+                Command::new(&executable)
+            } else {
+                let mut c = Command::new(mora_bin());
+                c.arg("run").arg(&source);
+                c
+            };
+            let out = cmd.env("PG_ADDR", &addr).env("PG_PW", client_pw).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), want, "native={native} corrupt={corrupt} pw={client_pw}");
+            server.join().unwrap();
+        }
+    }
+}
+
 #[test]
 fn postgres_client_talks_to_a_fake_server_same_in_both_backends() {
     let dir = TempDirGuard::new("native_pg_client");
     let source = dir.file("pg.mr");
     let executable = exe_file(&dir, "pg");
     let pkg = Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/net/postgres/src");
-    fs::copy(pkg.join("postgres.mr"), dir.file("postgres.mr")).unwrap();
-    fs::copy(pkg.join("pg_client.mr"), dir.file("pg_client.mr")).unwrap();
+    for f in ["postgres.mr", "pg_scram.mr", "pg_client.mr"] {
+        fs::copy(pkg.join(f), dir.file(f)).unwrap();
+    }
     let run = |native: bool| -> String {
         let (addr, server) = fake_postgres_server();
         let program = format!(

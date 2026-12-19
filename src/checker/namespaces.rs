@@ -3104,6 +3104,19 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[3], &Type::I64, "length 'crypto.hkdf_sha256'", ctx);
                 Some(Type::Bytes)
             }
+            ("crypto", "sha256_bytes") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.sha256_bytes' membutuhkan 1 argumen (data: Bytes), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Bytes, "data 'crypto.sha256_bytes'", ctx);
+                Some(Type::Bytes)
+            }
             ("crypto", "hmac_sha256_bytes") => {
                 if args.len() != 2 {
                     self.error(

@@ -54,7 +54,8 @@ fn auth_checks() -> i64 {
     bad = bad + check("trust login", err_of(pg_open(target("mora_trust", ""))) == "")
     bad = bad + check("cleartext login", err_of(pg_open(target("mora_clear", "clear-pass"))) == "")
     bad = bad + check("wrong cleartext password is 28P01", str.starts_with(err_of(pg_open(target("mora_clear", "nope"))), "28P01"))
-    bad = bad + check("scram is refused, not downgraded", str.contains(err_of(pg_open(target("mora_scram", "scram-pass"))), "unsupported authentication method 10"))
+    bad = bad + check("scram-sha-256 login", err_of(pg_open(target("mora_scram", "scram-pass"))) == "")
+    bad = bad + check("wrong scram password is 28P01", str.starts_with(err_of(pg_open(target("mora_scram", "nope"))), "28P01"))
     var tls = target("mora_trust", "")
     tls.sslmode = "require"
     bad = bad + check("sslmode=require is refused", str.contains(err_of(pg_open(tls)), "needs TLS"))

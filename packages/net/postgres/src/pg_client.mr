@@ -4,10 +4,11 @@
 // packages/net/postgres: blocking connection client on top of the wire codec in postgres.mr.
 // Kept apart from postgres.mr because morac cannot compile `net.*`.
 import "./postgres.mr"
+import "./pg_scram.mr"
 
 // Blocking. PgTarget.timeout_ms bounds connect and every read (0 = wait forever).
 // A failed read (closed or timed out) leaves the stream out of sync: drop it and open a new one.
-// Auth: trust and cleartext password. SCRAM-SHA-256, md5 and TLS are refused with an error, never downgraded.
+// Auth: trust, cleartext password and SCRAM-SHA-256 (the server must prove it knows the password). md5 and TLS are refused with an error, never downgraded.
 
 schema PgTarget {
     addr: str
@@ -150,19 +151,61 @@ fn pg_parse_url(dsn: str) -> Result[PgTarget, str] {
     return Ok(PgTarget { addr: hostport, user: user, password: password, database: database, sslmode: sslmode, timeout_ms: 5000 })
 }
 
+// SASL step 1: pick SCRAM-SHA-256 and send the client-first-message. Returns the client nonce.
+fn pg_scram_begin(s: TcpStream, payload: Bytes) -> Result[str, str] {
+    if pg_sasl_offers_scram(payload) == false {
+        return Err("postgres: server offers no SCRAM-SHA-256 mechanism")
+    }
+    let nonce = crypto.random_hex(18)
+    let _ = pg_send(s, pg_sasl_initial_msg(pg_scram_first_message("", nonce)))?
+    return Ok(nonce)
+}
+
+// SASL step 2: answer the server-first-message. Returns the server signature we expect in step 3.
+fn pg_scram_answer(s: TcpStream, t: PgTarget, nonce: str, payload: Bytes) -> Result[str, str] {
+    if nonce == "" {
+        return Err("postgres: unexpected SASL continue")
+    }
+    let fin = pg_scram_final(t.password, "", nonce, pg_auth_text(payload))?
+    let _ = pg_send(s, pg_sasl_response_msg(fin.message))?
+    return Ok(fin.server_final)
+}
+
+fn pg_scram_verify(expected: str, payload: Bytes) -> Result[i64, str] {
+    if expected == "" || crypto.ct_eq(expected, pg_auth_text(payload)) == false {
+        return Err("postgres: server SCRAM signature is wrong")
+    }
+    return Ok(0)
+}
+
 // Startup, authentication, then waits for the first ReadyForQuery.
 fn pg_handshake(s: TcpStream, t: PgTarget) -> Result[i64, str] {
     let _ = pg_send(s, pg_startup_message(t.user, t.database))?
+    var nonce = ""
+    var expected = ""
+    var verified = false
     while true {
         let f = pg_read_msg(s)?
         if f.tag == "R" {
             let code = pg_decode_auth(f.payload)?
+            if code == 0 && nonce != "" && verified == false {
+                return Err("postgres: server finished authentication without proving the password")
+            }
             if code == 3 {
                 let _ = pg_send(s, pg_password_msg(t.password))?
-            } else {
-                if code != 0 {
-                    return Err("postgres: unsupported authentication method " + str(code) + " (only trust and cleartext password so far)")
-                }
+            }
+            if code == 10 {
+                nonce = pg_scram_begin(s, f.payload)?
+            }
+            if code == 11 {
+                expected = pg_scram_answer(s, t, nonce, f.payload)?
+            }
+            if code == 12 {
+                let _ = pg_scram_verify(expected, f.payload)?
+                verified = true
+            }
+            if code != 0 && code != 3 && code != 10 && code != 11 && code != 12 {
+                return Err("postgres: unsupported authentication method " + str(code) + " (trust, cleartext and SCRAM-SHA-256 only)")
             }
         }
         if f.tag == "E" {

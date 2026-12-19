@@ -2070,6 +2070,14 @@ fn main() {
     }
 
     #[test]
+    fn crypto_sha256_bytes_typechecks_as_bytes() {
+        let ok = "fn f(b: Bytes) -> Bytes { return crypto.sha256_bytes(b) }\nfn main() {}\n";
+        assert!(check_code(ok).is_ok(), "{:?}", check_code(ok));
+        let bad = "fn f(s: str) -> Bytes { return crypto.sha256_bytes(s) }\nfn main() {}\n";
+        assert!(check_code(bad).is_err());
+    }
+
+    #[test]
     fn crypto_p256_pub_valid_typechecks_as_bool() {
         let ok = "fn f(k: str) -> bool { return crypto.p256_pub_valid(k) }\nfn main() {}\n";
         assert!(check_code(ok).is_ok(), "{:?}", check_code(ok));
