@@ -477,6 +477,11 @@ pub fn p256_verify(pub_hex: &str, msg: &[u8], sig: &[u8]) -> Result<bool, String
     Ok(v == r)
 }
 
+/// True when `pub_hex` is a well-formed uncompressed SEC1 point on the curve.
+pub fn p256_pub_valid(pub_hex: &str) -> bool {
+    parse_pub_point(pub_hex).is_ok()
+}
+
 /// Compute 32-byte ECDH shared secret (`x`-coordinate of `priv * peer_pub`).
 pub fn p256_ecdh(priv_hex: &str, peer_pub_hex: &str) -> Result<Vec<u8>, String> {
     let d = parse_priv_scalar(priv_hex)?;

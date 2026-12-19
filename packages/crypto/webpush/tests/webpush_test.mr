@@ -1,0 +1,128 @@
+import "../src/webpush.mr"
+
+// RFC 8291 appendix A vector.
+fn ua_pub() -> str {
+    return "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"
+}
+
+fn auth() -> str {
+    return "BTBZMqHH6r4Tts7J_aSIgg"
+}
+
+fn as_pub_b64() -> str {
+    return "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8"
+}
+
+fn as_priv_b64() -> str {
+    return "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw"
+}
+
+fn spec_body() -> str {
+    return "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN"
+}
+
+fn dec(s: str) -> Bytes {
+    return match wp_b64u_decode(s) {
+        Ok(b) => b,
+        Err(e) => bytes.from_str("ERR:" + e),
+    }
+}
+
+fn enc_with(ua: str, au: str, payload: Bytes) -> str {
+    return match webpush_encrypt_at(ua, au, payload, dec(as_priv_b64()).to_hex(), dec(as_pub_b64()).to_hex(), dec("DGv6ra1nlYgDCS1FRnbzlw")) {
+        Ok(b) => b.to_base64url(),
+        Err(e) => "ERR:" + e,
+    }
+}
+
+test "encrypting the RFC 8291 inputs gives the RFC body" {
+    assert_eq(enc_with(ua_pub(), auth(), bytes.from_str("When I grow up, I want to be a watermelon")), spec_body())
+}
+
+test "base64url decoding accepts padded and unpadded input and rejects junk" {
+    assert_eq(dec("AQID").to_hex(), "010203")
+    assert_eq(dec("AQI=").to_hex(), "0102")
+    assert_eq(dec("AQI").to_hex(), "0102")
+    assert_eq(str.starts_with(dec("A").to_str(), "ERR:"), true)
+    assert_eq(str.starts_with(dec("").to_str(), "ERR:"), true)
+    assert_eq(str.starts_with(dec("AQ+/").to_str(), "ERR:"), true)
+    assert_eq(str.starts_with(dec("café").to_str(), "ERR:"), true)
+}
+
+test "bad subscription keys return Err instead of aborting" {
+    let msg = bytes.from_str("hi")
+    assert_eq(enc_with("", auth(), msg), "ERR:webpush: invalid base64url")
+    assert_eq(enc_with("!!!!", auth(), msg), "ERR:webpush: invalid base64url")
+    assert_eq(enc_with("AQID", auth(), msg), "ERR:webpush: invalid p256dh key")
+    // 65 bytes of the right shape that are not a point on the curve.
+    let off_curve = bytes.from_hex("04").concat(bytes.alloc(64)).to_base64url()
+    assert_eq(enc_with(off_curve, auth(), msg), "ERR:webpush: invalid p256dh key")
+    assert_eq(enc_with(ua_pub(), "AQID", msg), "ERR:webpush: auth secret must be 16 bytes")
+    assert_eq(enc_with(ua_pub(), "!!", msg), "ERR:webpush: invalid base64url")
+}
+
+test "payload size limit" {
+    assert_eq(enc_with(ua_pub(), auth(), bytes.alloc(3994)), "ERR:webpush: payload too large (max 3993 bytes)")
+    assert_eq(str.starts_with(enc_with(ua_pub(), auth(), bytes.alloc(3993)), "ERR:"), false)
+    assert_eq(str.starts_with(enc_with(ua_pub(), auth(), bytes.alloc(0)), "ERR:"), false)
+}
+
+test "random encryption has the aes128gcm header and the right length" {
+    var n = 0
+    while n < 300 {
+        let r = webpush_encrypt(ua_pub(), auth(), bytes.alloc(n))
+        match r {
+            Ok(b) => {
+                // 86 header (16 salt, 4 record size, 1 idlen, 65 key) + payload + 1 delimiter + 16 tag
+                assert_eq(b.len(), 86 + n + 17)
+                assert_eq(bytes.read_u32_be(b, 16), 4096)
+                assert_eq(bytes.read_u8(b, 20), 65)
+                assert_eq(bytes.read_u8(b, 21), 4)
+                assert_eq(crypto.p256_pub_valid(b.slice(21, 86).to_hex()), true)
+            },
+            Err(e) => assert_eq(e, "encrypt should not fail"),
+        }
+        n = n + 97
+    }
+}
+
+test "p256_pub_valid" {
+    assert_eq(crypto.p256_pub_valid(dec(ua_pub()).to_hex()), true)
+    assert_eq(crypto.p256_pub_valid(""), false)
+    assert_eq(crypto.p256_pub_valid("04"), false)
+    assert_eq(crypto.p256_pub_valid(bytes.from_hex("04").concat(bytes.alloc(64)).to_hex()), false)
+    assert_eq(crypto.p256_pub_valid(bytes.from_hex("05").concat(dec(ua_pub()).slice(1, 65)).to_hex()), false)
+    assert_eq(crypto.p256_pub_valid("zz" + str.slice(dec(ua_pub()).to_hex(), 2, 130)), false)
+}
+
+test "audience is scheme and authority of the endpoint" {
+    assert_eq(webpush_audience("https://fcm.googleapis.com/fcm/send/abc"), Ok("https://fcm.googleapis.com"))
+    assert_eq(webpush_audience("https://push.example.com:8443/x"), Ok("https://push.example.com:8443"))
+    assert_eq(webpush_audience("http://push.example.com/x"), Err("webpush: endpoint must be https"))
+    assert_eq(webpush_audience("https://"), Err("webpush: endpoint has no host"))
+}
+
+test "vapid jwt is a valid ES256 token with the right claims" {
+    let kp = crypto.p256_keypair()
+    let jwt = match vapid_jwt("https://push.example.com", "mailto:ops@example.com", 1700000000, kp["private"]) {
+        Ok(t) => t,
+        Err(e) => "ERR:" + e,
+    }
+    let parts = str.split(jwt, ".")
+    assert_eq(parts.len(), 3)
+    assert_eq(dec(parts[0]).to_str(), "{\"typ\":\"JWT\",\"alg\":\"ES256\"}")
+    assert_eq(dec(parts[1]).to_str(), "{\"aud\":\"https://push.example.com\",\"exp\":1700000000,\"sub\":\"mailto:ops@example.com\"}")
+    let sig = dec(parts[2])
+    assert_eq(sig.len(), 64)
+    assert_eq(crypto.p256_verify(kp["public"], bytes.from_str(parts[0] + "." + parts[1]), sig), true)
+    assert_eq(crypto.p256_verify(kp["public"], bytes.from_str(parts[0] + ".x" + parts[1]), sig), false)
+    let hdr = vapid_authorization(jwt, kp["public"])
+    assert_eq(str.starts_with(hdr, "vapid t=" + jwt + ", k="), true)
+    assert_eq(dec(str.slice(hdr, ("vapid t=" + jwt + ", k=").len(), hdr.len())).to_hex(), kp["public"])
+}
+
+test "vapid jwt rejects claims that would break the json" {
+    let kp = crypto.p256_keypair()
+    assert_eq(vapid_jwt("https://a\"b", "mailto:x@y.z", 1, kp["private"]), Err("webpush: aud and sub must not contain quotes, backslashes or control characters"))
+    assert_eq(vapid_jwt("https://a.b", "mailto:x@y.z\\", 1, kp["private"]), Err("webpush: aud and sub must not contain quotes, backslashes or control characters"))
+}

@@ -896,6 +896,11 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                                         Type::Bytes,
                                         vec![Some(Type::Str), Some(Type::Str)],
                                     ),
+                                    "p256_pub_valid" => (
+                                        CryptoOpKind::P256PubValid,
+                                        Type::Bool,
+                                        vec![Some(Type::Str)],
+                                    ),
                                     "x25519_keypair" => (
                                         CryptoOpKind::X25519Keypair,
                                         Type::Map(Box::new(Type::Str), Box::new(Type::Str)),

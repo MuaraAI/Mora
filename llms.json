@@ -244,6 +244,14 @@
       "description": "Pure-Mora Fernet tokens compatible with Python cryptography.fernet."
     },
     {
+      "name": "mora-webpush",
+      "version": "0.6.0",
+      "path": "packages/crypto/webpush",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/crypto/webpush/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/crypto/webpush/src/webpush.mr",
+      "description": "Pure-Mora Web Push payload encryption (RFC 8291) and VAPID JWTs (RFC 8292)."
+    },
+    {
       "name": "mora-postgres",
       "version": "0.6.0",
       "path": "packages/net/postgres",

@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/crypto/webpush: Web Push payload encryption (RFC 8291, aes128gcm) and VAPID (RFC 8292).
+// The package builds the encrypted body and the Authorization header; the caller POSTs them to the
+// subscription endpoint with Content-Encoding: aes128gcm and a TTL header.
+
+// Subscription keys come from the browser, so they are checked before bytes.from_base64url (which aborts on bad input).
+// Accepts unpadded or padded base64url.
+fn wp_b64u_decode(s: str) -> Result[Bytes, str] {
+    var t = s
+    while t.len() > 0 && str.byte_at(t, t.len() - 1) == 61 {
+        t = str.slice(t, 0, t.len() - 1)
+    }
+    let n = t.len()
+    if n == 0 || n % 4 == 1 {
+        return Err("webpush: invalid base64url")
+    }
+    var i = 0
+    while i < n {
+        let c = str.byte_at(t, i)
+        let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95
+        if ok == false {
+            return Err("webpush: invalid base64url")
+        }
+        i = i + 1
+    }
+    var p = t
+    while p.len() % 4 != 0 {
+        p = p + "="
+    }
+    return Ok(bytes.from_base64url(p))
+}
+
+// A bad subscription key must not take the process down: p256_ecdh aborts on a malformed point.
+fn wp_client_pub(ua_pub_b64: str) -> Result[Bytes, str] {
+    let raw = match wp_b64u_decode(ua_pub_b64) {
+        Ok(b) => b,
+        Err(e) => { return Err(e) },
+    }
+    if raw.len() != 65 || crypto.p256_pub_valid(raw.to_hex()) == false {
+        return Err("webpush: invalid p256dh key")
+    }
+    return Ok(raw)
+}
+
+// Deterministic form for tests: the caller supplies the server key pair (private hex, public hex) and a 16-byte salt.
+fn webpush_encrypt_at(ua_pub_b64: str, auth_b64: str, payload: Bytes, as_priv_hex: str, as_pub_hex: str, salt: Bytes) -> Result[Bytes, str] {
+    if salt.len() != 16 {
+        return Err("webpush: salt must be 16 bytes")
+    }
+    if payload.len() > 3993 {
+        return Err("webpush: payload too large (max 3993 bytes)")
+    }
+    let ua_pub = match wp_client_pub(ua_pub_b64) {
+        Ok(b) => b,
+        Err(e) => { return Err(e) },
+    }
+    let auth = match wp_b64u_decode(auth_b64) {
+        Ok(b) => b,
+        Err(e) => { return Err(e) },
+    }
+    if auth.len() != 16 {
+        return Err("webpush: auth secret must be 16 bytes")
+    }
+    if crypto.p256_pub_valid(as_pub_hex) == false {
+        return Err("webpush: invalid server public key")
+    }
+    let as_pub = bytes.from_hex(as_pub_hex)
+    let ecdh = crypto.p256_ecdh(as_priv_hex, ua_pub.to_hex())
+    let nul = bytes.from_hex("00")
+    let key_info = bytes.from_str("WebPush: info").concat(nul).concat(ua_pub).concat(as_pub)
+    let ikm = crypto.hkdf_sha256(ecdh, auth, key_info, 32)
+    let cek_info = bytes.from_str("Content-Encoding: aes128gcm").concat(nul)
+    let nonce_info = bytes.from_str("Content-Encoding: nonce").concat(nul)
+    let cek = crypto.hkdf_sha256(ikm, salt, cek_info, 16)
+    let nonce = crypto.hkdf_sha256(ikm, salt, nonce_info, 12)
+    // One record: payload then the 0x02 last-record delimiter, no extra padding.
+    let sealed = crypto.aes_gcm_encrypt(cek, nonce, payload.concat(bytes.from_hex("02")), bytes.from_hex(""))
+    // Header: salt | record size 4096 | key id length 65 | server public key.
+    let header = salt.concat(bytes.write_u32_be(4096)).concat(bytes.from_hex("41")).concat(as_pub)
+    return Ok(header.concat(sealed))
+}
+
+fn webpush_encrypt(ua_pub_b64: str, auth_b64: str, payload: Bytes) -> Result[Bytes, str] {
+    let kp = crypto.p256_keypair()
+    let salt = bytes.from_hex(crypto.random_hex(16))
+    return webpush_encrypt_at(ua_pub_b64, auth_b64, payload, kp["private"], kp["public"], salt)
+}
+
+// Push services expect aud = scheme://authority[:port] of the subscription endpoint.
+fn webpush_audience(endpoint: str) -> Result[str, str] {
+    if str.starts_with(endpoint, "https://") == false {
+        return Err("webpush: endpoint must be https")
+    }
+    let parts = str.split(endpoint, "/")
+    let authority = parts[2]
+    if authority.len() == 0 {
+        return Err("webpush: endpoint has no host")
+    }
+    return Ok("https://" + authority)
+}
+
+fn wp_json_safe(s: str) -> bool {
+    var i = 0
+    while i < s.len() {
+        let c = str.byte_at(s, i)
+        if c < 32 || c == 34 || c == 92 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// ES256 JWT for the VAPID Authorization header. sub is a mailto: or https: contact, exp_s is unix seconds (max 24 h ahead).
+fn vapid_jwt(aud: str, sub: str, exp_s: i64, priv_hex: str) -> Result[str, str] {
+    if wp_json_safe(aud) == false || wp_json_safe(sub) == false {
+        return Err("webpush: aud and sub must not contain quotes, backslashes or control characters")
+    }
+    let head = bytes.from_str("{\"typ\":\"JWT\",\"alg\":\"ES256\"}").to_base64url()
+    let claims = bytes.from_str("{\"aud\":\"" + aud + "\",\"exp\":" + str(exp_s) + ",\"sub\":\"" + sub + "\"}").to_base64url()
+    let signing = head + "." + claims
+    // p256_sign returns raw r || s, which is exactly the JWS ES256 signature format.
+    let sig = crypto.p256_sign(priv_hex, bytes.from_str(signing))
+    return Ok(signing + "." + sig.to_base64url())
+}
+
+fn vapid_authorization(jwt: str, pub_hex: str) -> str {
+    return "vapid t=" + jwt + ", k=" + bytes.from_hex(pub_hex).to_base64url()
+}

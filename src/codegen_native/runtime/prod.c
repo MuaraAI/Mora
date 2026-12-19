@@ -3232,6 +3232,28 @@ static bool mora_crypto_p256_verify(const char *pub_hex, MoraBytes msg, MoraByte
     return mora_u256_cmp(&v, &r) == 0;
 }
 
+static bool mora_crypto_p256_pub_valid(const char *pub_hex) {
+    if (!pub_hex || strlen(pub_hex) != 130u) return false;
+    uint8_t raw[65];
+    for (size_t i = 0u; i < 65u; i++) {
+        int hi = mora_p256_hex_nibble(pub_hex[i * 2u]);
+        int lo = mora_p256_hex_nibble(pub_hex[i * 2u + 1u]);
+        if (hi < 0 || lo < 0) return false;
+        raw[i] = (uint8_t)((hi << 4) | lo);
+    }
+    if (raw[0] != 0x04u) return false;
+    MoraU256 x = mora_u256_from_be(raw + 1u);
+    MoraU256 y = mora_u256_from_be(raw + 33u);
+    if (mora_u256_cmp(&x, &MORA_P256_P) >= 0 || mora_u256_cmp(&y, &MORA_P256_P) >= 0) return false;
+    MoraU256 lhs = mora_u256_mul_mod(&y, &y, &MORA_P256_P);
+    MoraU256 x2 = mora_u256_mul_mod(&x, &x, &MORA_P256_P);
+    MoraU256 x3 = mora_u256_mul_mod(&x2, &x, &MORA_P256_P);
+    MoraU256 ax = mora_u256_mul_mod(&MORA_U256_THREE, &x, &MORA_P256_P);
+    MoraU256 x3ax = mora_u256_sub_mod(&x3, &ax, &MORA_P256_P);
+    MoraU256 rhs = mora_u256_add_mod(&x3ax, &MORA_P256_B, &MORA_P256_P);
+    return mora_u256_cmp(&lhs, &rhs) == 0;
+}
+
 static MoraBytes mora_crypto_p256_ecdh(const char *priv_hex, const char *peer_pub_hex) {
     MoraU256 d = mora_p256_parse_priv(priv_hex);
     MoraP256Jac peer = mora_p256_parse_pub(peer_pub_hex);
