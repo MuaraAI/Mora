@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/net/postgres: SCRAM-SHA-256 (RFC 5802 / 7677) as used by PostgreSQL. Pure functions, no sockets.
+// The password is used as given (ASCII is exact; non-ASCII skips SASLprep). Channel binding (-PLUS) is not supported.
+import "./postgres.mr"
+
+schema PgScramFinal {
+    message: str
+    server_final: str
+}
+
+// Iteration counts above this are refused, so a hostile server cannot pin the CPU.
+fn pg_scram_max_iterations() -> i64 {
+    return 1000000
+}
+
+// Standard base64 with padding. bytes.from_base64 aborts on bad input, so server data is checked first.
+fn pg_b64_ok(s: str) -> bool {
+    let n = s.len()
+    if n == 0 || n % 4 != 0 || n > 4096 {
+        return false
+    }
+    var i = 0
+    var pad = 0
+    while i < n {
+        let c = str.byte_at(s, i)
+        if c == 61 {
+            pad = pad + 1
+        } else {
+            if pad > 0 {
+                return false
+            }
+            let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 43 || c == 47
+            if ok == false {
+                return false
+            }
+        }
+        i = i + 1
+    }
+    return pad <= 2
+}
+
+fn pg_xor_bytes(a: Bytes, b: Bytes) -> Bytes {
+    var out: list[i64] = []
+    for i in 0..a.len() {
+        out.push(bytes.read_u8(a, i) ^ bytes.read_u8(b, i))
+    }
+    return bytes.from_list(out)
+}
+
+// "r=...,s=...,i=..." -> nonce, salt (base64 text), iterations.
+fn pg_scram_field(parts: list[str], idx: i64, prefix: str) -> Result[str, str] {
+    if idx >= parts.len() || !str.starts_with(parts[idx], prefix) {
+        return Err("SCRAM: malformed server-first-message")
+    }
+    return Ok(str.slice(parts[idx], prefix.len(), parts[idx].len()))
+}
+
+// Computes the client-final-message and the server-final-message the server must answer with.
+fn pg_scram_final(password: str, user: str, client_nonce: str, server_first: str) -> Result[PgScramFinal, str] {
+    let parts = str.split(server_first, ",")
+    let nonce = pg_scram_field(parts, 0, "r=")?
+    let salt_b64 = pg_scram_field(parts, 1, "s=")?
+    let iter_s = pg_scram_field(parts, 2, "i=")?
+    if !str.starts_with(nonce, client_nonce) || nonce.len() <= client_nonce.len() {
+        return Err("SCRAM: server nonce does not extend the client nonce")
+    }
+    if pg_b64_ok(salt_b64) == false {
+        return Err("SCRAM: invalid salt")
+    }
+    let iterations = pg_parse_i64(iter_s)?
+    if iterations < 1 || iterations > pg_scram_max_iterations() {
+        return Err("SCRAM: unacceptable iteration count")
+    }
+    let salted = crypto.pbkdf2_sha256(bytes.from_str(password), bytes.from_base64(salt_b64), iterations, 32)
+    let client_key = crypto.hmac_sha256_bytes(salted, bytes.from_str("Client Key"))
+    let stored_key = crypto.sha256_bytes(client_key)
+    let without_proof = "c=biws,r=" + nonce
+    let auth_message = "n=" + user + ",r=" + client_nonce + "," + server_first + "," + without_proof
+    let signature = crypto.hmac_sha256_bytes(stored_key, bytes.from_str(auth_message))
+    let proof = pg_xor_bytes(client_key, signature).to_base64()
+    let server_key = crypto.hmac_sha256_bytes(salted, bytes.from_str("Server Key"))
+    let server_sig = crypto.hmac_sha256_bytes(server_key, bytes.from_str(auth_message)).to_base64()
+    return Ok(PgScramFinal { message: without_proof + ",p=" + proof, server_final: "v=" + server_sig })
+}
+
+fn pg_scram_first_message(user: str, client_nonce: str) -> str {
+    return "n,,n=" + user + ",r=" + client_nonce
+}
+
+// SASLInitialResponse: mechanism name, then the length-prefixed client-first-message.
+fn pg_sasl_initial_msg(first: str) -> Bytes {
+    let fb = bytes.from_str(first)
+    return pg_msg("p", pg_cstr("SCRAM-SHA-256") + bytes.write_u32_be(fb.len()) + fb)
+}
+
+fn pg_sasl_response_msg(data: str) -> Bytes {
+    return pg_msg("p", bytes.from_str(data))
+}
+
+// The 'R' code-10 payload lists mechanisms as NUL-terminated names after the int32.
+fn pg_sasl_offers_scram(payload: Bytes) -> bool {
+    var start = 4
+    var i = 4
+    while i < payload.len() {
+        if bytes.read_u8(payload, i) == 0 {
+            if payload.slice(start, i).to_str() == "SCRAM-SHA-256" {
+                return true
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Text after the int32 of an 'R' frame (SASLContinue / SASLFinal carry the server message there).
+fn pg_auth_text(payload: Bytes) -> str {
+    return payload.slice(4, payload.len()).to_str()
+}

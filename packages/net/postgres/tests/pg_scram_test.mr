@@ -1,0 +1,61 @@
+import "../src/pg_scram.mr"
+
+// RFC 7677 section 3 example (user "user", password "pencil").
+fn nonce() -> str {
+    return "rOprNGfwEbeRWgbNEkqO"
+}
+
+fn server_first() -> str {
+    return "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"
+}
+
+fn run(password: str, sf: str) -> str {
+    return match pg_scram_final(password, "user", nonce(), sf) {
+        Ok(f) => f.message + " | " + f.server_final,
+        Err(e) => "ERR:" + e,
+    }
+}
+
+test "RFC 7677 vector" {
+    assert_eq(run("pencil", server_first()), "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ= | v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=")
+}
+
+test "a different password gives a different proof" {
+    let other = run("pensil", server_first())
+    assert_eq(str.starts_with(other, "c=biws,"), true)
+    assert_eq(str.contains(other, "dHzbZapWIk4jUhN"), false)
+}
+
+test "hostile server-first messages return Err" {
+    assert_eq(run("pencil", ""), "ERR:SCRAM: malformed server-first-message")
+    assert_eq(run("pencil", "r=abc,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"), "ERR:SCRAM: server nonce does not extend the client nonce")
+    assert_eq(run("pencil", "r=rOprNGfwEbeRWgbNEkqO,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"), "ERR:SCRAM: server nonce does not extend the client nonce")
+    assert_eq(run("pencil", "r=rOprNGfwEbeRWgbNEkqOxx,s=!!!,i=4096"), "ERR:SCRAM: invalid salt")
+    assert_eq(run("pencil", "r=rOprNGfwEbeRWgbNEkqOxx,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=0"), "ERR:SCRAM: unacceptable iteration count")
+    assert_eq(run("pencil", "r=rOprNGfwEbeRWgbNEkqOxx,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=99999999"), "ERR:SCRAM: unacceptable iteration count")
+    assert_eq(str.starts_with(run("pencil", "r=rOprNGfwEbeRWgbNEkqOxx,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=abc"), "ERR:"), true)
+}
+
+test "base64 check and xor" {
+    assert_eq(pg_b64_ok("W22ZaJ0SNY7soEsUEjb6gQ=="), true)
+    assert_eq(pg_b64_ok("W22Z"), true)
+    assert_eq(pg_b64_ok(""), false)
+    assert_eq(pg_b64_ok("abc"), false)
+    assert_eq(pg_b64_ok("ab=c"), false)
+    assert_eq(pg_b64_ok("a-b_"), false)
+    assert_eq(pg_xor_bytes(bytes.from_hex("ff00aa"), bytes.from_hex("0ff0aa")).to_hex(), "f0f000")
+}
+
+test "SASL messages and mechanism list" {
+    assert_eq(pg_scram_first_message("", "abc"), "n,,n=,r=abc")
+    let m = pg_sasl_initial_msg("n,,n=,r=abc")
+    assert_eq(bytes.read_u8(m, 0), 112)
+    assert_eq(bytes.read_u32_be(m, 1), m.len() - 1)
+    assert_eq(str.contains(m.to_hex(), "534352414d2d5348412d32353600"), true)
+    let offer = bytes.write_u32_be(10) + bytes.from_str("SCRAM-SHA-256") + bytes.from_list([0, 0])
+    assert_eq(pg_sasl_offers_scram(offer), true)
+    let plus = bytes.write_u32_be(10) + bytes.from_str("SCRAM-SHA-256-PLUS") + bytes.from_list([0, 0])
+    assert_eq(pg_sasl_offers_scram(plus), false)
+    assert_eq(pg_sasl_offers_scram(bytes.write_u32_be(10)), false)
+    assert_eq(pg_auth_text(bytes.write_u32_be(11) + bytes.from_str("r=x")), "r=x")
+}

@@ -2562,6 +2562,13 @@ static uint64_t mora_load_le64_bytes(const uint8_t *p) {
     return v;
 }
 
+static MoraBytes mora_crypto_sha256_bytes(MoraBytes data) {
+    const uint8_t *dptr = (data.len > 0u && data.buf && data.buf->data) ? (data.buf->data + data.off) : (const uint8_t *)"";
+    uint8_t out[32];
+    mora_sha256_raw(dptr, data.len, out);
+    return mora_bytes_from_raw(out, 32u);
+}
+
 static MoraBytes mora_crypto_hmac_sha256_bytes(MoraBytes key, MoraBytes data) {
     const uint8_t *kptr = (key.len > 0u && key.buf && key.buf->data) ? (key.buf->data + key.off) : (const uint8_t *)"";
     const uint8_t *dptr = (data.len > 0u && data.buf && data.buf->data) ? (data.buf->data + data.off) : (const uint8_t *)"";

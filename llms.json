@@ -257,7 +257,7 @@
       "path": "packages/net/postgres",
       "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/postgres/mora.toml",
       "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/postgres/src/postgres.mr",
-      "description": "Pure-Mora PostgreSQL wire protocol v3 codec and blocking client (extended protocol, parameters, transactions; SCRAM and TLS pending)."
+      "description": "Pure-Mora PostgreSQL wire protocol v3 codec and blocking client (extended protocol, parameters, transactions, SCRAM-SHA-256; TLS pending)."
     },
     {
       "name": "mora-html",
