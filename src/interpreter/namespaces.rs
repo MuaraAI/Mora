@@ -4081,10 +4081,10 @@ pub(super) async fn call_namespace_eval(
                 peer_addr,
                 timeout_ms: 0,
                 reader: tokio::sync::Mutex::new(Some(crate::value::TcpReaderState {
-                    reader: tokio::io::BufReader::new(rd),
+                    reader: tokio::io::BufReader::new(Box::new(rd)),
                     buf: String::new(),
                 })),
-                writer: tokio::sync::Mutex::new(Some(wr)),
+                writer: tokio::sync::Mutex::new(Some(Box::new(wr))),
             })))
         }
         ("net", "tcp_connect_timeout") => {
@@ -4115,12 +4115,21 @@ pub(super) async fn call_namespace_eval(
                     peer_addr,
                     timeout_ms: (*ms).max(0),
                     reader: tokio::sync::Mutex::new(Some(crate::value::TcpReaderState {
-                        reader: tokio::io::BufReader::new(rd),
+                        reader: tokio::io::BufReader::new(Box::new(rd)),
                         buf: String::new(),
                     })),
-                    writer: tokio::sync::Mutex::new(Some(wr)),
+                    writer: tokio::sync::Mutex::new(Some(Box::new(wr))),
                 },
             ))))))
+        }
+        ("net", "tls_upgrade") => {
+            let (Value::TcpStream(ts), Value::Str(host), Value::Str(ca)) = (&args[0], &args[1], &args[2]) else {
+                return Err(RuntimeError::new("net", "argumen 'net.tls_upgrade' harus (TcpStream, str, str)").with_span(span));
+            };
+            Ok(Value::Result(match crate::net_tls::upgrade(ts, host, ca).await {
+                Ok(()) => Ok(Box::new(Value::Bool(true))),
+                Err(e) => Err(Box::new(Value::Str(Rc::new(e)))),
+            }))
         }
         ("net", "udp_bind") => {
             let Value::Str(addr) = &args[0] else {

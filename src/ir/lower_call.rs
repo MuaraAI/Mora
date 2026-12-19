@@ -1733,6 +1733,22 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                             });
                             return (dst, out_sem);
                         }
+                        ("net", "tls_upgrade") => {
+                            let (stream, _) = self.lower_expr_expected(&args[0], Some(&Type::TcpStream));
+                            let (host, _) = self.lower_expr_expected(&args[1], Some(&Type::Str));
+                            let (ca, _) = self.lower_expr_expected(&args[2], Some(&Type::Str));
+                            let out_sem = Type::Result(Box::new(Type::Bool), Box::new(Type::Str));
+                            let out_ty = self.parent.type_to_ir(&out_sem, span);
+                            let dst = self.alloc_reg();
+                            self.instrs.push(IrInstr::NetOp {
+                                dst,
+                                op: NetOpKind::TcpTlsUpgrade,
+                                args: vec![stream, host, ca],
+                                out_ty,
+                                region: ArenaRegion::Frame,
+                            });
+                            return (dst, out_sem);
+                        }
                         ("net", "udp_bind") => {
                             let (addr, _) = self.lower_expr_expected(&args[0], Some(&Type::Str));
                             let dst = self.alloc_reg();

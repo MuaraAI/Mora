@@ -2182,6 +2182,14 @@ pub(super) fn emit_fn(
                             dst.0, args[0].0
                         );
                     }
+                    NetOpKind::TcpTlsUpgrade => {
+                        let res_ct = c_type_mode(out_ty, uses_autograd);
+                        let _ = writeln!(
+                            out,
+                            "    {{ {} _res = {{0}}; const char *_e = mora_net_tcp_tls_upgrade(r{}, r{}, r{}); if (_e) {{ _res.tag = 1u; _res.u.err = _e; }} else {{ _res.tag = 0u; _res.u.ok = true; }} r{} = _res; }}",
+                            res_ct, args[0].0, args[1].0, args[2].0, dst.0
+                        );
+                    }
                     NetOpKind::TcpConnectTimeout => {
                         let opt_ct = c_type_mode(out_ty, uses_autograd);
                         let _ = writeln!(

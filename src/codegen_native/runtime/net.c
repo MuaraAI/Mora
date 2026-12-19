@@ -35,6 +35,8 @@ typedef struct MoraTcpStream {
 #if !defined(_WIN32)
     int close_pipe[2];
 #endif
+    void *ssl;
+    MoraRtMutex ssl_lock;
     struct MoraTcpStream *alloc_next;
 } MoraTcpStream;
 
@@ -201,6 +203,7 @@ static MoraTcpStream *mora_net_alloc_stream(mora_net_fd_t fd, const char *local_
     s->closed = false;
     s->rd_lock = (MoraRtMutex)MORA_RT_MUTEX_INIT;
     s->wr_lock = (MoraRtMutex)MORA_RT_MUTEX_INIT;
+    s->ssl_lock = (MoraRtMutex)MORA_RT_MUTEX_INIT;
 #if !defined(_WIN32)
     s->close_pipe[0] = -1;
     s->close_pipe[1] = -1;
@@ -389,11 +392,170 @@ static void mora_net_tcp_close_listener(MoraTcpListener *tl) {
     mora_rt_mutex_unlock(&tl->lock);
 }
 
+static int mora_tcp_clamp_len(size_t n) {
+    return n > 0x40000000u ? 0x40000000 : (int)n;
+}
+
+/* One read from the socket or, after net.tls_upgrade, from the TLS session. Same contract as recv(). */
+static int64_t mora_tcp_raw_recv(MoraTcpStream *s, void *buf, size_t n) {
+#if !defined(_WIN32)
+    if (s->ssl) {
+        mora_rt_mutex_lock(&s->ssl_lock);
+        int rc = g_mora_ssl.SSL_read(s->ssl, buf, mora_tcp_clamp_len(n));
+        int err = rc > 0 ? 0 : g_mora_ssl.SSL_get_error(s->ssl, rc);
+        mora_rt_mutex_unlock(&s->ssl_lock);
+        if (rc > 0) return rc;
+        if (err == 2 || err == 3) { errno = EAGAIN; return -1; }
+        if (err == 6 || (err == 5 && rc == 0)) return 0;
+        errno = EIO;
+        return -1;
+    }
+    return (int64_t)recv(s->fd, buf, n, 0);
+#else
+    return (int64_t)recv(s->fd, (char *)buf, mora_tcp_clamp_len(n), 0);
+#endif
+}
+
+/* Appends whatever the socket has to rbuf. Returns bytes added, 0 on EOF, -1 on error or would-block. */
+static int64_t mora_tcp_pull(MoraTcpStream *s) {
+    char tmp[16384];
+    int64_t rn = mora_tcp_raw_recv(s, tmp, sizeof(tmp));
+    if (rn > 0) {
+        if (s->rlen + (size_t)rn > s->rcap) {
+            size_t ncap = s->rcap == 0u ? 2048u : s->rcap * 2u;
+            while (ncap < s->rlen + (size_t)rn) ncap *= 2u;
+            char *nb = (char *)realloc(s->rbuf, ncap);
+            if (!nb) { fprintf(stderr, "mora native OOM (tcp rbuf)\n"); exit(1); }
+            s->rbuf = nb;
+            s->rcap = ncap;
+        }
+        memcpy(s->rbuf + s->rlen, tmp, (size_t)rn);
+        s->rlen += (size_t)rn;
+    }
+    return rn;
+}
+
+/* TLS records are larger than most reads, so a TLS stream always goes through rbuf: leftover plaintext
+   must not sit inside OpenSSL where poll() on the fd cannot see it. Caller holds rd_lock. */
+static int64_t mora_tcp_recv(MoraTcpStream *s, void *buf, size_t n) {
+    if (!s->ssl) return mora_tcp_raw_recv(s, buf, n);
+    if (s->rlen == 0u) {
+        int64_t r = mora_tcp_pull(s);
+        if (r <= 0) return r;
+    }
+    size_t take = s->rlen < n ? s->rlen : n;
+    memcpy(buf, s->rbuf, take);
+    size_t rem = s->rlen - take;
+    if (rem > 0u) memmove(s->rbuf, s->rbuf + take, rem);
+    s->rlen = rem;
+    return (int64_t)take;
+}
+
+static int64_t mora_tcp_send(MoraTcpStream *s, const uint8_t *p, size_t n) {
+#if !defined(_WIN32)
+    if (s->ssl) {
+        mora_rt_mutex_lock(&s->ssl_lock);
+        int rc = g_mora_ssl.SSL_write(s->ssl, p, mora_tcp_clamp_len(n));
+        int err = rc > 0 ? 0 : g_mora_ssl.SSL_get_error(s->ssl, rc);
+        mora_rt_mutex_unlock(&s->ssl_lock);
+        if (rc > 0) return rc;
+        if (err == 2 || err == 3) { errno = EAGAIN; return -1; }
+        errno = EIO;
+        return -1;
+    }
+    return (int64_t)send(s->fd, p, n, 0);
+#else
+    return (int64_t)send(s->fd, (const char *)p, mora_tcp_clamp_len(n), 0);
+#endif
+}
+
+static void mora_tcp_ssl_free(MoraTcpStream *s) {
+#if !defined(_WIN32)
+    if (!s->ssl) return;
+    mora_rt_mutex_lock(&s->ssl_lock);
+    if (g_mora_ssl.SSL_shutdown) (void)g_mora_ssl.SSL_shutdown(s->ssl);
+    g_mora_ssl.SSL_free(s->ssl);
+    s->ssl = NULL;
+    mora_rt_mutex_unlock(&s->ssl_lock);
+#else
+    (void)s;
+#endif
+}
+
+/* In-place TLS client handshake on an open stream (after a plaintext "start TLS" exchange such as
+   Postgres SSLRequest). Always verifies the chain and the host name. Returns NULL or an error message. */
+static const char *mora_net_tcp_tls_upgrade(MoraTcpStream *s, const char *host, const char *ca_file) {
+#if defined(_WIN32)
+    (void)s; (void)host; (void)ca_file;
+    return "net.tls_upgrade is not supported by the Windows native runtime";
+#else
+    const char *err = NULL;
+    void *ctx = NULL;
+    void *ssl = NULL;
+    struct in_addr a4;
+    struct in6_addr a6;
+    if (!s) return "stream is null";
+    if (!host || !*host) return "server name is empty";
+    if (inet_pton(AF_INET, host, &a4) == 1 || inet_pton(AF_INET6, host, &a6) == 1) {
+        return "server name must be a DNS name, not an IP address";
+    }
+    if (!mora_ssl_ensure_loaded()) return "OpenSSL (libssl) was not found";
+    if (!g_mora_ssl.SSL_CTX_set_verify || !g_mora_ssl.SSL_set1_host || !g_mora_ssl.SSL_ctrl ||
+        !g_mora_ssl.SSL_get_error || !g_mora_ssl.SSL_CTX_set_default_verify_paths) {
+        return "this OpenSSL build cannot verify certificates";
+    }
+    mora_rt_mutex_lock(&s->rd_lock);
+    mora_rt_mutex_lock(&s->wr_lock);
+    if (s->closed || !mora_net_fd_valid(s->fd)) { err = "stream is closed"; goto done; }
+    if (s->ssl) { err = "stream already uses TLS"; goto done; }
+    if (s->rlen > 0u) { err = "unread plaintext is buffered, refusing to start TLS"; goto done; }
+    ctx = g_mora_ssl.SSL_CTX_new(g_mora_ssl.TLS_client_method());
+    if (!ctx) { err = "SSL_CTX_new failed"; goto done; }
+    int have_ca = (ca_file && *ca_file) ? 1 : 0;
+    int loaded = have_ca
+        ? (g_mora_ssl.SSL_CTX_load_verify_locations && g_mora_ssl.SSL_CTX_load_verify_locations(ctx, ca_file, NULL) == 1)
+        : (g_mora_ssl.SSL_CTX_set_default_verify_paths(ctx) == 1);
+    if (!loaded) { err = "could not load CA certificates"; goto done; }
+    g_mora_ssl.SSL_CTX_set_verify(ctx, 1 /* SSL_VERIFY_PEER */, NULL);
+    ssl = g_mora_ssl.SSL_new(ctx);
+    if (!ssl) { err = "SSL_new failed"; goto done; }
+    (void)g_mora_ssl.SSL_set_fd(ssl, s->fd);
+    (void)g_mora_ssl.SSL_ctrl(ssl, 55 /* SSL_CTRL_SET_TLSEXT_HOSTNAME */, 0, (void *)host);
+    if (g_mora_ssl.SSL_set1_host(ssl, host) != 1) { err = "could not set the host name to verify"; goto done; }
+    int64_t deadline = mora_rt_now_ms() + (s->timeout_ms > 0 ? s->timeout_ms : 30000);
+    for (;;) {
+        int rc = g_mora_ssl.SSL_connect(ssl);
+        if (rc == 1) break;
+        int e = g_mora_ssl.SSL_get_error(ssl, rc);
+        int64_t rem = deadline - mora_rt_now_ms();
+        if ((e == 2 || e == 3) && rem > 0) {
+            struct pollfd pfd;
+            pfd.fd = s->fd;
+            pfd.events = (e == 3) ? POLLOUT : POLLIN;
+            pfd.revents = 0;
+            (void)poll(&pfd, 1, (int)(rem > 1000 ? 1000 : rem));
+            continue;
+        }
+        err = "TLS handshake failed (certificate, host name or protocol error)";
+        goto done;
+    }
+    s->ssl = ssl;
+    ssl = NULL;
+done:
+    if (ssl) g_mora_ssl.SSL_free(ssl);
+    if (ctx) g_mora_ssl.SSL_CTX_free(ctx);
+    mora_rt_mutex_unlock(&s->wr_lock);
+    mora_rt_mutex_unlock(&s->rd_lock);
+    return err;
+#endif
+}
+
 static void mora_net_tcp_close_stream(MoraTcpStream *s) {
     if (!s) return;
     s->closed = true;
     mora_rt_mutex_lock(&s->rd_lock);
     mora_rt_mutex_lock(&s->wr_lock);
+    mora_tcp_ssl_free(s);
     if (mora_net_fd_valid(s->fd)) {
         mora_net_fd_close(s->fd);
         s->fd = MORA_NET_INVALID_FD;
@@ -543,24 +705,9 @@ static bool mora_tcp_try_read_line_nonblock(MoraTcpStream *s, const char **out_l
         }
         return true;
     }
-    char tmp[1024];
     for (;;) {
-#if defined(_WIN32)
-        int rn = recv(s->fd, tmp, (int)sizeof(tmp), 0);
-#else
-        ssize_t rn = recv(s->fd, tmp, sizeof(tmp), 0);
-#endif
+        int64_t rn = mora_tcp_pull(s);
         if (rn > 0) {
-            if (s->rlen + (size_t)rn > s->rcap) {
-                size_t ncap = s->rcap == 0u ? 2048u : s->rcap * 2u;
-                while (ncap < s->rlen + (size_t)rn) ncap *= 2u;
-                char *nb = (char *)realloc(s->rbuf, ncap);
-                if (!nb) { fprintf(stderr, "mora native OOM (tcp rbuf)\n"); exit(1); }
-                s->rbuf = nb;
-                s->rcap = ncap;
-            }
-            memcpy(s->rbuf + s->rlen, tmp, (size_t)rn);
-            s->rlen += (size_t)rn;
             if (mora_tcp_extract_line_locked(&g_mora_sys_arena, s, out_line, out_is_some)) {
                 mora_rt_mutex_unlock(&s->rd_lock);
                 return true;
@@ -660,11 +807,7 @@ static MoraBytes mora_net_tcp_read_raw(MoraTcpStream *s, int64_t max_bytes, bool
     if (!buf) { fprintf(stderr, "mora native OOM (tcp read)\n"); exit(1); }
     int64_t deadline = (s->timeout_ms > 0) ? (mora_rt_now_ms() + s->timeout_ms) : -1LL;
     for (;;) {
-#if defined(_WIN32)
-        int rn = recv(s->fd, (char *)buf, (int)want, 0);
-#else
-        ssize_t rn = recv(s->fd, buf, want, 0);
-#endif
+        int64_t rn = mora_tcp_recv(s, buf, want);
         if (rn > 0) {
             MoraBytes out = mora_bytes_from_raw(buf, (size_t)rn);
             free(buf);
@@ -735,11 +878,7 @@ static MoraBytes mora_net_tcp_read_exact_raw(MoraTcpStream *s, int64_t n_i, bool
             *out_ok = false;
             return mora_bytes_from_raw(NULL, 0u);
         }
-#if defined(_WIN32)
-        int rn = recv(s->fd, (char *)(buf + got), (int)(want - got), 0);
-#else
-        ssize_t rn = recv(s->fd, buf + got, want - got, 0);
-#endif
+        int64_t rn = mora_tcp_recv(s, buf + got, want - got);
         if (rn > 0) {
             got += (size_t)rn;
             continue;
@@ -784,11 +923,7 @@ static int64_t mora_net_tcp_write_raw(MoraTcpStream *s, const uint8_t *ptr, size
     mora_rt_mutex_lock(&s->wr_lock);
     size_t sent = 0u;
     while (sent < len) {
-#if defined(_WIN32)
-        int wn = send(s->fd, (const char *)(ptr + sent), (int)(len - sent), 0);
-#else
-        ssize_t wn = send(s->fd, ptr + sent, len - sent, 0);
-#endif
+        int64_t wn = mora_tcp_send(s, ptr + sent, len - sent);
         if (wn > 0) {
             sent += (size_t)wn;
             continue;
