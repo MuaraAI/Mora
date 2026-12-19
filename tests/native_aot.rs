@@ -7046,7 +7046,7 @@ fn fake_scram_server(password: &'static str, corrupt: bool) -> (String, std::thr
         let mut startup = vec![0u8; u32::from_be_bytes(len) as usize - 4];
         sock.read_exact(&mut startup).unwrap();
         sock.write_all(&auth(10, "SCRAM-SHA-256\0\0")).unwrap();
-        let mut read_p = |sock: &mut std::net::TcpStream| {
+        let read_p = |sock: &mut std::net::TcpStream| {
             let mut head = [0u8; 5];
             sock.read_exact(&mut head).unwrap();
             assert_eq!(head[0], b'p');
