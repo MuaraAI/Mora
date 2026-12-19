@@ -8,7 +8,10 @@ import "./pg_scram.mr"
 
 // Blocking. PgTarget.timeout_ms bounds connect and every read (0 = wait forever).
 // A failed read (closed or timed out) leaves the stream out of sync: drop it and open a new one.
-// Auth: trust, cleartext password and SCRAM-SHA-256 (the server must prove it knows the password). md5 and TLS are refused with an error, never downgraded.
+// Auth: trust, cleartext password and SCRAM-SHA-256 (the server must prove it knows the password). md5 is refused with an error, never downgraded.
+// TLS (sslmode): disable and allow stay plaintext; prefer upgrades when the server agrees and falls back to plaintext only on a plain 'N';
+// require, verify-ca and verify-full insist on TLS. Every TLS mode verifies the certificate chain and the host name (stricter than libpq's
+// require/prefer). The host must be a DNS name, not an IP. sslrootcert is a PEM file that replaces the default roots ("" = defaults).
 
 schema PgTarget {
     addr: str
@@ -16,6 +19,7 @@ schema PgTarget {
     password: str
     database: str
     sslmode: str
+    sslrootcert: str
     timeout_ms: i64
 }
 
@@ -106,12 +110,16 @@ fn pg_parse_url(dsn: str) -> Result[PgTarget, str] {
         }
     }
     var sslmode = "disable"
+    var sslrootcert = ""
     let q = str.split(rest, "?")
     if q.len() > 1 {
         rest = q[0]
         for kv in str.split(q[1], "&") {
             if str.starts_with(kv, "sslmode=") {
                 sslmode = str.slice(kv, 8, kv.len())
+            }
+            if str.starts_with(kv, "sslrootcert=") {
+                sslrootcert = pg_pct_decode(str.slice(kv, 12, kv.len()))
             }
         }
     }
@@ -148,7 +156,7 @@ fn pg_parse_url(dsn: str) -> Result[PgTarget, str] {
     if parts.len() > 1 && parts[1] != "" {
         database = parts[1]
     }
-    return Ok(PgTarget { addr: hostport, user: user, password: password, database: database, sslmode: sslmode, timeout_ms: 5000 })
+    return Ok(PgTarget { addr: hostport, user: user, password: password, database: database, sslmode: sslmode, sslrootcert: sslrootcert, timeout_ms: 5000 })
 }
 
 // SASL step 1: pick SCRAM-SHA-256 and send the client-first-message. Returns the client nonce.
@@ -218,13 +226,62 @@ fn pg_handshake(s: TcpStream, t: PgTarget) -> Result[i64, str] {
     return Err("unreachable")
 }
 
+fn pg_sslmode_known(m: str) -> bool {
+    return m == "disable" || m == "allow" || m == "prefer" || m == "require" || m == "verify-ca" || m == "verify-full"
+}
+
+// SSLRequest (int32 8, int32 80877103). Ok(true) = TLS is on, Ok(false) = the server answered 'N' (plaintext continues on the same socket).
+fn pg_start_tls(s: TcpStream, t: PgTarget) -> Result[bool, str] {
+    match pg_send(s, bytes.from_list([0, 0, 0, 8, 4, 210, 22, 47])) {
+        Ok(_) => {},
+        Err(e) => { return Err(e) },
+    }
+    let answer = match s.read_exact(1) {
+        Some(b) => bytes.read_u8(b, 0),
+        None => { return Err("postgres connection closed during SSLRequest") },
+    }
+    if answer == 78 {
+        return Ok(false)
+    }
+    if answer != 83 {
+        return Err("postgres: unexpected answer to SSLRequest")
+    }
+    let host = str.split(t.addr, ":")[0]
+    return match net.tls_upgrade(s, host, t.sslrootcert) {
+        Ok(_) => Ok(true),
+        Err(e) => Err("postgres TLS failed: " + e),
+    }
+}
+
+// Starts TLS when the mode asks for it. Only prefer may continue in plaintext, and only after a plain 'N'.
+fn pg_secure(s: TcpStream, t: PgTarget) -> Result[bool, str] {
+    if t.sslmode == "disable" || t.sslmode == "allow" {
+        return Ok(false)
+    }
+    let on = match pg_start_tls(s, t) {
+        Ok(x) => x,
+        Err(e) => { return Err(e) },
+    }
+    if !on && t.sslmode != "prefer" {
+        return Err("postgres: server does not support TLS but sslmode=" + t.sslmode + " requires it")
+    }
+    return Ok(on)
+}
+
 fn pg_open(t: PgTarget) -> Result[TcpStream, str] {
-    if t.sslmode != "disable" && t.sslmode != "allow" && t.sslmode != "prefer" {
-        return Err("postgres: sslmode=" + t.sslmode + " needs TLS, which this client does not support yet")
+    if !pg_sslmode_known(t.sslmode) {
+        return Err("postgres: unknown sslmode " + t.sslmode)
     }
     let s = match net.tcp_connect_timeout(t.addr, t.timeout_ms) {
         Some(x) => x,
         None => { return Err("postgres connect failed: " + t.addr) },
+    }
+    match pg_secure(s, t) {
+        Ok(_) => {},
+        Err(e) => {
+            s.close()
+            return Err(e)
+        },
     }
     match pg_handshake(s, t) {
         Ok(_) => { return Ok(s) },

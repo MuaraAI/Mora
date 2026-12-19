@@ -127,3 +127,57 @@ fn tls_upgrade_verifies_chain_and_host_the_same_in_both_backends() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), want, "native={native}");
     }
 }
+
+/// Server that refuses TLS with `N`, then (for `prefer`) must still receive the plaintext startup message.
+fn refuses_tls_server() -> (String, std::thread::JoinHandle<Vec<u8>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let handle = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut request = [0u8; 8];
+        sock.read_exact(&mut request).unwrap();
+        assert_eq!(request, [0, 0, 0, 8, 4, 210, 22, 47]);
+        sock.write_all(b"N").unwrap();
+        let mut startup = vec![0u8; 1024];
+        let n = sock.read(&mut startup).unwrap_or(0);
+        startup.truncate(n);
+        startup
+    });
+    (addr, handle)
+}
+
+#[test]
+fn postgres_sslmode_require_refuses_a_server_without_tls_and_prefer_continues() {
+    let dir = TempDirGuard::new("pg_sslmode_n");
+    let source = dir.file("pgn.mr");
+    let pkg = Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/net/postgres/src");
+    for f in ["postgres.mr", "pg_scram.mr", "pg_client.mr"] {
+        fs::copy(pkg.join(f), dir.file(f)).unwrap();
+    }
+    let run = |mode: &str| -> (String, Vec<u8>) {
+        let (addr, server) = refuses_tls_server();
+        let program = format!(
+            r#"import "./pg_client.mr"
+
+fn main() {{
+    let t = PgTarget {{ addr: "{addr}", user: "u", password: "", database: "d", sslmode: "{mode}", sslrootcert: "", timeout_ms: 3000 }}
+    match pg_open(t) {{
+        Ok(_) => print("opened"),
+        Err(e) => print("err:" + e),
+    }}
+}}
+"#
+        );
+        fs::write(&source, program).unwrap();
+        let out = Command::new(mora_bin()).arg("run").arg(&source).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        (String::from_utf8_lossy(&out.stdout).trim().to_string(), server.join().unwrap())
+    };
+    let (required, startup) = run("require");
+    assert_eq!(required, "err:postgres: server does not support TLS but sslmode=require requires it");
+    assert!(startup.is_empty(), "require must not send a startup message in plaintext");
+    let (preferred, startup) = run("prefer");
+    assert_eq!(preferred, "err:postgres connection closed");
+    assert!(!startup.is_empty(), "prefer continues with the plaintext startup message");
+}
