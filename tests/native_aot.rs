@@ -7001,8 +7001,8 @@ fn main() {{
         } else {
             Command::new(mora_bin()).arg("run").arg(&source).output().unwrap()
         };
-        server.join().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        server.join().unwrap();
         String::from_utf8_lossy(&out.stdout).to_string()
     };
     let want = "SELECT 1|1|I\nerr:42601: syntax error at or near \"bad\"\nSELECT 1|1|I\n3\n";
