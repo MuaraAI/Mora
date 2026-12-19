@@ -3112,10 +3112,10 @@ pub(super) async fn tcp_accept_wait(
                     peer_addr: peer.to_string(),
                     timeout_ms: 0,
                     reader: tokio::sync::Mutex::new(Some(crate::value::TcpReaderState {
-                        reader: tokio::io::BufReader::new(rd),
+                        reader: tokio::io::BufReader::new(Box::new(rd)),
                         buf: String::new(),
                     })),
-                    writer: tokio::sync::Mutex::new(Some(wr)),
+                    writer: tokio::sync::Mutex::new(Some(Box::new(wr))),
                 }))))
             }
             Err(e) => Err(RuntimeError::new(

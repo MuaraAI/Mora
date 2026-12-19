@@ -49,6 +49,7 @@ const C99_DB_RUNTIME: &str = include_str!("runtime/db.c");
 const C99_HTTP_RUNTIME: &str = include_str!("runtime/http.c");
 const C99_MCP_RUNTIME: &str = include_str!("runtime/mcp.c");
 const C99_UNIX_RUNTIME: &str = include_str!("runtime/unix.c");
+const C99_TLS_RUNTIME: &str = include_str!("runtime/tls.c");
 const C99_NET_RUNTIME: &str = include_str!("runtime/net.c");
 const C99_CONC_RUNTIME: &str = include_str!("runtime/conc.c");
 
@@ -234,6 +235,10 @@ static void mora_ffi_dlclose(void *handle) {
     }
     if uses_unix {
         out.push_str(C99_UNIX_RUNTIME);
+        out.push('\n');
+    }
+    if uses_net || uses_http {
+        out.push_str(C99_TLS_RUNTIME);
         out.push('\n');
     }
     if uses_net {

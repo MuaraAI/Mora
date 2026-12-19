@@ -2236,6 +2236,24 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[0], &Type::Str, "addr 'net.tcp_connect'", ctx);
                 Some(Type::TcpStream)
             }
+            ("net", "tls_upgrade") => {
+                if args.len() != 3 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!(
+                            "'net.tls_upgrade' membutuhkan 3 argumen (stream: TcpStream, server_name: str, ca_file: str), ditemukan {}",
+                            args.len()
+                        ),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::TcpStream, "stream 'net.tls_upgrade'", ctx);
+                self.expect_arg_type(&args[1], &Type::Str, "server_name 'net.tls_upgrade'", ctx);
+                self.expect_arg_type(&args[2], &Type::Str, "ca_file 'net.tls_upgrade'", ctx);
+                Some(Type::Result(Box::new(Type::Bool), Box::new(Type::Str)))
+            }
             ("net", "tcp_connect_timeout") => {
                 if args.len() != 2 {
                     self.error(

@@ -2059,6 +2059,11 @@ fn main() {
             check_code(bad_timeout).unwrap_err()[0].code,
             codes::E0311_INVALID_CALL
         );
+
+        let ok_tls = "fn main() { let c = net.tcp_connect(\"127.0.0.1:1\"); let _r: Result[bool, str] = net.tls_upgrade(c, \"localhost\", \"\") }\n";
+        assert!(check_code(ok_tls).is_ok(), "{:?}", check_code(ok_tls));
+        let bad_tls = "fn main() { let _r = net.tls_upgrade(1, \"localhost\", \"\") }\n";
+        assert!(check_code(bad_tls).is_err());
     }
 
     #[test]

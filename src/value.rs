@@ -261,8 +261,12 @@ impl Drop for TcpListenerInner {
 
 pub type TcpListenerHandle = Rc<TcpListenerInner>;
 
+/// Boxed so net.tls_upgrade can swap a plain socket half for a TLS half in place.
+pub type TcpRead = Box<dyn tokio::io::AsyncRead + Unpin>;
+pub type TcpWrite = Box<dyn tokio::io::AsyncWrite + Unpin>;
+
 pub struct TcpReaderState {
-    pub reader: tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
+    pub reader: tokio::io::BufReader<TcpRead>,
     pub buf: String,
 }
 
@@ -271,7 +275,7 @@ pub struct TcpStreamInner {
     pub peer_addr: String,
     pub timeout_ms: i64,
     pub reader: tokio::sync::Mutex<Option<TcpReaderState>>,
-    pub writer: tokio::sync::Mutex<Option<tokio::net::tcp::OwnedWriteHalf>>,
+    pub writer: tokio::sync::Mutex<Option<TcpWrite>>,
 }
 
 pub type TcpStreamHandle = Rc<TcpStreamInner>;

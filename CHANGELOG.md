@@ -18,6 +18,7 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 - Native AOT no longer fails to compile with `unknown type name MoraSchema_X` when a `schema` has a `Bytes` field: such schemas were silently dropped from the IR.
 
 ### Added
+- `net.tls_upgrade(stream, server_name, ca_file) -> Result[bool, str]`: starts TLS on an open `TcpStream` in place (start-TLS, for example after a Postgres `SSLRequest` answered `S`). It always verifies the chain and the host name, takes a DNS name (not an IP), and refuses when unread plaintext is buffered. `ca_file` is an optional PEM file that replaces the default roots. Interpreter uses rustls, native POSIX uses OpenSSL; the Windows native runtime returns `Err`.
 - `crypto.hmac_sha256_bytes(key, data) -> Bytes`: raw 32-byte HMAC-SHA256 over binary keys and data (`crypto.hmac_sha256` only takes `str`). Checked against Python `hmac` in the interpreter and native AOT.
 - `packages/crypto/fernet` (`mora-fernet`): Fernet tokens compatible with Python `cryptography.fernet`: `fernet_encrypt`, `fernet_decrypt` with an optional ttl, and deterministic `_at` forms. A malformed token returns `Err` instead of aborting. It reproduces the official spec token byte for byte.
 - `crypto.p256_pub_valid(pub_hex) -> bool`: true when a hex string is an uncompressed SEC1 point on P-256. `crypto.p256_ecdh` and `crypto.p256_verify` abort the program on a malformed key, so untrusted keys need this check first. Same result in the interpreter and native AOT.
