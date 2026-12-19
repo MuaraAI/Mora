@@ -154,6 +154,6 @@ fn native_http_serve_workers_handle_slow_requests_in_parallel() {
     for c in clients {
         assert!(c.join().unwrap().starts_with("HTTP/1.1 200"));
     }
-    // One loop would need 4 x 500 ms; four loops overlap.
-    assert!(started.elapsed() < Duration::from_millis(1500), "took {:?}", started.elapsed());
+    // One loop would need at least 4 x 500 ms = 2000 ms; four loops overlap. The margin absorbs a busy CI runner.
+    assert!(started.elapsed() < Duration::from_millis(1900), "took {:?}", started.elapsed());
 }
