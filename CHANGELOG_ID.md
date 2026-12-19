@@ -10,6 +10,7 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 
 ### Fixed
 - Compiler `mora` kini berjalan di thread worker 256 MiB (dicadangkan, tidak langsung dipakai), sehingga rantai ekspresi yang sangat panjang atau nesting yang dalam tidak lagi menjebol stack utama 1 MB (default Windows). Bila OS menolak stack itu, ia kembali ke thread utama.
+- Program hasil `mora build` (`mora-rt`) kini berjalan di thread worker 256 MiB yang sama, sehingga rekursi dalam di program pengguna tidak lagi menjebol stack utama 1 MB. Sebelumnya binary hasil bundel overflow di kedalaman rekursi sekitar 1000.
 - `TcpStream.read`, `read_exact`, dan `read_line` di interpreter kini memperlakukan koneksi yang di-reset, di-abort, atau putus sebagai stream tertutup (`None`, atau baris parsial), sama seperti runtime native, bukan abort dengan runtime error.
 - Memori build Android tidak lagi bertambah di setiap frame, event, dan worker hasil `spawn`: export C bertipe void sekarang berjalan dalam scope alokasi yang dipakai bersama thread yang di-spawn-nya, dan dibebaskan saat export serta thread tersebut selesai. Kode host C harus menyalin string yang ingin disimpan. Target lain tetap seperti sebelumnya. Berlaku untuk backend native Rust.
 - `http.serve` native dengan `workers > 1` menerima satu koneksi per wakeup, jadi lonjakan koneksi tersebar ke semua loop worker, bukan diambil beberapa sekaligus oleh satu loop. Tes regresi worker paralel sebelumnya gagal sekitar 3 dari 8 kali jalan.

@@ -47,3 +47,27 @@ fn deeply_nested_programs_compile_with_a_one_megabyte_main_stack() {
     assert!(ok, "deep if nesting: {stderr}");
     assert_eq!(stdout, "1");
 }
+
+#[test]
+fn bundled_binary_recurses_deeply_with_a_one_megabyte_main_stack() {
+    let dir = TempDirGuard::new("deep_stack_rt");
+    let src = dir.file("rec.mr");
+    fs::write(
+        &src,
+        "fn depth(n: i64) -> i64 {\n    if n == 0 {\n        return 0\n    }\n    return 1 + depth(n - 1)\n}\n\nfn main() {\n    print(str(depth(1000)))\n}\n",
+    )
+    .unwrap();
+    let bin = dir.file("rec_bin");
+    let build = Command::new(mora_bin()).arg("build").arg(&src).arg("-o").arg(&bin).output().unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(r#"ulimit -s 1024 && exec "$0""#)
+        .arg(&bin)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "bundled binary: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1000");
+}

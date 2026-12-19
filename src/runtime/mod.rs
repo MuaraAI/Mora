@@ -129,3 +129,20 @@ pub fn load_dotenv_for_target(target_path: Option<&std::path::Path>) {
     }
     load_dotenv_file(std::path::Path::new(".env"));
 }
+
+/// The interpreter and the checker recurse per call and per nesting level, and a Windows main
+/// thread has only 1 MB. The stack is reserved, not committed, so it costs nothing until used.
+const BIG_STACK_BYTES: usize = 256 * 1024 * 1024;
+
+/// Runs `f` on a 256 MiB thread. Falls back to the calling thread if the OS refuses the stack
+/// (for example a tight virtual memory limit). A panic in `f` exits with code 101.
+pub fn run_on_big_stack(f: fn() -> std::process::ExitCode) -> std::process::ExitCode {
+    match std::thread::Builder::new()
+        .name("mora-main".to_string())
+        .stack_size(BIG_STACK_BYTES)
+        .spawn(f)
+    {
+        Ok(handle) => handle.join().unwrap_or(std::process::ExitCode::from(101)),
+        Err(_) => f(),
+    }
+}
