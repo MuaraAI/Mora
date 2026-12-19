@@ -20,6 +20,10 @@ fn emit_diags(diags: &[Diagnostic], json: bool) {
 }
 
 fn main() -> ExitCode {
+    mora::runtime::run_on_big_stack(run)
+}
+
+fn run() -> ExitCode {
     let bundle = match read_embedded_bundle() {
         Ok(Some(v)) => v,
         Ok(None) => {
