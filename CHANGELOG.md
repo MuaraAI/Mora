@@ -9,6 +9,7 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 ## [Unreleased]
 
 ### Fixed
+- The `mora` compiler runs on a 256 MiB worker thread (reserved, not committed), so a very long expression chain or deep nesting no longer overflows a 1 MB main stack (the Windows default). It falls back to the main thread if the OS refuses the stack.
 - Interpreter `TcpStream.read`, `read_exact` and `read_line` now treat a reset, aborted or broken connection as a closed stream (`None`, or the partial line), like the native runtime, instead of aborting with a runtime error.
 - Android builds no longer grow with every frame, event and spawned worker: a void C export now runs in an allocation scope shared with the threads it spawns, freed when the export and those threads have finished. C host code must copy strings it keeps. Other targets keep the previous lifetime. Applies to the Rust native backend.
 - Native `http.serve` with `workers > 1` accepts one connection per wakeup, so a burst of connections spreads across the worker loops instead of one loop taking several. The parallel-workers regression test had been failing about 3 runs in 8.
