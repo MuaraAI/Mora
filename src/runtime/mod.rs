@@ -2,6 +2,7 @@
 // Copyright 2026 MuaraAI
 
 mod client;
+mod curl_impersonate;
 mod http_wire;
 mod json;
 mod llm;
@@ -12,6 +13,7 @@ mod tests;
 use crate::hybrid::HybridNativeArtifact;
 
 pub use client::RuntimeClient;
+pub use curl_impersonate::{http_request_impersonate, ImpersonateRequest};
 pub use http_wire::{
     fold_header_value, format_cookie_header, http_status_reason, multipart_encode, multipart_parse, parse_cookies,
     read_http_request, read_http_request_buffered, validate_http_header_pair, validate_http_method,
