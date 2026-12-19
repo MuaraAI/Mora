@@ -6863,3 +6863,149 @@ fn main() {
     let native = Command::new(&executable).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&native.stdout), want);
 }
+
+/// Minimal Postgres backend for one connection: trust auth, then canned replies per SQL text.
+/// Replies are written one byte at a time so the client's exact-length framing is exercised.
+fn fake_postgres_server() -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let handle = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let frame = |tag: u8, body: &[u8]| {
+            let mut f = vec![tag];
+            f.extend_from_slice(&((body.len() + 4) as u32).to_be_bytes());
+            f.extend_from_slice(body);
+            f
+        };
+        let send = |sock: &mut std::net::TcpStream, bytes: Vec<u8>| {
+            for b in bytes {
+                sock.write_all(&[b]).unwrap();
+                sock.flush().unwrap();
+            }
+        };
+        let mut len = [0u8; 4];
+        sock.read_exact(&mut len).unwrap();
+        let mut startup = vec![0u8; u32::from_be_bytes(len) as usize - 4];
+        sock.read_exact(&mut startup).unwrap();
+        assert!(String::from_utf8_lossy(&startup).contains("client_encoding"));
+        let mut hello = frame(b'R', &0u32.to_be_bytes());
+        hello.extend(frame(b'S', b"server_version\x0016.0\x00"));
+        hello.extend(frame(b'K', &[0, 0, 0, 1, 0, 0, 0, 2]));
+        hello.extend(frame(b'Z', b"I"));
+        send(&mut sock, hello);
+        let mut sql = String::new();
+        let mut nparams = 0usize;
+        loop {
+            let mut head = [0u8; 5];
+            if sock.read_exact(&mut head).is_err() {
+                return;
+            }
+            let mut body = vec![0u8; u32::from_be_bytes(head[1..5].try_into().unwrap()) as usize - 4];
+            sock.read_exact(&mut body).unwrap();
+            match head[0] {
+                b'X' => return,
+                b'P' => {
+                    let rest = &body[1..];
+                    let end = rest.iter().position(|&c| c == 0).unwrap();
+                    sql = String::from_utf8_lossy(&rest[..end]).to_string();
+                    let n = &rest[end + 1..end + 3];
+                    nparams = u16::from_be_bytes([n[0], n[1]]) as usize;
+                }
+                b'S' => {
+                    let mut out = Vec::new();
+                    match sql.as_str() {
+                        "select 1" => {
+                            out.extend(frame(b'1', b""));
+                            out.extend(frame(b'2', b""));
+                            let mut rd = 1u16.to_be_bytes().to_vec();
+                            rd.extend_from_slice(b"n\x00");
+                            rd.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 0, 4, 0, 0, 0, 0, 0, 0]);
+                            out.extend(frame(b'T', &rd));
+                            let mut dr = 1u16.to_be_bytes().to_vec();
+                            dr.extend_from_slice(&1u32.to_be_bytes());
+                            dr.push(b'1');
+                            out.extend(frame(b'D', &dr));
+                            out.extend(frame(b'C', b"SELECT 1\x00"));
+                        }
+                        "insert" => {
+                            out.extend(frame(b'1', b""));
+                            out.extend(frame(b'2', b""));
+                            out.extend(frame(b'n', b""));
+                            out.extend(frame(b'N', b"SNOTICE\x00Mhello\x00\x00"));
+                            out.extend(frame(b'C', format!("INSERT 0 {}\x00", nparams + 1).as_bytes()));
+                        }
+                        _ => {
+                            out.extend(frame(b'E', b"SERROR\x00C42601\x00Msyntax error at or near \"bad\"\x00\x00"));
+                        }
+                    }
+                    out.extend(frame(b'Z', b"I"));
+                    send(&mut sock, out);
+                }
+                _ => {}
+            }
+        }
+    });
+    (addr, handle)
+}
+
+#[test]
+fn postgres_client_talks_to_a_fake_server_same_in_both_backends() {
+    let dir = TempDirGuard::new("native_pg_client");
+    let source = dir.file("pg.mr");
+    let executable = exe_file(&dir, "pg");
+    let pkg = Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/net/postgres/src");
+    fs::copy(pkg.join("postgres.mr"), dir.file("postgres.mr")).unwrap();
+    fs::copy(pkg.join("pg_client.mr"), dir.file("pg_client.mr")).unwrap();
+    let run = |native: bool| -> String {
+        let (addr, server) = fake_postgres_server();
+        let program = format!(
+            r#"import "./pg_client.mr"
+
+fn show(r: Result[PgResult, str]) -> str {{
+    return match r {{
+        Ok(x) => x.tag + "|" + str(x.rows.len()) + "|" + x.tx_status,
+        Err(e) => "err:" + e,
+    }}
+}}
+
+fn main() {{
+    let t = PgTarget {{ addr: "{addr}", user: "u", password: "", database: "d", sslmode: "disable", timeout_ms: 5000 }}
+    let s = match pg_open(t) {{
+        Ok(x) => x,
+        Err(e) => {{
+            print("open failed: " + e)
+            return
+        }},
+    }}
+    print(show(pg_query(s, "select 1", [])))
+    print(show(pg_query(s, "bad", [])))
+    print(show(pg_query(s, "select 1", [])))
+    print(str(match pg_exec(s, "insert", [Some("a"), None]) {{ Ok(n) => n, Err(_) => -1 }}))
+    pg_close(s)
+}}
+"#
+        );
+        fs::write(&source, program).unwrap();
+        let out = if native {
+            let build = Command::new(mora_bin())
+                .env("MORA_NATIVE_COMPILER", "rust")
+                .args(["build", "--native"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&executable)
+                .output()
+                .unwrap();
+            assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+            Command::new(&executable).output().unwrap()
+        } else {
+            Command::new(mora_bin()).arg("run").arg(&source).output().unwrap()
+        };
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        server.join().unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let want = "SELECT 1|1|I\nerr:42601: syntax error at or near \"bad\"\nSELECT 1|1|I\n3\n";
+    assert_eq!(run(false), want);
+    assert_eq!(run(true), want);
+}

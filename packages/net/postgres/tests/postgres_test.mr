@@ -79,3 +79,33 @@ test "postgres wire v3 backend framing and typed PgRow" {
     assert_eq(fr4.tag, "E")
     assert_eq(pg_decode_error_message(fr4.payload), "syntax error")
 }
+
+test "extended query messages match the wire format" {
+    let p = pg_parse_msg("SELECT $1::int", 1)
+    assert_eq(p.to_hex(), "500000001a0053454c4543542024313a3a696e7400000100000000")
+    let b = pg_bind_msg([Some("42"), None])
+    assert_eq(b.to_hex(), "4200000016000000000002000000023432ffffffff0000")
+    assert_eq(pg_describe_portal_msg().to_hex(), "44000000065000")
+    assert_eq(pg_execute_msg().to_hex(), "45000000090000000000")
+    assert_eq(pg_sync_msg().to_hex(), "5300000004")
+    assert_eq(pg_password_msg("pw").to_hex(), "70000000077077" + "00")
+}
+
+test "bind sends non-ASCII text by byte length" {
+    let b = pg_bind_msg([Some("é")])
+    // 'B' len | portal "" | stmt "" | 0 format codes | 1 param | len 2 | c3 a9 | 0 result formats
+    assert_eq(b.to_hex(), "420000001200000000000100000002c3a90000")
+}
+
+test "authentication, command tag and error decoding" {
+    assert_eq(pg_decode_auth(bytes.write_u32_be(3)), Ok(3))
+    assert_eq(pg_decode_auth(bytes.alloc(2)), Err("Authentication frame too short"))
+    assert_eq(pg_decode_command_tag(bytes.from_str("INSERT 0 5") + bytes.from_list([0])), "INSERT 0 5")
+    assert_eq(pg_tag_rows("INSERT 0 5"), 5)
+    assert_eq(pg_tag_rows("UPDATE 3"), 3)
+    assert_eq(pg_tag_rows("BEGIN"), 0)
+    assert_eq(pg_tag_rows(""), 0)
+    let e = bytes.from_str("SERROR") + bytes.from_list([0]) + bytes.from_str("C23505") + bytes.from_list([0]) + bytes.from_str("Mduplicate key") + bytes.from_list([0, 0])
+    assert_eq(pg_decode_error(e), "23505: duplicate key")
+    assert_eq(pg_decode_error(bytes.from_list([0])), "unknown postgres error")
+}

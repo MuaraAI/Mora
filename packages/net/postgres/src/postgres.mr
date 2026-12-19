@@ -83,6 +83,8 @@ fn pg_startup_message(user: str, database: str) -> Bytes {
     body = body + bytes.from_str(user) + bytes.from_list([0])
     body = body + bytes.from_str("database") + bytes.from_list([0])
     body = body + bytes.from_str(database) + bytes.from_list([0])
+    body = body + bytes.from_str("client_encoding") + bytes.from_list([0])
+    body = body + bytes.from_str("UTF8") + bytes.from_list([0])
     body = body + bytes.from_list([0])
     return bytes.write_u32_be(4 + body.len()) + body
 }
@@ -190,4 +192,116 @@ fn pg_decode_error_message(payload: Bytes) -> str {
         pos = nul + 1
     }
     return "unknown postgres error"
+}
+
+// ---- Extended query protocol (unnamed statement and portal, text format both ways) ----
+
+fn pg_cstr(s: str) -> Bytes {
+    return bytes.from_str(s) + bytes.from_list([0])
+}
+
+fn pg_msg(tag: str, body: Bytes) -> Bytes {
+    return bytes.from_str(tag) + bytes.write_u32_be(4 + body.len()) + body
+}
+
+// Parse with every parameter type left to the server (OID 0).
+fn pg_parse_msg(sql: str, nparams: i64) -> Bytes {
+    var body = pg_cstr("") + pg_cstr(sql) + bytes.write_u16_be(nparams)
+    for _i in 0..nparams {
+        body = body + bytes.write_u32_be(0)
+    }
+    return pg_msg("P", body)
+}
+
+// None is sent as SQL NULL (length -1). Parameters and results use text format.
+fn pg_bind_msg(params: list[Option[str]]) -> Bytes {
+    var body = pg_cstr("") + pg_cstr("") + bytes.write_u16_be(0) + bytes.write_u16_be(params.len())
+    for p in params {
+        match p {
+            Some(v) => {
+                let vb = bytes.from_str(v)
+                body = body + bytes.write_u32_be(vb.len()) + vb
+            },
+            None => {
+                body = body + bytes.write_u32_be(4294967295)
+            },
+        }
+    }
+    body = body + bytes.write_u16_be(0)
+    return pg_msg("B", body)
+}
+
+fn pg_describe_portal_msg() -> Bytes {
+    return pg_msg("D", bytes.from_str("P") + pg_cstr(""))
+}
+
+// max_rows 0 = all rows.
+fn pg_execute_msg() -> Bytes {
+    return pg_msg("E", pg_cstr("") + bytes.write_u32_be(0))
+}
+
+fn pg_sync_msg() -> Bytes {
+    return pg_msg("S", bytes.alloc(0))
+}
+
+fn pg_password_msg(password: str) -> Bytes {
+    return pg_msg("p", pg_cstr(password))
+}
+
+// First int32 of an 'R' frame: 0 ok, 3 cleartext password, 5 md5, 10 SASL.
+fn pg_decode_auth(payload: Bytes) -> Result[i64, str] {
+    if payload.len() < 4 {
+        return Err("Authentication frame too short")
+    }
+    return Ok(bytes.read_u32_be(payload, 0))
+}
+
+fn pg_decode_command_tag(payload: Bytes) -> str {
+    var end = 0
+    while end < payload.len() && bytes.read_u8(payload, end) != 0 {
+        end = end + 1
+    }
+    return payload.slice(0, end).to_str()
+}
+
+// "INSERT 0 5" -> 5, "UPDATE 3" -> 3, "BEGIN" -> 0.
+fn pg_tag_rows(tag: str) -> i64 {
+    let parts = str.split(tag, " ")
+    if parts.len() < 2 {
+        return 0
+    }
+    return match pg_parse_i64(parts[parts.len() - 1]) {
+        Ok(n) => n,
+        Err(_) => 0,
+    }
+}
+
+// "SQLSTATE: message", so callers can match codes such as 23505 (unique violation).
+fn pg_decode_error(payload: Bytes) -> str {
+    var code = ""
+    var msg = ""
+    var pos = 0
+    while pos < payload.len() {
+        let ftype = bytes.read_u8(payload, pos)
+        if ftype == 0 {
+            break
+        }
+        pos = pos + 1
+        var nul = pos
+        while nul < payload.len() && bytes.read_u8(payload, nul) != 0 {
+            nul = nul + 1
+        }
+        let val = payload.slice(pos, nul).to_str()
+        if ftype == 67 {
+            code = val
+        }
+        if ftype == 77 {
+            msg = val
+        }
+        pos = nul + 1
+    }
+    if msg == "" {
+        return "unknown postgres error"
+    }
+    return code + ": " + msg
 }

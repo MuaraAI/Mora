@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 MuaraAI
+//
+// packages/net/postgres: blocking connection client on top of the wire codec in postgres.mr.
+// Kept apart from postgres.mr because morac cannot compile `net.*`.
+import "./postgres.mr"
+
+// Blocking. PgTarget.timeout_ms bounds connect and every read (0 = wait forever).
+// A failed read (closed or timed out) leaves the stream out of sync: drop it and open a new one.
+// Auth: trust and cleartext password. SCRAM-SHA-256, md5 and TLS are refused with an error, never downgraded.
+
+schema PgTarget {
+    addr: str
+    user: str
+    password: str
+    database: str
+    sslmode: str
+    timeout_ms: i64
+}
+
+schema PgResult {
+    cols: list[PgColumn]
+    rows: list[PgRow]
+    tag: str
+    tx_status: str
+}
+
+// Messages from the server are bounded so a bad peer cannot make us allocate without limit.
+fn pg_max_message() -> i64 {
+    return 67108864
+}
+
+fn pg_send(s: TcpStream, data: Bytes) -> Result[i64, str] {
+    if s.write_bytes(data) != data.len() {
+        return Err("postgres write failed")
+    }
+    return Ok(data.len())
+}
+
+// Reads exactly one backend message. `next` is unused here.
+fn pg_read_msg(s: TcpStream) -> Result[PgFrame, str] {
+    let head = match s.read_exact(5) {
+        Some(h) => h,
+        None => { return Err("postgres connection closed") },
+    }
+    let total = bytes.read_u32_be(head, 1)
+    if total < 4 || total > pg_max_message() {
+        return Err("invalid postgres message length")
+    }
+    var payload = bytes.alloc(0)
+    if total > 4 {
+        payload = match s.read_exact(total - 4) {
+            Some(p) => p,
+            None => { return Err("postgres connection closed") },
+        }
+    }
+    return Ok(PgFrame { tag: str.from_byte(bytes.read_u8(head, 0)), payload: payload, next: 0 })
+}
+
+fn pg_hex_val(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    return -1
+}
+
+// %XX -> byte. A '%' not followed by two hex digits stays as it is. '+' is not touched (userinfo, not a form).
+fn pg_pct_decode(s: str) -> str {
+    let raw = bytes.from_str(s)
+    var out: list[i64] = []
+    var i = 0
+    while i < raw.len() {
+        let c = bytes.read_u8(raw, i)
+        if c == 37 && i + 2 < raw.len() {
+            let hi = pg_hex_val(bytes.read_u8(raw, i + 1))
+            let lo = pg_hex_val(bytes.read_u8(raw, i + 2))
+            if hi >= 0 && lo >= 0 {
+                out.push(hi * 16 + lo)
+                i = i + 3
+                continue
+            }
+        }
+        out.push(c)
+        i = i + 1
+    }
+    return bytes.from_list(out).to_str()
+}
+
+// postgres://user:password@host[:port]/database[?sslmode=...]; user and password may be percent-encoded.
+fn pg_parse_url(dsn: str) -> Result[PgTarget, str] {
+    var rest = ""
+    if str.starts_with(dsn, "postgres://") {
+        rest = str.slice(dsn, 11, dsn.len())
+    } else {
+        if str.starts_with(dsn, "postgresql://") {
+            rest = str.slice(dsn, 13, dsn.len())
+        } else {
+            return Err("postgres url must start with postgres:// or postgresql://")
+        }
+    }
+    var sslmode = "disable"
+    let q = str.split(rest, "?")
+    if q.len() > 1 {
+        rest = q[0]
+        for kv in str.split(q[1], "&") {
+            if str.starts_with(kv, "sslmode=") {
+                sslmode = str.slice(kv, 8, kv.len())
+            }
+        }
+    }
+    var user = ""
+    var password = ""
+    // The last '@' separates credentials from the host, so '@' inside a raw password still works.
+    let at = str.split(rest, "@")
+    if at.len() > 1 {
+        var cred = at[0]
+        for i in 1..(at.len() - 1) {
+            cred = cred + "@" + at[i]
+        }
+        let up = str.split(cred, ":")
+        user = pg_pct_decode(up[0])
+        var pw = ""
+        for i in 1..up.len() {
+            if i > 1 {
+                pw = pw + ":"
+            }
+            pw = pw + up[i]
+        }
+        password = pg_pct_decode(pw)
+        rest = at[at.len() - 1]
+    }
+    let parts = str.split(rest, "/")
+    var hostport = parts[0]
+    if hostport == "" {
+        return Err("postgres url has no host")
+    }
+    if !str.contains(hostport, ":") {
+        hostport = hostport + ":5432"
+    }
+    var database = user
+    if parts.len() > 1 && parts[1] != "" {
+        database = parts[1]
+    }
+    return Ok(PgTarget { addr: hostport, user: user, password: password, database: database, sslmode: sslmode, timeout_ms: 5000 })
+}
+
+// Startup, authentication, then waits for the first ReadyForQuery.
+fn pg_handshake(s: TcpStream, t: PgTarget) -> Result[i64, str] {
+    let _ = pg_send(s, pg_startup_message(t.user, t.database))?
+    while true {
+        let f = pg_read_msg(s)?
+        if f.tag == "R" {
+            let code = pg_decode_auth(f.payload)?
+            if code == 3 {
+                let _ = pg_send(s, pg_password_msg(t.password))?
+            } else {
+                if code != 0 {
+                    return Err("postgres: unsupported authentication method " + str(code) + " (only trust and cleartext password so far)")
+                }
+            }
+        }
+        if f.tag == "E" {
+            return Err(pg_decode_error(f.payload))
+        }
+        if f.tag == "Z" {
+            return Ok(0)
+        }
+    }
+    return Err("unreachable")
+}
+
+fn pg_open(t: PgTarget) -> Result[TcpStream, str] {
+    if t.sslmode != "disable" && t.sslmode != "allow" && t.sslmode != "prefer" {
+        return Err("postgres: sslmode=" + t.sslmode + " needs TLS, which this client does not support yet")
+    }
+    let s = match net.tcp_connect_timeout(t.addr, t.timeout_ms) {
+        Some(x) => x,
+        None => { return Err("postgres connect failed: " + t.addr) },
+    }
+    match pg_handshake(s, t) {
+        Ok(_) => { return Ok(s) },
+        Err(e) => {
+            s.close()
+            return Err(e)
+        },
+    }
+}
+
+// One round trip: Parse, Bind, Describe, Execute, Sync, then every reply up to ReadyForQuery,
+// so the stream stays in sync even when the statement fails. `params` are $1, $2, ... as text (None = NULL).
+fn pg_query(s: TcpStream, sql: str, params: list[Option[str]]) -> Result[PgResult, str] {
+    var out = pg_parse_msg(sql, params.len()) + pg_bind_msg(params)
+    out = out + pg_describe_portal_msg() + pg_execute_msg() + pg_sync_msg()
+    let _ = pg_send(s, out)?
+    var cols: list[PgColumn] = []
+    var rows: list[PgRow] = []
+    var tag = ""
+    var err = ""
+    var status = ""
+    while true {
+        let f = pg_read_msg(s)?
+        if f.tag == "T" {
+            cols = pg_decode_row_description(f.payload)?
+        }
+        if f.tag == "D" {
+            rows.push(pg_decode_data_row(f.payload, cols)?)
+        }
+        if f.tag == "C" {
+            tag = pg_decode_command_tag(f.payload)
+        }
+        if f.tag == "E" && err == "" {
+            err = pg_decode_error(f.payload)
+        }
+        if f.tag == "Z" {
+            status = pg_decode_ready_for_query(f.payload)?
+            break
+        }
+    }
+    if err != "" {
+        return Err(err)
+    }
+    return Ok(PgResult { cols: cols, rows: rows, tag: tag, tx_status: status })
+}
+
+// Rows affected, from the command tag (0 for statements without a count).
+fn pg_exec(s: TcpStream, sql: str, params: list[Option[str]]) -> Result[i64, str] {
+    let r = pg_query(s, sql, params)?
+    return Ok(pg_tag_rows(r.tag))
+}
+
+fn pg_begin(s: TcpStream) -> Result[i64, str] {
+    return pg_exec(s, "BEGIN", [])
+}
+
+fn pg_commit(s: TcpStream) -> Result[i64, str] {
+    return pg_exec(s, "COMMIT", [])
+}
+
+fn pg_rollback(s: TcpStream) -> Result[i64, str] {
+    return pg_exec(s, "ROLLBACK", [])
+}
+
+fn pg_close(s: TcpStream) {
+    let _ = s.write_bytes(pg_terminate())
+    s.close()
+}
