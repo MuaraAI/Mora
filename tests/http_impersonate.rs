@@ -105,23 +105,33 @@ fn serve() -> (u16, Arc<Mutex<Vec<String>>>) {
     (port, seen)
 }
 
-fn run(dir: &TempDirGuard, src: &str, lib: &std::path::Path, log: &std::path::Path) -> std::process::Output {
+fn run(dir: &TempDirGuard, src: &str, lib: &std::path::Path, log: &std::path::Path, native: bool) -> std::process::Output {
     let file = dir.file("p.mr");
     fs::write(&file, src).unwrap();
-    Command::new(mora_bin())
-        .arg("run")
-        .arg(&file)
-        .env("MORA_CURL_IMPERSONATE_LIB", lib)
-        .env("SHIM_LOG", log)
-        .output()
-        .unwrap()
+    let mut cmd = if native {
+        let exe = dir.file("p_bin");
+        let build = Command::new(mora_bin())
+            .env("MORA_NATIVE_COMPILER", "rust")
+            .args(["build", "--native"])
+            .arg(&file)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        Command::new(exe)
+    } else {
+        let mut c = Command::new(mora_bin());
+        c.arg("run").arg(&file);
+        c
+    };
+    cmd.env("MORA_CURL_IMPERSONATE_LIB", lib).env("SHIM_LOG", log).output().unwrap()
 }
 
 #[test]
-fn impersonated_request_carries_method_headers_body_cookies_and_redirects() {
+fn impersonated_request_carries_method_headers_body_cookies_and_redirects_in_both_backends() {
     let dir = TempDirGuard::new("http_imp");
     let shim = build_shim(&dir);
-    let log = dir.file("shim.log");
     let (port, seen) = serve();
     let src = format!(
         r#"fn main() {{
@@ -135,96 +145,62 @@ fn impersonated_request_carries_method_headers_body_cookies_and_redirects() {
 }}
 "#
     );
-    let out = run(&dir, &src, &shim, &log);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "200|got:payload|2|b=2|x, y|text/plain\n200\n302|/ok"
-    );
+    for native in [false, true] {
+        let label = if native { "native" } else { "interpreter" };
+        let log = dir.file(&format!("shim_{label}.log"));
+        seen.lock().unwrap().clear();
+        let out = run(&dir, &src, &shim, &log, native);
+        assert!(out.status.success(), "{label}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "200|got:payload|2|b=2|x, y|text/plain\n200\n302|/ok",
+            "{label}"
+        );
 
-    let seen = seen.lock().unwrap();
-    let first = seen.iter().find(|r| r.starts_with("POST /ok ")).expect("POST /ok reached the server");
-    assert!(first.to_ascii_lowercase().contains("x-test: v1"), "{first}");
-    assert!(first.ends_with("BODY:payload"), "{first}");
+        let seen = seen.lock().unwrap();
+        let first = seen.iter().find(|r| r.starts_with("POST /ok ")).expect("POST /ok reached the server");
+        assert!(first.to_ascii_lowercase().contains("x-test: v1"), "{label}: {first}");
+        assert!(first.ends_with("BODY:payload"), "{label}: {first}");
 
-    // "chrome" is an alias for a pinned target; any other name goes through unchanged, with the browser default headers on.
-    let log = fs::read_to_string(&log).unwrap();
-    assert!(log.contains("chrome152 1\n"), "{log}");
-    assert!(log.contains("chrome131 1\n"), "{log}");
+        // "chrome" is an alias for a pinned target; any other name goes through unchanged, with the browser default headers on.
+        let log = fs::read_to_string(&log).unwrap();
+        assert!(log.contains("chrome152 1\n"), "{label}: {log}");
+        assert!(log.contains("chrome131 1\n"), "{label}: {log}");
+    }
 }
 
 #[test]
-fn native_binary_rejects_impersonate_instead_of_sending_a_plain_request() {
-    let dir = TempDirGuard::new("http_imp_native");
-    let (port, seen) = serve();
-    let src = dir.file("n.mr");
-    fs::write(
-        &src,
-        format!(
-            r#"fn main() {{
-    let r = http.request_ex("GET", "http://127.0.0.1:{port}/ok", {{}}, "", {{"impersonate": "chrome"}})
-    print(str(r.status))
-}}
-"#
-        ),
-    )
-    .unwrap();
-    let exe = dir.file("n");
-    let build = Command::new(mora_bin())
-        .env("MORA_NATIVE_COMPILER", "rust")
-        .args(["build", "--native"])
-        .arg(&src)
-        .arg("-o")
-        .arg(&exe)
-        .output()
-        .unwrap();
-    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
-    let out = Command::new(&exe).output().unwrap();
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("impersonate"), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(seen.lock().unwrap().is_empty(), "a plain request reached the server");
-}
-
-#[test]
-fn impersonation_failures_are_errors_not_silent_plain_requests() {
+fn impersonation_failures_are_errors_not_silent_plain_requests_in_both_backends() {
     let dir = TempDirGuard::new("http_imp_err");
     let shim = build_shim(&dir);
     let log = dir.file("shim.log");
     let (port, seen) = serve();
-
-    let unknown = format!(
-        r#"fn main() {{
-    let r = http.request_ex("GET", "http://127.0.0.1:{port}/ok", {{}}, "", {{"impersonate": "nope"}})
-    print(str(r.status))
-}}
-"#
-    );
-    let out = run(&dir, &unknown, &shim, &log);
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("nope"), "{}", String::from_utf8_lossy(&out.stderr));
-
     let missing = dir.file("no-such-lib.so");
-    let plain = format!(
-        r#"fn main() {{
-    let r = http.request_ex("GET", "http://127.0.0.1:{port}/ok", {{}}, "", {{"impersonate": "chrome"}})
-    print(str(r.status))
-}}
-"#
-    );
-    let out = run(&dir, &plain, &missing, &log);
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("MORA_CURL_IMPERSONATE_LIB"), "{err}");
 
-    let slow = format!(
-        r#"fn main() {{
-    let r = http.request_ex("GET", "http://127.0.0.1:{port}/slow", {{}}, "", {{"impersonate": "chrome", "timeout_ms": "300"}})
+    let program = |target: &str, extra: &str, path: &str| {
+        format!(
+            r#"fn main() {{
+    let r = http.request_ex("GET", "http://127.0.0.1:{port}/{path}", {{}}, "", {{"impersonate": "{target}"{extra}}})
     print(str(r.status))
 }}
 "#
-    );
-    let out = run(&dir, &slow, &shim, &log);
-    assert!(!out.status.success());
+        )
+    };
+    for native in [false, true] {
+        let label = if native { "native" } else { "interpreter" };
+
+        let out = run(&dir, &program("nope", "", "ok"), &shim, &log, native);
+        assert!(!out.status.success(), "{label}: unknown target");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("nope"), "{label}: {}", String::from_utf8_lossy(&out.stderr));
+
+        let out = run(&dir, &program("chrome", "", "ok"), &missing, &log, native);
+        assert!(!out.status.success(), "{label}: missing library");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("MORA_CURL_IMPERSONATE_LIB"), "{label}: {err}");
+
+        let out = run(&dir, &program("chrome", r#", "timeout_ms": "300""#, "slow"), &shim, &log, native);
+        assert!(!out.status.success(), "{label}: timeout");
+    }
 
     // The unknown-target and missing-library runs never fell back to a plain request.
     let seen = seen.lock().unwrap();

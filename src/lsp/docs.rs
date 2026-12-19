@@ -319,7 +319,7 @@ pub(super) fn namespace_member_doc(ns: &str, member: &str) -> Option<&'static st
         ("http", "post_bytes") => Some("```mora\nhttp.post_bytes(url: str, body: Bytes, [content_type: str], [headers: map[str, str]]) -> Bytes\n```"),
         ("http", "multipart_encode") => Some("```mora\nhttp.multipart_encode(boundary: str, fields: map[str, str], files: map[str, Bytes]) -> Bytes\n```"),
         ("http", "multipart_parse") => Some("```mora\nhttp.multipart_parse(boundary: str, body: Bytes) -> map[str, Bytes]\n```"),
-        ("http", "request_ex") => Some("```mora\nhttp.request_ex(method: str, url: str, headers: map[str, str], body: str, opts: map[str, str]) -> Response\n```\nOpsi `opts`: `follow_redirects`, `proxy` (`http://` atau `socks5://`), `ca_bundle`, `timeout_ms`, `impersonate` (`\"chrome\"` atau nama target libcurl-impersonate; library dimuat dari `MORA_CURL_IMPERSONATE_LIB`; hanya interpreter di Linux/macOS)."),
+        ("http", "request_ex") => Some("```mora\nhttp.request_ex(method: str, url: str, headers: map[str, str], body: str, opts: map[str, str]) -> Response\n```\nOpsi `opts`: `follow_redirects`, `proxy` (`http://` atau `socks5://`), `ca_bundle`, `timeout_ms`, `impersonate` (`\"chrome\"` atau nama target libcurl-impersonate; library dimuat dari `MORA_CURL_IMPERSONATE_LIB`; interpreter dan native di Linux/macOS/Android)."),
         ("http", "parse_cookies") => Some("```mora\nhttp.parse_cookies(header_val: str) -> map[str, str]\n```"),
         ("http", "cookie_header") => Some("```mora\nhttp.cookie_header(cookies: map[str, str]) -> str\n```"),
         ("sync", "mutex") => Some("```mora\nsync.mutex(init) -> Mutex[T]\n```"),

@@ -35,6 +35,12 @@ typedef struct {
     MoraMap f_headers;
 } MoraHttpResponse;
 
+/* Defined in curl_imp.c, which is emitted right after this file. */
+static MoraHttpResponse mora_http_curl_request(
+    MoraArena *a, const char *method, const char *url, MoraMap headers, bool has_headers,
+    const char *body, size_t body_len, bool follow_redirects, const char *proxy_url,
+    bool has_timeout, int64_t timeout_ms, const char *ca_bundle, const char *target);
+
 typedef MoraHttpResponse (*MoraHttpHandlerFn)(MoraArenaPool *pool, MoraHttpRequest req);
 
 static bool mora_ascii_ieq(const char *a, const char *b) {
@@ -3474,6 +3480,7 @@ static MoraHttpResponse mora_http_request_ex(
     bool follow_redirects = true;
     const char *proxy_url = NULL;
     const char *ca_bundle = NULL;
+    const char *impersonate = NULL;
     bool has_timeout = false;
     int64_t timeout_ms = 30000;
 
@@ -3488,11 +3495,7 @@ static MoraHttpResponse mora_http_request_ex(
             } else if (strcmp(k, "proxy") == 0) {
                 if (v[0] != '\0') proxy_url = v;
             } else if (strcmp(k, "impersonate") == 0) {
-                if (v[0] != '\0') {
-                    /* Never fall back to a plain request: that would not have the browser fingerprint. */
-                    fprintf(stderr, "error[E0401]: opsi 'impersonate' belum didukung di binary native (gunakan interpreter)\n");
-                    exit(1);
-                }
+                if (v[0] != '\0') impersonate = v;
             } else if (strcmp(k, "ca_bundle") == 0) {
                 if (v[0] != '\0') ca_bundle = v;
             } else if (strcmp(k, "timeout_ms") == 0) {
@@ -3507,6 +3510,10 @@ static MoraHttpResponse mora_http_request_ex(
     }
 
     size_t blen = body ? strlen(body) : 0u;
+    if (impersonate) {
+        return mora_http_curl_request(a, method, url, headers, true, body, blen, follow_redirects,
+                                      proxy_url, has_timeout, timeout_ms, ca_bundle, impersonate);
+    }
     return mora_http_client_request_ex2(
         a,
         method,

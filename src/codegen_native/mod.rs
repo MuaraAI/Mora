@@ -47,6 +47,7 @@ const C99_OS_RUNTIME: &str = include_str!("runtime/os.c");
 const C99_PROD_RUNTIME: &str = include_str!("runtime/prod.c");
 const C99_DB_RUNTIME: &str = include_str!("runtime/db.c");
 const C99_HTTP_RUNTIME: &str = include_str!("runtime/http.c");
+const C99_CURL_IMP_RUNTIME: &str = include_str!("runtime/curl_imp.c");
 const C99_MCP_RUNTIME: &str = include_str!("runtime/mcp.c");
 const C99_UNIX_RUNTIME: &str = include_str!("runtime/unix.c");
 const C99_TLS_RUNTIME: &str = include_str!("runtime/tls.c");
@@ -266,6 +267,8 @@ static void mora_ffi_dlclose(void *handle) {
             out.push_str("#define MORA_HAS_JSON_CATCH 1\n");
         }
         out.push_str(C99_HTTP_RUNTIME);
+        out.push('\n');
+        out.push_str(C99_CURL_IMP_RUNTIME);
         out.push('\n');
     }
     if uses_mcp {
