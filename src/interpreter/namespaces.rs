@@ -3575,8 +3575,13 @@ pub(super) async fn call_namespace_eval(
             let mut proxy: Option<String> = None;
             let mut timeout_ms: Option<u64> = None;
             let mut ca_bundle: Option<String> = None;
+            let mut impersonate: Option<String> = None;
             for (k, v) in opts {
-                if k.eq_ignore_ascii_case("follow_redirects") {
+                if k.eq_ignore_ascii_case("impersonate") {
+                    if !v.is_empty() {
+                        impersonate = Some(v);
+                    }
+                } else if k.eq_ignore_ascii_case("follow_redirects") {
                     follow_redirects = v != "false" && v != "0";
                 } else if k.eq_ignore_ascii_case("proxy") && !v.is_empty() {
                     proxy = Some(v);
@@ -3589,6 +3594,24 @@ pub(super) async fn call_namespace_eval(
                 }
             }
             let body_opt = if body.is_empty() { None } else { Some(body.as_str()) };
+            if let Some(target) = impersonate {
+                let resp = crate::runtime::http_request_impersonate(
+                    method.as_str(),
+                    url.as_str(),
+                    &headers,
+                    body_opt,
+                    crate::runtime::ImpersonateRequest {
+                        target,
+                        follow_redirects,
+                        proxy,
+                        timeout_ms,
+                        ca_bundle,
+                    },
+                )
+                .await
+                .map_err(|e| e.with_span(span))?;
+                return Ok(Value::Response(Rc::new(resp)));
+            }
             let resp = shared
                 .client
                 .http_request_ex(

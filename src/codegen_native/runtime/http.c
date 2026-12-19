@@ -3487,6 +3487,12 @@ static MoraHttpResponse mora_http_request_ex(
                 else if (strcmp(v, "true") == 0 || strcmp(v, "1") == 0) follow_redirects = true;
             } else if (strcmp(k, "proxy") == 0) {
                 if (v[0] != '\0') proxy_url = v;
+            } else if (strcmp(k, "impersonate") == 0) {
+                if (v[0] != '\0') {
+                    /* Never fall back to a plain request: that would not have the browser fingerprint. */
+                    fprintf(stderr, "error[E0401]: opsi 'impersonate' belum didukung di binary native (gunakan interpreter)\n");
+                    exit(1);
+                }
             } else if (strcmp(k, "ca_bundle") == 0) {
                 if (v[0] != '\0') ca_bundle = v;
             } else if (strcmp(k, "timeout_ms") == 0) {
