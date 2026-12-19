@@ -401,6 +401,9 @@ pub(super) fn collect_reg_types(func: &IrFn) -> Vec<IrType> {
             IrInstr::ConfigToJson { dst, .. } => {
                 types[dst.0] = IrType::Str;
             }
+            IrInstr::JsonParse { dst, target_ty, try_mode: true, .. } => {
+                types[dst.0] = IrType::Result(Box::new(target_ty.clone()), Box::new(IrType::Str));
+            }
             IrInstr::JsonParse { dst, target_ty, .. } if *target_ty != IrType::Void => {
                 types[dst.0] = target_ty.clone();
             }
@@ -1321,8 +1324,11 @@ pub(super) fn collect_program_root_types(program: &IrProgram) -> Vec<IrType> {
                 IrInstr::JsonStringify { src_ty, .. } => {
                     roots.push(src_ty.clone());
                 }
-                IrInstr::JsonParse { target_ty, .. } => {
+                IrInstr::JsonParse { target_ty, try_mode, .. } => {
                     roots.push(target_ty.clone());
+                    if *try_mode {
+                        roots.push(IrType::Result(Box::new(target_ty.clone()), Box::new(IrType::Str)));
+                    }
                 }
                 IrInstr::TimeOp { out_ty, .. }
                 | IrInstr::MathOp { out_ty, .. }

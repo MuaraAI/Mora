@@ -95,7 +95,7 @@ pub(super) async fn eval_spawn_call(
                 for (i, a) in args.iter().enumerate() {
                     let is_type_arg = (i == 1
                         && ((ns_s == "llm" && (method_s == "ask" || method_s == "decide"))
-                            || (ns_s == "json" && method_s == "parse")
+                            || (ns_s == "json" && (method_s == "parse" || method_s == "try_parse"))
                             || (ns_s == "toml" && method_s == "parse")
                             || (ns_s == "yaml" && method_s == "parse")
                             || (ns_s == "http" && method_s == "get_json")))
@@ -405,7 +405,7 @@ pub(super) async fn eval_call(
                 for (i, a) in args.iter().enumerate() {
                     let is_type_arg = (i == 1
                         && ((ns == "llm" && (field == "ask" || field == "decide"))
-                            || (ns == "json" && field == "parse")
+                            || (ns == "json" && (field == "parse" || field == "try_parse"))
                             || (ns == "toml" && field == "parse")
                             || (ns == "yaml" && field == "parse")
                             || (ns == "http" && field == "get_json")))

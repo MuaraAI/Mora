@@ -1010,7 +1010,7 @@ fn eval_call_sync(
                 for (i, a) in args.iter().enumerate() {
                     let is_type_arg = (i == 1
                         && ((ns == "llm" && field == "ask")
-                            || (ns == "json" && field == "parse")
+                            || (ns == "json" && (field == "parse" || field == "try_parse"))
                             || (ns == "toml" && field == "parse")
                             || (ns == "yaml" && field == "parse")
                             || (ns == "http" && field == "get_json")))
