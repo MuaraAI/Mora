@@ -1,0 +1,43 @@
+import "../src/pg_client.mr"
+
+fn show(r: Result[PgTarget, str]) -> str {
+    return match r {
+        Ok(t) => t.addr + "|" + t.user + "|" + t.password + "|" + t.database + "|" + t.sslmode,
+        Err(e) => "ERR:" + e,
+    }
+}
+
+test "url parsing" {
+    assert_eq(show(pg_parse_url("postgres://u:pw@db.example.com/app")), "db.example.com:5432|u|pw|app|disable")
+    assert_eq(show(pg_parse_url("postgresql://u:pw@h:6543/app?sslmode=require")), "h:6543|u|pw|app|require")
+    assert_eq(show(pg_parse_url("postgres://u@h/db")), "h:5432|u||db|disable")
+    assert_eq(show(pg_parse_url("postgres://u@h")), "h:5432|u||u|disable")
+}
+
+test "url credentials are percent-decoded and may hold at signs and colons" {
+    assert_eq(show(pg_parse_url("postgres://u:p%40ss%3Aw@h/app")), "h:5432|u|p@ss:w|app|disable")
+    assert_eq(show(pg_parse_url("postgres://u:a@b@h/app")), "h:5432|u|a@b|app|disable")
+    assert_eq(show(pg_parse_url("postgres://u:a:b@h/app")), "h:5432|u|a:b|app|disable")
+}
+
+test "url errors" {
+    assert_eq(show(pg_parse_url("mysql://h")), "ERR:postgres url must start with postgres:// or postgresql://")
+    assert_eq(show(pg_parse_url("postgres://u@/db")), "ERR:postgres url has no host")
+}
+
+test "percent decoding leaves broken sequences alone" {
+    assert_eq(pg_pct_decode("a%20b"), "a b")
+    assert_eq(pg_pct_decode("100%"), "100%")
+    assert_eq(pg_pct_decode("%zz"), "%zz")
+    assert_eq(pg_pct_decode("%C3%A9"), "é")
+    assert_eq(pg_pct_decode("a+b"), "a+b")
+}
+
+test "tls modes are refused instead of downgraded" {
+    var t = PgTarget { addr: "127.0.0.1:1", user: "u", password: "", database: "d", sslmode: "verify-full", timeout_ms: 100 }
+    let r = match pg_open(t) {
+        Ok(_) => "opened",
+        Err(e) => e,
+    }
+    assert_eq(r, "postgres: sslmode=verify-full needs TLS, which this client does not support yet")
+}

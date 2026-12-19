@@ -1,0 +1,159 @@
+// Manual check against a real Postgres (not run in CI). The roles and hba rules below are what it expects:
+//   mora_trust (trust), mora_clear (password 'clear-pass', cleartext), mora_scram (scram-sha-256) on database moradb.
+//   MORA_PG=127.0.0.1:55432 mora run examples/live_check.mr
+import "../src/pg_client.mr"
+
+fn check(name: str, ok: bool) -> i64 {
+    if ok {
+        print("PASS " + name)
+        return 0
+    }
+    print("FAIL " + name)
+    return 1
+}
+
+fn addr() -> str {
+    return env.get_or("MORA_PG", "127.0.0.1:55432")
+}
+
+fn target(user: str, password: str) -> PgTarget {
+    return PgTarget { addr: addr(), user: user, password: password, database: "moradb", sslmode: "disable", timeout_ms: 5000 }
+}
+
+fn err_of(r: Result[TcpStream, str]) -> str {
+    return match r {
+        Ok(s) => {
+            s.close()
+            return ""
+        },
+        Err(e) => e,
+    }
+}
+
+fn q1(s: TcpStream, sql: str, params: list[Option[str]]) -> str {
+    return match pg_query(s, sql, params) {
+        Ok(r) => {
+            if r.rows.len() == 0 {
+                return "(none)"
+            }
+            return r.rows[0].get_str(r.cols[0].name).unwrap_or("NULL")
+        },
+        Err(e) => "ERR:" + e,
+    }
+}
+
+fn n_of(r: Result[i64, str]) -> i64 {
+    return match r {
+        Ok(n) => n,
+        Err(_) => -99,
+    }
+}
+
+fn auth_checks() -> i64 {
+    var bad = 0
+    bad = bad + check("trust login", err_of(pg_open(target("mora_trust", ""))) == "")
+    bad = bad + check("cleartext login", err_of(pg_open(target("mora_clear", "clear-pass"))) == "")
+    bad = bad + check("wrong cleartext password is 28P01", str.starts_with(err_of(pg_open(target("mora_clear", "nope"))), "28P01"))
+    bad = bad + check("scram is refused, not downgraded", str.contains(err_of(pg_open(target("mora_scram", "scram-pass"))), "unsupported authentication method 10"))
+    var tls = target("mora_trust", "")
+    tls.sslmode = "require"
+    bad = bad + check("sslmode=require is refused", str.contains(err_of(pg_open(tls)), "needs TLS"))
+    return bad
+}
+
+fn query_checks(s: TcpStream) -> i64 {
+    var bad = 0
+    bad = bad + check("select literal", q1(s, "select 41 + 1", []) == "42")
+    bad = bad + check("text param", q1(s, "select $1::text || '!'", [Some("héllo ✓")]) == "héllo ✓!")
+    bad = bad + check("int param", q1(s, "select $1::int + $2::int", [Some("40"), Some("2")]) == "42")
+    bad = bad + check("null param", q1(s, "select $1::text is null", [None]) == "t")
+    bad = bad + check("null result", q1(s, "select null::text", []) == "NULL")
+    bad = bad + check("sql injection stays data", q1(s, "select $1::text", [Some("'; drop table x; --")]) == "'; drop table x; --")
+    bad = bad + check("syntax error is 42601", str.starts_with(q1(s, "selec 1", []), "ERR:42601"))
+    bad = bad + check("connection usable after an error", q1(s, "select 7", []) == "7")
+    bad = bad + check("empty param value", q1(s, "select length($1::text)", [Some("")]) == "0")
+    return bad
+}
+
+fn table_checks(s: TcpStream) -> i64 {
+    var bad = 0
+    let _ = pg_exec(s, "drop table if exists mora_t", [])
+    bad = bad + check("create table", n_of(pg_exec(s, "create table mora_t (id int primary key, name text)", [])) == 0)
+    bad = bad + check("insert reports rows", n_of(pg_exec(s, "insert into mora_t values (1, $1), (2, $2)", [Some("a"), None])) == 2)
+    bad = bad + check("unique violation is 23505", str.starts_with(q1(s, "insert into mora_t values (1, 'dup')", []), "ERR:23505"))
+    bad = bad + check("update reports rows", n_of(pg_exec(s, "update mora_t set name = 'z' where id > $1", [Some("0")])) == 2)
+    bad = bad + check("transaction rollback", pg_begin_rollback(s))
+    bad = bad + check("transaction commit", pg_begin_commit(s))
+    bad = bad + check("statements after an error inside a transaction fail with 25P02", failed_tx_status(s) == "E")
+    bad = bad + check("empty result keeps columns", empty_cols(s) == "id,name")
+    let _ = pg_exec(s, "drop table mora_t", [])
+    return bad
+}
+
+fn pg_begin_rollback(s: TcpStream) -> bool {
+    let _ = pg_begin(s)
+    let _ = pg_exec(s, "insert into mora_t values (10, 'x')", [])
+    let _ = pg_rollback(s)
+    return q1(s, "select count(*) from mora_t where id = 10", []) == "0"
+}
+
+fn pg_begin_commit(s: TcpStream) -> bool {
+    let _ = pg_begin(s)
+    let _ = pg_exec(s, "insert into mora_t values (11, 'y')", [])
+    let _ = pg_commit(s)
+    return q1(s, "select count(*) from mora_t where id = 11", []) == "1"
+}
+
+fn failed_tx_status(s: TcpStream) -> str {
+    let _ = pg_begin(s)
+    let _ = pg_exec(s, "select 1/0", [])
+    let r = q1(s, "select 1", [])
+    let _ = pg_rollback(s)
+    if str.starts_with(r, "ERR:25P02") {
+        return "E"
+    }
+    return r
+}
+
+fn empty_cols(s: TcpStream) -> str {
+    return match pg_query(s, "select id, name from mora_t where id = -1", []) {
+        Ok(r) => r.cols[0].name + "," + r.cols[1].name,
+        Err(e) => e,
+    }
+}
+
+fn big_check(s: TcpStream) -> i64 {
+    let r = match pg_query(s, "select g, repeat('x', 100) from generate_series(1, 20000) g", []) {
+        Ok(x) => x,
+        Err(_) => PgResult { cols: [], rows: [], tag: "", tx_status: "" },
+    }
+    var bad = check("20000 rows", r.rows.len() == 20000)
+    bad = bad + check("command tag", r.tag == "SELECT 20000")
+    return bad
+}
+
+fn run(s: TcpStream) -> i64 {
+    var bad = auth_checks()
+    bad = bad + query_checks(s)
+    bad = bad + table_checks(s)
+    bad = bad + big_check(s)
+    return bad
+}
+
+fn main() {
+    match pg_open(target("mora_trust", "")) {
+        Ok(s) => {
+            let bad = run(s)
+            pg_close(s)
+            if bad > 0 {
+                print("FAILED: " + str(bad))
+                os.exit(1)
+            }
+            print("ALL PASS")
+        },
+        Err(e) => {
+            print("FATAL cannot connect as mora_trust: " + e)
+            os.exit(2)
+        },
+    }
+}
