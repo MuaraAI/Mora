@@ -33,7 +33,8 @@ fn build_shim(dir: &TempDirGuard) -> std::path::PathBuf {
     let so = dir.file("shim.so");
     fs::write(&c, SHIM_C).unwrap();
     let out = Command::new("cc")
-        .args(["-shared", "-fPIC"])
+        // The shim uses no libcurl symbol; --as-needed (the Ubuntu default) would drop the dependency dlsym relies on.
+        .args(["-shared", "-fPIC", "-Wl,--no-as-needed"])
         .arg(&c)
         .arg("-o")
         .arg(&so)
