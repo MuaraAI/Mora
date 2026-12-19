@@ -68,14 +68,18 @@ fn webpush_encrypt_at(ua_pub_b64: str, auth_b64: str, payload: Bytes, as_priv_he
     }
     let as_pub = bytes.from_hex(as_pub_hex)
     let ecdh = crypto.p256_ecdh(as_priv_hex, ua_pub.to_hex())
-    let key_info = bytes.from_str("WebPush: info").concat(bytes.from_hex("00")).concat(ua_pub).concat(as_pub)
+    let nul = bytes.from_hex("00")
+    let key_info = bytes.from_str("WebPush: info").concat(nul).concat(ua_pub).concat(as_pub)
     let ikm = crypto.hkdf_sha256(ecdh, auth, key_info, 32)
-    let cek = crypto.hkdf_sha256(ikm, salt, bytes.from_str("Content-Encoding: aes128gcm").concat(bytes.from_hex("00")), 16)
-    let nonce = crypto.hkdf_sha256(ikm, salt, bytes.from_str("Content-Encoding: nonce").concat(bytes.from_hex("00")), 12)
+    let cek_info = bytes.from_str("Content-Encoding: aes128gcm").concat(nul)
+    let nonce_info = bytes.from_str("Content-Encoding: nonce").concat(nul)
+    let cek = crypto.hkdf_sha256(ikm, salt, cek_info, 16)
+    let nonce = crypto.hkdf_sha256(ikm, salt, nonce_info, 12)
     // One record: payload then the 0x02 last-record delimiter, no extra padding.
     let sealed = crypto.aes_gcm_encrypt(cek, nonce, payload.concat(bytes.from_hex("02")), bytes.from_hex(""))
     // Header: salt | record size 4096 | key id length 65 | server public key.
-    return Ok(salt.concat(bytes.write_u32_be(4096)).concat(bytes.from_hex("41")).concat(as_pub).concat(sealed))
+    let header = salt.concat(bytes.write_u32_be(4096)).concat(bytes.from_hex("41")).concat(as_pub)
+    return Ok(header.concat(sealed))
 }
 
 fn webpush_encrypt(ua_pub_b64: str, auth_b64: str, payload: Bytes) -> Result[Bytes, str] {
