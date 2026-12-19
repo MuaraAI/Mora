@@ -3127,6 +3127,12 @@ pub(super) async fn tcp_accept_wait(
     }
 }
 
+/// A reset peer reads as a closed stream, the same as the native runtime.
+fn tcp_peer_gone(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    matches!(e.kind(), ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof)
+}
+
 pub(super) async fn tcp_read_line_wait(
     ts: &TcpStreamHandle,
     span: Span,
@@ -3136,10 +3142,14 @@ pub(super) async fn tcp_read_line_wait(
     let Some(st) = guard.as_mut() else {
         return Ok(None);
     };
-    let n = st.reader.read_line(&mut st.buf).await.map_err(|e| {
-        RuntimeError::new("net", format!("gagal membaca TCP '{}': {}", ts.peer_addr, e))
-            .with_span(span)
-    })?;
+    let n = match st.reader.read_line(&mut st.buf).await {
+        Ok(n) => n,
+        Err(e) if tcp_peer_gone(&e) => 0,
+        Err(e) => {
+            return Err(RuntimeError::new("net", format!("gagal membaca TCP '{}': {}", ts.peer_addr, e))
+                .with_span(span))
+        }
+    };
     if n == 0 && st.buf.is_empty() {
         return Ok(None);
     }
@@ -3175,11 +3185,15 @@ async fn tcp_read_some(
         }
     } else {
         read.await
-    }
-    .map_err(|e| {
-        RuntimeError::new("net", format!("gagal membaca TCP '{}': {}", ts.peer_addr, e))
-            .with_span(span)
-    })?;
+    };
+    let n = match n {
+        Ok(n) => n,
+        Err(e) if tcp_peer_gone(&e) => return Ok(None),
+        Err(e) => {
+            return Err(RuntimeError::new("net", format!("gagal membaca TCP '{}': {}", ts.peer_addr, e))
+                .with_span(span))
+        }
+    };
     if n == 0 {
         return Ok(None);
     }
@@ -3212,7 +3226,7 @@ async fn tcp_read_exact(
     };
     match res {
         Ok(_) => Ok(Some(buf)),
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(e) if tcp_peer_gone(&e) => Ok(None),
         Err(e) => Err(RuntimeError::new("net", format!("gagal read_exact TCP '{}': {}", ts.peer_addr, e)).with_span(span)),
     }
 }
