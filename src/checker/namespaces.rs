@@ -3241,6 +3241,19 @@ impl<'a> Checker<'a> {
                 self.expect_arg_type(&args[1], &Type::Str, "peer_pub_hex 'crypto.p256_ecdh'", ctx);
                 Some(Type::Bytes)
             }
+            ("crypto", "p256_pub_valid") => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::E0311_INVALID_CALL,
+                        span,
+                        format!("'crypto.p256_pub_valid' membutuhkan 1 argumen (pub_hex: str), ditemukan {}", args.len()),
+                        None,
+                    );
+                    return None;
+                }
+                self.expect_arg_type(&args[0], &Type::Str, "pub_hex 'crypto.p256_pub_valid'", ctx);
+                Some(Type::Bool)
+            }
             ("crypto", "x25519_keypair") => {
                 if !args.is_empty() {
                     self.error(

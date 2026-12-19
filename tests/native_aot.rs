@@ -6740,3 +6740,92 @@ fn main() {
     let native = Command::new(&executable).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&native.stdout), want);
 }
+
+#[test]
+fn webpush_package_matches_rfc8291_vector_and_interpreter() {
+    let dir = TempDirGuard::new("native_webpush");
+    let source = dir.file("wp.mr");
+    let executable = exe_file(&dir, "wp");
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/crypto/webpush/src/webpush.mr");
+    fs::copy(&package, dir.file("webpush.mr")).unwrap();
+    fs::write(&source, r#"import "./webpush.mr"
+
+fn show(r: Result[Bytes, str]) -> str {
+    return match r {
+        Ok(b) => "ok:" + str(b.len()),
+        Err(e) => "err:" + e,
+    }
+}
+
+fn dec(s: str) -> Bytes {
+    return match wp_b64u_decode(s) {
+        Ok(b) => b,
+        Err(e) => bytes.from_str(e),
+    }
+}
+
+fn main() {
+    let ua = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"
+    let au = "BTBZMqHH6r4Tts7J_aSIgg"
+    let priv_hex = dec("yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw").to_hex()
+    let pub_hex = dec("BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8").to_hex()
+    let salt = dec("DGv6ra1nlYgDCS1FRnbzlw")
+    let want = "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN"
+    let made = match webpush_encrypt_at(ua, au, bytes.from_str("When I grow up, I want to be a watermelon"), priv_hex, pub_hex, salt) {
+        Ok(b) => b.to_base64url(),
+        Err(e) => e,
+    }
+    print(str(made == want))
+    let msg = bytes.from_str("hi")
+    let bad = ["", "!!!!", "AQID", "A", "café"]
+    var i = 0
+    while i < 5 {
+        print(show(webpush_encrypt_at(bad[i], au, msg, priv_hex, pub_hex, salt)))
+        i = i + 1
+    }
+    let off_curve = bytes.from_hex("04").concat(bytes.alloc(64)).to_base64url()
+    print(show(webpush_encrypt_at(off_curve, au, msg, priv_hex, pub_hex, salt)))
+    print(show(webpush_encrypt_at(ua, "AQID", msg, priv_hex, pub_hex, salt)))
+    print(show(webpush_encrypt_at(ua, au, bytes.alloc(3994), priv_hex, pub_hex, salt)))
+    print(show(webpush_encrypt_at(ua, au, bytes.alloc(3993), priv_hex, pub_hex, salt)))
+    print(str(crypto.p256_pub_valid(dec(ua).to_hex())))
+    print(str(crypto.p256_pub_valid("")))
+    print(str(crypto.p256_pub_valid(bytes.from_hex("04").concat(bytes.alloc(64)).to_hex())))
+    print(str(crypto.p256_pub_valid("zz" + str.slice(dec(ua).to_hex(), 2, 130))))
+    let kp = crypto.p256_keypair()
+    let jwt = match vapid_jwt("https://push.example.com", "mailto:a@b.c", 1893456000, kp["private"]) {
+        Ok(t) => t,
+        Err(e) => e,
+    }
+    let parts = str.split(jwt, ".")
+    print(str(crypto.p256_verify(kp["public"], bytes.from_str(parts[0] + "." + parts[1]), dec(parts[2]))))
+    print(dec(parts[1]).to_str())
+}
+"#).unwrap();
+    let want = "true\n".to_string()
+        + "err:webpush: invalid base64url\n"
+        + "err:webpush: invalid base64url\n"
+        + "err:webpush: invalid p256dh key\n"
+        + "err:webpush: invalid base64url\n"
+        + "err:webpush: invalid base64url\n"
+        + "err:webpush: invalid p256dh key\n"
+        + "err:webpush: auth secret must be 16 bytes\n"
+        + "err:webpush: payload too large (max 3993 bytes)\n"
+        + "ok:4096\n"
+        + "true\nfalse\nfalse\nfalse\ntrue\n"
+        + "{\"aud\":\"https://push.example.com\",\"exp\":1893456000,\"sub\":\"mailto:a@b.c\"}\n";
+    let interp = Command::new(mora_bin()).arg("run").arg(&source).output().unwrap();
+    assert!(interp.status.success(), "{}", String::from_utf8_lossy(&interp.stderr));
+    assert_eq!(String::from_utf8_lossy(&interp.stdout), want);
+    let build = Command::new(mora_bin())
+        .env("MORA_NATIVE_COMPILER", "rust")
+        .args(["build", "--native"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let native = Command::new(&executable).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&native.stdout), want);
+}

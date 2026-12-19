@@ -1333,6 +1333,13 @@ pub(super) fn emit_stdlib_and_server_op(
                         dst.0, args[0].0, args[1].0
                     );
                 }
+                crate::ir::CryptoOpKind::P256PubValid => {
+                    let _ = writeln!(
+                        out,
+                        "    r{} = mora_crypto_p256_pub_valid(r{});",
+                        dst.0, args[0].0
+                    );
+                }
                 crate::ir::CryptoOpKind::X25519Keypair => {
                     let _ = writeln!(
                         out,
