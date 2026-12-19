@@ -155,7 +155,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --locked --bin mora
-          New-Item -ItemType Directory -Path 'target/morac win' | Out-Null
+          New-Item -ItemType Directory -Force -Path 'target/morac win' | Out-Null
           $stage = (Resolve-Path 'target/morac win').Path
           & ./target/debug/mora.exe build --native compiler/src/main.mr -o "$stage/s1.exe"
           & "$stage/s1.exe" build compiler/src/main.mr -o "$stage/s2.exe"
