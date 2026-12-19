@@ -1,0 +1,4 @@
+[package]
+name = "mora-fernet"
+version = "0.6.0"
+entry = "src/fernet.mr"

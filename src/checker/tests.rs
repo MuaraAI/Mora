@@ -2062,6 +2062,14 @@ fn main() {
     }
 
     #[test]
+    fn crypto_hmac_sha256_bytes_typechecks_as_bytes() {
+        let ok = "fn f(b: Bytes) -> Bytes { return crypto.hmac_sha256_bytes(b, b) }\nfn main() {}\n";
+        assert!(check_code(ok).is_ok(), "{:?}", check_code(ok));
+        let bad = "fn f(b: Bytes) -> Bytes { return crypto.hmac_sha256_bytes(b) }\nfn main() {}\n";
+        assert_eq!(check_code(bad).unwrap_err()[0].code, codes::E0311_INVALID_CALL);
+    }
+
+    #[test]
     fn crypto_blake2b_typechecks_as_bytes() {
         let ok = "fn f(b: Bytes) -> Bytes { return crypto.blake2b(b, b, b, 32) }\nfn main() {}\n";
         assert!(check_code(ok).is_ok(), "{:?}", check_code(ok));

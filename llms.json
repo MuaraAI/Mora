@@ -236,6 +236,14 @@
       "description": "Pure-Mora RESP2/RESP3 Redis client."
     },
     {
+      "name": "mora-fernet",
+      "version": "0.6.0",
+      "path": "packages/crypto/fernet",
+      "manifest_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/crypto/fernet/mora.toml",
+      "entry_raw_url": "https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/crypto/fernet/src/fernet.mr",
+      "description": "Pure-Mora Fernet tokens compatible with Python cryptography.fernet."
+    },
+    {
       "name": "mora-postgres",
       "version": "0.6.0",
       "path": "packages/net/postgres",
