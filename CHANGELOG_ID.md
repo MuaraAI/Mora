@@ -9,6 +9,7 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 ## [Unreleased]
 
 ### Fixed
+- `db.*` native aman dipanggil dari beberapa thread (`spawn`, `http.serve` dengan `workers > 1`): tiap thread punya koneksi SQLite dan cache statement sendiri, seperti satu interpreter per thread, lalu menutupnya saat thread selesai. Sebelumnya thread berbagi satu koneksi dan satu statement ter-cache, sehingga statement bisa di-reset di tengah bind thread lain (satu baris menerima nilai thread lain) dan `BEGIN`/`COMMIT` dari thread berbeda saling bentrok. `:memory:` tetap satu database yang dipakai bersama semua thread, jadi transaksi di dalamnya masih bisa saling menyelip.
 - Teks hover LSP untuk `len` kini menyebut jumlah karakter string (sebelumnya tertulis panjang byte). Native dan interpreter sama-sama menghitung karakter; tes baru mengunci perilaku itu untuk string multibyte.
 - `http.serve` native: byte `Request.body` yang bukan UTF-8 valid sekarang diganti dengan U+FFFD, seperti yang sudah dilakukan interpreter. Sebelumnya handler native menerima `str` berisi byte tidak valid apa adanya.
 - Compiler `mora` kini berjalan di thread worker 256 MiB (dicadangkan, tidak langsung dipakai), sehingga rantai ekspresi yang sangat panjang atau nesting yang dalam tidak lagi menjebol stack utama 1 MB (default Windows). Bila OS menolak stack itu, ia kembali ke thread utama.
