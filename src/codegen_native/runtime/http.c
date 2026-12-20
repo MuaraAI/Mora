@@ -513,6 +513,55 @@ static char *mora_http_arena_slice(MoraArena *a, const char *s, size_t n) {
     return out;
 }
 
+/* Length of the valid UTF-8 sequence at s[0], or 0 with *bad = bytes to replace (same split as Rust's from_utf8_lossy). */
+static size_t mora_http_utf8_seq(const unsigned char *s, size_t n, size_t *bad) {
+    unsigned char b = s[0];
+    unsigned char lo = 0x80, hi = 0xBF;
+    size_t need;
+    if (b < 0x80) return 1u;
+    if (b >= 0xC2 && b <= 0xDF) need = 1u;
+    else if (b == 0xE0) { need = 2u; lo = 0xA0; }
+    else if (b == 0xED) { need = 2u; hi = 0x9F; }
+    else if (b >= 0xE1 && b <= 0xEF) need = 2u;
+    else if (b == 0xF0) { need = 3u; lo = 0x90; }
+    else if (b == 0xF4) { need = 3u; hi = 0x8F; }
+    else if (b >= 0xF1 && b <= 0xF3) need = 3u;
+    else { *bad = 1u; return 0u; }
+    for (size_t k = 1u; k <= need; k++) {
+        if (k >= n || s[k] < (k == 1u ? lo : 0x80) || s[k] > (k == 1u ? hi : 0xBF)) { *bad = k; return 0u; }
+    }
+    return need + 1u;
+}
+
+/* Copies s into the arena, replacing each invalid UTF-8 sequence with U+FFFD like the interpreter does. */
+static char *mora_http_arena_utf8_lossy(MoraArena *a, const char *s, size_t n) {
+    const unsigned char *u = (const unsigned char *)s;
+    size_t bad = 0u;
+    size_t i = 0u;
+    while (i < n) {
+        size_t len = mora_http_utf8_seq(u + i, n - i, &bad);
+        if (len == 0u) break;
+        i += len;
+    }
+    if (i == n) return mora_http_arena_slice(a, s, n);
+    char *out = (char *)mora_arena_alloc(a, n * 3u + 1u);
+    memcpy(out, s, i);
+    size_t o = i;
+    while (i < n) {
+        size_t len = mora_http_utf8_seq(u + i, n - i, &bad);
+        if (len == 0u) {
+            out[o++] = (char)0xEF; out[o++] = (char)0xBF; out[o++] = (char)0xBD;
+            i += bad;
+        } else {
+            memcpy(out + o, s + i, len);
+            o += len;
+            i += len;
+        }
+    }
+    out[o] = '\0';
+    return out;
+}
+
 static bool mora_http_find_hdr_end(const char *buf, size_t len, size_t *out_end) {
     if (len < 4u) return false;
     for (size_t i = 0; i + 3u < len; i++) {
@@ -647,7 +696,7 @@ static int mora_http_try_dispatch_client_impl(
     req.f_method = mora_http_arena_slice(&g_mora_sys_arena, m_start, m_len);
     req.f_path = mora_http_arena_slice(&g_mora_sys_arena, t_start, path_len);
     req.f_query = mora_http_arena_slice(&g_mora_sys_arena, query_ptr, query_len);
-    req.f_body = mora_http_arena_slice(&g_mora_sys_arena, c->rbuf + hdr_end, content_len);
+    req.f_body = mora_http_arena_utf8_lossy(&g_mora_sys_arena, c->rbuf + hdr_end, content_len);
     req.f_headers = headers_map;
 
     size_t consumed = hdr_end + content_len;
