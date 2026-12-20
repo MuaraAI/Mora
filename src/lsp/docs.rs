@@ -28,7 +28,7 @@ pub(super) fn builtin_hover_doc(name: &str) -> Option<&'static str> {
         "assert_eq" => Some("```mora\nfn assert_eq(left: T, right: T) -> void\n```\nFails with `E0408` if two values of identical type `T` are not equal."),
         "assert_near" => Some("```mora\nfn assert_near(a: f32, b: f32, tol: f32) -> void\n```\nFails with `E0408` if `|a - b| > tol` or values are non-finite."),
         "print" => Some("```mora\nfn print(value: any) -> void\n```\nPrints a formatted value line to stdout."),
-        "len" => Some("```mora\nfn len(value: str | list[T] | map[K, V] | f32[..]) -> i64\n```\nReturns string byte length, list/map entry count, or leading tensor dimension."),
+        "len" => Some("```mora\nfn len(value: str | list[T] | map[K, V] | f32[..]) -> i64\n```\nReturns string character count, list/map entry count, or leading tensor dimension."),
         "spawn" | "join" => Some("```mora\nspawn call(..) -> Task[T]  |  join(task: Task[T]) -> T\n```\nStructured single-threaded async concurrency over Tokio `LocalSet`."),
         "map" => Some("```mora\nmap[K, V]\n```\nOrdered hash/tree map with `str`, `i64`, or `bool` keys and CoW value semantics."),
         "Option" => Some("```mora\nOption[T]\n```\nNullable sum type with variants `Some(T)` and `None`. Methods: `.is_some()`, `.is_none()`, `.unwrap_or(default)`."),
