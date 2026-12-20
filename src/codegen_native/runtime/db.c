@@ -26,12 +26,30 @@ typedef struct {
     sqlite3_stmt *stmt;
 } MoraDbStmtEntry;
 
-static MoraDbConnEntry g_mora_db_conns[MORA_DB_MAX_CONNS];
-static size_t g_mora_db_conn_count = 0;
+/* Connections and prepared statements belong to the calling thread, like one interpreter per thread. A statement
+   shared between threads gets reset under another thread's bind/step, and a shared connection mixes their
+   transactions. ":memory:" is the exception: its data lives on one connection, so that one is shared (no statement
+   cache for it). ponytail: transactions on ":memory:" still interleave across threads. */
+typedef struct {
+    MoraDbConnEntry conns[MORA_DB_MAX_CONNS];
+    size_t conn_count;
+    MoraDbStmtEntry stmt_cache[MORA_DB_STMT_CACHE_SIZE];
+    size_t stmt_evict_idx;
+} MoraDbThread;
+
+static _Thread_local MoraDbThread *g_mora_db_tl = NULL;
+static MoraDbThread *mora_db_thread(void);
+#define g_mora_db_conns (mora_db_thread()->conns)
+#define g_mora_db_conn_count (mora_db_thread()->conn_count)
+#define g_mora_db_stmt_cache (mora_db_thread()->stmt_cache)
+#define g_mora_db_stmt_evict_idx (mora_db_thread()->stmt_evict_idx)
+
+/* Process-wide: the shared ":memory:" connection and the vector-table cache (a DROP must reach every thread). */
+static MoraRtMutex g_mora_db_mem_lock = MORA_RT_MUTEX_INIT;
+static sqlite3 *g_mora_db_mem = NULL;
+static MoraRtMutex g_mora_db_vec_lock = MORA_RT_MUTEX_INIT;
 static MoraDbVecTableEntry g_mora_db_vec_tables[MORA_DB_MAX_TABLES];
 static size_t g_mora_db_vec_table_count = 0;
-static MoraDbStmtEntry g_mora_db_stmt_cache[MORA_DB_STMT_CACHE_SIZE];
-static size_t g_mora_db_stmt_evict_idx = 0;
 
 static uint64_t mora_db_sql_hash(const char *s) {
     uint64_t h = 14695981039346656037ULL;
@@ -43,28 +61,92 @@ static uint64_t mora_db_sql_hash(const char *s) {
     return h;
 }
 
-static void mora_db_stmt_cache_invalidate(sqlite3 *db) {
+static void mora_db_stmt_cache_invalidate_in(MoraDbThread *t, sqlite3 *db) {
     for (size_t i = 0; i < MORA_DB_STMT_CACHE_SIZE; i++) {
-        if (g_mora_db_stmt_cache[i].stmt && (!db || g_mora_db_stmt_cache[i].db == db)) {
-            sqlite3_finalize(g_mora_db_stmt_cache[i].stmt);
-            free(g_mora_db_stmt_cache[i].sql);
-            g_mora_db_stmt_cache[i].db = NULL;
-            g_mora_db_stmt_cache[i].hash = 0;
-            g_mora_db_stmt_cache[i].sql = NULL;
-            g_mora_db_stmt_cache[i].stmt = NULL;
+        MoraDbStmtEntry *e = &t->stmt_cache[i];
+        if (e->stmt && (!db || e->db == db)) {
+            sqlite3_finalize(e->stmt);
+            free(e->sql);
+            e->db = NULL;
+            e->hash = 0;
+            e->sql = NULL;
+            e->stmt = NULL;
         }
     }
 }
 
-static void mora_db_free(void) {
-    mora_db_stmt_cache_invalidate(NULL);
-    for (size_t i = 0; i < g_mora_db_conn_count; i++) {
-        if (g_mora_db_conns[i].db) sqlite3_close(g_mora_db_conns[i].db);
-        free(g_mora_db_conns[i].path);
-        g_mora_db_conns[i].db = NULL;
-        g_mora_db_conns[i].path = NULL;
+static void mora_db_stmt_cache_invalidate(sqlite3 *db) {
+    mora_db_stmt_cache_invalidate_in(mora_db_thread(), db);
+}
+
+static void mora_db_thread_destroy(MoraDbThread *t) {
+    mora_db_stmt_cache_invalidate_in(t, NULL);
+    for (size_t i = 0; i < t->conn_count; i++) {
+        if (t->conns[i].db) sqlite3_close(t->conns[i].db);
+        free(t->conns[i].path);
     }
-    g_mora_db_conn_count = 0;
+    free(t);
+}
+
+/* A thread that ends closes its own connections: the key destructor (POSIX) or the fiber-local callback (Windows). */
+#if defined(_WIN32)
+static DWORD g_mora_db_fls = FLS_OUT_OF_INDEXES;
+static INIT_ONCE g_mora_db_once = INIT_ONCE_STATIC_INIT;
+
+static VOID NTAPI mora_db_fls_free(PVOID p) {
+    if (p) mora_db_thread_destroy((MoraDbThread *)p);
+}
+
+static BOOL CALLBACK mora_db_fls_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    g_mora_db_fls = FlsAlloc(mora_db_fls_free);
+    return TRUE;
+}
+#else
+static pthread_key_t g_mora_db_key;
+static pthread_once_t g_mora_db_once = PTHREAD_ONCE_INIT;
+
+static void mora_db_key_free(void *p) {
+    if (p) mora_db_thread_destroy((MoraDbThread *)p);
+}
+
+static void mora_db_key_init(void) {
+    pthread_key_create(&g_mora_db_key, mora_db_key_free);
+}
+#endif
+
+static MoraDbThread *mora_db_thread(void) {
+    if (g_mora_db_tl) return g_mora_db_tl;
+    MoraDbThread *t = (MoraDbThread *)calloc(1, sizeof(*t));
+    if (!t) { fprintf(stderr, "mora native OOM (db thread)\n"); exit(1); }
+#if defined(_WIN32)
+    InitOnceExecuteOnce(&g_mora_db_once, mora_db_fls_init, NULL, NULL);
+    if (g_mora_db_fls != FLS_OUT_OF_INDEXES) FlsSetValue(g_mora_db_fls, t);
+#else
+    pthread_once(&g_mora_db_once, mora_db_key_init);
+    pthread_setspecific(g_mora_db_key, t);
+#endif
+    g_mora_db_tl = t;
+    return t;
+}
+
+static void mora_db_free(void) {
+    MoraDbThread *t = g_mora_db_tl;
+    g_mora_db_tl = NULL;
+    if (t) {
+#if defined(_WIN32)
+        if (g_mora_db_fls != FLS_OUT_OF_INDEXES) FlsSetValue(g_mora_db_fls, NULL);
+#else
+        pthread_setspecific(g_mora_db_key, NULL);
+#endif
+        mora_db_thread_destroy(t);
+    }
+    if (g_mora_db_mem) {
+        sqlite3_close(g_mora_db_mem);
+        g_mora_db_mem = NULL;
+    }
     for (size_t i = 0; i < g_mora_db_vec_table_count; i++) {
         free(g_mora_db_vec_tables[i].path);
         free(g_mora_db_vec_tables[i].table);
@@ -85,6 +167,14 @@ static char *mora_db_strdup(const char *s) {
 
 static sqlite3_stmt *mora_db_prepare_cached(sqlite3 *db, const char *sql, bool *out_cached) {
     const char *s = sql ? sql : "";
+    const char *fname = sqlite3_db_filename(db, "main");
+    if (!fname || !*fname) {
+        /* In-memory database: its connection is shared by every thread, so no per-thread cache applies. */
+        sqlite3_stmt *once = NULL;
+        bool ok = sqlite3_prepare_v2(db, s, -1, &once, NULL) == SQLITE_OK;
+        if (out_cached) *out_cached = false;
+        return ok ? once : NULL;
+    }
     uint64_t h = mora_db_sql_hash(s);
     size_t empty_slot = MORA_DB_STMT_CACHE_SIZE;
     for (size_t i = 0; i < MORA_DB_STMT_CACHE_SIZE; i++) {
@@ -166,13 +256,7 @@ static void mora_db_ensure_parent_dir(const char *path) {
     free(dir);
 }
 
-static sqlite3 *mora_db_connection(const char *path) {
-    const char *p = path ? path : ":memory:";
-    for (size_t i = 0; i < g_mora_db_conn_count; i++) {
-        if (strcmp(g_mora_db_conns[i].path, p) == 0) {
-            return g_mora_db_conns[i].db;
-        }
-    }
+static sqlite3 *mora_db_open(const char *p) {
     mora_db_ensure_parent_dir(p);
     sqlite3 *db = NULL;
     if (sqlite3_open(p, &db) != SQLITE_OK) {
@@ -194,6 +278,24 @@ static sqlite3 *mora_db_connection(const char *path) {
         sqlite3_close(db);
         exit(1);
     }
+    return db;
+}
+
+static sqlite3 *mora_db_connection(const char *path) {
+    const char *p = path ? path : ":memory:";
+    if (strcmp(p, ":memory:") == 0) {
+        mora_rt_mutex_lock(&g_mora_db_mem_lock);
+        if (!g_mora_db_mem) g_mora_db_mem = mora_db_open(p);
+        sqlite3 *mem = g_mora_db_mem;
+        mora_rt_mutex_unlock(&g_mora_db_mem_lock);
+        return mem;
+    }
+    for (size_t i = 0; i < g_mora_db_conn_count; i++) {
+        if (strcmp(g_mora_db_conns[i].path, p) == 0) {
+            return g_mora_db_conns[i].db;
+        }
+    }
+    sqlite3 *db = mora_db_open(p);
     if (g_mora_db_conn_count < MORA_DB_MAX_CONNS) {
         g_mora_db_conns[g_mora_db_conn_count].path = mora_db_strdup(p);
         g_mora_db_conns[g_mora_db_conn_count].db = db;
@@ -219,6 +321,7 @@ static void mora_db_validate_table(const char *table) {
 static void mora_db_invalidate_vec_cache(const char *path) {
     const char *p = path ? path : ":memory:";
     size_t w = 0;
+    mora_rt_mutex_lock(&g_mora_db_vec_lock);
     for (size_t i = 0; i < g_mora_db_vec_table_count; i++) {
         if (strcmp(g_mora_db_vec_tables[i].path, p) == 0) {
             free(g_mora_db_vec_tables[i].path);
@@ -228,10 +331,10 @@ static void mora_db_invalidate_vec_cache(const char *path) {
         }
     }
     g_mora_db_vec_table_count = w;
+    mora_rt_mutex_unlock(&g_mora_db_vec_lock);
 }
 
-static bool mora_db_vec_cache_has(const char *path, const char *table) {
-    const char *p = path ? path : ":memory:";
+static bool mora_db_vec_cache_find_locked(const char *p, const char *table) {
     for (size_t i = 0; i < g_mora_db_vec_table_count; i++) {
         if (strcmp(g_mora_db_vec_tables[i].path, p) == 0 &&
             strcmp(g_mora_db_vec_tables[i].table, table) == 0) {
@@ -241,14 +344,23 @@ static bool mora_db_vec_cache_has(const char *path, const char *table) {
     return false;
 }
 
+static bool mora_db_vec_cache_has(const char *path, const char *table) {
+    const char *p = path ? path : ":memory:";
+    mora_rt_mutex_lock(&g_mora_db_vec_lock);
+    bool found = mora_db_vec_cache_find_locked(p, table);
+    mora_rt_mutex_unlock(&g_mora_db_vec_lock);
+    return found;
+}
+
 static void mora_db_vec_cache_add(const char *path, const char *table) {
     const char *p = path ? path : ":memory:";
-    if (mora_db_vec_cache_has(p, table)) return;
-    if (g_mora_db_vec_table_count < MORA_DB_MAX_TABLES) {
+    mora_rt_mutex_lock(&g_mora_db_vec_lock);
+    if (!mora_db_vec_cache_find_locked(p, table) && g_mora_db_vec_table_count < MORA_DB_MAX_TABLES) {
         g_mora_db_vec_tables[g_mora_db_vec_table_count].path = mora_db_strdup(p);
         g_mora_db_vec_tables[g_mora_db_vec_table_count].table = mora_db_strdup(table);
         g_mora_db_vec_table_count++;
     }
+    mora_rt_mutex_unlock(&g_mora_db_vec_lock);
 }
 
 static bool mora_db_vec_table_exists(sqlite3 *db, const char *path, const char *table) {
