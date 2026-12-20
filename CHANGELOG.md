@@ -9,6 +9,7 @@ All notable changes to **Mora (`.mr`)** are documented in this file. Format foll
 ## [Unreleased]
 
 ### Fixed
+- Native `http.serve`: `Request.body` bytes that are not valid UTF-8 are now replaced with U+FFFD, as the interpreter already did. Before, a native handler received a `str` holding the raw invalid bytes.
 - The `mora` compiler runs on a 256 MiB worker thread (reserved, not committed), so a very long expression chain or deep nesting no longer overflows a 1 MB main stack (the Windows default). It falls back to the main thread if the OS refuses the stack.
 - Programs built with `mora build` (`mora-rt`) run on the same 256 MiB worker thread, so deep recursion in a user program no longer overflows a 1 MB main stack. Before, a bundled binary overflowed at a recursion depth of about 1000.
 - Interpreter `TcpStream.read`, `read_exact` and `read_line` now treat a reset, aborted or broken connection as a closed stream (`None`, or the partial line), like the native runtime, instead of aborting with a runtime error.

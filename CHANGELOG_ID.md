@@ -9,6 +9,7 @@ Seluruh perubahan penting pada **Mora (`.mr`)** dicatat di dokumen ini mengikuti
 ## [Unreleased]
 
 ### Fixed
+- `http.serve` native: byte `Request.body` yang bukan UTF-8 valid sekarang diganti dengan U+FFFD, seperti yang sudah dilakukan interpreter. Sebelumnya handler native menerima `str` berisi byte tidak valid apa adanya.
 - Compiler `mora` kini berjalan di thread worker 256 MiB (dicadangkan, tidak langsung dipakai), sehingga rantai ekspresi yang sangat panjang atau nesting yang dalam tidak lagi menjebol stack utama 1 MB (default Windows). Bila OS menolak stack itu, ia kembali ke thread utama.
 - Program hasil `mora build` (`mora-rt`) kini berjalan di thread worker 256 MiB yang sama, sehingga rekursi dalam di program pengguna tidak lagi menjebol stack utama 1 MB. Sebelumnya binary hasil bundel overflow di kedalaman rekursi sekitar 1000.
 - `TcpStream.read`, `read_exact`, dan `read_line` di interpreter kini memperlakukan koneksi yang di-reset, di-abort, atau putus sebagai stream tertutup (`None`, atau baris parsial), sama seperti runtime native, bukan abort dengan runtime error.
