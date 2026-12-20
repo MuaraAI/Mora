@@ -65,7 +65,6 @@ Mora is an AI-first language from MuaraAI with compile-time tensor shape checkin
 - `mora-graph` (`packages/ai/graph`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/ai/graph/src/graph.mr (Pure-Mora property graph, BFS & reverse impact analysis)
 - `mora-quickjs` (`packages/native/quickjs`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/native/quickjs/src/quickjs.mr (QuickJS C-ABI FFI bindings & JS challenge helper)
 - `mora-hls` (`packages/net/hls`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/hls/src/hls.mr (Pure-Mora HLS .m3u8 parser, chunked range planner & progress formatter)
-- `mora-tls-impersonate` (`packages/net/tls-impersonate`): https://raw.githubusercontent.com/MuaraAI/Mora/main/packages/net/tls-impersonate/src/tls_impersonate.mr (libcurl-impersonate C-ABI FFI bindings & browser presets)
 
 ## Self-Hosting Compiler & Official Services (`compiler/`, `registry/`)
 - compiler/mora.toml & compiler/src/: Pure-Mora Stage 2c self-hosting compiler `morac` (13 `.mr` modules: `token`, `lexer`, `ast`, `parser`, `manifest`, `loader`, `shapes`, `checker`, `runtime_c`, `runtime_tensor_c`, `codegen_c`, `fmt`, `main`) supporting `impl` blocks/methods, passing 3-stage fixed-point bootstrap (`stage2.c == stage3.c`), `0o`/`0x` integer literals, `os.{pid, chmod}`, and `mora-pkg-v1` registry dependencies with SHA-256 cache/lockfile verification.
