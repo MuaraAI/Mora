@@ -146,6 +146,17 @@ the stock no-DEX host returns unavailable rather than presenting UI.
   an outstanding request belongs to the Activity that started it. Do not use
   `android:noHistory="true"` on an Activity that requests permissions.
 
+### Browser-like HTTPS with `impersonate`
+
+`http.request_ex` takes an `impersonate` option that sends a browser's TLS and HTTP/2 fingerprint. On Android it loads [libcurl-impersonate](https://github.com/lexiforest/curl-impersonate/releases) at run time, so the APK has to carry the library. Pass `--impersonate-lib <file>` with the `libcurl-impersonate.so` from the `*-linux-android` archive that matches `ANDROID_ABI` (`aarch64-linux-android` for `arm64`, `x86_64-linux-android` for `x86_64`):
+
+```sh
+/path/to/Mora/packages/platform/android/build.sh app.mr AndroidManifest.xml out/app.apk \
+    --impersonate-lib /path/to/libcurl-impersonate.so
+```
+
+The builder stores it as `lib/<abi>/libcurl-impersonate.so`, adds the NDK's `libc++_shared.so` (the library needs it and Android does not provide it), and rejects a library built for the other ABI. Release 2.4.2 adds about 6.6 MiB to the APK, so leave the flag out unless the app sets `impersonate`. Without the library, a request that sets `impersonate` fails with an error and never falls back to a plain request. That release is aligned to 4 KiB, so the builder warns that devices with 16 KiB pages cannot load it.
+
 ### Bundle assets and save private files
 
 Pass `--assets <directory>` after the APK output path to include files under

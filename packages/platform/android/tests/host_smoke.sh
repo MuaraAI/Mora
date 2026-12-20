@@ -231,6 +231,39 @@ with ZipFile(sys.argv[1]) as archive:
 PY
 echo 'PASS: IME manifest packages the shared host Activity'
 
+ndk="${ANDROID_NDK_HOME:-$ANDROID_SDK_ROOT/ndk/27.0.12077973}"
+case "$abi" in
+    arm64) triple=aarch64-linux-android; other_triple=x86_64-linux-android ;;
+    *) triple=x86_64-linux-android; other_triple=aarch64-linux-android ;;
+esac
+ndk_clang() { printf '%s\n' "$ndk"/toolchains/llvm/prebuilt/*/bin/"$1"26-clang; }
+mkdir stubs
+printf 'int mora_stub(void) { return 0; }\n' > stubs/stub.c
+"$(ndk_clang "$triple")" -shared -o stubs/libcurl-impersonate.so stubs/stub.c -Wl,-z,max-page-size=16384
+"$(ndk_clang "$other_triple")" -shared -o stubs/wrong-abi.so stubs/stub.c
+imp_apk='out/Mora Impersonate.apk'
+"$builder" 'external app.mr' AndroidManifest.xml "$imp_apk" --impersonate-lib stubs/libcurl-impersonate.so "${release_args[@]}"
+python3 - "$imp_apk" "$apk_abi" <<'PY'
+import sys
+from zipfile import ZipFile
+
+abi = sys.argv[2]
+with ZipFile(sys.argv[1]) as archive:
+    libs = sorted(name for name in archive.namelist() if name.startswith('lib/'))
+    assert libs == [f'lib/{abi}/libc++_shared.so', f'lib/{abi}/libcurl-impersonate.so',
+                    f'lib/{abi}/libmora_native.so'], libs
+    assert archive.read(f'lib/{abi}/libcurl-impersonate.so')[:4] == b'\x7fELF'
+PY
+before_imp="$(cksum < "$imp_apk")"
+if "$builder" 'external app.mr' AndroidManifest.xml "$imp_apk" --impersonate-lib stubs/wrong-abi.so \
+    "${release_args[@]}" > rejected-abi.log 2>&1; then
+    echo 'FAIL: APK builder accepted an impersonate library built for the other ABI' >&2
+    exit 1
+fi
+grep -Fq 'is not built for' rejected-abi.log
+test "$(cksum < "$imp_apk")" = "$before_imp"
+echo 'PASS: --impersonate-lib packages libcurl-impersonate and libc++_shared, and rejects the other ABI'
+
 update_apk='out/Mora Host Update.apk'
 if [ "${#release_args[@]}" -ne 0 ]; then
     sed 's/android:versionCode="7"/android:versionCode="8"/' AndroidManifest.xml > UpdateManifest.xml

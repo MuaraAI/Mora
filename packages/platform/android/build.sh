@@ -9,7 +9,7 @@ unset CDPATH
 
 fail() { echo "error: $*" >&2; exit 1; }
 [ "$#" -ge 3 ] ||
-    fail "usage: $0 <app.mr> <AndroidManifest.xml> <output.apk> [--assets <directory>] [--release]"
+    fail "usage: $0 <app.mr> <AndroidManifest.xml> <output.apk> [--assets <directory>] [--impersonate-lib <libcurl-impersonate.so>] [--release]"
 
 source=$1
 manifest=$2
@@ -22,6 +22,7 @@ case "$manifest" in /*) ;; *) manifest="$PWD/$manifest" ;; esac
 destination=$3
 shift 3
 assets=
+impersonate=
 release=no
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -29,6 +30,12 @@ while [ "$#" -gt 0 ]; do
             [ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$assets" ] ||
                 fail '--assets requires one directory and may only appear once'
             assets=$2
+            shift
+            ;;
+        --impersonate-lib)
+            [ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$impersonate" ] ||
+                fail '--impersonate-lib requires one file and may only appear once'
+            impersonate=$2
             shift
             ;;
         --release)
@@ -125,6 +132,44 @@ case "$abi" in
     *) fail "unsupported ANDROID_ABI '$abi' (use arm64 or x86_64)" ;;
 esac
 
+# libcurl-impersonate needs libc++_shared.so, which Android does not provide; the NDK has it.
+impersonate_args=("" "")
+if [ -n "$impersonate" ]; then
+    case "$impersonate" in /*) ;; *) impersonate="$PWD/$impersonate" ;; esac
+    [ -f "$impersonate" ] || fail "impersonate library not found: $impersonate"
+    cxx=
+    for candidate in "$ndk"/toolchains/llvm/prebuilt/*/sysroot/usr/lib/"$target"/libc++_shared.so; do
+        [ -f "$candidate" ] && cxx=$candidate
+    done
+    [ -n "$cxx" ] || fail "libc++_shared.so not found in the NDK: $ndk"
+    python3 - "$impersonate" "$abi" <<'PY'
+import struct
+import sys
+
+path, abi = sys.argv[1], sys.argv[2]
+want = {'arm64': 183, 'x86_64': 62}[abi]
+with open(path, 'rb') as lib:
+    head = lib.read(64)
+    if len(head) < 64 or head[:4] != b'\x7fELF' or head[4] != 2 or head[5] != 1:
+        sys.exit(f'error: {path} is not a 64-bit little-endian ELF library')
+    machine = struct.unpack_from('<H', head, 18)[0]
+    if machine != want:
+        sys.exit(f'error: {path} is not built for {abi} (ELF machine {machine}, expected {want})')
+    phoff = struct.unpack_from('<Q', head, 32)[0]
+    phentsize, phnum = struct.unpack_from('<HH', head, 54)
+    lib.seek(phoff)
+    aligns = []
+    for _ in range(phnum):
+        header = lib.read(phentsize)
+        if struct.unpack_from('<I', header, 0)[0] == 1:
+            aligns.append(struct.unpack_from('<Q', header, 48)[0])
+if aligns and min(aligns) < 16384:
+    print(f'warning: {path} is aligned to {min(aligns)} bytes; devices with 16 KiB pages cannot load it',
+          file=sys.stderr)
+PY
+    impersonate_args=("$impersonate" "$cxx")
+fi
+
 output_dir="$(dirname -- "$destination")"
 mkdir -p -- "$output_dir"
 output_dir="$(cd -- "$output_dir" && pwd)"
@@ -154,7 +199,7 @@ if [ "$ime" = yes ]; then
     "$build_tools/d8" --min-api "$min_api" --lib "$platform" --output "$work" \
         "$work/classes/ai/muara/mora/android/"*.class
 fi
-python3 - "$work" "$apk_abi" "$release" "$keystore" <<'PY'
+python3 - "$work" "$apk_abi" "$release" "$keystore" "${impersonate_args[@]}" <<'PY'
 import sys
 from hashlib import sha256
 from pathlib import Path
@@ -181,6 +226,9 @@ with ZipFile(work / 'app.apk', 'a', ZIP_DEFLATED) as archive:
                     if digest_of(asset) == digest:
                         sys.exit('error: release keystore must not be included in APK assets')
     archive.write(work / 'libmora_native.so', f'lib/{abi}/libmora_native.so')
+    if sys.argv[5]:
+        archive.write(sys.argv[5], f'lib/{abi}/libcurl-impersonate.so')
+        archive.write(sys.argv[6], f'lib/{abi}/libc++_shared.so')
     dex = work / 'classes.dex'
     if dex.is_file():
         archive.write(dex, 'classes.dex')
