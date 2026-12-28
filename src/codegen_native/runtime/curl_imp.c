@@ -5,8 +5,14 @@
 #define MORA_CURL_DEFAULT_TIMEOUT_MS 30000
 #define MORA_CURL_MAX_BODY ((size_t)64u * 1024u * 1024u)
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+static void *mora_curl_dlopen(const char *name) { return (void *)LoadLibraryA(name); }
+static void *mora_curl_dlsym(void *h, const char *name) { return (void *)GetProcAddress((HMODULE)h, name); }
+#else
 #include <dlfcn.h>
+static void *mora_curl_dlopen(const char *name) { return dlopen(name, RTLD_LAZY | RTLD_LOCAL); }
+static void *mora_curl_dlsym(void *h, const char *name) { return dlsym(h, name); }
+#endif
 
 #define MORA_CURLOPT_WRITEDATA 10001
 #define MORA_CURLOPT_URL 10002
@@ -52,7 +58,7 @@ static bool mora_curl_load(void) {
         const char *env = getenv("MORA_CURL_IMPERSONATE_LIB");
         void *h = NULL;
         if (env && env[0]) {
-            h = dlopen(env, RTLD_LAZY | RTLD_LOCAL);
+            h = mora_curl_dlopen(env);
             if (!h) snprintf(g_mora_curl.err, sizeof(g_mora_curl.err), "MORA_CURL_IMPERSONATE_LIB='%s' tidak bisa dimuat", env);
         } else {
             const char *names[] = {
@@ -60,21 +66,22 @@ static bool mora_curl_load(void) {
                 "libcurl-impersonate.so.4",
                 "libcurl-impersonate-chrome.so",
                 "libcurl-impersonate.dylib",
-                "libcurl-impersonate.4.dylib"
+                "libcurl-impersonate.4.dylib",
+                "libcurl-impersonate.dll"
             };
             for (size_t i = 0u; i < sizeof(names) / sizeof(names[0]) && !h; i++) {
-                h = dlopen(names[i], RTLD_LAZY | RTLD_LOCAL);
+                h = mora_curl_dlopen(names[i]);
             }
             if (!h) {
                 snprintf(g_mora_curl.err, sizeof(g_mora_curl.err),
-                    "libcurl-impersonate tidak ditemukan (dicoba: libcurl-impersonate.so, .so.4, -chrome.so, .dylib). "
-                    "Pasang library-nya atau set MORA_CURL_IMPERSONATE_LIB=/path/ke/libcurl-impersonate.so");
+                    "libcurl-impersonate tidak ditemukan (dicoba: libcurl-impersonate.so, .so.4, -chrome.so, .dylib, .dll). "
+                    "Pasang library-nya atau set MORA_CURL_IMPERSONATE_LIB=/path/ke/libcurl-impersonate.so (.dll di Windows)");
             }
         }
         if (h) {
             const char *missing = NULL;
 #define MORA_CURL_SYM(field, name) do { \
-    void *_s = dlsym(h, name); \
+    void *_s = mora_curl_dlsym(h, name); \
     memcpy(&g_mora_curl.field, &_s, sizeof(_s)); \
     if (!_s && !missing) missing = name; \
 } while (0)
@@ -258,25 +265,3 @@ static MoraHttpResponse mora_http_curl_request(
     free(sink.buf);
     return mora_http_make_response((int64_t)status, found ? ct : "", text, sink.headers, true);
 }
-#else
-static MoraHttpResponse mora_http_curl_request(
-    MoraArena *a,
-    const char *method,
-    const char *url,
-    MoraMap headers,
-    bool has_headers,
-    const char *body,
-    size_t body_len,
-    bool follow_redirects,
-    const char *proxy_url,
-    bool has_timeout,
-    int64_t timeout_ms,
-    const char *ca_bundle,
-    const char *target
-) {
-    (void)a; (void)method; (void)url; (void)headers; (void)has_headers; (void)body; (void)body_len;
-    (void)follow_redirects; (void)proxy_url; (void)has_timeout; (void)timeout_ms; (void)ca_bundle; (void)target;
-    fprintf(stderr, "error[E0401]: opsi 'impersonate' belum didukung di platform ini (hanya Linux/macOS/Android)\n");
-    exit(1);
-}
-#endif
