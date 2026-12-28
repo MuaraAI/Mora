@@ -543,13 +543,54 @@ impl<'a> Lexer<'a> {
                     Some('t') => buf.push('\t'),
                     Some('r') => buf.push('\r'),
                     Some('0') => buf.push('\0'),
+                    Some('x') => {
+                        let mut hex_digits = String::with_capacity(2);
+                        for _ in 0..2 {
+                            match self.peek_char() {
+                                Some(c) if c != '"' && c != '\n' => {
+                                    hex_digits.push(c);
+                                    self.advance_char();
+                                }
+                                _ => break,
+                            }
+                        }
+                        let span = Span::new(esc_pos, self.pos, esc_line, esc_col);
+                        if hex_digits.len() != 2
+                            || !hex_digits.bytes().all(|b| b.is_ascii_hexdigit())
+                        {
+                            self.error(
+                                codes::E0102_UNTERMINATED_STRING,
+                                span,
+                                format!(
+                                    "escape hex tidak valid: '\\x{}' (harus 2 digit hex, misalnya \\x1b)",
+                                    hex_digits
+                                ),
+                                Some("escape yang didukung: \\\", \\\\, \\n, \\t, \\r, \\0, \\xNN"),
+                            );
+                        } else {
+                            let val = u8::from_str_radix(&hex_digits, 16).unwrap();
+                            if val > 0x7f {
+                                self.error(
+                                    codes::E0102_UNTERMINATED_STRING,
+                                    span,
+                                    format!(
+                                        "escape hex '\\x{}' di luar rentang ASCII (maksimum \\x7f)",
+                                        hex_digits
+                                    ),
+                                    Some("gunakan \\x00 sampai \\x7f"),
+                                );
+                            } else {
+                                buf.push(val as char);
+                            }
+                        }
+                    }
                     Some(other) => {
                         let span = Span::new(esc_pos, self.pos, esc_line, esc_col);
                         self.error(
                             codes::E0102_UNTERMINATED_STRING,
                             span,
                             format!("escape sequence tidak dikenal: '\\{}'", other),
-                            Some("escape yang didukung: \\\", \\\\, \\n, \\t, \\r, \\0"),
+                            Some("escape yang didukung: \\\", \\\\, \\n, \\t, \\r, \\0, \\xNN"),
                         );
                     }
                     None => {
@@ -853,5 +894,21 @@ mod tests {
         assert_eq!(non_nl[4].kind, TokenKind::Question);
         assert_eq!(non_nl[4].span.line, 4);
         assert_eq!(non_nl[5].kind, TokenKind::Ident("N".to_string()));
+    }
+
+    #[test]
+    fn lex_hex_escapes_valid_and_invalid() {
+        let src = SourceFile::new("test.mr", "\"\\x1b[31m\\x1B\\x41\\x00\\x7f\"");
+        let tokens = lex(&src).expect("valid hex escapes should lex");
+        assert_eq!(
+            tokens[0].kind,
+            TokenKind::Str("\x1b[31m\x1bA\0\x7f".to_string())
+        );
+
+        for bad in ["\"\\x\"", "\"\\x1\"", "\"\\xzz\"", "\"\\x80\"", "\"\\xff\""] {
+            let src = SourceFile::new("test.mr", bad);
+            let errs = lex(&src).expect_err(&format!("{bad} should fail lexing"));
+            assert_eq!(errs[0].code, codes::E0102_UNTERMINATED_STRING, "{bad}");
+        }
     }
 }

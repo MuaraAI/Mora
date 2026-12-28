@@ -104,7 +104,10 @@ pub(super) fn escape_c_str(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            '\0' => out.push_str("\\0"),
+            '\0' => out.push_str("\\000"),
+            c if c.is_ascii_control() => {
+                let _ = write!(out, "\\{:03o}", c as u8);
+            }
             c => out.push(c),
         }
     }
