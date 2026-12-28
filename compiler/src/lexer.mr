@@ -194,6 +194,23 @@ fn lex_source(filename: str, src: str) -> Result[list[Token], str] {
                         chars.push("\t")
                     } else if eb == 114 {
                         chars.push("\r")
+                    } else if eb == 120 {
+                        if cpos + 2 > n {
+                            return Err(filename + ":" + str(s_line) + ":" + str(e_col) + ": invalid hex escape sequence (expected \\xNN)")
+                        }
+                        let h1 = hex_digit_val(str.byte_at(src, bpos))
+                        let h2 = hex_digit_val(str.byte_at(src, bpos + 1))
+                        if h1 < 0 || h2 < 0 {
+                            return Err(filename + ":" + str(s_line) + ":" + str(e_col) + ": invalid hex escape sequence (expected \\xNN)")
+                        }
+                        let hv = h1 * 16 + h2
+                        if hv > 127 {
+                            return Err(filename + ":" + str(s_line) + ":" + str(e_col) + ": hex escape sequence out of ASCII range (max \\x7f)")
+                        }
+                        bpos = bpos + 2
+                        cpos = cpos + 2
+                        col = col + 2
+                        chars.push(str.from_byte(hv))
                     } else {
                         return Err(filename + ":" + str(s_line) + ":" + str(e_col) + ": unsupported escape sequence in morac")
                     }
