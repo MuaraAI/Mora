@@ -119,7 +119,7 @@ fn impersonate_loads_a_dll_and_round_trips_a_request_in_both_backends() {
         assert!(out.status.success(), "{label}: {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "200|got:http://fake.invalid/x|text/plain|x, y", "{label}");
         let log = fs::read_to_string(&log).unwrap();
-        assert!(log.contains("chrome152 1\n"), "{label}: {log}");
+        assert!(log.lines().any(|l| l == "chrome152 1"), "{label}: {log}");
     }
 }
 
