@@ -2,7 +2,7 @@
 // Copyright 2026 MuaraAI
 
 //! `http.request_ex` with `{"impersonate": "<target>"}`: the request goes through libcurl-impersonate,
-//! loaded with `dlopen`, so the TLS and HTTP/2 fingerprint is the browser's. The library is never
+//! loaded with `dlopen` (`LoadLibrary` on Windows), so the TLS and HTTP/2 fingerprint is the browser's. The library is never
 //! bundled and never replaced by another client: if it is missing the call fails.
 
 use std::collections::BTreeMap;
@@ -63,36 +63,42 @@ fn resolve_target(target: &str) -> &str {
     }
 }
 
-#[cfg(not(unix))]
-mod imp {
-    use super::*;
-
-    pub fn perform(
-        _: &str,
-        _: &str,
-        _: &[(String, String)],
-        _: Option<&str>,
-        _: &ImpersonateRequest,
-    ) -> Result<HttpResponse, RuntimeError> {
-        Err(RuntimeError::new(
-            "http",
-            "opsi 'impersonate' belum didukung di platform ini (hanya Linux/macOS/Android)",
-        ))
-    }
-}
-
-#[cfg(unix)]
 mod imp {
     use std::ffi::{c_char, c_int, c_long, c_void, CStr, CString};
     use std::sync::OnceLock;
 
     use super::*;
 
+    #[cfg(unix)]
     extern "C" {
         fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     }
+    #[cfg(unix)]
     const RTLD_LAZY: c_int = 1;
+    #[cfg(unix)]
+    unsafe fn dl_open(name: *const c_char) -> *mut c_void {
+        dlopen(name, RTLD_LAZY)
+    }
+    #[cfg(unix)]
+    unsafe fn dl_sym(handle: *mut c_void, name: *const c_char) -> *mut c_void {
+        dlsym(handle, name)
+    }
+
+    #[cfg(windows)]
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    #[cfg(windows)]
+    unsafe fn dl_open(name: *const c_char) -> *mut c_void {
+        LoadLibraryA(name)
+    }
+    #[cfg(windows)]
+    unsafe fn dl_sym(handle: *mut c_void, name: *const c_char) -> *mut c_void {
+        GetProcAddress(handle, name)
+    }
 
     const LIB_ENV: &str = "MORA_CURL_IMPERSONATE_LIB";
     const LIB_NAMES: &[&str] = &[
@@ -101,6 +107,7 @@ mod imp {
         "libcurl-impersonate-chrome.so",
         "libcurl-impersonate.dylib",
         "libcurl-impersonate.4.dylib",
+        "libcurl-impersonate.dll",
     ];
 
     const CURL_GLOBAL_DEFAULT: c_long = 3;
@@ -150,7 +157,7 @@ mod imp {
 
     unsafe fn sym<T: Copy>(handle: *mut c_void, name: &str) -> Result<T, String> {
         let c = CString::new(name).unwrap();
-        let p = dlsym(handle, c.as_ptr());
+        let p = dl_sym(handle, c.as_ptr());
         if p.is_null() {
             return Err(format!(
                 "library tidak punya simbol '{}' (bukan libcurl-impersonate?)",
@@ -163,7 +170,7 @@ mod imp {
     fn open_library() -> Result<*mut c_void, String> {
         let open = |name: &str| {
             let c = CString::new(name).ok()?;
-            let h = unsafe { dlopen(c.as_ptr(), RTLD_LAZY) };
+            let h = unsafe { dl_open(c.as_ptr()) };
             (!h.is_null()).then_some(h)
         };
         if let Some(path) = std::env::var(LIB_ENV).ok().filter(|p| !p.is_empty()) {
@@ -171,7 +178,7 @@ mod imp {
         }
         LIB_NAMES.iter().find_map(|n| open(n)).ok_or_else(|| {
             format!(
-                "libcurl-impersonate tidak ditemukan (dicoba: {}). Pasang library-nya atau set {}=/path/ke/libcurl-impersonate.so",
+                "libcurl-impersonate tidak ditemukan (dicoba: {}). Pasang library-nya atau set {}=/path/ke/libcurl-impersonate.so (.dll di Windows)",
                 LIB_NAMES.join(", "),
                 LIB_ENV
             )

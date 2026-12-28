@@ -146,6 +146,10 @@ jobs:
       - name: Run Native AOT integration tests
         run: cargo test --locked --test native_aot -- --test-threads=4
 
+      - name: Test impersonate loader with a stand-in DLL (Windows)
+        if: runner.os == 'Windows'
+        run: cargo test --locked --test http_impersonate_windows
+
       - name: Bootstrap morac and test process runtime (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
